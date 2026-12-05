@@ -916,6 +916,203 @@ void build_speed_trap_mesh(std::vector<Vertex>& verts, std::vector<uint32_t>& in
   levels.push_back(std::move(img));
 }
 
+void build_checkpoint_pylon_mesh(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                                 std::vector<fh1::RgbaImage>& levels) {
+  verts.clear();
+  indices.clear();
+  levels.clear();
+
+  // Oriented for the LEFT side of the road at x = 0 (road center lies toward +X, cars travel along +Z).
+  // The right-side pylon reuses this exact mesh rotated by +pi around Y so both pylons lean inward symmetrically.
+  auto add_quad = [&](V3 a, V3 b, V3 c, V3 d, V3 n, float u0, float v0, float u1, float v1, float occ,
+                      MaterialKind kind) {
+    const uint32_t base = uint32_t(verts.size());
+    verts.push_back(Vertex{{a.x, a.y, a.z}, {n.x, n.y, n.z}, {u0, v1}, occ, float(kind)});
+    verts.push_back(Vertex{{b.x, b.y, b.z}, {n.x, n.y, n.z}, {u1, v1}, occ, float(kind)});
+    verts.push_back(Vertex{{c.x, c.y, c.z}, {n.x, n.y, n.z}, {u1, v0}, occ, float(kind)});
+    verts.push_back(Vertex{{d.x, d.y, d.z}, {n.x, n.y, n.z}, {u0, v0}, occ, float(kind)});
+    indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+  };
+  auto add_skew_box = [&](float x0_b, float x1_b, float x0_t, float x1_t, float y0, float y1, float z0, float z1,
+                          float u0, float v0, float u1, float v1, float occ, MaterialKind kind) {
+    const V3 blf{x0_b, y0, z1}, brf{x1_b, y0, z1}, trf{x1_t, y1, z1}, tlf{x0_t, y1, z1};
+    const V3 blb{x0_b, y0, z0}, brb{x1_b, y0, z0}, trb{x1_t, y1, z0}, tlb{x0_t, y1, z0};
+    const V3 n_left = vnorm({-(y1 - y0), x0_t - x0_b, 0.0f});
+    const V3 n_right = vnorm({y1 - y0, -(x1_t - x1_b), 0.0f});
+    add_quad(blf, brf, trf, tlf, {0.0f, 0.0f, 1.0f}, u0, v0, u1, v1, occ, kind);
+    add_quad(brb, blb, tlb, trb, {0.0f, 0.0f, -1.0f}, u0, v0, u1, v1, occ, kind);
+    add_quad(blb, blf, tlf, tlb, n_left, u0, v0, u1, v1, occ, kind);
+    add_quad(brf, brb, trb, trf, n_right, u0, v0, u1, v1, occ, kind);
+    add_quad(tlf, trf, trb, tlb, {0.0f, 1.0f, 0.0f}, u0, v0, u1, v1, occ, kind);
+    add_quad(blb, brb, brf, blf, {0.0f, -1.0f, 0.0f}, u0, v0, u1, v1, occ, kind);
+  };
+
+  // Atlas regions (128x128):
+  //   u in [0.02, 0.24]: dark brushed gunmetal steel truss & base plinth (kPaint, alpha=255)
+  //   u in [0.27, 0.36]: glowing solid accent_rgb LED strip & top beacon (kPaint, alpha=0 -> pc.paint.rgb)
+  //   u in [0.40, 0.98]: angled Horizon Festival banner sail (kPaint: alpha=0 accent_rgb + white racing chevrons)
+
+  // 1. Anchored gunmetal base plinth seated cleanly at y = 0.
+  add_skew_box(-0.44f, 0.44f, -0.38f, 0.38f, 0.00f, 0.26f, -0.44f, 0.44f, 0.03f, 0.05f, 0.22f, 0.95f, 0.78f,
+               MaterialKind::kPaint);
+  add_skew_box(-0.34f, 0.34f, -0.32f, 0.32f, 0.26f, 0.42f, -0.32f, 0.32f, 0.03f, 0.05f, 0.22f, 0.95f, 0.88f,
+               MaterialKind::kPaint);
+
+  // 2. Twin angled gunmetal vertical truss columns leaning inward (+X) toward the race corridor (y = 0.42..6.15m).
+  const float lean_top = 0.42f;
+  add_skew_box(-0.26f, -0.14f, -0.26f + lean_top, -0.14f + lean_top, 0.42f, 6.15f, -0.20f, -0.08f, 0.03f, 0.05f,
+               0.22f, 0.95f, 0.92f, MaterialKind::kPaint);
+  add_skew_box(-0.26f, -0.14f, -0.26f + lean_top, -0.14f + lean_top, 0.42f, 6.15f, 0.08f, 0.20f, 0.03f, 0.05f,
+               0.22f, 0.95f, 0.92f, MaterialKind::kPaint);
+  add_skew_box(0.14f, 0.26f, 0.14f + lean_top, 0.26f + lean_top, 0.42f, 6.15f, -0.20f, -0.08f, 0.03f, 0.05f,
+               0.22f, 0.95f, 0.94f, MaterialKind::kPaint);
+  add_skew_box(0.14f, 0.26f, 0.14f + lean_top, 0.26f + lean_top, 0.42f, 6.15f, 0.08f, 0.20f, 0.03f, 0.05f,
+               0.22f, 0.95f, 0.94f, MaterialKind::kPaint);
+
+  // Horizontal truss rungs every ~1.1m up the tower.
+  for (int r = 0; r < 5; ++r) {
+    const float ry0 = 1.15f + float(r) * 1.12f;
+    const float ry1 = ry0 + 0.09f;
+    const float tx = lean_top * ((ry0 - 0.42f) / (6.15f - 0.42f));
+    add_skew_box(-0.24f + tx, 0.24f + tx, -0.24f + tx, 0.24f + tx, ry0, ry1, -0.18f, 0.18f, 0.03f, 0.05f, 0.22f,
+                 0.95f, 0.90f, MaterialKind::kPaint);
+  }
+
+  // 3. Bright luminous accent_rgb vertical LED edge strips & top cap beacon.
+  add_skew_box(0.24f, 0.31f, 0.24f + lean_top, 0.31f + lean_top, 0.55f, 6.08f, -0.12f, 0.12f, 0.28f, 0.08f, 0.35f,
+               0.92f, 1.0f, MaterialKind::kPaint);
+  add_skew_box(-0.30f + lean_top, 0.36f + lean_top, -0.34f + lean_top, 0.40f + lean_top, 6.15f, 6.38f, -0.24f, 0.24f,
+               0.28f, 0.08f, 0.35f, 0.92f, 1.0f, MaterialKind::kPaint);
+
+  // 4. Tall angled Horizon Festival checkpoint banner wing extending slightly inward (y = 1.15..5.95m).
+  const float b_y0 = 1.15f, b_y1 = 5.95f;
+  const float bx0_b = 0.28f + lean_top * ((b_y0 - 0.42f) / (6.15f - 0.42f));
+  const float bx0_t = 0.28f + lean_top * ((b_y1 - 0.42f) / (6.15f - 0.42f));
+  add_skew_box(bx0_b, bx0_b + 0.92f, bx0_t, bx0_t + 1.18f, b_y0, b_y1, -0.038f, 0.038f, 0.42f, 0.02f, 0.98f, 0.98f,
+               1.0f, MaterialKind::kPaint);
+
+  fh1::RgbaImage img;
+  img.width = 128;
+  img.height = 128;
+  img.rgba.assign(128u * 128u * 4u, 255);
+  for (uint32_t y = 0; y < 128; ++y) {
+    const float v = float(y) / 127.0f;
+    for (uint32_t x = 0; x < 128; ++x) {
+      uint8_t* p = img.rgba.data() + (size_t(y) * 128u + x) * 4u;
+      if (x < 32) {
+        // Dark brushed gunmetal steel truss.
+        const float grain = (hash2d(int(x), int(y / 2)) - 0.5f) * 14.0f;
+        const float base = 36.0f + grain;
+        p[0] = uint8_t(std::clamp(base, 16.0f, 68.0f));
+        p[1] = uint8_t(std::clamp(base + 3.0f, 18.0f, 72.0f));
+        p[2] = uint8_t(std::clamp(base + 9.0f, 22.0f, 80.0f));
+        p[3] = 255;
+      } else if (x < 48) {
+        // Pure accent_rgb glowing beacon strip (alpha=0 -> car.frag uses pc.paint.rgb).
+        p[0] = 255;
+        p[1] = 255;
+        p[2] = 255;
+        p[3] = 0;
+      } else {
+        // Horizon Festival checkpoint banner sail: accent_rgb base (alpha=0) with crisp white diagonal chevrons
+        // and dark carbon top/bottom border hems.
+        const float sx = float(x - 48) / 79.0f;
+        const float sy = v;
+        if (sy < 0.055f || sy > 0.945f || sx < 0.05f || sx > 0.95f) {
+          p[0] = 24;
+          p[1] = 28;
+          p[2] = 36;
+          p[3] = 255;
+        } else {
+          // Bold crisp Horizon chevrons pointing upward/inward.
+          const float chev = std::fmod(sy * 3.5f + std::fabs(sx - 0.5f) * 0.95f, 1.0f);
+          if (chev > 0.72f && chev < 0.88f) {
+            p[0] = 250;
+            p[1] = 252;
+            p[2] = 255;
+            p[3] = 235;
+          } else {
+            p[0] = 255;
+            p[1] = 255;
+            p[2] = 255;
+            p[3] = 0;
+          }
+        }
+      }
+    }
+  }
+  levels.push_back(std::move(img));
+}
+
+void build_checkpoint_finish_bar_mesh(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                                      std::vector<fh1::RgbaImage>& levels) {
+  verts.clear();
+  indices.clear();
+  levels.clear();
+
+  // Unit-width (x in [-0.5, +0.5]) overhead finish gantry truss + checkered banner spanning y = 5.05..6.38m.
+  auto add_box = [&](float x0, float y0, float z0, float x1, float y1, float z1, float u0, float v0, float u1, float v1,
+                     float occ, MaterialKind kind) {
+    auto quad = [&](V3 a, V3 b, V3 c, V3 d, V3 n) {
+      const uint32_t base = uint32_t(verts.size());
+      verts.push_back(Vertex{{a.x, a.y, a.z}, {n.x, n.y, n.z}, {u0, v1}, occ, float(kind)});
+      verts.push_back(Vertex{{b.x, b.y, b.z}, {n.x, n.y, n.z}, {u1, v1}, occ, float(kind)});
+      verts.push_back(Vertex{{c.x, c.y, c.z}, {n.x, n.y, n.z}, {u1, v0}, occ, float(kind)});
+      verts.push_back(Vertex{{d.x, d.y, d.z}, {n.x, n.y, n.z}, {u0, v0}, occ, float(kind)});
+      indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    };
+    quad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, {0.0f, 0.0f, 1.0f});
+    quad({x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {0.0f, 0.0f, -1.0f});
+    quad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, {-1.0f, 0.0f, 0.0f});
+    quad({x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {1.0f, 0.0f, 0.0f});
+    quad({x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}, {0.0f, 1.0f, 0.0f});
+    quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, {0.0f, -1.0f, 0.0f});
+  };
+
+  // Upper & lower dark steel truss chords spanning [-0.5, +0.5].
+  add_box(-0.50f, 6.24f, -0.22f, 0.50f, 6.40f, 0.22f, 0.02f, 0.04f, 0.22f, 0.96f, 0.95f, MaterialKind::kPaint);
+  add_box(-0.50f, 4.96f, -0.22f, 0.50f, 5.12f, 0.22f, 0.02f, 0.04f, 0.22f, 0.96f, 0.88f, MaterialKind::kPaint);
+  // Central finish banner core with checkered racing pattern & accent_rgb luminous header borders.
+  add_box(-0.495f, 5.12f, -0.17f, 0.495f, 6.24f, 0.17f, 0.26f, 0.02f, 0.98f, 0.98f, 1.0f, MaterialKind::kPaint);
+
+  fh1::RgbaImage img;
+  img.width = 256;
+  img.height = 64;
+  img.rgba.assign(256u * 64u * 4u, 255);
+  for (uint32_t y = 0; y < 64; ++y) {
+    const float sy = float(y) / 63.0f;
+    for (uint32_t x = 0; x < 256; ++x) {
+      uint8_t* p = img.rgba.data() + (size_t(y) * 256u + x) * 4u;
+      if (x < 60) {
+        // Dark brushed gunmetal steel gantry chords.
+        const float grain = (hash2d(int(x), int(y / 2)) - 0.5f) * 12.0f;
+        const float base = 34.0f + grain;
+        p[0] = uint8_t(std::clamp(base, 16.0f, 64.0f));
+        p[1] = uint8_t(std::clamp(base + 3.0f, 18.0f, 68.0f));
+        p[2] = uint8_t(std::clamp(base + 8.0f, 22.0f, 76.0f));
+        p[3] = 255;
+      } else if (sy < 0.22f || sy > 0.78f) {
+        // Luminous accent_rgb top & bottom finish header bars (alpha=0 -> pc.paint.rgb).
+        p[0] = 255;
+        p[1] = 255;
+        p[2] = 255;
+        p[3] = 0;
+      } else {
+        // Crisp high-contrast black-and-white checkered finish flag band across the span.
+        const uint32_t cx = (x - 60) / 14u;
+        const uint32_t cy = (y - 14) / 12u;
+        const bool white_sq = ((cx + cy) & 1u) == 0u;
+        const uint8_t v = white_sq ? 248 : 22;
+        p[0] = v;
+        p[1] = v;
+        p[2] = white_sq ? 252 : 28;
+        p[3] = 255;
+      }
+    }
+  }
+  levels.push_back(std::move(img));
+}
+
 std::vector<fh1::RgbaImage> make_ocean_wave_normal_mipchain(uint32_t sz, int variant) {
   struct WaveTerm {
     float kx, kz, amp, phase;
@@ -1051,6 +1248,7 @@ constexpr uint32_t kWfAnimFlag = 131072u;
 constexpr uint32_t kWfGrass = 262144u;
 constexpr uint32_t kWfRoad = 1048576u;
 constexpr uint32_t kWfWaterNormalB = 4194304u;
+constexpr uint32_t kWfEmissiveMap = 8388608u;
 
 inline int8_t pack_snorm8(float v) {
   return static_cast<int8_t>(std::clamp<long>(std::lround(std::clamp(v, -1.0f, 1.0f) * 127.0f), -127L, 127L));
@@ -1435,6 +1633,7 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
   if (!upload_rgba_image({make_solid_rgba(255, 255, 255, 255)}, false, dummy_white_, error)) return false;
   if (!upload_rgba_image({make_solid_rgba(0, 0, 0, 0)}, false, dummy_black_, error)) return false;
   if (!upload_rgba_image({make_solid_rgba(128, 128, 255, 255)}, false, dummy_normal_, error)) return false;
+  if (!upload_rgba_image({make_solid_rgba(255, 206, 132, 255)}, true, dummy_warm_emissive_, error)) return false;
   if (!upload_rgba_image({make_mg_headlight_cookie(128)}, false, headlight_cookie_, error)) return false;
 
   // 2. Unified set=0 frame descriptor layout shared by world, showroom PBR cars, skid, and particle pipelines.
@@ -2372,12 +2571,13 @@ bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
   if (!make_dyn_vb(VkDeviceSize(kMaxMgSkidVerts) * sizeof(MgSkidVertex), skid_asphalt_vb_, &skid_asphalt_mapped_) ||
       !make_dyn_vb(VkDeviceSize(kMaxMgSkidVerts) * sizeof(MgSkidVertex), skid_rut_vb_, &skid_rut_mapped_) ||
       !make_dyn_vb(VkDeviceSize(kMaxMgSkidVerts) * sizeof(MgSkidVertex), racing_line_vb_, &racing_line_mapped_) ||
+      !make_dyn_vb(VkDeviceSize(kMaxMgSkidVerts) * sizeof(MgSkidVertex), gps_ribbon_vb_, &gps_ribbon_mapped_) ||
       !make_dyn_vb(VkDeviceSize(kMaxMgParticles) * sizeof(MgParticleGpu), particle_alpha_vb_, &particle_alpha_mapped_) ||
       !make_dyn_vb(VkDeviceSize(kMaxMgParticles) * sizeof(MgParticleGpu), particle_add_vb_, &particle_add_mapped_)) {
     return false;
   }
 
-  // 6. Build reusable FH2 Bonus Board, Festival Banner, Showcase Rival & Speed Trap Gantry props.
+  // 6. Build reusable FH2 Bonus Board, Festival Banner, Showcase Rival, Speed Trap & Checkpoint Arch props.
   {
     std::vector<Vertex> bv;
     std::vector<uint32_t> bi;
@@ -2395,6 +2595,10 @@ bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
     (void)upload_mesh(bv, bi, btex, showcase_rival_mesh_, berr);
     build_speed_trap_mesh(bv, bi, btex);
     (void)upload_mesh(bv, bi, btex, speed_trap_mesh_, berr);
+    build_checkpoint_pylon_mesh(bv, bi, btex);
+    (void)upload_mesh(bv, bi, btex, checkpoint_pylon_mesh_, berr);
+    build_checkpoint_finish_bar_mesh(bv, bi, btex);
+    (void)upload_mesh(bv, bi, btex, checkpoint_finish_bar_mesh_, berr);
   }
   return true;
 }
@@ -2778,6 +2982,32 @@ void MultiGameGpuHost::set_racing_line(std::span<const world::SkidVertex> line_t
   racing_line_count_ = uint32_t(n);
 }
 
+void MultiGameGpuHost::set_gps_ribbon(std::span<const world::SkidVertex> gps_tris) {
+  gps_ribbon_count_ = 0;
+  if (!gps_ribbon_mapped_ || gps_tris.empty()) return;
+  const size_t n = std::min<size_t>(gps_tris.size(), kMaxMgSkidVerts);
+  auto* out = static_cast<MgSkidVertex*>(gps_ribbon_mapped_);
+  for (size_t i = 0; i < n; ++i) {
+    out[i].pos[0] = gps_tris[i].pos[0];
+    out[i].pos[1] = gps_tris[i].pos[1];
+    out[i].pos[2] = gps_tris[i].pos[2];
+    out[i].normal[0] = gps_tris[i].normal[0];
+    out[i].normal[1] = gps_tris[i].normal[1];
+    out[i].normal[2] = gps_tris[i].normal[2];
+    out[i].uv[0] = gps_tris[i].uv[0];
+    out[i].uv[1] = gps_tris[i].uv[1];
+    out[i].rgba[0] = gps_tris[i].rgba[0];
+    out[i].rgba[1] = gps_tris[i].rgba[1];
+    out[i].rgba[2] = gps_tris[i].rgba[2];
+    out[i].rgba[3] = gps_tris[i].rgba[3];
+  }
+  gps_ribbon_count_ = uint32_t(n);
+}
+
+void MultiGameGpuHost::set_checkpoints(std::span<const CheckpointArchGpuPose> checkpoints) {
+  frame_checkpoints_.assign(checkpoints.begin(), checkpoints.end());
+}
+
 void MultiGameGpuHost::set_bonus_boards(std::span<const BonusBoardPose> boards) {
   frame_boards_.assign(boards.begin(), boards.end());
 }
@@ -2811,6 +3041,23 @@ void MultiGameGpuHost::set_regional_grading(const RegionalGradingParams& grading
   if (!std::isfinite(regional_grading_.fog_density)) regional_grading_.fog_density = 1.0f;
   if (!std::isfinite(regional_grading_.warmth)) regional_grading_.warmth = 0.0f;
   if (!std::isfinite(regional_grading_.saturation)) regional_grading_.saturation = 1.0f;
+}
+
+void MultiGameGpuHost::set_disc_color_luts(std::span<const uint8_t> day_lut_16_rgba,
+                                           std::span<const uint8_t> night_lut_16_rgba) {
+  constexpr size_t kExpectedBytes = world::ColorLut16::kByteSize;
+  if (day_lut_16_rgba.size() == kExpectedBytes) {
+    disc_day_lut_.assign(day_lut_16_rgba.begin(), day_lut_16_rgba.end());
+  } else {
+    disc_day_lut_.clear();
+  }
+  if (night_lut_16_rgba.size() == kExpectedBytes) {
+    disc_night_lut_.assign(night_lut_16_rgba.begin(), night_lut_16_rgba.end());
+  } else {
+    disc_night_lut_.clear();
+  }
+  disc_luts_dirty_ = true;
+  last_lut_night_blend_ = -1.0f;
 }
 
 bool MultiGameGpuHost::set_car_livery_rgba(size_t asset_index, std::span<const uint8_t> rgba, uint32_t width,
@@ -3029,6 +3276,13 @@ void MultiGameGpuHost::shutdown() {
   destroy_mesh(banner_cyan_mesh_);
   destroy_mesh(showcase_rival_mesh_);
   destroy_mesh(speed_trap_mesh_);
+  destroy_mesh(checkpoint_pylon_mesh_);
+  destroy_mesh(checkpoint_finish_bar_mesh_);
+  frame_checkpoints_.clear();
+  disc_day_lut_.clear();
+  disc_night_lut_.clear();
+  disc_luts_dirty_ = false;
+  last_lut_night_blend_ = -1.0f;
   r_.destroy_buffer(ocean_mesh_.vb);
   r_.destroy_buffer(ocean_mesh_.ib);
   ocean_mesh_ = WorldGpuChunk{};
@@ -3075,6 +3329,8 @@ void MultiGameGpuHost::shutdown() {
   unmap_and_destroy(skid_asphalt_vb_, skid_asphalt_mapped_);
   unmap_and_destroy(skid_rut_vb_, skid_rut_mapped_);
   unmap_and_destroy(racing_line_vb_, racing_line_mapped_);
+  unmap_and_destroy(gps_ribbon_vb_, gps_ribbon_mapped_);
+  gps_ribbon_count_ = 0;
   unmap_and_destroy(particle_alpha_vb_, particle_alpha_mapped_);
   unmap_and_destroy(particle_add_vb_, particle_add_mapped_);
   r_.destroy_image(skid_asphalt_tex_);
@@ -3108,6 +3364,7 @@ void MultiGameGpuHost::shutdown() {
   r_.destroy_image(dummy_white_);
   r_.destroy_image(dummy_black_);
   r_.destroy_image(dummy_normal_);
+  r_.destroy_image(dummy_warm_emissive_);
 
   if (world_frame_mapped_) {
     vmaUnmapMemory(r_.allocator_, world_frame_ubo_.allocation);
@@ -3370,7 +3627,9 @@ bool MultiGameGpuHost::upload_world_texture_entry(const fh1::WorldTexture& wtex,
   VkDescriptorImageInfo imgs[8]{};
   VkWriteDescriptorSet writes[8]{};
   for (uint32_t b = 0; b < 8; ++b) {
-    VkImageView v = (b == 0) ? out.img.view : (b == 4 ? dummy_normal_.view : dummy_white_.view);
+    // Keep binding=3 (light_map) dark unless a dedicated emissive mask texture is bound,
+    // so building facade diffuse textures never blow out whole stucco walls at night.
+    VkImageView v = (b == 0) ? out.img.view : (b == 3 ? dummy_black_.view : (b == 4 ? dummy_normal_.view : dummy_white_.view));
     imgs[b] = {sampler_, v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     writes[b].dstSet = out.mat_set;
@@ -3399,7 +3658,9 @@ bool MultiGameGpuHost::upload_fallback_texture_entry(const fh1::RgbaImage& img, 
   VkDescriptorImageInfo imgs[8]{};
   VkWriteDescriptorSet writes[8]{};
   for (uint32_t b = 0; b < 8; ++b) {
-    VkImageView v = (b == 0) ? out.img.view : (b == 4 ? dummy_normal_.view : dummy_white_.view);
+    VkImageView v = (b == 0) ? out.img.view
+                             : (b == 3 ? (dummy_warm_emissive_.view ? dummy_warm_emissive_.view : dummy_white_.view)
+                                       : (b == 4 ? dummy_normal_.view : dummy_white_.view));
     imgs[b] = {sampler_, v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     writes[b].dstSet = out.mat_set;
@@ -4043,6 +4304,15 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
         // Pair kWfGrass with kWfAnimFlag so world.frag applies two-sided foliage normals & sunlit
         // subsurface translucency while world.vert skips the 150m ground-grass clip cutoff.
         sflags |= kWfGrass | kWfAnimFlag;
+      }
+      if ((b.material_flags & world::kMatEmissive) && pass != 2 && pass != 3) {
+        const float ex = b.aabb_max[0] - b.aabb_min[0];
+        const float ey = b.aabb_max[1] - b.aabb_min[1];
+        const float ez = b.aabb_max[2] - b.aabb_min[2];
+        // Restrict fallback emissive boost to compact lamp/signage fixtures (< 12m), never whole building facades.
+        if (std::max({ex, ey, ez}) < 12.0f) {
+          sflags |= kWfEmissiveMap;
+        }
       }
 
       const float cx = 0.5f * (b.aabb_min[0] + b.aabb_max[0]);
@@ -5376,10 +5646,21 @@ void MultiGameGpuHost::update_regional_grading(float dt_sec) {
 
   if (!r_.options_.post.enabled) return;
 
-  // Capture any externally uploaded 16^3 base LUT (e.g. FH2 ColorGradingLookup.dds) without double-modulating
+  const bool has_disc_day = (disc_day_lut_.size() == world::ColorLut16::kByteSize);
+  const bool has_disc_night = (disc_night_lut_.size() == world::ColorLut16::kByteSize);
+  const bool has_disc_lut = has_disc_day || has_disc_night;
+
+  const float sky_top_sum = sky_sample_.sky_top_rgb[0] + sky_sample_.sky_top_rgb[1] + sky_sample_.sky_top_rgb[2];
+  const float night_amount = has_tod_state_
+                                 ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f)
+                                 : ((sky_sample_.sun_direction[1] < 0.08f || sky_top_sum < 0.30f) ? 1.0f : 0.0f);
+  const float nu = std::clamp((night_amount - 0.25f) / (0.78f - 0.25f), 0.0f, 1.0f);
+  const float night_blend = nu * nu * (3.0f - 2.0f * nu);
+
+  // Capture any externally uploaded 16^3 base LUT when disc LUTs are not supplied, without double-modulating
   // our own previously uploaded regional LUT.
   bool base_lut_changed = false;
-  if (r_.lut_pending_size_ == world::ColorLut16::kSize &&
+  if (!has_disc_lut && r_.lut_pending_size_ == world::ColorLut16::kSize &&
       r_.lut_pending_.size() == world::ColorLut16::kByteSize &&
       r_.lut_pending_ != last_regional_lut_rgba_) {
     std::memcpy(regional_base_lut_.rgba.data(), r_.lut_pending_.data(), world::ColorLut16::kByteSize);
@@ -5392,11 +5673,14 @@ void MultiGameGpuHost::update_regional_grading(float dt_sec) {
   }
 
   const float w = std::clamp(regional_blend_weight_, 0.0f, 1.0f);
-  if (w > 0.005f) {
+  if (w > 0.005f || has_disc_lut) {
     r_.options_.post.lut_enabled = true;
   }
+  const bool night_lut_changed =
+      has_disc_lut &&
+      (last_lut_night_blend_ < 0.0f || (has_disc_night && std::fabs(night_blend - last_lut_night_blend_) > 0.003f));
   const bool params_changed =
-      base_lut_changed || (last_lut_weight_ < 0.0f && w > 0.005f) ||
+      disc_luts_dirty_ || night_lut_changed || base_lut_changed || (last_lut_weight_ < 0.0f && w > 0.005f) ||
       std::fabs(w - last_lut_weight_) > 0.003f ||
       (w > 0.005f &&
        (std::fabs(smooth_grading_.tint_rgb[0] - last_lut_grading_.tint_rgb[0]) > 0.002f ||
@@ -5405,29 +5689,50 @@ void MultiGameGpuHost::update_regional_grading(float dt_sec) {
         std::fabs(smooth_grading_.warmth - last_lut_grading_.warmth) > 0.002f ||
         std::fabs(smooth_grading_.saturation - last_lut_grading_.saturation) > 0.002f));
   if (!params_changed) return;
-  if (w <= 0.005f && last_lut_weight_ <= 0.005f) return;
+  if (!has_disc_lut && !disc_luts_dirty_ && !base_lut_changed && w <= 0.005f && last_lut_weight_ <= 0.005f) return;
 
+  constexpr size_t kVoxels = size_t(world::ColorLut16::kSize) * world::ColorLut16::kSize * world::ColorLut16::kSize;
   world::ColorLut16 modulated = regional_base_lut_;
-  if (w > 0.005f) {
-    const float sat = std::clamp(1.0f + (smooth_grading_.saturation - 1.0f) * w, 0.72f, 1.32f);
-    const float warm = std::clamp(smooth_grading_.warmth, -0.5f, 0.5f) * w;
-    const float tr = 1.0f + (std::clamp(smooth_grading_.tint_rgb[0], 0.75f, 1.25f) - 1.0f) * 0.45f * w;
-    const float tg = 1.0f + (std::clamp(smooth_grading_.tint_rgb[1], 0.75f, 1.25f) - 1.0f) * 0.45f * w;
-    const float tb = 1.0f + (std::clamp(smooth_grading_.tint_rgb[2], 0.75f, 1.25f) - 1.0f) * 0.45f * w;
-    constexpr size_t kVoxels = size_t(world::ColorLut16::kSize) * world::ColorLut16::kSize * world::ColorLut16::kSize;
+  const world::ColorLut16 identity_lut = world::ColorLut16::identity();
+  const float rw = has_disc_lut ? (w * 0.55f) : w;
+  const bool apply_regional = (rw > 0.005f);
+  const float sat = apply_regional ? std::clamp(1.0f + (smooth_grading_.saturation - 1.0f) * rw, 0.72f, 1.32f) : 1.0f;
+  const float warm = apply_regional ? (std::clamp(smooth_grading_.warmth, -0.5f, 0.5f) * rw) : 0.0f;
+  const float tr = apply_regional ? (1.0f + (std::clamp(smooth_grading_.tint_rgb[0], 0.75f, 1.25f) - 1.0f) * 0.45f * rw) : 1.0f;
+  const float tg = apply_regional ? (1.0f + (std::clamp(smooth_grading_.tint_rgb[1], 0.75f, 1.25f) - 1.0f) * 0.45f * rw) : 1.0f;
+  const float tb = apply_regional ? (1.0f + (std::clamp(smooth_grading_.tint_rgb[2], 0.75f, 1.25f) - 1.0f) * 0.45f * rw) : 1.0f;
+
+  if (has_disc_lut || apply_regional) {
+    const uint8_t* day_src = has_disc_day ? disc_day_lut_.data() : identity_lut.rgba.data();
+    const uint8_t* night_src = has_disc_night ? disc_night_lut_.data() : day_src;
     for (size_t i = 0; i < kVoxels; ++i) {
       const size_t o = i * 4u;
-      float r = float(regional_base_lut_.rgba[o + 0]) * (1.0f / 255.0f);
-      float g = float(regional_base_lut_.rgba[o + 1]) * (1.0f / 255.0f);
-      float b = float(regional_base_lut_.rgba[o + 2]) * (1.0f / 255.0f);
-      const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-      r = luma + (r - luma) * sat;
-      g = luma + (g - luma) * sat;
-      b = luma + (b - luma) * sat;
-      const float mid_bell = 4.0f * luma * (1.0f - luma);
-      r = r * tr + warm * 0.085f * mid_bell;
-      g = g * tg + warm * 0.022f * mid_bell;
-      b = b * tb - warm * 0.090f * mid_bell;
+      float r = 0.0f, g = 0.0f, b = 0.0f;
+      if (has_disc_lut) {
+        const float dr = float(day_src[o + 0]) * (1.0f / 255.0f);
+        const float dg = float(day_src[o + 1]) * (1.0f / 255.0f);
+        const float db = float(day_src[o + 2]) * (1.0f / 255.0f);
+        const float nr = float(night_src[o + 0]) * (1.0f / 255.0f);
+        const float ng = float(night_src[o + 1]) * (1.0f / 255.0f);
+        const float nb = float(night_src[o + 2]) * (1.0f / 255.0f);
+        r = dr + (nr - dr) * night_blend;
+        g = dg + (ng - dg) * night_blend;
+        b = db + (nb - db) * night_blend;
+      } else {
+        r = float(regional_base_lut_.rgba[o + 0]) * (1.0f / 255.0f);
+        g = float(regional_base_lut_.rgba[o + 1]) * (1.0f / 255.0f);
+        b = float(regional_base_lut_.rgba[o + 2]) * (1.0f / 255.0f);
+      }
+      if (apply_regional) {
+        const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        r = luma + (r - luma) * sat;
+        g = luma + (g - luma) * sat;
+        b = luma + (b - luma) * sat;
+        const float mid_bell = 4.0f * luma * (1.0f - luma);
+        r = r * tr + warm * 0.085f * mid_bell;
+        g = g * tg + warm * 0.022f * mid_bell;
+        b = b * tb - warm * 0.090f * mid_bell;
+      }
       modulated.rgba[o + 0] = uint8_t(std::clamp(int(std::lround(std::clamp(r, 0.0f, 1.0f) * 255.0f)), 0, 255));
       modulated.rgba[o + 1] = uint8_t(std::clamp(int(std::lround(std::clamp(g, 0.0f, 1.0f) * 255.0f)), 0, 255));
       modulated.rgba[o + 2] = uint8_t(std::clamp(int(std::lround(std::clamp(b, 0.0f, 1.0f) * 255.0f)), 0, 255));
@@ -5438,6 +5743,8 @@ void MultiGameGpuHost::update_regional_grading(float dt_sec) {
   last_regional_lut_rgba_.assign(modulated.rgba.begin(), modulated.rgba.end());
   last_lut_grading_ = smooth_grading_;
   last_lut_weight_ = w;
+  last_lut_night_blend_ = night_blend;
+  disc_luts_dirty_ = false;
 }
 
 void MultiGameGpuHost::update_world_and_sky_ubos() {
@@ -6272,6 +6579,16 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
     pc.up[1] = 1.0f;
     pc.up[3] = 1.0f;
 
+    const float sky_top_sum = sky_sample_.sky_top_rgb[0] + sky_sample_.sky_top_rgb[1] + sky_sample_.sky_top_rgb[2];
+    const float night_amount = has_tod_state_
+                                   ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f)
+                                   : ((sky_sample_.sun_direction[1] < 0.08f || sky_top_sum < 0.30f) ? 1.0f : 0.0f);
+    const bool night_emissive_on = (night_amount > 0.20f);
+    // Encoded in fractional draw.params.z (world_frag.glsl divides by 0.45) to give a smooth dusk
+    // baseline glow across Nice/Castelletto windows & streetlights while staggered v_emissive_thresh pops full bright.
+    const float night_emissive_force =
+        night_emissive_on ? (std::clamp((night_amount - 0.20f) / 0.55f, 0.0f, 1.0f) * 0.28f) : 0.0f;
+
     auto draw_pass = [&](uint8_t pass, VkPipeline pipe, float blend_mode) {
       if (!pipe) return;
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
@@ -6279,13 +6596,22 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
       for (const auto& ch : world_chunks_) {
         if (ch.pass != pass || ch.index_count == 0) continue;
         if (pass != 3 && !frustum_intersects_aabb(frust, ch.aabb_min, ch.aabb_max)) continue;
+        uint32_t draw_flags = ch.shader_flags;
+        float em_param_z = 0.0f;
+        if ((draw_flags & kWfEmissiveMap) != 0u) {
+          if (night_emissive_on) {
+            em_param_z = night_emissive_force;
+          } else {
+            draw_flags &= ~kWfEmissiveMap;
+          }
+        }
         pc.tint[0] = ch.tint[0];
         pc.tint[1] = ch.tint[1];
         pc.tint[2] = ch.tint[2];
         pc.tint[3] = ch.tint[3];
         pc.params[0] = blend_mode;
-        pc.params[1] = float(ch.shader_flags);
-        pc.params[2] = 0.0f;
+        pc.params[1] = float(draw_flags);
+        pc.params[2] = em_param_z;
         pc.params[3] = 0.0f;
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 1, 1, &ch.mat_set, 0,
                                 nullptr);
@@ -6688,8 +7014,9 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
   // 1. Multi-material textured world chunks (world.vert + world.frag with 3-cascade CSM + cubemap IBL + fog!).
   draw_world_and_sky(cmd, view_proj_, eye_, world_frame_set_, sky_set_);
 
-  // 2. Skidmarks, off-road tyre ruts & 3D speed-colored racing/braking line ribbon (skid.vert / skid.frag).
-  if (skid_pipe_ && (skid_asphalt_count_ > 0 || skid_rut_count_ > 0 || racing_line_count_ > 0)) {
+  // 2. Skidmarks, off-road tyre ruts, 3D speed-colored racing/braking line & glowing 3D GPS road ribbon.
+  if (skid_pipe_ &&
+      (skid_asphalt_count_ > 0 || skid_rut_count_ > 0 || racing_line_count_ > 0 || gps_ribbon_count_ > 0)) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_layout_, 0, 1, &world_frame_set_, 0,
                             nullptr);
@@ -6718,6 +7045,21 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
       vkCmdBindVertexBuffers(cmd, 0, 1, &skid_rut_vb_.buffer, &zero);
       vkCmdDraw(cmd, skid_rut_count_, 1, 0, 0);
     }
+    if (gps_ribbon_count_ > 0 && racing_line_set_) {
+      const float sky_top_sum_gps =
+          sky_sample_.sky_top_rgb[0] + sky_sample_.sky_top_rgb[1] + sky_sample_.sky_top_rgb[2];
+      const float night_gps = has_tod_state_
+                                  ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f)
+                                  : ((sky_sample_.sun_direction[1] < 0.08f || sky_top_sum_gps < 0.30f) ? 1.0f : 0.0f);
+      spc.sun_dir[3] = 2.35f + 2.40f * night_gps;  // glowing Horizon-cyan 3D GPS road ribbon day & night
+      spc.up_dir[3] = 1.0f;
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_layout_, 1, 1, &racing_line_set_, 0,
+                              nullptr);
+      vkCmdPushConstants(cmd, skid_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(spc), &spc);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &gps_ribbon_vb_.buffer, &zero);
+      vkCmdDraw(cmd, gps_ribbon_count_, 1, 0, 0);
+    }
     if (racing_line_count_ > 0 && racing_line_set_) {
       spc.sun_dir[3] = 2.15f;  // crisp luminous driving line arrows on asphalt
       spc.up_dir[3] = 1.0f;
@@ -6733,9 +7075,9 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
   // 2b. Analytical under-car soft contact AO shadows (contact_shadow.vert / contact_shadow.frag).
   record_contact_shadows(cmd);
 
-  // 3. FH2 Smashable Bonus Boards, Speed Trap Camera Gantries, Animated Festival Banners & Showcase Rival (FH2-24).
+  // 3. FH2 Smashable Bonus Boards, Speed Trap Gantries, Animated Festival Banners, Race Checkpoint Arches & Showcase Rival.
   if ((!frame_boards_.empty() || !frame_speed_traps_.empty() || !frame_banners_.empty() ||
-       frame_showcase_rival_.active) &&
+       !frame_checkpoints_.empty() || frame_showcase_rival_.active) &&
       r_.pipeline_) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
     const FrustumPlanes prop_frust = extract_frustum_planes(view_proj_);
@@ -6831,6 +7173,73 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
       set_local_light_and_eye(fc, bn.position, bn.yaw_rad);
       fc.paint[0] = fc.paint[1] = fc.paint[2] = fc.paint[3] = 1.0f;
       draw_mesh(cmd, bm, fc);
+    }
+
+    if (checkpoint_pylon_mesh_.index_count > 0 && !frame_checkpoints_.empty()) {
+      constexpr float kCheckpointMaxDistSq = 650.0f * 650.0f;
+      for (const auto& cp : frame_checkpoints_) {
+        const float width_m = std::isfinite(cp.width_m) ? std::clamp(cp.width_m, 4.0f, 40.0f) : 14.0f;
+        const float half_w = width_m * 0.5f;
+        const float dx = cp.center[0] - eye_[0];
+        const float dy = cp.center[1] - eye_[1];
+        const float dz = cp.center[2] - eye_[2];
+        if (dx * dx + dy * dy + dz * dz > kCheckpointMaxDistSq) continue;
+        const float bound_r = half_w + 2.0f;
+        if (!frustum_intersects_aabb(prop_frust,
+                                     {cp.center[0] - bound_r, cp.center[1] - 0.5f, cp.center[2] - bound_r},
+                                     {cp.center[0] + bound_r, cp.center[1] + 7.2f, cp.center[2] + bound_r})) {
+          continue;
+        }
+        const float heading = std::isfinite(cp.heading_rad) ? cp.heading_rad : 0.0f;
+        // Under mat4_rot_y(heading): local +Z -> (sin(h), 0, cos(h)), local +X (right) -> (cos(h), 0, -sin(h)).
+        const float rx = std::cos(heading);
+        const float rz = -std::sin(heading);
+        const std::array<float, 3> accent{
+            std::isfinite(cp.accent_rgb[0]) ? std::clamp(cp.accent_rgb[0], 0.0f, 2.0f) * 1.45f : 1.45f,
+            std::isfinite(cp.accent_rgb[1]) ? std::clamp(cp.accent_rgb[1], 0.0f, 2.0f) * 1.45f : 0.55f,
+            std::isfinite(cp.accent_rgb[2]) ? std::clamp(cp.accent_rgb[2], 0.0f, 2.0f) * 1.45f : 0.09f,
+        };
+
+        // Left & right angled Horizon Festival pylons at center +- right * (width_m * 0.5f).
+        for (int side = 0; side < 2; ++side) {
+          const float sign = (side == 0) ? -1.0f : 1.0f;
+          const std::array<float, 3> ppos{cp.center[0] + rx * (half_w * sign), cp.center[1],
+                                          cp.center[2] + rz * (half_w * sign)};
+          const float pyaw = (side == 0) ? heading : (heading + kPi);
+          float t[16], ry[16], mod[16], mvp[16];
+          mat4_translate(ppos[0], ppos[1], ppos[2], t);
+          mat4_rot_y(pyaw, ry);
+          motion_math::mat4_mul(t, ry, mod);
+          motion_math::mat4_mul(view_proj_, mod, mvp);
+          FrameConstants fc{};
+          std::memcpy(fc.view_projection, mvp, sizeof(mvp));
+          set_local_light_and_eye(fc, ppos, pyaw);
+          fc.paint[0] = accent[0];
+          fc.paint[1] = accent[1];
+          fc.paint[2] = accent[2];
+          fc.paint[3] = 1.0f;
+          draw_mesh(cmd, checkpoint_pylon_mesh_, fc);
+        }
+
+        // Overhead checkered finish banner bar spanning across both pylons when is_finish == true.
+        if (cp.is_finish && checkpoint_finish_bar_mesh_.index_count > 0) {
+          float t[16], ry[16], sc[16], m1[16], mod[16], mvp[16];
+          mat4_translate(cp.center[0], cp.center[1], cp.center[2], t);
+          mat4_rot_y(heading, ry);
+          mat4_scale(width_m + 0.6f, 1.0f, 1.0f, sc);
+          motion_math::mat4_mul(t, ry, m1);
+          motion_math::mat4_mul(m1, sc, mod);
+          motion_math::mat4_mul(view_proj_, mod, mvp);
+          FrameConstants fc{};
+          std::memcpy(fc.view_projection, mvp, sizeof(mvp));
+          set_local_light_and_eye(fc, cp.center, heading);
+          fc.paint[0] = accent[0];
+          fc.paint[1] = accent[1];
+          fc.paint[2] = accent[2];
+          fc.paint[3] = 1.0f;
+          draw_mesh(cmd, checkpoint_finish_bar_mesh_, fc);
+        }
+      }
     }
     if (frame_showcase_rival_.active && showcase_rival_mesh_.index_count > 0) {
       const auto& rv = frame_showcase_rival_;

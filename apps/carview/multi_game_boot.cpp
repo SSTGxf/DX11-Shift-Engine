@@ -1855,6 +1855,747 @@ class Fh2RoadAiSystem {
   uint64_t rng_ = 0x464832524F414453ULL;
 };
 
+struct Fh2GpsPathSample {
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+  double tx = 0.0;
+  double tz = 1.0;
+  double s_m = 0.0;  // arc length ahead of player (m)
+};
+
+// Projects a glowing Horizon-cyan 3D GPS road ribbon hugging terrain collision height along `samples`.
+void build_fh2_gps_ribbon_mesh(const std::vector<Fh2GpsPathSample>& samples, const world::ICollisionWorld& col,
+                               double near_m, double far_m, float time_sec,
+                               std::vector<world::SkidVertex>& out_tris) {
+  if (samples.size() < 2u || far_m <= near_m + 1.0) return;
+
+  constexpr float kHalfWidthM = 1.10f;  // ~2.2 m wide glowing GPS ribbon
+  constexpr double kLiftY = 0.14;
+  constexpr float kBaseR = 0.14f;
+  constexpr float kBaseG = 0.78f;
+  constexpr float kBaseB = 1.00f;
+  constexpr float kBaseA = 0.72f;
+
+  auto smoothstep01 = [](float t) -> float {
+    const float c = std::clamp(t, 0.0f, 1.0f);
+    return c * c * (3.0f - 2.0f * c);
+  };
+  auto to_u8 = [](float v) -> uint8_t { return static_cast<uint8_t>(std::clamp(v * 255.0f, 0.0f, 255.0f)); };
+
+  std::vector<std::array<world::SkidVertex, 2>> strip;
+  strip.reserve(samples.size());
+
+  const double eff_far = std::min(far_m, samples.back().s_m);
+  if (eff_far <= near_m + 1.0) return;
+
+  for (const auto& pt : samples) {
+    if (pt.s_m < near_m - 0.5 || pt.s_m > eff_far + 0.5) continue;
+    const double tlen = std::hypot(pt.tx, pt.tz);
+    const double tx = (tlen > 1e-5) ? (pt.tx / tlen) : 0.0;
+    const double tz = (tlen > 1e-5) ? (pt.tz / tlen) : 1.0;
+    const auto rgt = traffic::right_of(tx, tz);
+    const double rx = rgt[0] * double(kHalfWidthM);
+    const double rz = rgt[1] * double(kHalfWidthM);
+
+    double cy = pt.y;
+    (void)col.sample_height(pt.x, pt.z, cy);
+    if (!std::isfinite(cy)) cy = pt.y;
+
+    const double lx = pt.x - rx;
+    const double lz = pt.z - rz;
+    double ly = cy;
+    if (!col.sample_height(lx, lz, ly) || !std::isfinite(ly)) ly = cy;
+    ly = std::clamp(ly, cy - 0.35, cy + 0.35);
+
+    const double rx_pos = pt.x + rx;
+    const double rz_pos = pt.z + rz;
+    double ry = cy;
+    if (!col.sample_height(rx_pos, rz_pos, ry) || !std::isfinite(ry)) ry = cy;
+    ry = std::clamp(ry, cy - 0.35, cy + 0.35);
+
+    const float fade_near = smoothstep01(float((pt.s_m - near_m) / 10.0));
+    const float fade_far = smoothstep01(float((eff_far - pt.s_m) / 24.0));
+    const float pulse = 0.90f + 0.10f * std::sin(float(pt.s_m) * 0.42f - time_sec * 5.2f);
+    const float alpha = kBaseA * fade_near * fade_far;
+
+    const std::array<uint8_t, 4> col_u8{
+        to_u8(kBaseR * pulse),
+        to_u8(kBaseG * pulse),
+        to_u8(kBaseB * pulse),
+        to_u8(alpha),
+    };
+
+    const float v_coord = float(pt.s_m / 6.0);
+    world::SkidVertex vl{};
+    vl.pos = {float(lx), float(ly + kLiftY), float(lz)};
+    vl.normal = {0.0f, 1.0f, 0.0f};
+    vl.uv = {0.0f, v_coord};
+    vl.rgba = col_u8;
+
+    world::SkidVertex vr{};
+    vr.pos = {float(rx_pos), float(ry + kLiftY), float(rz_pos)};
+    vr.normal = {0.0f, 1.0f, 0.0f};
+    vr.uv = {1.0f, v_coord};
+    vr.rgba = col_u8;
+
+    strip.push_back({vl, vr});
+  }
+
+  if (strip.size() < 2u) return;
+  out_tris.reserve(out_tris.size() + (strip.size() - 1u) * 6u);
+  for (size_t i = 0; i + 1u < strip.size(); ++i) {
+    out_tris.push_back(strip[i][0]);
+    out_tris.push_back(strip[i][1]);
+    out_tris.push_back(strip[i + 1u][0]);
+    out_tris.push_back(strip[i][1]);
+    out_tris.push_back(strip[i + 1u][1]);
+    out_tris.push_back(strip[i + 1u][0]);
+  }
+}
+
+// Appends rising colored smoke flare plumes and bright canister glow sprites at both pylon bases of each arch.
+void append_fh2_checkpoint_smoke_flares(const std::vector<CheckpointArchGpuPose>& checkpoints,
+                                        const world::ICollisionWorld& col, const std::array<float, 3>& player_pos,
+                                        float time_sec, std::vector<world::ParticleSprite>& alpha_sprites,
+                                        std::vector<world::ParticleSprite>& add_sprites) {
+  if (checkpoints.empty()) return;
+  constexpr float kMaxFlareRangeM = 420.0f;
+  constexpr int kSmokePuffsPerPylon = 10;
+  constexpr float kTwoPi = 6.28318530718f;
+
+  alpha_sprites.reserve(alpha_sprites.size() + checkpoints.size() * 2u * size_t(kSmokePuffsPerPylon));
+  add_sprites.reserve(add_sprites.size() + checkpoints.size() * 4u);
+
+  for (size_t ci = 0; ci < checkpoints.size(); ++ci) {
+    const auto& cp = checkpoints[ci];
+    const float dist = std::hypot(cp.center[0] - player_pos[0], cp.center[2] - player_pos[2]);
+    if (dist > kMaxFlareRangeM) continue;
+    const float dist_fade = std::clamp((kMaxFlareRangeM - dist) / 85.0f, 0.0f, 1.0f);
+
+    const float fx = std::sin(cp.heading_rad);
+    const float fz = std::cos(cp.heading_rad);
+    const float rx = fz;
+    const float rz = -fx;
+    const float half_w = std::max(4.0f, cp.width_m * 0.5f);
+
+    const std::array<float, 3> flare_rgb = cp.is_finish
+                                               ? std::array<float, 3>{1.0f, 0.66f, 0.14f}
+                                               : cp.accent_rgb;
+
+    for (int side_idx = 0; side_idx < 2; ++side_idx) {
+      const float side = (side_idx == 0) ? -1.0f : 1.0f;
+      const float bx = cp.center[0] + rx * (side * half_w);
+      const float bz = cp.center[2] + rz * (side * half_w);
+      double by_d = double(cp.center[1]);
+      if (col.sample_height(double(bx), double(bz), by_d) && std::isfinite(by_d)) {
+        by_d = std::clamp(by_d, double(cp.center[1]) - 2.5, double(cp.center[1]) + 2.5);
+      } else {
+        by_d = double(cp.center[1]);
+      }
+      const float by = float(by_d);
+
+      // Rising colored smoke plume billowing gently in the coastal breeze.
+      for (int k = 0; k < kSmokePuffsPerPylon; ++k) {
+        float phase = std::fmod(time_sec * 0.34f + float(k) / float(kSmokePuffsPerPylon) + float(ci) * 0.19f +
+                                    float(side_idx) * 0.37f,
+                                1.0f);
+        if (phase < 0.0f) phase += 1.0f;
+
+        const float rise_h = 0.45f + phase * 12.8f;
+        const float drift_x = phase * phase * 2.35f +
+                              std::sin(phase * kTwoPi + time_sec * 1.35f + float(k) * 0.9f) * 0.34f * phase;
+        const float drift_z = phase * phase * 1.15f +
+                              std::cos(phase * 5.2f + time_sec * 1.10f + float(k) * 1.1f) * 0.28f * phase;
+        const float sz = 0.65f + phase * 2.45f;
+        const float fade_in = std::clamp(phase / 0.11f, 0.0f, 1.0f);
+        const float fade_out = std::clamp((1.0f - phase) / 0.52f, 0.0f, 1.0f);
+        const float alpha = 0.56f * fade_in * fade_out * dist_fade;
+
+        // Softly lighten smoke from saturated flare pigment toward sunlit warm haze as it rises.
+        const float mix = phase * 0.42f;
+        const float cr = std::clamp(flare_rgb[0] * (1.0f - mix) + 0.98f * mix, 0.0f, 1.0f);
+        const float cg = std::clamp(flare_rgb[1] * (1.0f - mix) + 0.90f * mix, 0.0f, 1.0f);
+        const float cb = std::clamp(flare_rgb[2] * (1.0f - mix) + 0.80f * mix, 0.0f, 1.0f);
+
+        world::ParticleSprite sp{};
+        sp.pos = {bx + drift_x, by + rise_h, bz + drift_z};
+        sp.vel = {0.8f, 3.6f, 0.4f};
+        sp.size_x = sz;
+        sp.size_y = sz * 1.08f;
+        sp.spin_rad = (side * 0.7f) * (time_sec * 0.65f + float(k) * 0.83f);
+        sp.soft_depth_m = 0.95f;
+        sp.rgba = {cr, cg, cb, alpha};
+        sp.additive = false;
+        sp.velocity_aligned = false;
+        sp.dynamic_lighting = true;
+        sp.render_in_mirror = true;
+        alpha_sprites.push_back(sp);
+      }
+
+      // Additive glowing flare canister core at each pylon base.
+      const float flicker = 0.88f + 0.12f * std::sin(time_sec * 17.0f + float(ci * 3 + side_idx) * 2.1f);
+      for (int g = 0; g < 2; ++g) {
+        const float gh = (g == 0) ? 0.36f : 1.05f;
+        const float gsz = (g == 0) ? 1.15f : 1.55f;
+        const float ga = ((g == 0) ? 0.88f : 0.46f) * flicker * dist_fade;
+        world::ParticleSprite gl{};
+        gl.pos = {bx, by + gh, bz};
+        gl.vel = {0.0f, 2.2f, 0.0f};
+        gl.size_x = gsz;
+        gl.size_y = gsz * 1.15f;
+        gl.spin_rad = time_sec * (g == 0 ? 1.2f : -0.9f);
+        gl.soft_depth_m = 0.40f;
+        gl.rgba = {
+            std::clamp(flare_rgb[0] * 0.65f + 0.35f, 0.0f, 1.0f),
+            std::clamp(flare_rgb[1] * 0.65f + 0.32f, 0.0f, 1.0f),
+            std::clamp(flare_rgb[2] * 0.55f + 0.25f, 0.0f, 1.0f),
+            ga,
+        };
+        gl.additive = true;
+        gl.velocity_aligned = false;
+        gl.dynamic_lighting = false;
+        gl.render_in_mirror = true;
+        add_sprites.push_back(gl);
+      }
+    }
+  }
+}
+
+bool eval_fh2_path_at_s(const std::vector<Fh2GpsPathSample>& path, double target_s, Fh2GpsPathSample& out) {
+  if (path.size() < 2u || target_s < path.front().s_m || target_s > path.back().s_m) return false;
+  auto it = std::lower_bound(path.begin(), path.end(), target_s,
+                             [](const Fh2GpsPathSample& p, double s) { return p.s_m < s; });
+  if (it == path.begin()) {
+    out = path.front();
+    return true;
+  }
+  if (it == path.end()) {
+    out = path.back();
+    return true;
+  }
+  const auto& b = *it;
+  const auto& a = *(it - 1);
+  const double span = std::max(1e-5, b.s_m - a.s_m);
+  const double u = std::clamp((target_s - a.s_m) / span, 0.0, 1.0);
+  out.x = a.x + (b.x - a.x) * u;
+  out.y = a.y + (b.y - a.y) * u;
+  out.z = a.z + (b.z - a.z) * u;
+  const double tx = a.tx + (b.tx - a.tx) * u;
+  const double tz = a.tz + (b.tz - a.tz) * u;
+  const double tl = std::hypot(tx, tz);
+  out.tx = (tl > 1e-5) ? (tx / tl) : a.tx;
+  out.tz = (tl > 1e-5) ? (tz / tl) : a.tz;
+  out.s_m = target_s;
+  return true;
+}
+
+bool resample_fh2_polyline_xz(const std::vector<std::array<double, 2>>& poly, double fallback_y, double max_dist_m,
+                              double step_m, std::vector<Fh2GpsPathSample>& out) {
+  out.clear();
+  if (poly.size() < 2u) return false;
+  std::vector<double> cum(poly.size(), 0.0);
+  for (size_t i = 1; i < poly.size(); ++i) {
+    cum[i] = cum[i - 1u] + std::hypot(poly[i][0] - poly[i - 1u][0], poly[i][1] - poly[i - 1u][1]);
+  }
+  const double total = cum.back();
+  if (total < 12.0) return false;
+  const double lim = std::min(total, max_dist_m);
+  const double ds = std::max(1.0, step_m);
+  size_t seg = 0;
+  for (double s = 0.0; s <= lim + 1e-4; s += ds) {
+    const double sc = std::min(s, lim);
+    while (seg + 2u < poly.size() && cum[seg + 1u] < sc) ++seg;
+    const double seg_len = std::max(1e-5, cum[seg + 1u] - cum[seg]);
+    const double u = std::clamp((sc - cum[seg]) / seg_len, 0.0, 1.0);
+    const double x = poly[seg][0] + (poly[seg + 1u][0] - poly[seg][0]) * u;
+    const double z = poly[seg][1] + (poly[seg + 1u][1] - poly[seg][1]) * u;
+    const double dx = poly[seg + 1u][0] - poly[seg][0];
+    const double dz = poly[seg + 1u][1] - poly[seg][1];
+    const double dl = std::hypot(dx, dz);
+    Fh2GpsPathSample smp{};
+    smp.x = x;
+    smp.y = fallback_y;
+    smp.z = z;
+    smp.tx = (dl > 1e-5) ? (dx / dl) : 0.0;
+    smp.tz = (dl > 1e-5) ? (dz / dl) : 1.0;
+    smp.s_m = sc;
+    out.push_back(smp);
+    if (s >= lim) break;
+  }
+  return out.size() >= 2u;
+}
+
+// Walks forward along the Anthem.nav road network (biasing toward an optional destination hub at junctions),
+// falling back gracefully to the vehicle's forward tangent when off-road or when no nav graph is loaded.
+void sample_fh2_nav_forward_chain(const traffic::Roads* roads, const drive::Vec3& ppos, double pfx, double pfz,
+                                  bool has_dest, double dest_x, double dest_z, double max_dist_m, double step_m,
+                                  std::vector<Fh2GpsPathSample>& out, double& out_anchor_phase_m,
+                                  bool& out_used_roads) {
+  out.clear();
+  out_anchor_phase_m = 0.0;
+  out_used_roads = false;
+  const double ds = std::max(1.0, step_m);
+
+  auto walk_toward_dest = [&](int& r, double& s, int& d, double dist) -> bool {
+    if (!roads || r < 0 || size_t(r) >= roads->roads().size()) return false;
+    if (!has_dest) {
+      return Fh2RoadAiSystem::walk_along(*roads, r, s, d, dist, 0u);
+    }
+    double rem = dist;
+    for (int hops = 0; hops < 8; ++hops) {
+      const auto& rd = roads->roads()[size_t(r)];
+      if (rd.length <= 0.1 || rd.nodes.size() < 2u) return false;
+      const double next_s = s + double(d) * rem;
+      if (next_s >= 0.0 && next_s <= rd.length) {
+        s = next_s;
+        return true;
+      }
+      const double consumed = (d > 0) ? std::max(0.0, rd.length - s) : std::max(0.0, s);
+      rem = std::max(0.0, rem - consumed);
+      const uint32_t end_node = (d > 0) ? rd.nodes.back() : rd.nodes.front();
+      std::array<double, 2> end_tan{0.0, 1.0};
+      const traffic::P3 end_pt = roads->point_at(r, (d > 0) ? rd.length : 0.0, nullptr, &end_tan);
+      const double in_x = end_tan[0] * double(d);
+      const double in_z = end_tan[1] * double(d);
+      double gx = dest_x - end_pt.x;
+      double gz = dest_z - end_pt.z;
+      const double gl = std::hypot(gx, gz);
+      if (gl > 1e-4) {
+        gx /= gl;
+        gz /= gl;
+      } else {
+        gx = in_x;
+        gz = in_z;
+      }
+
+      int best_r = -1;
+      int best_d = 1;
+      double best_s = 0.0;
+      double best_score = -1e9;
+      if (end_node < roads->node_count()) {
+        for (const auto& nb : roads->at_node(end_node)) {
+          const int nr_idx = nb.first;
+          const int npos = nb.second;
+          if (nr_idx == r || nr_idx < 0 || size_t(nr_idx) >= roads->roads().size()) continue;
+          const auto& nr = roads->roads()[size_t(nr_idx)];
+          if (nr.disabled || nr.nodes.size() < 2u || npos < 0 || size_t(npos) >= nr.s.size()) continue;
+          auto consider = [&](int cand_dir) {
+            const double cs = nr.s[size_t(npos)];
+            std::array<double, 2> ctan{0.0, 1.0};
+            (void)roads->point_at(nr_idx, cs, nullptr, &ctan);
+            const double ox = ctan[0] * double(cand_dir);
+            const double oz = ctan[1] * double(cand_dir);
+            const double fwd_dot = in_x * ox + in_z * oz;
+            if (fwd_dot < -0.45) return;
+            const double goal_dot = gx * ox + gz * oz;
+            const double score = fwd_dot * 0.45 + goal_dot * 0.55;
+            if (score > best_score) {
+              best_score = score;
+              best_r = nr_idx;
+              best_d = cand_dir;
+              best_s = cs;
+            }
+          };
+          if (size_t(npos + 1) < nr.nodes.size()) consider(1);
+          if (npos > 0 && !nr.oneway) consider(-1);
+        }
+      }
+      if (best_r < 0) return false;
+      r = best_r;
+      d = best_d;
+      s = best_s;
+    }
+    return true;
+  };
+
+  if (roads && !roads->roads().empty()) {
+    const auto hit = roads->nearest(ppos.x, ppos.z, false, 140.0);
+    if (hit.road >= 0 && size_t(hit.road) < roads->roads().size()) {
+      int r = hit.road;
+      double s = hit.s;
+      std::array<double, 2> rtan{pfx, pfz};
+      const traffic::P3 pt0 = roads->point_at(r, s, nullptr, &rtan);
+      int d = (rtan[0] * pfx + rtan[1] * pfz >= 0.0) ? 1 : -1;
+      out_anchor_phase_m = (d > 0) ? s : std::max(0.0, roads->roads()[size_t(r)].length - s);
+      out_used_roads = true;
+
+      Fh2GpsPathSample smp0{};
+      smp0.x = pt0.x;
+      smp0.y = pt0.y;
+      smp0.z = pt0.z;
+      smp0.tx = rtan[0] * double(d);
+      smp0.tz = rtan[1] * double(d);
+      smp0.s_m = 0.0;
+      out.push_back(smp0);
+
+      for (double dist = ds; dist <= max_dist_m + 1e-4; dist += ds) {
+        if (!walk_toward_dest(r, s, d, ds)) break;
+        std::array<double, 2> tan{pfx, pfz};
+        const traffic::P3 pt = roads->point_at(r, s, nullptr, &tan);
+        Fh2GpsPathSample smp{};
+        smp.x = pt.x;
+        smp.y = pt.y;
+        smp.z = pt.z;
+        smp.tx = tan[0] * double(d);
+        smp.tz = tan[1] * double(d);
+        smp.s_m = dist;
+        out.push_back(smp);
+      }
+    }
+  }
+
+  // Graceful forward-tangent fallback if off-road or road chain stopped early.
+  if (out.size() < 4u) {
+    out.clear();
+    out_used_roads = false;
+    out_anchor_phase_m = 0.0;
+    double dir_x = pfx;
+    double dir_z = pfz;
+    if (has_dest) {
+      const double dx = dest_x - ppos.x;
+      const double dz = dest_z - ppos.z;
+      const double dl = std::hypot(dx, dz);
+      if (dl > 15.0) {
+        dir_x = dx / dl;
+        dir_z = dz / dl;
+      }
+    }
+    for (double dist = 0.0; dist <= max_dist_m + 1e-4; dist += ds) {
+      Fh2GpsPathSample smp{};
+      smp.x = ppos.x + dir_x * dist;
+      smp.y = ppos.y;
+      smp.z = ppos.z + dir_z * dist;
+      smp.tx = dir_x;
+      smp.tz = dir_z;
+      smp.s_m = dist;
+      out.push_back(smp);
+    }
+  }
+}
+
+// Builds live FH2 3D Horizon checkpoint arches, glowing cyan GPS road ribbon, and rising colored smoke flares.
+void build_fh2_checkpoints_and_gps(const drive::Vehicle& player, const world::ICollisionWorld& col,
+                                   const race::IRacingLineProvider* racing_line,
+                                   const shift::games::fh2::Fh2OpenWorldSession* fh2_session,
+                                   bool active_event_mode, std::string_view mode_lo, bool has_map_waypoint,
+                                   const std::array<double, 3>& map_waypoint_pos, bool suppress_ribbon,
+                                   float time_sec, std::vector<CheckpointArchGpuPose>& out_checkpoints,
+                                   std::vector<world::SkidVertex>& out_gps_tris,
+                                   std::vector<world::ParticleSprite>& alpha_sprites,
+                                   std::vector<world::ParticleSprite>& add_sprites) {
+  out_checkpoints.clear();
+  out_gps_tris.clear();
+
+  const drive::Vec3 ppos = player.position();
+  const drive::Vec3 pfwd = drive::rotate(player.orientation(), {0.0, 0.0, 1.0});
+  double pfx = pfwd.x;
+  double pfz = pfwd.z;
+  const double pfl = std::hypot(pfx, pfz);
+  if (pfl > 1e-5) {
+    pfx /= pfl;
+    pfz /= pfl;
+  } else {
+    pfx = 0.0;
+    pfz = 1.0;
+  }
+
+  const traffic::Roads* roads_ptr =
+      (fh2_session && fh2_session->navigation().ready() && !fh2_session->navigation().roads().roads().empty())
+          ? &fh2_session->navigation().roads()
+          : nullptr;
+
+  auto sample_ground_y = [&](double x, double z, double fallback_y) -> float {
+    double hy = fallback_y;
+    if (col.sample_height(x, z, hy) && std::isfinite(hy)) return float(hy);
+    return float(fallback_y);
+  };
+
+  const std::array<float, 3> event_accent =
+      (mode_lo == "showcase")
+          ? std::array<float, 3>{0.10f, 0.80f, 1.00f}
+          : ((mode_lo == "bucketlist") ? std::array<float, 3>{1.00f, 0.72f, 0.12f}
+                                       : std::array<float, 3>{1.00f, 0.38f, 0.06f});
+
+  // Case (a): Active race / championship / showcase / road trip / bucketlist WITH a valid racing_line.
+  if (active_event_mode && racing_line && racing_line->ai_line().points.size() >= 2u) {
+    const auto& pts = racing_line->ai_line().points;
+    const bool closed = racing_line->is_closed_circuit();
+    const size_t n = pts.size();
+    std::vector<double> cum_s(closed ? (n + 1u) : n, 0.0);
+    for (size_t i = 1; i < n; ++i) {
+      cum_s[i] = cum_s[i - 1u] + std::hypot(double(pts[i].x) - double(pts[i - 1u].x),
+                                            double(pts[i].z) - double(pts[i - 1u].z));
+    }
+    if (closed) {
+      cum_s[n] = cum_s[n - 1u] + std::hypot(double(pts[0].x) - double(pts[n - 1u].x),
+                                            double(pts[0].z) - double(pts[n - 1u].z));
+    }
+    const double total_len = cum_s.back();
+    if (total_len > 20.0) {
+      size_t best_i = 0;
+      double best_d2 = 1e30;
+      for (size_t i = 0; i < n; ++i) {
+        const double dx = double(pts[i].x) - ppos.x;
+        const double dz = double(pts[i].z) - ppos.z;
+        const double d2 = dx * dx + dz * dz;
+        if (d2 < best_d2) {
+          best_d2 = d2;
+          best_i = i;
+        }
+      }
+      const double s_player = cum_s[best_i];
+
+      auto eval_line = [&](double s_raw, double& ox, double& oy, double& oz, double& tx, double& tz,
+                           float& hw) -> bool {
+        double s_q = s_raw;
+        if (closed) {
+          s_q = std::fmod(s_q, total_len);
+          if (s_q < 0.0) s_q += total_len;
+        } else {
+          if (s_q < 0.0 || s_q > total_len) return false;
+        }
+        auto it = std::lower_bound(cum_s.begin(), cum_s.end(), s_q);
+        size_t i1 = size_t(std::distance(cum_s.begin(), it));
+        if (i1 == 0) i1 = 1;
+        if (i1 >= cum_s.size()) i1 = cum_s.size() - 1u;
+        const size_t i0 = i1 - 1u;
+        const auto& a = pts[i0 % n];
+        const auto& b = pts[i1 % n];
+        const double seg_len = std::max(1e-5, cum_s[i1] - cum_s[i0]);
+        const double u = std::clamp((s_q - cum_s[i0]) / seg_len, 0.0, 1.0);
+        ox = double(a.x) + (double(b.x) - double(a.x)) * u;
+        oy = double(a.y) + (double(b.y) - double(a.y)) * u;
+        oz = double(a.z) + (double(b.z) - double(a.z)) * u;
+        const double dx = double(b.x) - double(a.x);
+        const double dz = double(b.z) - double(a.z);
+        const double dl = std::hypot(dx, dz);
+        tx = (dl > 1e-5) ? (dx / dl) : pfx;
+        tz = (dl > 1e-5) ? (dz / dl) : pfz;
+        const float hwa = std::hypot(a.lx, a.lz);
+        const float hwb = std::hypot(b.lx, b.lz);
+        hw = float(double(hwa) + (double(hwb) - double(hwa)) * u);
+        return true;
+      };
+
+      // Place next 3 checkpoints every ~180 m ahead along the route (world-locked at 65m + k*180m) + Finish arch.
+      constexpr double kCpStepM = 180.0;
+      constexpr double kFirstAnchorM = 65.0;
+      const double min_ahead_s = s_player + 30.0;
+      double first_s = kFirstAnchorM;
+      if (min_ahead_s > kFirstAnchorM) {
+        first_s = kFirstAnchorM + std::ceil((min_ahead_s - kFirstAnchorM) / kCpStepM) * kCpStepM;
+      }
+
+      const double finish_s = total_len;
+      const double rem_to_finish = closed ? (total_len - s_player) : std::max(0.0, total_len - s_player);
+      const bool show_finish = rem_to_finish >= 20.0 && rem_to_finish <= 680.0;
+
+      for (int k = 0; k < 3; ++k) {
+        const double sc = first_s + double(k) * kCpStepM;
+        if (!closed && sc > total_len - 40.0) break;
+        if (show_finish && std::fabs(sc - finish_s) < 45.0) continue;
+        double cx = 0.0, cy = 0.0, cz = 0.0, tx = 0.0, tz = 1.0;
+        float hw = 6.0f;
+        if (!eval_line(sc, cx, cy, cz, tx, tz, hw)) continue;
+        CheckpointArchGpuPose cp{};
+        cp.center = {float(cx), sample_ground_y(cx, cz, cy), float(cz)};
+        cp.heading_rad = float(std::atan2(tx, tz));
+        cp.width_m = std::clamp(hw > 1.0f ? (hw * 2.0f + 2.5f) : 14.0f, 12.0f, 18.0f);
+        cp.accent_rgb = event_accent;
+        cp.is_finish = false;
+        out_checkpoints.push_back(cp);
+      }
+
+      if (show_finish) {
+        double cx = 0.0, cy = 0.0, cz = 0.0, tx = 0.0, tz = 1.0;
+        float hw = 7.0f;
+        if (eval_line(closed ? 0.0 : total_len, cx, cy, cz, tx, tz, hw)) {
+          CheckpointArchGpuPose fin{};
+          fin.center = {float(cx), sample_ground_y(cx, cz, cy), float(cz)};
+          fin.heading_rad = float(std::atan2(tx, tz));
+          fin.width_m = std::clamp(hw > 1.0f ? (hw * 2.0f + 3.5f) : 16.0f, 14.0f, 20.0f);
+          fin.accent_rgb = {1.00f, 0.82f, 0.14f};
+          fin.is_finish = true;
+          out_checkpoints.push_back(fin);
+        }
+      }
+
+      // Project glowing Horizon-cyan 3D GPS road ribbon along 12m..160m ahead.
+      if (!suppress_ribbon) {
+        std::vector<Fh2GpsPathSample> ribbon_samples;
+        ribbon_samples.reserve(44u);
+        for (double rel = 12.0; rel <= 160.0 + 1e-4; rel += 4.0) {
+          double cx = 0.0, cy = 0.0, cz = 0.0, tx = 0.0, tz = 1.0;
+          float hw = 6.0f;
+          if (!eval_line(s_player + rel, cx, cy, cz, tx, tz, hw)) break;
+          Fh2GpsPathSample smp{};
+          smp.x = cx;
+          smp.y = cy;
+          smp.z = cz;
+          smp.tx = tx;
+          smp.tz = tz;
+          smp.s_m = rel;
+          ribbon_samples.push_back(smp);
+        }
+        build_fh2_gps_ribbon_mesh(ribbon_samples, col, 12.0, 160.0, time_sec, out_gps_tris);
+      }
+
+      append_fh2_checkpoint_smoke_flares(out_checkpoints, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
+                                         alpha_sprites, add_sprites);
+      return;
+    }
+  }
+
+  // Resolve any active FH2 GPS / Road Trip hub / World Map destination for Cases (b) & (c).
+  bool has_dest = false;
+  double dest_x = 0.0, dest_y = ppos.y, dest_z = 0.0;
+  bool has_gps_nav_route = false;
+  double gps_route_progress_m = 0.0;
+  std::vector<std::array<double, 2>> gps_nav_poly;
+
+  if (fh2_session && fh2_session->navigation().gps_navigator().active()) {
+    const auto& gnav = fh2_session->navigation().gps_navigator();
+    dest_x = gnav.route().dest_x;
+    dest_z = gnav.route().dest_z;
+    dest_y = ppos.y;
+    has_dest = true;
+    gps_route_progress_m = gnav.guidance().route_progress_m;
+    gnav.remaining_polyline(gps_nav_poly, 340.0);
+    if (gps_nav_poly.size() >= 2u) has_gps_nav_route = true;
+  } else if (fh2_session && fh2_session->road_trip().active_hub() != nullptr) {
+    const auto* hub = fh2_session->road_trip().active_hub();
+    dest_x = hub->position[0];
+    dest_y = hub->position[1];
+    dest_z = hub->position[2];
+    has_dest = true;
+  } else if (has_map_waypoint) {
+    dest_x = map_waypoint_pos[0];
+    dest_y = map_waypoint_pos[1];
+    dest_z = map_waypoint_pos[2];
+    has_dest = true;
+  }
+
+  // Case (c): Active race / roadtrip / showcase / championship / bucketlist WITHOUT racing_line.
+  if (active_event_mode) {
+    std::vector<Fh2GpsPathSample> path_samples;
+    double anchor_phase_m = 0.0;
+    bool world_locked_phase = false;
+    if (has_gps_nav_route && resample_fh2_polyline_xz(gps_nav_poly, ppos.y, 320.0, 4.0, path_samples) &&
+        path_samples.back().s_m >= 55.0) {
+      anchor_phase_m = gps_route_progress_m;
+      world_locked_phase = true;
+    } else {
+      sample_fh2_nav_forward_chain(roads_ptr, ppos, pfx, pfz, has_dest, dest_x, dest_z, 300.0, 4.0, path_samples,
+                                   anchor_phase_m, world_locked_phase);
+    }
+
+    if (path_samples.size() >= 2u) {
+      const double path_len = path_samples.back().s_m;
+      constexpr double kChainStepM = 135.0;
+      double d1 = 62.0;
+      if (world_locked_phase) {
+        const double mod_s = std::fmod(std::max(0.0, anchor_phase_m), kChainStepM);
+        d1 = kChainStepM - mod_s;
+        if (d1 < 38.0) d1 += kChainStepM;
+        if (d1 > path_len - 25.0) d1 = std::min(62.0, path_len * 0.45);
+      }
+      const double d2 = d1 + kChainStepM;
+
+      auto push_arch_at = [&](double dist_s, bool is_fin) {
+        Fh2GpsPathSample smp{};
+        if (!eval_fh2_path_at_s(path_samples, dist_s, smp)) return;
+        CheckpointArchGpuPose cp{};
+        cp.center = {float(smp.x), sample_ground_y(smp.x, smp.z, smp.y), float(smp.z)};
+        cp.heading_rad = float(std::atan2(smp.tx, smp.tz));
+        cp.width_m = is_fin ? 16.0f : 14.0f;
+        cp.accent_rgb = is_fin ? std::array<float, 3>{1.00f, 0.78f, 0.14f} : event_accent;
+        cp.is_finish = is_fin;
+        out_checkpoints.push_back(cp);
+      };
+
+      push_arch_at(d1, false);
+      if (d2 <= path_len) {
+        push_arch_at(d2, false);
+      } else if (path_len > d1 + 45.0) {
+        push_arch_at(path_len - 8.0, false);
+      }
+
+      if (has_dest) {
+        const double dest_dist = std::hypot(dest_x - ppos.x, dest_z - ppos.z);
+        if (dest_dist <= 280.0 && dest_dist >= 16.0) {
+          double fx = (dest_x - ppos.x) / dest_dist;
+          double fz = (dest_z - ppos.z) / dest_dist;
+          if (roads_ptr) {
+            const auto dhit = roads_ptr->nearest(dest_x, dest_z, false, 65.0);
+            if (dhit.road >= 0) {
+              std::array<double, 2> dtan{fx, fz};
+              (void)roads_ptr->point_at(dhit.road, dhit.s, nullptr, &dtan);
+              const double sign = (dtan[0] * fx + dtan[1] * fz >= 0.0) ? 1.0 : -1.0;
+              fx = dtan[0] * sign;
+              fz = dtan[1] * sign;
+            }
+          }
+          CheckpointArchGpuPose fin{};
+          fin.center = {float(dest_x), sample_ground_y(dest_x, dest_z, dest_y), float(dest_z)};
+          fin.heading_rad = float(std::atan2(fx, fz));
+          fin.width_m = 16.0f;
+          fin.accent_rgb = {1.00f, 0.66f, 0.10f};
+          fin.is_finish = true;
+          out_checkpoints.push_back(fin);
+        }
+      }
+
+      if (!suppress_ribbon) {
+        build_fh2_gps_ribbon_mesh(path_samples, col, 12.0, 160.0, time_sec, out_gps_tris);
+      }
+      append_fh2_checkpoint_smoke_flares(out_checkpoints, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
+                                         alpha_sprites, add_sprites);
+    }
+    return;
+  }
+
+  // Case (b): FH2 Free-Roam with an active destination hub / World Map waypoint.
+  if (has_dest) {
+    std::vector<Fh2GpsPathSample> path_samples;
+    double unused_phase = 0.0;
+    bool unused_used = false;
+    if (!has_gps_nav_route || !resample_fh2_polyline_xz(gps_nav_poly, ppos.y, 165.0, 4.0, path_samples)) {
+      sample_fh2_nav_forward_chain(roads_ptr, ppos, pfx, pfz, true, dest_x, dest_z, 155.0, 4.0, path_samples,
+                                   unused_phase, unused_used);
+    }
+    if (!suppress_ribbon && path_samples.size() >= 2u) {
+      build_fh2_gps_ribbon_mesh(path_samples, col, 10.0, 140.0, time_sec, out_gps_tris);
+    }
+
+    const double dest_dist = std::hypot(dest_x - ppos.x, dest_z - ppos.z);
+    if (dest_dist <= 280.0 && dest_dist >= 10.0) {
+      double fx = (dest_x - ppos.x) / dest_dist;
+      double fz = (dest_z - ppos.z) / dest_dist;
+      if (roads_ptr) {
+        const auto dhit = roads_ptr->nearest(dest_x, dest_z, false, 70.0);
+        if (dhit.road >= 0) {
+          std::array<double, 2> dtan{fx, fz};
+          (void)roads_ptr->point_at(dhit.road, dhit.s, nullptr, &dtan);
+          const double sign = (dtan[0] * fx + dtan[1] * fz >= 0.0) ? 1.0 : -1.0;
+          fx = dtan[0] * sign;
+          fz = dtan[1] * sign;
+        }
+      }
+      CheckpointArchGpuPose hub_arch{};
+      hub_arch.center = {float(dest_x), sample_ground_y(dest_x, dest_z, dest_y), float(dest_z)};
+      hub_arch.heading_rad = float(std::atan2(fx, fz));
+      hub_arch.width_m = 16.0f;
+      hub_arch.accent_rgb = {1.00f, 0.62f, 0.08f};  // Glowing Horizon Festival Outpost orange/gold
+      hub_arch.is_finish = true;
+      out_checkpoints.push_back(hub_arch);
+
+      append_fh2_checkpoint_smoke_flares(out_checkpoints, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
+                                         alpha_sprites, add_sprites);
+    }
+  }
+}
+
 // Computes nearest oncoming/passing FH2 AI traffic or Drivatar whoosh intensity [0..1]
 // and signed acoustic Doppler pitch shift [-1..+1] (approaching + -> receding -) within 28 m.
 void compute_fh2_traffic_doppler(const Fh2RoadAiSystem& road_ai, const drive::Vec3& player_pos,
@@ -3186,6 +3927,22 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     std::fprintf(stderr, "carview(%s): MultiGameGpuHost init failed: %s\n", game_id.c_str(), err.c_str());
     return 1;
   }
+  if (is_fh2 && !showroom_mode) {
+    std::vector<uint8_t> day_dds, night_dds;
+    std::vector<uint8_t> day_lut, night_lut;
+    if (vfs.read_file("Media/Tracks/Anthem/ColorGradingLookup.dds", day_dds, nullptr) ||
+        vfs.read_file("media/tracks/anthem/colorgradinglookup.dds", day_dds, nullptr)) {
+      if (!world::parse_dds_3d_lut_rgba16(day_dds, day_lut)) day_lut.clear();
+    }
+    if (vfs.read_file("Media/Tracks/Anthem/ColorGradingLookup_Night.dds", night_dds, nullptr) ||
+        vfs.read_file("media/tracks/anthem/colorgradinglookup_night.dds", night_dds, nullptr)) {
+      if (!world::parse_dds_3d_lut_rgba16(night_dds, night_lut)) night_lut.clear();
+    }
+    if (!day_lut.empty() || !night_lut.empty()) {
+      gpu_host.set_disc_color_luts(day_lut, night_lut);
+      std::printf("[FH2] disc-lut: day=%d night=%d\n", day_lut.empty() ? 0 : 1, night_lut.empty() ? 0 : 1);
+    }
+  }
   (void)gpu_host.upload_environment_cubemap(vfs, backend->manifest().cubemap_vpath, sky_sample, err);
   if (sky_assets.loaded()) (void)gpu_host.upload_sky_assets(&sky_assets, err);
 
@@ -3614,6 +4371,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   std::array<float, 3> festival_anchor{0.0f, 0.0f, 0.0f};
   float festival_anchor_heading = 0.0f;
   bool has_festival_anchor = false;
+  bool fh2_map_waypoint_active = false;
+  std::array<double, 3> fh2_map_waypoint_pos{0.0, 0.0, 0.0};
 
   auto populate_fh2_speed_traps = [&]() {
     fh2_speed_traps.clear();
@@ -3730,8 +4489,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     rg.saturation = pz.saturation;
     gpu_host.set_regional_grading(rg);
 
-    // Keep the Mediterranean Sea safely below ALL nearby coastal roads (<= min_road_y - 4.0m, capped at -1.5m)
-    // so coastal cliffs overlook shimmering azure water without ever flooding any road.
+    // Calibrate the Mediterranean Sea cleanly near -0.6 m (safely below Nice Promenade des Anglais y≈4m,
+    // Castelletto cliffs y≈15m, and Saint-Martin coastal hubs while staying clearly visible across the horizon).
     double player_gy = ppos.y;
     (void)backend->collision().sample_height(ppos.x, ppos.z, player_gy);
     double min_road_y = player_gy;
@@ -3741,8 +4500,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     for (const auto& dr : fh2_road_ai.drivatars()) {
       if (dr.active) min_road_y = std::min(min_road_y, dr.position.y);
     }
-    const float sea_level_y = std::min(-1.5f, float(min_road_y) - 4.0f);
-    gpu_host.set_ocean_plane(true, sea_level_y, {0.03f, 0.24f, 0.40f});
+    const float sea_level_y = std::min(-0.6f, float(min_road_y) - 2.4f);
+    gpu_host.set_ocean_plane(true, sea_level_y, {0.04f, 0.24f, 0.42f});
 
     if (log_startup) {
       std::printf("[FH2] post-zones: loaded=%zu active=%s\n", backend->post_zone_count(),
@@ -5561,6 +6320,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   std::vector<world::SkidVertex> asphalt_skids;
   std::vector<world::SkidVertex> rut_skids;
   std::vector<world::SkidVertex> racing_line_verts;
+  std::vector<CheckpointArchGpuPose> frame_checkpoints;
+  std::vector<world::SkidVertex> gps_ribbon_tris;
   std::vector<world::ParticleSprite> alpha_sprites;
   std::vector<world::ParticleSprite> add_sprites;
   auto push_frame_vfx = [&](const std::array<float, 3>& cam_eye) {
@@ -5598,7 +6359,30 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         }
       }
     }
+
+    frame_checkpoints.clear();
+    gps_ribbon_tris.clear();
+    if (is_fh2 && !showroom_mode && !vehicles.empty()) {
+      if (fh2_map_waypoint_active) {
+        const drive::Vec3 vp = vehicles[0]->position();
+        if (std::hypot(vp.x - fh2_map_waypoint_pos[0], vp.z - fh2_map_waypoint_pos[2]) < 35.0) {
+          fh2_map_waypoint_active = false;
+        }
+      }
+      const bool active_event_mode =
+          (total_cars > 1u) || (mode_lo == "race") || (mode_lo == "championship") || (mode_lo == "roadtrip") ||
+          (mode_lo == "showcase") || (mode_lo == "bucketlist") || showcase_dir.active() ||
+          (fh2_session && (fh2_session->championship().is_active() || fh2_session->road_trip().state().active ||
+                           fh2_session->bucket_list().is_active()));
+      build_fh2_checkpoints_and_gps(*vehicles[0], backend->collision(), racing_line, fh2_session.get(),
+                                    active_event_mode, mode_lo, fh2_map_waypoint_active, fh2_map_waypoint_pos,
+                                    photo_mode.active(), float(vfx_time), frame_checkpoints, gps_ribbon_tris,
+                                    alpha_sprites, add_sprites);
+    }
+
     gpu_host.set_vfx(asphalt_skids, rut_skids, alpha_sprites, add_sprites);
+    gpu_host.set_checkpoints(frame_checkpoints);
+    gpu_host.set_gps_ribbon(gps_ribbon_tris);
 
     racing_line_verts.clear();
     if (!showroom_mode && !photo_mode.active() && racing_line && assists_cfg.suggested_line != SuggestedLineMode::kOff) {
@@ -6287,6 +7071,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
       if (reload_world_or_hub(target_hub, 1u)) {
         ui4_host.set_screen(MultiGameUiScreen::kHud);
+        fh2_map_waypoint_active = false;
+        if (fh2_session) fh2_session->navigation().clear_gps();
         std::string upper_hub = target_hub;
         for (char& ch : upper_hub) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
         fast_travel_banner_timer = 3.8f;
@@ -6299,6 +7085,20 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         std::printf("[FH2] fast-travel -> %s (%s)\n", target_hub.c_str(), fast_travel_banner_detail.c_str());
       } else if (fh2_session && !is_free && cost_cr > 0) {
         fh2_session->progression().add_credits(cost_cr, false);
+      }
+    };
+    auto sync_fh2_map_waypoint_from_selection = [&]() {
+      if (!is_fh2 || vehicles.empty()) return;
+      const char* hub_cstr = MultiGameUi4Host::fh2_map_hub_name(ui4_host.fh2_map_state().selected_hub_idx);
+      if (!hub_cstr || hub_cstr[0] == '\0') return;
+      std::array<float, 3> hub_pos{};
+      if (!world::try_hub_spawn_for_name(hub_cstr, hub_pos)) return;
+      fh2_map_waypoint_active = true;
+      fh2_map_waypoint_pos = {double(hub_pos[0]), double(hub_pos[1]), double(hub_pos[2])};
+      if (fh2_session && fh2_session->navigation().ready()) {
+        const drive::Vec3 vp = vehicles[0]->position();
+        (void)fh2_session->navigation().set_gps_destination(
+            double(hub_pos[0]), double(hub_pos[2]), traffic::GpsDestKind::kFestival, hub_cstr, vp.x, vp.z);
       }
     };
 
@@ -6315,9 +7115,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           if (ev.type == SDL_EVENT_KEY_DOWN) {
             if (!ev.key.repeat && (ev.key.key == SDLK_LEFT || ev.key.key == SDLK_A)) {
               ui4_host.fh2_map_select_delta(-1);
+              sync_fh2_map_waypoint_from_selection();
               consumed_by_fh2_map = true;
             } else if (!ev.key.repeat && (ev.key.key == SDLK_RIGHT || ev.key.key == SDLK_D)) {
               ui4_host.fh2_map_select_delta(+1);
+              sync_fh2_map_waypoint_from_selection();
               consumed_by_fh2_map = true;
             } else if (ev.key.key == SDLK_UP || ev.key.key == SDLK_W) {
               ui4_host.fh2_map_pan_delta(0.0f, -0.05f);
@@ -6347,10 +7149,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
             switch (ev.gbutton.button) {
               case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
                 ui4_host.fh2_map_select_delta(-1);
+                sync_fh2_map_waypoint_from_selection();
                 consumed_by_fh2_map = true;
                 break;
               case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
                 ui4_host.fh2_map_select_delta(+1);
+                sync_fh2_map_waypoint_from_selection();
                 consumed_by_fh2_map = true;
                 break;
               case SDL_GAMEPAD_BUTTON_DPAD_UP:

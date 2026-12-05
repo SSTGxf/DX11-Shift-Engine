@@ -621,11 +621,13 @@ uint32_t classify_material_flags(std::string_view effect_name, std::string_view 
       has_tok("SIDEWALK") || has_tok("STREET")) {
     flags |= kMatRoad;
   }
+  const bool is_water_shader =
+      has_tok("SEA_ANIM") || has_tok("LAKE_ANIM") || has_tok("H_WATER") || has_tok("WATER_SURF");
   const bool is_explicit_water =
-      ((flags & kMatRoad) == 0u) && !has_tok("TERR") && !has_tok("WALL") && !has_tok("BRIDGE") && !has_tok("BUILD") &&
-      (has_tok("H_WATER") || has_tok("WATER_SURF") || has_tok("OCEAN") || has_tok("SEAWATER") || has_tok("DEEPSEA") ||
-       has_word("LAKE") || has_word("POND") || has_word("RIVER") || has_word("SEA") ||
-       (has_word("WATER") && !has_tok("WATERMARK")));
+      is_water_shader ||
+      (((flags & kMatRoad) == 0u) && !has_tok("TERR") && !has_tok("WALL") && !has_tok("BRIDGE") && !has_tok("BUILD") &&
+       (has_tok("OCEAN") || has_tok("SEAWATER") || has_tok("DEEPSEA") || has_word("LAKE") || has_word("POND") ||
+        has_word("RIVER") || has_word("SEA") || (has_word("WATER") && !has_tok("WATERMARK"))));
   if (is_explicit_water) {
     flags |= kMatWater;
   }
@@ -645,8 +647,10 @@ uint32_t classify_material_flags(std::string_view effect_name, std::string_view 
       has_tok("GRATE") || has_tok("RAILING") || has_tok("BUNTING") || has_tok("ANIM_FLAG")) {
     flags |= kMatCutout;
   }
-  if (has_tok("EMIS") || has_tok("GLOW") || has_tok("NEON") || has_tok("HEADLIGHT") || has_tok("LAMP") ||
-      has_tok("LED") || has_tok("COUNTDOWN") || has_tok("FLIPBOOK")) {
+  if (has_tok("DAYNIGHTEMISSIVE") || has_tok("TEXEMISSIVE") || has_tok("H_DIFF_EMISSIVE") ||
+      has_tok("H_INT_DIFF_EMISSIVE") || has_tok("_EMISSIVE") || has_tok("EMIS") || has_tok("GLOW") ||
+      has_tok("NEON") || has_tok("HEADLIGHT") || has_tok("LAMP") || has_tok("LED") || has_tok("COUNTDOWN") ||
+      has_tok("FLIPBOOK")) {
     flags |= kMatEmissive;
   }
   return flags;
@@ -668,7 +672,11 @@ bool skipped_visual_object(std::string_view name, bool is_showroom) {
         lo.find("skybeam") != std::string::npos || lo.find("lightbeam") != std::string::npos ||
         lo.find("lightcone") != std::string::npos || lo.find("lightshaft") != std::string::npos ||
         lo.find("searchlight") != std::string::npos || lo.find("godray") != std::string::npos ||
-        lo.find("beacon_beam") != std::string::npos) {
+        lo.find("beacon_beam") != std::string::npos || lo.find("sumo_marker") != std::string::npos ||
+        lo.find("light_pollution") != std::string::npos || lo.find("lightpollution") != std::string::npos ||
+        lo.find("marker_beam") != std::string::npos || lo.find("festival_beam") != std::string::npos ||
+        lo.find("beacon") != std::string::npos || lo.find("flare_cone") != std::string::npos ||
+        lo.find("volumetric") != std::string::npos) {
       return true;
     }
   }
@@ -1229,15 +1237,27 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
         const float dx = batch.aabb_max[0] - batch.aabb_min[0];
         const float dy = batch.aabb_max[1] - batch.aabb_min[1];
         const float dz = batch.aabb_max[2] - batch.aabb_min[2];
+        const float max_xz = std::max(dx, dz);
         const std::string elo = lower_ascii(batch.effect_name);
-        const bool looks_like_beam_fx =
-            (elo.find("beam") != std::string::npos || elo.find("shaft") != std::string::npos ||
-             elo.find("flare") != std::string::npos || elo.find("godray") != std::string::npos ||
-             elo.find("lightcone") != std::string::npos);
-        const bool tall_sky_column = (dy > 42.0f && dx < 18.0f && dz < 18.0f);
-        const bool tall_narrow_pillar = (dy > 28.0f && dx < 16.0f && dz < 16.0f &&
-                                         ((batch.material_flags & kMatTextured) == 0u ||
-                                          (batch.material_flags & kMatEmissive) != 0u || looks_like_beam_fx));
+        const std::string mlo = lower_ascii(sub.material);
+        auto has_beam_tok = [](const std::string& s) {
+          return s.find("sumo_marker") != std::string::npos || s.find("light_pollution") != std::string::npos ||
+                 s.find("diff_glow") != std::string::npos || s.find("beam") != std::string::npos ||
+                 s.find("shaft") != std::string::npos || s.find("flare") != std::string::npos ||
+                 s.find("godray") != std::string::npos || s.find("lightcone") != std::string::npos ||
+                 s.find("marker_states") != std::string::npos || s.find("flipbook_nolight") != std::string::npos;
+        };
+        const bool looks_like_beam_fx = has_beam_tok(elo) || has_beam_tok(mlo);
+        const bool has_marker_or_glow =
+            (elo.find("marker") != std::string::npos || elo.find("glow") != std::string::npos ||
+             mlo.find("marker") != std::string::npos || mlo.find("glow") != std::string::npos);
+        const bool tall_sky_column =
+            (dx < 24.0f && dz < 24.0f && dy > 32.0f && dy > max_xz * 3.2f) ||
+            (dy > 42.0f && dx < 18.0f && dz < 18.0f);
+        const bool tall_narrow_pillar =
+            (dy > 18.0f && dx < 20.0f && dz < 20.0f && dy > max_xz * 2.2f &&
+             ((batch.material_flags & kMatTextured) == 0u || (batch.material_flags & kMatEmissive) != 0u ||
+              looks_like_beam_fx || has_marker_or_glow));
         if (looks_like_beam_fx || tall_sky_column || tall_narrow_pillar) {
           continue;
         }
@@ -1892,6 +1912,79 @@ WorldPostGradingSample sample_post_processing_zones(std::span<const WorldPostZon
     return out;
   }
   return out;
+}
+
+bool parse_dds_3d_lut_rgba16(std::span<const uint8_t> dds_bytes, std::vector<uint8_t>& out_rgba16x16x16) {
+  out_rgba16x16x16.clear();
+  constexpr size_t kHeaderSize = 128u;
+  constexpr size_t kVoxels = 16u * 16u * 16u;
+  constexpr size_t kPayloadSize = kVoxels * 4u;
+  if (dds_bytes.size() < kHeaderSize + kPayloadSize) return false;
+  if (std::memcmp(dds_bytes.data(), "DDS ", 4) != 0) return false;
+
+  auto load_le32 = [](const uint8_t* p) -> uint32_t {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8u) | (uint32_t(p[2]) << 16u) | (uint32_t(p[3]) << 24u);
+  };
+
+  const uint32_t dw_size = load_le32(&dds_bytes[4]);
+  const uint32_t dw_height = load_le32(&dds_bytes[12]);
+  const uint32_t dw_width = load_le32(&dds_bytes[16]);
+  const uint32_t dw_depth = load_le32(&dds_bytes[24]);
+  const uint32_t ddpf_size = load_le32(&dds_bytes[76]);
+  const uint32_t ddpf_bitcount = load_le32(&dds_bytes[88]);
+  if (dw_size != 124u || dw_height != 16u || dw_width != 16u || dw_depth != 16u ||
+      ddpf_size != 32u || ddpf_bitcount != 32u) {
+    return false;
+  }
+
+  uint32_t r_mask = load_le32(&dds_bytes[92]);
+  uint32_t g_mask = load_le32(&dds_bytes[96]);
+  uint32_t b_mask = load_le32(&dds_bytes[100]);
+  const uint32_t a_mask = load_le32(&dds_bytes[104]);
+  if (r_mask == 0u && g_mask == 0u && b_mask == 0u) {
+    r_mask = 0x00FF0000u;
+    g_mask = 0x0000FF00u;
+    b_mask = 0x000000FFu;
+  }
+
+  struct MaskInfo {
+    uint32_t mask = 0u;
+    uint32_t shift = 0u;
+    uint32_t max_val = 0u;
+  };
+  auto make_mask_info = [](uint32_t m) -> MaskInfo {
+    MaskInfo info{m, 0u, 0u};
+    if (m == 0u) return info;
+    uint32_t tmp = m;
+    while ((tmp & 1u) == 0u) {
+      tmp >>= 1u;
+      ++info.shift;
+    }
+    info.max_val = tmp;
+    return info;
+  };
+  auto extract = [](uint32_t px, const MaskInfo& mi, uint8_t zero_default) -> uint8_t {
+    if (mi.mask == 0u || mi.max_val == 0u) return zero_default;
+    const uint32_t val = (px & mi.mask) >> mi.shift;
+    if (mi.max_val == 0xFFu) return static_cast<uint8_t>(val);
+    return static_cast<uint8_t>((uint64_t(val) * 255u + (mi.max_val / 2u)) / mi.max_val);
+  };
+
+  const MaskInfo rm = make_mask_info(r_mask);
+  const MaskInfo gm = make_mask_info(g_mask);
+  const MaskInfo bm = make_mask_info(b_mask);
+  const MaskInfo am = make_mask_info(a_mask);
+
+  out_rgba16x16x16.resize(kPayloadSize);
+  const uint8_t* src = dds_bytes.data() + kHeaderSize;
+  for (size_t i = 0; i < kVoxels; ++i) {
+    const uint32_t px = load_le32(src + i * 4u);
+    out_rgba16x16x16[i * 4u + 0u] = extract(px, rm, 0u);
+    out_rgba16x16x16[i * 4u + 1u] = extract(px, gm, 0u);
+    out_rgba16x16x16[i * 4u + 2u] = extract(px, bm, 0u);
+    out_rgba16x16x16[i * 4u + 3u] = extract(px, am, 255u);
+  }
+  return true;
 }
 
 // ---- MeshCollisionWorld ----

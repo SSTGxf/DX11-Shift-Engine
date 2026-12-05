@@ -3092,6 +3092,134 @@ void test_fm4_multi_tod_ibl_and_pirelli_physics() {
   }
 }
 
+void test_dds_3d_lut_rgba16_parser() {
+  auto make_lut_dds = [](uint32_t w, uint32_t h, uint32_t d, uint32_t bpp, uint32_t r_mask, uint32_t g_mask,
+                         uint32_t b_mask, uint32_t a_mask, bool bgra_order) {
+    constexpr size_t kHdr = 128u;
+    const size_t voxels = size_t(w) * size_t(h) * size_t(d);
+    std::vector<uint8_t> buf(kHdr + voxels * 4u, 0u);
+    std::memcpy(buf.data(), "DDS ", 4);
+    put_u32_le(buf, 4, 124u);       // dwSize
+    put_u32_le(buf, 12, h);         // dwHeight
+    put_u32_le(buf, 16, w);         // dwWidth
+    put_u32_le(buf, 24, d);         // dwDepth
+    put_u32_le(buf, 76, 32u);       // ddpf.dwSize
+    put_u32_le(buf, 88, bpp);       // ddpf.dwRGBBitCount
+    put_u32_le(buf, 92, r_mask);    // ddpf.dwRBitMask
+    put_u32_le(buf, 96, g_mask);    // ddpf.dwGBitMask
+    put_u32_le(buf, 100, b_mask);   // ddpf.dwBBitMask
+    put_u32_le(buf, 104, a_mask);   // ddpf.dwABitMask
+
+    for (uint32_t z = 0; z < d; ++z) {
+      for (uint32_t y = 0; y < h; ++y) {
+        for (uint32_t x = 0; x < w; ++x) {
+          const size_t idx = (size_t(z) * size_t(h) + size_t(y)) * size_t(w) + size_t(x);
+          const uint8_t r = static_cast<uint8_t>(x * 17u);
+          const uint8_t g = static_cast<uint8_t>(y * 17u);
+          const uint8_t b = static_cast<uint8_t>(z * 17u);
+          const uint8_t a = static_cast<uint8_t>((x + y + z) * 5u);
+          const size_t off = kHdr + idx * 4u;
+          if (bgra_order) {
+            buf[off + 0] = b;
+            buf[off + 1] = g;
+            buf[off + 2] = r;
+            buf[off + 3] = a;
+          } else {
+            buf[off + 0] = r;
+            buf[off + 1] = g;
+            buf[off + 2] = b;
+            buf[off + 3] = a;
+          }
+        }
+      }
+    }
+    return buf;
+  };
+
+  std::vector<uint8_t> rgba;
+
+  // 1. Valid BGRA8 16x16x16 DDS (matching retail 0x00FF0000 / 0x0000FF00 / 0x000000FF / 0xFF000000 masks).
+  {
+    const auto dds =
+        make_lut_dds(16u, 16u, 16u, 32u, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0xFF000000u, true);
+    CHECK(world::parse_dds_3d_lut_rgba16(dds, rgba));
+    CHECK(rgba.size() == 16u * 16u * 16u * 4u);
+    for (uint32_t z = 0; z < 16u; ++z) {
+      for (uint32_t y = 0; y < 16u; ++y) {
+        for (uint32_t x = 0; x < 16u; ++x) {
+          const size_t off = ((size_t(z) * 16u + size_t(y)) * 16u + size_t(x)) * 4u;
+          CHECK(rgba[off + 0] == static_cast<uint8_t>(x * 17u));
+          CHECK(rgba[off + 1] == static_cast<uint8_t>(y * 17u));
+          CHECK(rgba[off + 2] == static_cast<uint8_t>(z * 17u));
+          CHECK(rgba[off + 3] == static_cast<uint8_t>((x + y + z) * 5u));
+        }
+      }
+    }
+  }
+
+  // 2. Valid RGBA8 16x16x16 DDS.
+  {
+    const auto dds =
+        make_lut_dds(16u, 16u, 16u, 32u, 0x000000FFu, 0x0000FF00u, 0x00FF0000u, 0xFF000000u, false);
+    CHECK(world::parse_dds_3d_lut_rgba16(dds, rgba));
+    CHECK(rgba.size() == 16u * 16u * 16u * 4u);
+    const size_t sample_off = ((size_t(11) * 16u + size_t(7)) * 16u + size_t(3)) * 4u;
+    CHECK(rgba[sample_off + 0] == static_cast<uint8_t>(3u * 17u));
+    CHECK(rgba[sample_off + 1] == static_cast<uint8_t>(7u * 17u));
+    CHECK(rgba[sample_off + 2] == static_cast<uint8_t>(11u * 17u));
+    CHECK(rgba[sample_off + 3] == static_cast<uint8_t>((3u + 7u + 11u) * 5u));
+  }
+
+  // 3. Zero AMask sets alpha=255; zero RGB masks default to BGRA8.
+  {
+    const auto dds = make_lut_dds(16u, 16u, 16u, 32u, 0u, 0u, 0u, 0u, true);
+    CHECK(world::parse_dds_3d_lut_rgba16(dds, rgba));
+    CHECK(rgba.size() == 16u * 16u * 16u * 4u);
+    const size_t sample_off = ((size_t(15) * 16u + size_t(4)) * 16u + size_t(2)) * 4u;
+    CHECK(rgba[sample_off + 0] == static_cast<uint8_t>(2u * 17u));
+    CHECK(rgba[sample_off + 1] == static_cast<uint8_t>(4u * 17u));
+    CHECK(rgba[sample_off + 2] == static_cast<uint8_t>(15u * 17u));
+    CHECK(rgba[sample_off + 3] == 255u);
+  }
+
+  // 4. Truncated, bad magic, wrong dimensions, and wrong bpp must return false.
+  {
+    auto valid = make_lut_dds(16u, 16u, 16u, 32u, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0xFF000000u, true);
+
+    std::vector<uint8_t> truncated(valid.begin(), valid.end() - 1);
+    CHECK(!world::parse_dds_3d_lut_rgba16(truncated, rgba));
+    CHECK(rgba.empty());
+
+    auto bad_magic = valid;
+    bad_magic[3] = 'X';
+    CHECK(!world::parse_dds_3d_lut_rgba16(bad_magic, rgba));
+
+    auto bad_dwsize = valid;
+    put_u32_le(bad_dwsize, 4, 120u);
+    CHECK(!world::parse_dds_3d_lut_rgba16(bad_dwsize, rgba));
+
+    auto bad_width = valid;
+    put_u32_le(bad_width, 16, 32u);
+    CHECK(!world::parse_dds_3d_lut_rgba16(bad_width, rgba));
+
+    auto bad_height = valid;
+    put_u32_le(bad_height, 12, 8u);
+    CHECK(!world::parse_dds_3d_lut_rgba16(bad_height, rgba));
+
+    auto bad_depth = valid;
+    put_u32_le(bad_depth, 24, 1u);
+    CHECK(!world::parse_dds_3d_lut_rgba16(bad_depth, rgba));
+
+    auto bad_ddpf = valid;
+    put_u32_le(bad_ddpf, 76, 16u);
+    CHECK(!world::parse_dds_3d_lut_rgba16(bad_ddpf, rgba));
+
+    auto bad_bpp = valid;
+    put_u32_le(bad_bpp, 88, 24u);
+    CHECK(!world::parse_dds_3d_lut_rgba16(bad_bpp, rgba));
+  }
+}
+
 int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     if (std::string_view(argv[i]) == "--corpus") {
@@ -3113,6 +3241,7 @@ int main(int argc, char** argv) {
   test_mg1_unified_lifecycle_and_layering();
   test_fm3_disc2_stfs_and_catalog_overlay();
   test_fm4_multi_tod_ibl_and_pirelli_physics();
+  test_dds_3d_lut_rgba16_parser();
   if (g_failures) {
     std::fprintf(stderr, "multi_game_arch_tests: %d failure(s)\n", g_failures);
     return 1;

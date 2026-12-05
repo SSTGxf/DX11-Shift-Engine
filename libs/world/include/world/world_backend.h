@@ -119,6 +119,11 @@ struct WorldPostGradingSample {
 bool parse_post_processing_zones_xml(std::string_view xml, std::vector<WorldPostZone>& out_zones);
 WorldPostGradingSample sample_post_processing_zones(std::span<const WorldPostZone> zones, double x, double z);
 
+// Parses an uncompressed 16x16x16 32-bit 3D volume DDS color-grading LUT
+// (e.g. ColorGradingLookup.dds / ColorGradingLookup_Night.dds) into tightly
+// packed RGBA8 bytes (16 * 16 * 16 * 4 = 16384 bytes) in (x, y, z) order.
+bool parse_dds_3d_lut_rgba16(std::span<const uint8_t> dds_bytes, std::vector<uint8_t>& out_rgba16x16x16);
+
 // Material classification flags for GPU-ready world/track batches.
 enum WorldMaterialFlags : uint32_t {
   kMatTextured = 1u << 0,

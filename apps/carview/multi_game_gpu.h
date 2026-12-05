@@ -91,6 +91,14 @@ struct SpeedTrapGpuPose {
   bool triggered = false;
 };
 
+struct CheckpointArchGpuPose {
+  std::array<float, 3> center{0.0f, 0.0f, 0.0f};
+  float heading_rad = 0.0f;
+  float width_m = 14.0f;
+  std::array<float, 3> accent_rgb{1.0f, 0.38f, 0.06f};
+  bool is_finish = false;
+};
+
 struct RegionalGradingParams {
   bool active = false;
   std::array<float, 3> tint_rgb{1.0f, 1.0f, 1.0f};
@@ -179,6 +187,12 @@ class MultiGameGpuHost {
   // Updates 3D dynamic speed-colored racing/braking line ribbon triangles (world-space pos + RGBA8).
   void set_racing_line(std::span<const world::SkidVertex> line_tris);
 
+  // Updates 3D glowing Horizon-cyan GPS road ribbon triangles (world-space pos + RGBA8).
+  void set_gps_ribbon(std::span<const world::SkidVertex> gps_tris);
+
+  // Updates active 3D Horizon race checkpoint arches / finish gantries.
+  void set_checkpoints(std::span<const CheckpointArchGpuPose> checkpoints);
+
   // Updates visible unsmashed FH2 bonus boards near the player.
   void set_bonus_boards(std::span<const BonusBoardPose> boards);
 
@@ -195,6 +209,10 @@ class MultiGameGpuHost {
 
   // Sets smooth regional PostProcessingZones atmosphere & 3D LUT color grading (FH2-13).
   void set_regional_grading(const RegionalGradingParams& grading);
+
+  // Sets real disc 16x16x16 RGBA8 day/night 3D color-grading LUTs blended by time-of-day.
+  void set_disc_color_luts(std::span<const uint8_t> day_lut_16_rgba,
+                           std::span<const uint8_t> night_lut_16_rgba);
 
   // Uploads a mipmapped baked RGBA8 custom vinyl livery (ARCH-27 / FM3-30) onto `asset_index`,
   // binding it to showroom_frag.glsl `set=1 binding=2` (`livery`) with clearcoat compositing.
@@ -381,6 +399,9 @@ class MultiGameGpuHost {
   Renderer::Buffer racing_line_vb_;
   void* racing_line_mapped_ = nullptr;
   uint32_t racing_line_count_ = 0;
+  Renderer::Buffer gps_ribbon_vb_;
+  void* gps_ribbon_mapped_ = nullptr;
+  uint32_t gps_ribbon_count_ = 0;
 
   VkDescriptorSetLayout particle_tex_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout particle_pipe_layout_ = VK_NULL_HANDLE;
@@ -412,6 +433,7 @@ class MultiGameGpuHost {
   Renderer::Image dummy_white_;
   Renderer::Image dummy_black_;
   Renderer::Image dummy_normal_;
+  Renderer::Image dummy_warm_emissive_;
   Renderer::Image headlight_cookie_;
   Renderer::Image env_cubemap_;
   bool has_xpr_cubemap_ = false;
@@ -443,6 +465,8 @@ class MultiGameGpuHost {
   GpuMesh banner_cyan_mesh_;
   GpuMesh showcase_rival_mesh_;
   GpuMesh speed_trap_mesh_;
+  GpuMesh checkpoint_pylon_mesh_;
+  GpuMesh checkpoint_finish_bar_mesh_;
   bool show_cockpit_gauge_ = false;
   std::vector<GpuCarAsset> cars_;
   std::unordered_map<std::string, size_t> car_asset_cache_;
@@ -463,6 +487,7 @@ class MultiGameGpuHost {
   std::vector<BonusBoardPose> frame_boards_;
   std::vector<FestivalBannerGpuPose> frame_banners_;
   std::vector<SpeedTrapGpuPose> frame_speed_traps_;
+  std::vector<CheckpointArchGpuPose> frame_checkpoints_;
   ShowcaseRivalGpuPose frame_showcase_rival_{};
   RegionalGradingParams regional_grading_{};
   RegionalGradingParams smooth_grading_{};
@@ -471,6 +496,10 @@ class MultiGameGpuHost {
   float last_grading_time_sec_ = -1.0f;
   world::ColorLut16 regional_base_lut_ = world::ColorLut16::identity();
   bool has_regional_base_lut_ = false;
+  std::vector<uint8_t> disc_day_lut_;
+  std::vector<uint8_t> disc_night_lut_;
+  bool disc_luts_dirty_ = false;
+  float last_lut_night_blend_ = -1.0f;
   std::vector<uint8_t> last_regional_lut_rgba_;
   RegionalGradingParams last_lut_grading_{};
   float last_lut_weight_ = -1.0f;
