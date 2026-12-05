@@ -366,6 +366,7 @@ struct HudModeOverlay {
   bool hide_all_hud = false;
   bool show_mirror = false;
   bool show_banner = false;
+  bool banner_top_right = false;
   std::string banner_title;
   std::string banner_detail;
   float banner_progress = -1.0f;  // [0..1] draws progress bar when >= 0
@@ -463,8 +464,13 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   }
 
   char line1_raw[192];
-  std::snprintf(line1_raw, sizeof(line1_raw), "%.*s  -  %.*s  -  %.*s", int(badge.size()), badge.data(),
-                int(car_media.size()), car_media.data(), int(track_label.size()), track_label.data());
+  if (mode_overlay.show_mirror) {
+    std::snprintf(line1_raw, sizeof(line1_raw), "%.*s | %.*s | %.*s", int(badge.size()), badge.data(),
+                  int(car_media.size()), car_media.data(), int(track_label.size()), track_label.data());
+  } else {
+    std::snprintf(line1_raw, sizeof(line1_raw), "%.*s  -  %.*s  -  %.*s", int(badge.size()), badge.data(),
+                  int(car_media.size()), car_media.data(), int(track_label.size()), track_label.data());
+  }
   ui::TextStyle st1{};
   st1.size = 13.0f;
   st1.color = ui::rgba(246, 248, 252, 255);
@@ -474,8 +480,13 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     if (w.contact) ++grounded;
   }
   char line2_raw[200];
-  std::snprintf(line2_raw, sizeof(line2_raw), "GPU: %.*s  -  CAM: %.*s  -  WHEELS %d/4", int(gpu_label.size()),
-                gpu_label.data(), int(cam_label.size()), cam_label.data(), grounded);
+  if (mode_overlay.show_mirror) {
+    std::snprintf(line2_raw, sizeof(line2_raw), "%.*s | %.*s | WHEELS %d/4", int(gpu_label.size()),
+                  gpu_label.data(), int(cam_label.size()), cam_label.data(), grounded);
+  } else {
+    std::snprintf(line2_raw, sizeof(line2_raw), "GPU: %.*s  -  CAM: %.*s  -  WHEELS %d/4", int(gpu_label.size()),
+                  gpu_label.data(), int(cam_label.size()), cam_label.data(), grounded);
+  }
   ui::TextStyle st2{};
   st2.size = 10.0f;
   st2.color = ui::rgba(162, 180, 202, 235);
@@ -484,33 +495,37 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   if (mode_overlay.show_mirror) {
     max_pill_w = std::min(max_pill_w, std::max(280.0f, mirror_x0 - pad - 14.0f));
   }
-  const std::string line1 = fit_hud_text(line1_raw, st1, max_pill_w - 24.0f);
-  const std::string line2 = fit_hud_text(line2_raw, st2, max_pill_w - 24.0f);
+  const float inner_w = max_pill_w - 24.0f;
+  while (st1.size > 8.6f && ui::List::measure(line1_raw, st1) > inner_w) st1.size -= 0.7f;
+  while (st2.size > 7.6f && ui::List::measure(line2_raw, st2) > inner_w) st2.size -= 0.5f;
+  const std::string line1 = fit_hud_text(line1_raw, st1, inner_w);
+  const std::string line2 = fit_hud_text(line2_raw, st2, inner_w);
   const float needed_w = std::max(ui::List::measure(line1, st1), ui::List::measure(line2, st2)) + 28.0f;
-  const float pill_w = std::clamp(needed_w, std::min(380.0f, max_pill_w), max_pill_w);
+  const float pill_w = std::clamp(needed_w, std::min(360.0f, max_pill_w), max_pill_w);
   const float pill_h = 46.0f;
   out_ui.shadow(pad, pad, pad + pill_w, pad + pill_h, ui::rgba(0, 0, 0, 120), 6.0f, 10.0f);
   out_ui.rect(pad, pad, pad + pill_w, pad + pill_h, ui::rgba(14, 18, 25, 218), 6.0f);
   out_ui.rect(pad, pad, pad + 5.0f, pad + pill_h, accent, 2.0f);
-  out_ui.text(pad + 14.0f, pad + 7.0f, line1, st1);
-  out_ui.text(pad + 14.0f, pad + 26.0f, line2, st2);
+  out_ui.text(pad + 14.0f, pad + 8.0f + 0.5f * (13.0f - st1.size), line1, st1);
+  out_ui.text(pad + 14.0f, pad + 26.5f + 0.5f * (10.0f - st2.size), line2, st2);
 
   // Career strip under top-left pill when active (also clamped cleanly left of Rearview Mirror).
   if (!career_status.empty()) {
-    float max_cw = std::min(560.0f, vw - 2.0f * pad);
+    float max_cw = std::min(740.0f, vw - 2.0f * pad - ((player_prog && total_cars > 1) ? 236.0f : 0.0f));
     if (mode_overlay.show_mirror) {
       max_cw = std::min(max_cw, std::max(280.0f, mirror_x0 - pad - 14.0f));
     }
     ui::TextStyle cst{};
     cst.size = 9.5f;
     cst.color = ui::rgba(226, 236, 248, 240);
+    while (cst.size > 7.4f && ui::List::measure(career_status, cst) > max_cw - 20.0f) cst.size -= 0.4f;
     const std::string ctext = fit_hud_text(career_status, cst, max_cw - 20.0f);
-    const float cw = std::clamp(ui::List::measure(ctext, cst) + 22.0f, std::min(260.0f, max_cw), max_cw);
+    const float cw = std::clamp(ui::List::measure(ctext, cst) + 24.0f, std::min(260.0f, max_cw), max_cw);
     const float cy = pad + pill_h + 6.0f;
     const float ch = 24.0f;
     out_ui.rect(pad, cy, pad + cw, cy + ch, ui::rgba(14, 18, 25, 198), 5.0f);
     out_ui.rect(pad, cy, pad + 4.0f, cy + ch, accent, 2.0f);
-    out_ui.text(pad + 12.0f, cy + 5.5f, ctext, cst);
+    out_ui.text(pad + 12.0f, cy + 5.5f + 0.5f * (9.5f - cst.size), ctext, cst);
   }
 
   // Top-center Rearview Mirror chrome/carbon bezel frame around live GPU RTT strip (FM3-16 / ARCH-25).
@@ -626,33 +641,48 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     out_ui.text(ax + 10.0f, ay + 5.5f, mode_overlay.assist_badge, ast);
   }
 
-  // Centered mode banner for Rewind, Pit-Stop Service, Replay Director, or interactive Photo Mode
-  // (placed cleanly below the top-left career strip and auto-sized to fit all text with margin).
+  // Mode banner for Rewind, Pit-Stop Service, Replay Director, Showcase, or interactive Photo Mode.
+  // Showcase banners dock cleanly at top-right (leaving the center sky unobstructed for aerial flybys).
   if (mode_overlay.show_banner) {
     ui::TextStyle btitle{};
-    btitle.size = 13.5f;
+    btitle.size = mode_overlay.banner_top_right ? 11.0f : 13.5f;
     btitle.color = ui::rgba(252, 253, 255, 255);
     ui::TextStyle bdet{};
-    bdet.size = 10.0f;
+    bdet.size = mode_overlay.banner_top_right ? 8.8f : 10.0f;
     bdet.color = ui::rgba(186, 204, 224, 242);
-    const float text_w = std::max(ui::List::measure(mode_overlay.banner_title, btitle),
-                                  ui::List::measure(mode_overlay.banner_detail, bdet));
-    const float bw = std::clamp(text_w + 38.0f, 380.0f, vw - 2.0f * pad);
-    const float bh = (mode_overlay.banner_progress >= 0.0f) ? 62.0f : 48.0f;
-    const float bx = 0.5f * (vw - bw);
-    const float by = pad + 96.0f;
+    const float max_bw = mode_overlay.banner_top_right ? std::min(430.0f, vw * 0.35f) : (vw - 2.0f * pad);
+    while (btitle.size > 8.8f && ui::List::measure(mode_overlay.banner_title, btitle) > max_bw - 32.0f) {
+      btitle.size -= 0.5f;
+    }
+    while (bdet.size > 7.6f && ui::List::measure(mode_overlay.banner_detail, bdet) > max_bw - 32.0f) {
+      bdet.size -= 0.4f;
+    }
+    const std::string bt_str = fit_hud_text(mode_overlay.banner_title, btitle, max_bw - 32.0f);
+    const std::string bd_str = fit_hud_text(mode_overlay.banner_detail, bdet, max_bw - 32.0f);
+    const float text_w = std::max(ui::List::measure(bt_str, btitle), ui::List::measure(bd_str, bdet));
+    const float bw = std::clamp(text_w + 34.0f, mode_overlay.banner_top_right ? 310.0f : 380.0f, max_bw);
+    const float bh = (mode_overlay.banner_progress >= 0.0f) ? 58.0f : 46.0f;
+    const float bx = mode_overlay.banner_top_right ? (vw - pad - bw) : (0.5f * (vw - bw));
+    const float by = mode_overlay.banner_top_right
+                         ? ((player_prog && total_cars > 1) ? (pad + 54.0f) : pad)
+                         : (pad + 96.0f);
     const uint32_t bacc = mode_overlay.banner_accent ? mode_overlay.banner_accent : accent;
     out_ui.shadow(bx, by, bx + bw, by + bh, ui::rgba(0, 0, 0, 145), 7.0f, 12.0f);
-    out_ui.rect(bx, by, bx + bw, by + bh, ui::rgba(12, 16, 24, 232), 7.0f);
-    out_ui.rect(bx, by, bx + 6.0f, by + bh, bacc, 3.0f);
-    out_ui.text(bx + 16.0f, by + 8.0f, mode_overlay.banner_title, btitle);
-    out_ui.text(bx + 16.0f, by + 27.0f, mode_overlay.banner_detail, bdet);
+    out_ui.rect(bx, by, bx + bw, by + bh, ui::rgba(12, 16, 24, 228), 7.0f);
+    if (mode_overlay.banner_top_right) {
+      out_ui.rect(bx + bw - 5.0f, by, bx + bw, by + bh, bacc, 3.0f);
+    } else {
+      out_ui.rect(bx, by, bx + 6.0f, by + bh, bacc, 3.0f);
+    }
+    const float tx = bx + (mode_overlay.banner_top_right ? 12.0f : 16.0f);
+    out_ui.text(tx, by + 8.0f, bt_str, btitle);
+    out_ui.text(tx, by + 25.0f, bd_str, bdet);
     if (mode_overlay.banner_progress >= 0.0f) {
       const float p01 = std::clamp(mode_overlay.banner_progress, 0.0f, 1.0f);
-      const float px0 = bx + 16.0f;
-      const float px1 = bx + bw - 16.0f;
-      const float py0 = by + 46.0f;
-      const float py1 = by + 54.0f;
+      const float px0 = tx;
+      const float px1 = bx + bw - 14.0f;
+      const float py0 = by + 43.0f;
+      const float py1 = by + 50.0f;
       out_ui.rect(px0, py0, px1, py1, ui::rgba(46, 56, 72, 220), 3.0f);
       out_ui.rect(px0, py0, px0 + (px1 - px0) * p01, py1, bacc, 3.0f);
     }
@@ -1486,6 +1516,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     auto veh = std::make_unique<drive::Vehicle>(base_params);
     veh->reset(drive::Vec3{grid[i].x, gy + 0.18, grid[i].z}, grid[i].heading_rad);
     veh->settle_on_ground(*ground);
+    if (showroom_mode && i == 0) {
+      const drive::Vec3 sp_settled = veh->position();
+      showroom_cam.set_anchor(float(sp_settled.x), float(gy), float(sp_settled.z));
+    }
     drive::init_consumables(consumables[i], base_params, tuning, 55.0);
     vehicles.push_back(std::move(veh));
 
@@ -2603,16 +2637,17 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (showcase_dir.active()) {
         const auto rpose = showcase_dir.rival_pose();
         const drive::Vec3 pfwd = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+        const float player_yaw = std::atan2(float(pfwd.x), float(pfwd.z));
         ShowcaseRivalGpuPose sr{};
         sr.active = true;
-        // Frame low-altitude showcase flyby cleanly ahead over the runway while preserving .fcx dynamics.
-        sr.position = {rpose.pos[0] + float(pfwd.x) * 34.0f,
-                       std::clamp(rpose.pos[1], float(ppos.y) + 5.5f, float(ppos.y) + 10.5f),
-                       rpose.pos[2] + float(pfwd.z) * 34.0f};
-        sr.yaw_rad = rpose.yaw_rad;
-        sr.pitch_rad = rpose.pitch_rad;
-        sr.roll_rad = rpose.roll_rad;
-        sr.scale = 1.55f;
+        // Frame the 3-jet Frecce Tricolori V-formation soaring cleanly in the center sky below the top HUD cards.
+        sr.position = {float(ppos.x) + float(pfwd.x) * 76.0f,
+                       float(ppos.y) + 10.8f + std::sin(float(vfx_time) * 0.9f) * 1.1f,
+                       float(ppos.z) + float(pfwd.z) * 76.0f};
+        sr.yaw_rad = player_yaw + 0.12f;
+        sr.pitch_rad = -0.05f + rpose.pitch_rad * 0.20f;
+        sr.roll_rad = 0.18f * std::sin(float(vfx_time) * 0.8f);
+        sr.scale = 1.15f;
         gpu_host.set_showcase_rival(sr);
       } else {
         gpu_host.set_showcase_rival(ShowcaseRivalGpuPose{});
@@ -2707,10 +2742,20 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       ov.banner_accent = ui::rgba(56, 206, 134, 255);
     } else if (showcase_dir.active()) {
       ov.show_banner = true;
-      ov.banner_title = showcase_dir.hud_banner();
+      ov.banner_top_right = true;
+      const auto* sev = showcase_dir.active_event();
+      if (sev) {
+        char stitle[128];
+        const int pct = std::clamp(int(std::round(showcase_dir.progress_01() * 100.0f)), 0, 100);
+        std::snprintf(stitle, sizeof(stitle), "SHOWCASE: %s [%s] %d%%", sev->rival_vehicle.c_str(),
+                      sev->hub.c_str(), pct);
+        ov.banner_title = stitle;
+      } else {
+        ov.banner_title = showcase_dir.hud_banner();
+      }
       ov.banner_detail = showcase_dir.using_real_recording()
-                             ? "HORIZON SHOWCASE - REAL .FCX RECORDING ACTIVE - BEAT THE RIVAL!"
-                             : "HORIZON SHOWCASE - FESTIVAL EVENT ACTIVE - BEAT THE RIVAL!";
+                             ? "HORIZON SHOWCASE - .FCX FLYBY ACTIVE - BEAT THE RIVAL"
+                             : "HORIZON SHOWCASE - FESTIVAL EVENT - BEAT THE RIVAL";
       ov.banner_progress = showcase_dir.progress_01();
       ov.banner_accent = ui::rgba(246, 152, 24, 255);
     } else if (!pit_ctrls.empty()) {
@@ -3426,11 +3471,27 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         build_vulkan_camera_vp(rview.eye, rview.target, rview.fovy_deg, aspect, rview.near_z, rview.far_z, vp);
       } else if (showroom_mode) {
         const auto view = showroom_cam.current_view();
-        eye = view.eye;
         cam_name = showroom_cam.status_label();
-        build_vulkan_camera_vp(view.eye, view.target, view.fovy_deg, aspect, 0.15f, 1200.0f, vp);
+        const float gx = float(vehicles[0]->position().x);
+        const float gy = float(vehicles[0]->position().y) + 0.55f;
+        const float gz = float(vehicles[0]->position().z);
+        if (game_shell.is_open()) {
+          const float ang = 0.62f;
+          eye = {gx + std::sin(ang) * 7.0f, gy + 1.35f, gz + std::cos(ang) * 7.0f};
+          build_vulkan_camera_vp(eye, {gx, gy, gz}, 38.0f, aspect, 0.15f, 1200.0f, vp);
+        } else {
+          eye = view.eye;
+          build_vulkan_camera_vp(view.eye, {gx, gy, gz}, std::clamp(view.fovy_deg, 32.0f, 52.0f), aspect, 0.15f,
+                                 1200.0f, vp);
+        }
       } else {
-        const auto cview = cam_rig.update_and_evaluate(*vehicles[0], float(dt));
+        auto cview = cam_rig.update_and_evaluate(*vehicles[0], float(dt));
+        if (!cview.is_cockpit) {
+          double cam_gy = 0.0;
+          if (backend->collision().sample_height(cview.eye[0], cview.eye[2], cam_gy)) {
+            cview.eye[1] = std::max(cview.eye[1], float(cam_gy) + 1.15f);
+          }
+        }
         eye = cview.eye;
         is_cockpit = cview.is_cockpit;
         cam_name = drive_camera_mode_name(cam_rig.mode());
@@ -3625,22 +3686,32 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const auto view = showroom_cam.current_view();
         cam_name = showroom_cam.status_label();
         const float gx = float(vehicles[0]->position().x);
-        const float gy = float(vehicles[0]->position().y) + 0.75f;
+        const float gy = float(vehicles[0]->position().y) + 0.55f;
         const float gz = float(vehicles[0]->position().z);
         const float dx = view.eye[0] - gx, dy = view.eye[1] - gy, dz = view.eye[2] - gz;
         const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-        if (dist < 3.6f || dist > 18.0f) {
+        if (game_shell.is_open()) {
+          const float ang = 0.62f;
+          eye = {gx + std::sin(ang) * 7.0f, gy + 1.35f, gz + std::cos(ang) * 7.0f};
+          build_vulkan_camera_vp(eye, {gx, gy, gz}, 38.0f, aspect, 0.15f, 1200.0f, vp);
+        } else if (dist < 3.6f || dist > 18.0f) {
           const float ang = 0.65f + float(double(step) * drive::Vehicle::kStep) * 0.25f;
-          eye = {gx + std::sin(ang) * 4.8f, gy + 1.15f, gz + std::cos(ang) * 4.8f};
+          eye = {gx + std::sin(ang) * 5.6f, gy + 1.25f, gz + std::cos(ang) * 5.6f};
           const std::array<float, 3> tgt{gx, gy, gz};
-          build_vulkan_camera_vp(eye, tgt, 40.0f, aspect, 0.15f, 1200.0f, vp);
+          build_vulkan_camera_vp(eye, tgt, 38.0f, aspect, 0.15f, 1200.0f, vp);
         } else {
           eye = view.eye;
           build_vulkan_camera_vp(view.eye, {gx, gy, gz}, std::clamp(view.fovy_deg, 32.0f, 52.0f), aspect, 0.15f,
                                  1200.0f, vp);
         }
       } else {
-        const auto cview = cam_rig.update_and_evaluate(*vehicles[0], 0.0f);
+        auto cview = cam_rig.update_and_evaluate(*vehicles[0], 0.0f);
+        if (!cview.is_cockpit) {
+          double cam_gy = 0.0;
+          if (backend->collision().sample_height(cview.eye[0], cview.eye[2], cam_gy)) {
+            cview.eye[1] = std::max(cview.eye[1], float(cam_gy) + 1.15f);
+          }
+        }
         eye = cview.eye;
         is_cockpit = cview.is_cockpit;
         cam_name = drive_camera_mode_name(cam_rig.mode());

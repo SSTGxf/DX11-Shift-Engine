@@ -113,6 +113,10 @@ void MultiGameShowroomCamera::reset_turntable(bool snap) {
   cam_ = HubCamera{};
   cam_.ground_y = floor_y_;
   cam_.set_focus(HubCameraFocus::kTurntable);
+  // Hero front-right 3/4 turntable angle looking slightly downward onto the paved stage/road.
+  cam_.target_yaw = 0.62f;
+  cam_.target_pitch = 0.22f;
+  cam_.target_dist = 5.75f;
   if (snap) {
     cam_.yaw = cam_.target_yaw;
     cam_.pitch = cam_.target_pitch;
@@ -283,26 +287,9 @@ bool MultiGameShowroomCamera::load_from_vfs(const shift::vfs::VirtualFileSystem&
   if (!selected) {
     if (!sequences_.empty()) {
       activate_sequence(0);
-    } else if (!presets_.empty()) {
-      size_t pick = 0;
-      static constexpr std::array<std::string_view, 3> kPreferredPresets = {
-          "CarColorSel",
-          "LiveryMainMenu",
-          "Upgrades_Main",
-      };
-      for (std::string_view pref : kPreferredPresets) {
-        bool found = false;
-        for (size_t i = 0; i < presets_.size(); ++i) {
-          if (eq_ci(presets_[i].name, pref)) {
-            pick = i;
-            found = true;
-            break;
-          }
-        }
-        if (found) break;
-      }
-      activate_preset(pick, /*snap=*/true);
     } else {
+      // Default to the classic 3/4 turntable showroom shot so the car is always framed cleanly
+      // above the ground plane; every disc preset remains available via C or --cam-preset.
       reset_turntable(/*snap=*/true);
     }
   }
@@ -418,6 +405,9 @@ ShowroomCameraView MultiGameShowroomCamera::current_view() const {
   out.eye[2] += anchor_z_;
   out.target[0] += anchor_x_;
   out.target[2] += anchor_z_;
+  if (mode_ == Mode::kTurntable) {
+    out.eye[1] = std::max(out.eye[1], floor_y_ + 1.55f);
+  }
   return out;
 }
 

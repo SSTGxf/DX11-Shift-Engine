@@ -447,42 +447,115 @@ void build_showcase_rival_mesh(std::vector<Vertex>& verts, std::vector<uint32_t>
   verts.clear();
   indices.clear();
   levels.clear();
-  auto push_box = [&](float x0, float y0, float z0, float x1, float y1, float z1) {
-    auto quad = [&](std::array<float, 3> a, std::array<float, 3> b, std::array<float, 3> c, std::array<float, 3> d,
-                    std::array<float, 3> n) {
-      const uint32_t i0 = uint32_t(verts.size());
-      verts.push_back(Vertex{{a[0], a[1], a[2]}, {n[0], n[1], n[2]}, {0.0f, 1.0f}, 1.0f, float(MaterialKind::kTextured)});
-      verts.push_back(Vertex{{b[0], b[1], b[2]}, {n[0], n[1], n[2]}, {1.0f, 1.0f}, 1.0f, float(MaterialKind::kTextured)});
-      verts.push_back(Vertex{{c[0], c[1], c[2]}, {n[0], n[1], n[2]}, {1.0f, 0.0f}, 1.0f, float(MaterialKind::kTextured)});
-      verts.push_back(Vertex{{d[0], d[1], d[2]}, {n[0], n[1], n[2]}, {0.0f, 0.0f}, 1.0f, float(MaterialKind::kTextured)});
-      indices.insert(indices.end(), {i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3});
-    };
-    quad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, {0, 0, 1});
-    quad({x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {0, 0, -1});
-    quad({x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}, {0, 1, 0});
-    quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, {0, -1, 0});
-    quad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, {-1, 0, 0});
-    quad({x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {1, 0, 0});
+
+  // Texture atlas (128x64):
+  //   u in [0.00, 0.50]: Tricolore navy/white/green/red jet fuselage & wings
+  //   u in [0.50, 0.66]: Green smoke ribbon
+  //   u in [0.66, 0.83]: White smoke ribbon
+  //   u in [0.83, 1.00]: Red smoke ribbon
+  auto push_tri = [&](std::array<float, 3> a, std::array<float, 3> b, std::array<float, 3> c, float u0, float u1) {
+    const float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    float nx = uy * vz - uz * vy;
+    float ny = uz * vx - ux * vz;
+    float nz = ux * vy - uy * vx;
+    const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (len > 1e-6f) {
+      nx /= len;
+      ny /= len;
+      nz /= len;
+    } else {
+      nx = 0.0f;
+      ny = 1.0f;
+      nz = 0.0f;
+    }
+    const uint32_t i0 = uint32_t(verts.size());
+    verts.push_back(Vertex{{a[0], a[1], a[2]}, {nx, ny, nz}, {u0, 0.5f}, 1.0f, float(MaterialKind::kTextured)});
+    verts.push_back(Vertex{{b[0], b[1], b[2]}, {nx, ny, nz}, {u1, 0.8f}, 1.0f, float(MaterialKind::kTextured)});
+    verts.push_back(Vertex{{c[0], c[1], c[2]}, {nx, ny, nz}, {u1, 0.2f}, 1.0f, float(MaterialKind::kTextured)});
+    indices.insert(indices.end(), {i0, i0 + 1, i0 + 2});
   };
-  // Sleek aerobatic jet silhouette (fuselage + swept delta wings + vertical tail fin + canopy).
-  push_box(-0.75f, -0.45f, -4.8f, 0.75f, 0.60f, 5.2f);   // fuselage
-  push_box(-0.42f, 0.60f, 0.6f, 0.42f, 1.08f, 2.8f);     // cockpit canopy
-  push_box(-5.60f, -0.10f, -1.8f, 5.60f, 0.14f, 0.9f);   // main wings
-  push_box(-2.20f, 0.05f, -4.6f, 2.20f, 0.20f, -3.4f);   // horizontal stabilizer
-  push_box(-0.12f, 0.55f, -4.7f, 0.12f, 2.55f, -2.9f);   // vertical tail fin
+  auto push_quad = [&](std::array<float, 3> a, std::array<float, 3> b, std::array<float, 3> c, std::array<float, 3> d,
+                       float u0, float u1) {
+    push_tri(a, b, c, u0, u1);
+    push_tri(a, c, d, u0, u1);
+  };
+
+  auto add_jet = [&](float ox, float oy, float oz, float smoke_u0, float smoke_u1) {
+    auto pt = [&](float x, float y, float z) -> std::array<float, 3> { return {ox + x, oy + y, oz + z}; };
+    // Pointed fuselage (tapered nose pyramid + mid-body + tail cone).
+    const auto nose = pt(0.0f, 0.0f, 5.4f);
+    const auto f_tl = pt(-0.48f, 0.38f, 1.4f), f_tr = pt(0.48f, 0.38f, 1.4f);
+    const auto f_bl = pt(-0.48f, -0.32f, 1.4f), f_br = pt(0.48f, -0.32f, 1.4f);
+    const auto r_tl = pt(-0.42f, 0.34f, -4.4f), r_tr = pt(0.42f, 0.34f, -4.4f);
+    const auto r_bl = pt(-0.42f, -0.28f, -4.4f), r_br = pt(0.42f, -0.28f, -4.4f);
+    push_tri(nose, f_tr, f_tl, 0.05f, 0.45f);
+    push_tri(nose, f_br, f_tr, 0.05f, 0.45f);
+    push_tri(nose, f_bl, f_br, 0.05f, 0.45f);
+    push_tri(nose, f_tl, f_bl, 0.05f, 0.45f);
+    push_quad(f_tl, f_tr, r_tr, r_tl, 0.05f, 0.45f);
+    push_quad(f_bl, r_bl, r_br, f_br, 0.05f, 0.45f);
+    push_quad(f_tr, f_br, r_br, r_tr, 0.05f, 0.45f);
+    push_quad(f_bl, f_tl, r_tl, r_bl, 0.05f, 0.45f);
+    push_quad(r_tl, r_tr, r_br, r_bl, 0.05f, 0.45f);
+
+    // Swept-back delta main wings (top & bottom faces).
+    const auto wl_f = pt(-0.46f, 0.02f, 1.2f), wl_b = pt(-0.44f, 0.02f, -2.0f), wl_tip = pt(-5.20f, -0.06f, -2.6f);
+    const auto wr_f = pt(0.46f, 0.02f, 1.2f), wr_b = pt(0.44f, 0.02f, -2.0f), wr_tip = pt(5.20f, -0.06f, -2.6f);
+    push_tri(wl_f, wl_b, wl_tip, 0.05f, 0.45f);
+    push_tri(wl_f, wl_tip, wl_b, 0.05f, 0.45f);
+    push_tri(wr_f, wr_tip, wr_b, 0.05f, 0.45f);
+    push_tri(wr_f, wr_b, wr_tip, 0.05f, 0.45f);
+
+    // Swept horizontal stabilizers.
+    const auto hl_f = pt(-0.36f, 0.08f, -3.1f), hl_b = pt(-0.36f, 0.08f, -4.4f), hl_tip = pt(-2.25f, 0.14f, -4.8f);
+    const auto hr_f = pt(0.36f, 0.08f, -3.1f), hr_b = pt(0.36f, 0.08f, -4.4f), hr_tip = pt(2.25f, 0.14f, -4.8f);
+    push_tri(hl_f, hl_b, hl_tip, 0.05f, 0.45f);
+    push_tri(hl_f, hl_tip, hl_b, 0.05f, 0.45f);
+    push_tri(hr_f, hr_tip, hr_b, 0.05f, 0.45f);
+    push_tri(hr_f, hr_b, hr_tip, 0.05f, 0.45f);
+
+    // Swept vertical tail fin.
+    const auto tf_f = pt(0.0f, 0.34f, -2.3f), tf_b = pt(0.0f, 0.34f, -4.4f), tf_top = pt(0.0f, 2.25f, -4.6f);
+    push_tri(tf_f, tf_top, tf_b, 0.05f, 0.45f);
+    push_tri(tf_f, tf_b, tf_top, 0.05f, 0.45f);
+
+    // Vivid Tricolori aerobatic smoke ribbon streaming behind each jet (crossed horizontal + vertical plumes).
+    const auto s0l = pt(-0.32f, 0.0f, -4.6f), s0r = pt(0.32f, 0.0f, -4.6f);
+    const auto s1l = pt(-1.15f, 0.0f, -28.0f), s1r = pt(1.15f, 0.0f, -28.0f);
+    push_quad(s0l, s0r, s1r, s1l, smoke_u0, smoke_u1);
+    push_quad(s0r, s0l, s1l, s1r, smoke_u0, smoke_u1);
+    const auto v0b = pt(0.0f, -0.28f, -4.6f), v0t = pt(0.0f, 0.28f, -4.6f);
+    const auto v1b = pt(0.0f, -0.95f, -28.0f), v1t = pt(0.0f, 0.95f, -28.0f);
+    push_quad(v0b, v0t, v1t, v1b, smoke_u0, smoke_u1);
+    push_quad(v0t, v0b, v1b, v1t, smoke_u0, smoke_u1);
+  };
+
+  // Classic 3-jet Frecce Tricolori V-formation (Green left wingman, White leader, Red right wingman).
+  add_jet(0.0f, 0.6f, 0.0f, 0.69f, 0.80f);      // Center leader — bright white smoke
+  add_jet(-8.2f, -0.5f, -5.8f, 0.53f, 0.64f);   // Left wingman — vivid Italian green smoke
+  add_jet(8.2f, -0.5f, -5.8f, 0.86f, 0.97f);    // Right wingman — vivid Italian red smoke
 
   fh1::RgbaImage img;
-  img.width = 64;
+  img.width = 128;
   img.height = 64;
-  img.rgba.resize(64u * 64u * 4u, 255);
+  img.rgba.resize(128u * 64u * 4u, 255);
   for (uint32_t y = 0; y < 64; ++y) {
-    for (uint32_t x = 0; x < 64; ++x) {
-      // Tricolore aerobatic livery (deep navy, crisp white, Italian red/green racing bands).
-      uint8_t r = 24, g = 46, b = 98;
-      if (y > 24 && y < 32) { r = 244; g = 246; b = 250; }
-      else if (y >= 32 && y < 38) { r = 220; g = 36; b = 36; }
-      else if (y >= 18 && y <= 24) { r = 28; g = 166; b = 76; }
-      const size_t o = (size_t(y) * 64u + x) * 4u;
+    for (uint32_t x = 0; x < 128; ++x) {
+      uint8_t r = 24, g = 46, b = 104;
+      if (x < 64) {
+        // Tricolore aerobatic jet fuselage livery (deep navy, crisp white, Italian red/green bands).
+        if (y > 26 && y < 34) { r = 244; g = 246; b = 250; }
+        else if (y >= 34 && y < 40) { r = 220; g = 36; b = 36; }
+        else if (y >= 20 && y <= 26) { r = 28; g = 172; b = 78; }
+      } else if (x < 85) {
+        r = 34; g = 196; b = 92;   // Green smoke plume
+      } else if (x < 107) {
+        r = 246; g = 248; b = 252; // White smoke plume
+      } else {
+        r = 232; g = 44; b = 46;   // Red smoke plume
+      }
+      const size_t o = (size_t(y) * 128u + x) * 4u;
       img.rgba[o + 0] = r; img.rgba[o + 1] = g; img.rgba[o + 2] = b; img.rgba[o + 3] = 255;
     }
   }

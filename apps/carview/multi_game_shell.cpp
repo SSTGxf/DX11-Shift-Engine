@@ -41,34 +41,34 @@ struct MenuItemSpec {
 
 constexpr std::array<MenuItemSpec, 8> kFm3MainMenu = {{
     {"SEASON PLAY", "ADVANCE THROUGH MOTORSPORT WORLD TOUR"},
-    {"EVENT LIST", "SELECT CIRCUITS, CLASSES & ENDURANCE CUPS"},
+    {"EVENT LIST", "SELECT CIRCUITS, CLASSES & ENDURANCE"},
     {"BUY CARS", "DEALERSHIP SHOWROOM - BROWSE & PURCHASE"},
     {"MY CARS", "GARAGE TURNTABLE - EQUIP & INSPECT CARS"},
     {"UPGRADE & TUNING", "INSTALL RACE PARTS & LIVE TELEMETRY TUNE"},
-    {"PAINT & LIVERY", "CUSTOM PAINT FINISH, VINYL SHAPES & LIVERY EDITOR"},
-    {"FREE PLAY", "QUICK GRID SETUP & IMMEDIATE TRACK SESSION"},
+    {"PAINT & LIVERY", "CUSTOM PAINT, VINYL SHAPES & LIVERIES"},
+    {"FREE PLAY", "QUICK GRID SETUP & LIVE TRACK SESSIONS"},
     {"RESUME DRIVE", "RETURN DIRECTLY TO LIVE TRACK VIEW"},
 }};
 
 constexpr std::array<MenuItemSpec, 8> kFm4MainMenu = {{
-    {"WORLD TOUR", "10-SEASON ADAPTIVE MOTORSPORT CHAMPIONSHIP"},
+    {"WORLD TOUR", "10-SEASON MOTORSPORT CHAMPIONSHIP"},
     {"EVENT LIST & RIVALS", "CIRCUITS, RIVALS GHOSTS & BOUNTY LADDERS"},
     {"BUY CARS", "DEALERSHIP SHOWROOM - BROWSE & PURCHASE"},
     {"MY CARS", "GARAGE TURNTABLE - EQUIP & INSPECT CARS"},
     {"UPGRADE & TUNING", "AFFINITY PARTS DISCOUNT & LIVE TELEMETRY"},
-    {"PAINT & LIVERY", "CUSTOM PAINT FINISH, VINYL SHAPES & LIVERY EDITOR"},
+    {"PAINT & LIVERY", "CUSTOM PAINT, VINYL SHAPES & LIVERIES"},
     {"AUTOVISTA", "EXPLORE SHOWROOM DETAIL & WALKAROUND VIEW"},
     {"RESUME DRIVE", "RETURN DIRECTLY TO LIVE TRACK VIEW"},
 }};
 
 constexpr std::array<MenuItemSpec, 8> kFh2MainMenu = {{
-    {"ROAD TRIP", "DRIVE ACROSS 6 SOUTHERN EUROPE FESTIVAL HUBS"},
+    {"ROAD TRIP", "DRIVE ACROSS 6 SOUTHERN EUROPE HUBS"},
     {"CHAMPIONSHIPS", "COMPETE IN MULTI-STAGE HORIZON SERIES"},
     {"BUCKET LISTS", "COMPLETE SIGNATURE OPEN-ROAD CHALLENGES"},
     {"AUTOSHOW", "FESTIVAL SHOWROOM - BROWSE & BUY NEW CARS"},
     {"GARAGE", "YOUR HORIZON COLLECTION - SWAP LIVE CAR"},
     {"UPGRADE & TUNING", "PERFORMANCE PARTS & LIVE HANDLING SETUP"},
-    {"PAINT & LIVERY", "CUSTOM PAINT FINISH, VINYL SHAPES & LIVERY EDITOR"},
+    {"PAINT & LIVERY", "CUSTOM PAINT, VINYL SHAPES & LIVERIES"},
     {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
 }};
 
@@ -99,7 +99,7 @@ constexpr std::array<PaintSwatchSpec, MultiGameShell::kPaintSwatchCount> kPaintS
     {"PAPAYA ORANGE", "PAPAYA", {0.96f, 0.44f, 0.06f}},
     {"PEARL WHITE", "PEARL", {0.94f, 0.95f, 0.97f}},
     {"RACING YELLOW", "YELLOW", {0.95f, 0.78f, 0.08f}},
-    {"BRITISH RACING GREEN", "BR GREEN", {0.06f, 0.32f, 0.18f}},
+    {"BRITISH RACING GREEN", "GREEN", {0.06f, 0.32f, 0.18f}},
     {"CARBON MATTE", "CARBON", {0.13f, 0.14f, 0.16f}},
     {"GULF POWDER BLUE", "GULF", {0.42f, 0.75f, 0.92f}},
     {"LIQUID SILVER", "SILVER", {0.74f, 0.78f, 0.83f}},
@@ -456,24 +456,30 @@ uint32_t class_badge_color(std::string_view cls) {
 
 void draw_class_pi_badge(ui::List& out_ui, float x, float y, float h, std::string_view cls, int pi) {
   const float cls_w = (cls.size() >= 2) ? 30.0f : 24.0f;
-  const float pi_w = 42.0f;
+  const float pi_w = 48.0f;
   const uint32_t ccol = class_badge_color(cls);
 
   out_ui.rect(x, y, x + cls_w, y + h, ccol, 3.0f);
-  out_ui.rect(x + cls_w + 1.0f, y, x + cls_w + 1.0f + pi_w, y + h, ui::rgba(240, 244, 250, 250), 3.0f);
+  out_ui.rect(x + cls_w + 1.0f, y, x + cls_w + 1.0f + pi_w, y + h, ui::rgba(244, 247, 252, 255), 3.0f);
 
   ui::TextStyle cst{};
-  cst.size = std::clamp(h * 0.56f, 8.5f, 13.0f);
+  cst.size = std::clamp(h * 0.54f, 8.5f, 12.5f);
+  cst.weight = 0.082f;
   cst.color = ui::rgba(255, 255, 255, 255);
   cst.align = ui::Align::kCenter;
   const float ty = y + 0.5f * (h - cst.size);
   out_ui.text(x + 0.5f * cls_w, ty, sanitize_ui_text(cls), cst);
 
-  ui::TextStyle pst = cst;
-  pst.color = ui::rgba(18, 22, 30, 255);
+  ui::TextStyle pst{};
+  pst.size = std::clamp(h * 0.48f, 8.2f, 11.0f);
+  pst.weight = 0.062f;
+  pst.tracking = 0.09f;
+  pst.color = ui::rgba(16, 20, 28, 255);
+  pst.align = ui::Align::kCenter;
+  const float pty = y + 0.5f * (h - pst.size);
   char pbuf[16];
   std::snprintf(pbuf, sizeof(pbuf), "%d", std::clamp(pi, 100, 999));
-  out_ui.text(x + cls_w + 1.0f + 0.5f * pi_w, ty, pbuf, pst);
+  out_ui.text(x + cls_w + 1.0f + 0.5f * pi_w, pty, pbuf, pst);
 }
 
 std::vector<ShellEventEntry> default_events_for_game(bool fh2, bool fm4) {
@@ -2551,7 +2557,7 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
 
   // Active car class + PI badge to the left of credits.
   const std::string cls = class_letter_for_pi(game_id_, active_car_pi());
-  const float pi_badge_w = (cls.size() >= 2 ? 30.0f : 24.0f) + 43.0f;
+  const float pi_badge_w = (cls.size() >= 2 ? 30.0f : 24.0f) + 49.0f;
   const float pi_x = cr_x - cr_w - 18.0f - pi_badge_w;
   if (pi_x > 460.0f) {
     draw_class_pi_badge(out_ui, pi_x, 15.0f, 22.0f, cls, active_car_pi());
@@ -2794,9 +2800,11 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
     const std::string mk = car ? (std::to_string(car->year) + " " + car->make_name) : badge_;
 
     ui::TextStyle nm_st{};
-    nm_st.size = 13.0f;
+    nm_st.size = 12.5f;
     nm_st.color = ui::rgba(250, 252, 255, 255);
-    out_ui.text(cx0 + 16.0f, cy0 + 30.0f, fit_text(cname, nm_st, cw - 34.0f), nm_st);
+    const float nm_max_w = cw - 34.0f;
+    while (nm_st.size > 7.8f && ui::List::measure(cname, nm_st) > nm_max_w) nm_st.size -= 0.7f;
+    out_ui.text(cx0 + 16.0f, cy0 + 31.0f + 0.5f * (12.5f - nm_st.size), fit_text(cname, nm_st, nm_max_w), nm_st);
 
     ui::TextStyle mk_st{};
     mk_st.size = 9.5f;
@@ -3601,7 +3609,7 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
 
     const int rival_pi = std::clamp(player_pi + (6 - static_cast<int>(i)) * 4, 100, 999);
     const std::string rcls = class_letter_for_pi(game_id_, rival_pi);
-    draw_class_pi_badge(out_ui, lx0 + col_w - 82.0f, y0 + 10.0f, 20.0f, rcls, rival_pi);
+    draw_class_pi_badge(out_ui, lx0 + col_w - 88.0f, y0 + 10.0f, 20.0f, rcls, rival_pi);
   }
 
   // Payout preview footer under starting grid.
