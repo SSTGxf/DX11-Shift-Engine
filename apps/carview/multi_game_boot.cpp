@@ -651,8 +651,16 @@ DriveCameraMode parse_camera_mode_arg(std::string_view s) {
   return DriveCameraMode::kChase;
 }
 
+struct DrivatarHudTag {
+  std::array<float, 3> position{};
+  std::string name;
+  std::string car_class;
+  int pi = 800;
+};
+
 struct HudModeOverlay {
   bool hide_all_hud = false;
+  bool is_showroom = false;
   bool show_mirror = false;
   bool show_banner = false;
   bool banner_top_right = false;
@@ -663,6 +671,796 @@ struct HudModeOverlay {
   float banner_progress = -1.0f;  // [0..1] draws progress bar when >= 0
   uint32_t banner_accent = 0;
   std::string assist_badge;
+
+  // FH2 Pillar 3: 3D-to-2D projected Drivatar overhead tags, Speed Trap flash/banner, Bonus Board toast.
+  bool has_view_proj = false;
+  std::array<float, 16> view_proj{};
+  std::array<float, 3> camera_eye{};
+  std::vector<DrivatarHudTag> drivatar_tags;
+  float speed_trap_flash_alpha = 0.0f;
+  bool show_speed_trap_banner = false;
+  std::string speed_trap_title;
+  std::string speed_trap_detail;
+  float speed_trap_alpha = 1.0f;
+  bool show_board_toast = false;
+  std::string board_toast_title;
+  std::string board_toast_detail;
+  float board_toast_alpha = 1.0f;
+};
+
+uint32_t fh2_class_badge_color(std::string_view cls, uint8_t alpha) {
+  if (cls == "S2") return ui::rgba(36, 118, 246, alpha);
+  if (cls == "S1") return ui::rgba(164, 62, 224, alpha);
+  if (cls == "A") return ui::rgba(224, 44, 48, alpha);
+  if (cls == "B") return ui::rgba(244, 126, 26, alpha);
+  if (cls == "C") return ui::rgba(232, 186, 28, alpha);
+  if (cls == "D") return ui::rgba(56, 164, 232, alpha);
+  return ui::rgba(48, 206, 112, alpha);
+}
+
+std::string format_comma_int(int value) {
+  const bool neg = value < 0;
+  std::string digits = std::to_string(neg ? -value : value);
+  std::string out;
+  out.reserve(digits.size() + digits.size() / 3u + 1u);
+  if (neg) out.push_back('-');
+  for (size_t i = 0; i < digits.size(); ++i) {
+    if (i > 0 && (digits.size() - i) % 3u == 0) out.push_back(',');
+    out.push_back(digits[i]);
+  }
+  return out;
+}
+
+inline drive::Quat quat_mul_norm(const drive::Quat& a, const drive::Quat& b) {
+  drive::Quat q{
+      a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+      a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+      a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+      a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  };
+  const double len = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+  if (len > 1e-9) {
+    q.x /= len;
+    q.y /= len;
+    q.z /= len;
+    q.w /= len;
+  } else {
+    q = {0.0, 0.0, 0.0, 1.0};
+  }
+  return q;
+}
+
+// Samples 4 wheel contact heights around (x, z, heading) to compute grounded chassis height + pitch/roll.
+void ground_road_vehicle_4wheels(const world::ICollisionWorld& col, double x, double z, double fallback_y,
+                                 double heading, double& out_y, drive::Quat& out_ori) {
+  const double fx = std::sin(heading);
+  const double fz = std::cos(heading);
+  const double rx = fz;
+  const double rz = -fx;
+  constexpr double kHalfWb = 1.30;
+  constexpr double kHalfTr = 0.80;
+
+  double center_y = fallback_y;
+  const bool have_center = col.sample_height(x, z, center_y);
+  auto sample_wheel = [&](double lx, double lz) -> double {
+    const double wx = x + rx * lx + fx * lz;
+    const double wz = z + rz * lx + fz * lz;
+    double wy = center_y;
+    if (col.sample_height(wx, wz, wy) && std::fabs(wy - center_y) < 1.8) {
+      return wy;
+    }
+    return center_y;
+  };
+  const double y_fl = sample_wheel(-kHalfTr, kHalfWb);
+  const double y_fr = sample_wheel(kHalfTr, kHalfWb);
+  const double y_rl = sample_wheel(-kHalfTr, -kHalfWb);
+  const double y_rr = sample_wheel(kHalfTr, -kHalfWb);
+  out_y = have_center ? (0.25 * (y_fl + y_fr + y_rl + y_rr)) : fallback_y;
+
+  const double y_front = 0.5 * (y_fl + y_fr);
+  const double y_rear = 0.5 * (y_rl + y_rr);
+  const double y_right = 0.5 * (y_fr + y_rr);
+  const double y_left = 0.5 * (y_fl + y_rl);
+  const double slope_pitch = std::clamp(std::atan2(y_front - y_rear, 2.0 * kHalfWb), -0.26, 0.26);
+  const double slope_roll = std::clamp(std::atan2(y_right - y_left, 2.0 * kHalfTr), -0.22, 0.22);
+
+  const drive::Quat q_yaw{0.0, std::sin(heading * 0.5), 0.0, std::cos(heading * 0.5)};
+  const drive::Quat q_pitch{std::sin(-slope_pitch * 0.5), 0.0, 0.0, std::cos(-slope_pitch * 0.5)};
+  const drive::Quat q_roll{0.0, 0.0, std::sin(slope_roll * 0.5), std::cos(slope_roll * 0.5)};
+  out_ori = quat_mul_norm(q_yaw, quat_mul_norm(q_pitch, q_roll));
+}
+
+struct Fh2TrafficAgent {
+  uint32_t id = 0;
+  int road = -1;
+  int dir = 1;
+  double s = 0.0;
+  double lateral = 2.2;
+  double speed = 16.0;
+  double base_speed = 17.0;
+  double accel = 0.0;
+  drive::Vec3 position{};
+  drive::Quat orientation{};
+  double heading = 0.0;
+  double steer_angle = 0.0;
+  double wheel_spin = 0.0;
+  bool braking = false;
+  bool active = false;
+  size_t asset_slot = 0;
+  std::array<float, 3> paint{0.82f, 0.84f, 0.86f};
+};
+
+struct Fh2DrivatarAgent {
+  uint32_t id = 0;
+  std::string name;
+  std::string car_class;
+  int pi = 800;
+  int road = -1;
+  int dir = 1;
+  double s = 0.0;
+  double lateral = 2.2;
+  double target_lateral = 2.2;
+  double speed = 28.0;
+  double base_speed = 30.0;
+  double accel = 0.0;
+  drive::Vec3 position{};
+  drive::Quat orientation{};
+  double heading = 0.0;
+  double steer_angle = 0.0;
+  double wheel_spin = 0.0;
+  bool braking = false;
+  bool active = false;
+  size_t asset_slot = 0;
+  std::array<float, 3> paint{0.86f, 0.11f, 0.10f};
+};
+
+struct Fh2SpeedTrapInstance {
+  std::string id;
+  std::string name;
+  std::array<double, 3> road_center{};
+  std::array<float, 3> gantry_pos{};
+  float yaw_rad = 0.0f;
+  bool triggered = false;
+  double best_kmh = 0.0;
+};
+
+struct BoardDebrisParticle {
+  std::array<float, 3> pos{};
+  std::array<float, 3> vel{};
+  float spin = 0.0f;
+  float spin_rate = 0.0f;
+  float size_x = 0.14f;
+  float size_y = 0.34f;
+  float age = 0.0f;
+  float life = 1.6f;
+  float ground_y = 0.0f;
+  bool is_gold = false;
+};
+
+class Fh2RoadAiSystem {
+ public:
+  static constexpr size_t kTrafficTargetCount = 14u;
+  static constexpr size_t kDrivatarCount = 6u;
+  static constexpr double kEuroRightLaneM = 2.2;
+
+  void reset() {
+    traffic_.clear();
+    drivatars_.clear();
+    initialized_ = false;
+  }
+
+  void populate_initial(const traffic::Roads* roads, const world::ICollisionWorld& col, const drive::Vec3& player_pos,
+                        double player_heading) {
+    traffic_.clear();
+    drivatars_.clear();
+    rng_ = 0x464832524F414453ULL;
+
+    static const std::array<std::array<float, 3>, 10> kTrafficPaints{{
+        {0.90f, 0.91f, 0.93f},  // Alpine White
+        {0.64f, 0.68f, 0.72f},  // Mediterranean Silver
+        {0.24f, 0.27f, 0.31f},  // Slate Grey
+        {0.10f, 0.22f, 0.44f},  // Midnight Navy
+        {0.22f, 0.34f, 0.24f},  // Tuscan Olive
+        {0.46f, 0.10f, 0.14f},  // Deep Burgundy
+        {0.76f, 0.68f, 0.50f},  // Riviera Champagne
+        {0.34f, 0.54f, 0.72f},  // Glacier Blue
+        {0.16f, 0.18f, 0.21f},  // Graphite Metallic
+        {0.74f, 0.16f, 0.14f},  // Classic Red
+    }};
+
+    struct DrivatarSeed {
+      const char* name;
+      const char* car_class;
+      int pi;
+      double cruise_mps;
+      std::array<float, 3> paint;
+    };
+    static const std::array<DrivatarSeed, kDrivatarCount> kDrivatarRoster{{
+        {"LUCA ROSSI", "A", 784, 29.0, {0.86f, 0.11f, 0.10f}},
+        {"CAMILLE LAURENT", "S1", 845, 33.0, {0.10f, 0.42f, 0.90f}},
+        {"MATTEO CONTI", "S1", 872, 35.0, {0.96f, 0.78f, 0.08f}},
+        {"SOPHIE MOREAU", "A", 765, 27.5, {0.94f, 0.94f, 0.96f}},
+        {"MARCO BIANCHI", "S2", 918, 38.0, {0.98f, 0.44f, 0.06f}},
+        {"ELENA RICCI", "B", 695, 24.5, {0.18f, 0.76f, 0.24f}},
+    }};
+
+    const bool have_roads = (roads != nullptr && !roads->roads().empty());
+    const double pfx = std::sin(player_heading);
+    const double pfz = std::cos(player_heading);
+    const double prx = pfz;
+    const double prz = -pfx;
+
+    traffic::RoadHit player_hit{};
+    int player_road = -1;
+    int player_dir = 1;
+    double player_s = 0.0;
+    if (have_roads) {
+      player_hit = roads->nearest(player_pos.x, player_pos.z, false, 140.0);
+      if (player_hit.road >= 0 && size_t(player_hit.road) < roads->roads().size()) {
+        player_road = player_hit.road;
+        player_s = player_hit.s;
+        std::array<double, 2> rtan{0.0, 1.0};
+        (void)roads->point_at(player_road, player_s, nullptr, &rtan);
+        player_dir = (rtan[0] * pfx + rtan[1] * pfz >= 0.0) ? 1 : -1;
+      }
+    }
+
+    auto has_clearance = [&](double x, double z, double min_player_d, double min_car_d) -> bool {
+      if (std::hypot(x - player_pos.x, z - player_pos.z) < min_player_d) return false;
+      for (const auto& t : traffic_) {
+        if (t.active && std::hypot(x - t.position.x, z - t.position.z) < min_car_d) return false;
+      }
+      for (const auto& d : drivatars_) {
+        if (d.active && std::hypot(x - d.position.x, z - d.position.z) < min_car_d) return false;
+      }
+      return true;
+    };
+
+    auto place_on_road = [&](int road_idx, double s, int dir, double lat, const world::ICollisionWorld& c,
+                             drive::Vec3& out_pos, drive::Quat& out_ori, double& out_head) -> bool {
+      if (!have_roads || road_idx < 0 || size_t(road_idx) >= roads->roads().size()) return false;
+      std::array<double, 2> tan{0.0, 1.0};
+      const traffic::P3 pt = roads->point_at(road_idx, s, nullptr, &tan);
+      const double fx = tan[0] * double(dir);
+      const double fz = tan[1] * double(dir);
+      const auto rgt = traffic::right_of(fx, fz);
+      const double wx = pt.x + rgt[0] * lat;
+      const double wz = pt.z + rgt[1] * lat;
+      double gy = pt.y;
+      if (!c.sample_height(wx, wz, gy)) {
+        // Require valid ground near the loaded collision window.
+        if (std::hypot(wx - player_pos.x, wz - player_pos.z) < 220.0) return false;
+      }
+      out_head = std::atan2(fx, fz);
+      double grounded_y = gy;
+      ground_road_vehicle_4wheels(c, wx, wz, gy, out_head, grounded_y, out_ori);
+      out_pos = {wx, grounded_y, wz};
+      return true;
+    };
+
+    // 1. Place 4-5 guaranteed traffic vehicles 38m..155m directly ahead along the player's road
+    //    (alternating oncoming & same-direction lanes so Southern Europe highways look alive immediately).
+    auto try_add_traffic_at_walk = [&](double dist_along, int walk_dir, int travel_dir, double speed_mps) -> bool {
+      if (traffic_.size() >= kTrafficTargetCount) return false;
+      if (player_road >= 0) {
+        int r = player_road;
+        double s = player_s;
+        int d = walk_dir;
+        if (walk_along(*roads, r, s, d, dist_along, uint32_t(traffic_.size() + 1u))) {
+          const auto& rd = roads->roads()[size_t(r)];
+          int car_dir = (travel_dir == walk_dir) ? d : (rd.oneway ? d : -d);
+          drive::Vec3 pos{};
+          drive::Quat ori{};
+          double head = 0.0;
+          if (place_on_road(r, s, car_dir, kEuroRightLaneM, col, pos, ori, head) &&
+              has_clearance(pos.x, pos.z, 28.0, 20.0)) {
+            Fh2TrafficAgent a{};
+            a.id = uint32_t(traffic_.size() + 1u);
+            a.road = r;
+            a.dir = car_dir;
+            a.s = s;
+            a.lateral = kEuroRightLaneM;
+            a.base_speed = speed_mps;
+            a.speed = speed_mps;
+            a.position = pos;
+            a.orientation = ori;
+            a.heading = head;
+            a.active = true;
+            a.asset_slot = traffic_.size();
+            a.paint = kTrafficPaints[traffic_.size() % kTrafficPaints.size()];
+            traffic_.push_back(a);
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    static constexpr std::array<double, 5> kAheadTrafficDist = {42.0, 74.0, 108.0, 144.0, 188.0};
+    for (size_t i = 0; i < kAheadTrafficDist.size(); ++i) {
+      const int travel_dir = (i % 2 == 0) ? -player_dir : player_dir;
+      const double spd = 14.5 + double(i % 4) * 2.1;
+      (void)try_add_traffic_at_walk(kAheadTrafficDist[i], player_dir, travel_dir, spd);
+    }
+
+    // 2. Fill remaining traffic slots up to 14 across nearby Anthem.nav roads (30m..300m ahead & behind).
+    if (have_roads && traffic_.size() < kTrafficTargetCount) {
+      const auto segs = roads->segments_within(player_pos.x, player_pos.z, 300.0);
+      if (!segs.empty()) {
+        const size_t stride = std::max<size_t>(1, segs.size() / 48u);
+        for (size_t pass = 0; pass < 3 && traffic_.size() < kTrafficTargetCount; ++pass) {
+          for (size_t idx = pass; idx < segs.size() && traffic_.size() < kTrafficTargetCount; idx += stride) {
+            const int r = segs[idx].first;
+            const int seg = segs[idx].second;
+            if (r < 0 || size_t(r) >= roads->roads().size()) continue;
+            const auto& rd = roads->roads()[size_t(r)];
+            if (rd.disabled || rd.length < 18.0 || seg < 0 || size_t(seg) >= rd.s.size()) continue;
+            const double s = std::clamp(rd.s[size_t(seg)] + 6.0, 2.0, std::max(2.0, rd.length - 2.0));
+            const int car_dir = (!rd.oneway && ((traffic_.size() + pass) % 2 == 1)) ? -1 : 1;
+            drive::Vec3 pos{};
+            drive::Quat ori{};
+            double head = 0.0;
+            if (!place_on_road(r, s, car_dir, kEuroRightLaneM, col, pos, ori, head)) continue;
+            const double pd = std::hypot(pos.x - player_pos.x, pos.z - player_pos.z);
+            if (pd < 32.0 || pd > 295.0) continue;
+            if (!has_clearance(pos.x, pos.z, 32.0, 22.0)) continue;
+
+            Fh2TrafficAgent a{};
+            a.id = uint32_t(traffic_.size() + 1u);
+            a.road = r;
+            a.dir = car_dir;
+            a.s = s;
+            a.lateral = kEuroRightLaneM;
+            a.base_speed = 13.5 + double(next_rand_u32() % 9u);
+            a.speed = a.base_speed;
+            a.position = pos;
+            a.orientation = ori;
+            a.heading = head;
+            a.active = true;
+            a.asset_slot = traffic_.size();
+            a.paint = kTrafficPaints[traffic_.size() % kTrafficPaints.size()];
+            traffic_.push_back(a);
+          }
+        }
+      }
+      // Backfill along main road forward & backward if nearby network had few branches.
+      for (int b = 0; b < 16 && traffic_.size() < kTrafficTargetCount; ++b) {
+        const double dist = 48.0 + double(b) * 26.0;
+        const int wdir = (b % 2 == 0) ? -player_dir : player_dir;
+        const int tdir = (b % 3 == 0) ? -wdir : wdir;
+        (void)try_add_traffic_at_walk(dist, wdir, tdir, 14.0 + double(b % 6) * 1.5);
+      }
+    }
+
+    // Fallback straight road traffic if Anthem.nav is absent (synthetic/partial disc).
+    while (traffic_.size() < kTrafficTargetCount) {
+      const size_t idx = traffic_.size();
+      const bool oncoming = (idx % 2 == 0);
+      const double along = (idx < 5) ? (40.0 + double(idx) * 28.0) : ((idx % 3 == 0 ? -1.0 : 1.0) * (50.0 + double(idx) * 19.0));
+      const double lat = oncoming ? -kEuroRightLaneM : kEuroRightLaneM;
+      const double wx = player_pos.x + pfx * along + prx * lat;
+      const double wz = player_pos.z + pfz * along + prz * lat;
+      const double head = oncoming ? (player_heading + 3.141592653589793) : player_heading;
+      double gy = player_pos.y;
+      drive::Quat ori{};
+      ground_road_vehicle_4wheels(col, wx, wz, gy, head, gy, ori);
+      Fh2TrafficAgent a{};
+      a.id = uint32_t(idx + 1u);
+      a.road = -1;
+      a.dir = oncoming ? -1 : 1;
+      a.lateral = kEuroRightLaneM;
+      a.base_speed = 15.0 + double(idx % 5) * 1.6;
+      a.speed = a.base_speed;
+      a.position = {wx, gy, wz};
+      a.orientation = ori;
+      a.heading = head;
+      a.active = true;
+      a.asset_slot = idx;
+      a.paint = kTrafficPaints[idx % kTrafficPaints.size()];
+      traffic_.push_back(a);
+    }
+
+    // 3. Spawn 6 Roaming Horizon Drivatars (40m..240m, first 3 visibly ahead along the highway!).
+    static constexpr std::array<double, kDrivatarCount> kDrivatarInitDist = {58.0, 122.0, 186.0, 82.0, 154.0, 215.0};
+    for (size_t di = 0; di < kDrivatarCount; ++di) {
+      const auto& seed = kDrivatarRoster[di];
+      Fh2DrivatarAgent dr{};
+      dr.id = uint32_t(100u + di);
+      dr.name = seed.name;
+      dr.car_class = seed.car_class;
+      dr.pi = seed.pi;
+      dr.base_speed = seed.cruise_mps;
+      dr.speed = seed.cruise_mps;
+      dr.lateral = kEuroRightLaneM;
+      dr.target_lateral = kEuroRightLaneM;
+      dr.asset_slot = di;
+      dr.paint = seed.paint;
+
+      bool placed = false;
+      if (player_road >= 0 && di < 3u) {
+        int r = player_road;
+        double s = player_s;
+        int d = player_dir;
+        if (walk_along(*roads, r, s, d, kDrivatarInitDist[di], dr.id)) {
+          const auto& rd = roads->roads()[size_t(r)];
+          const int car_dir = (di == 1u && !rd.oneway) ? -d : d;
+          if (place_on_road(r, s, car_dir, kEuroRightLaneM, col, dr.position, dr.orientation, dr.heading) &&
+              has_clearance(dr.position.x, dr.position.z, 38.0, 18.0)) {
+            dr.road = r;
+            dr.dir = car_dir;
+            dr.s = s;
+            dr.active = true;
+            placed = true;
+          }
+        }
+      }
+      if (!placed && have_roads) {
+        const auto segs = roads->segments_within(player_pos.x, player_pos.z, 240.0);
+        if (!segs.empty()) {
+          const size_t stride = std::max<size_t>(1, segs.size() / 32u);
+          for (size_t k = di; k < segs.size(); k += stride) {
+            const int r = segs[k].first;
+            const int seg = segs[k].second;
+            if (r < 0 || size_t(r) >= roads->roads().size()) continue;
+            const auto& rd = roads->roads()[size_t(r)];
+            if (rd.disabled || rd.length < 24.0 || seg < 0 || size_t(seg) >= rd.s.size()) continue;
+            const double s = std::clamp(rd.s[size_t(seg)] + 8.0, 2.0, std::max(2.0, rd.length - 2.0));
+            const int car_dir = (!rd.oneway && (di % 2 == 1)) ? -1 : 1;
+            if (!place_on_road(r, s, car_dir, kEuroRightLaneM, col, dr.position, dr.orientation, dr.heading)) continue;
+            const double pd = std::hypot(dr.position.x - player_pos.x, dr.position.z - player_pos.z);
+            if (pd < 42.0 || pd > 235.0) continue;
+            if (!has_clearance(dr.position.x, dr.position.z, 42.0, 22.0)) continue;
+            dr.road = r;
+            dr.dir = car_dir;
+            dr.s = s;
+            dr.active = true;
+            placed = true;
+            break;
+          }
+        }
+      }
+      if (!placed) {
+        const bool ahead = (di < 4u);
+        const double along = (ahead ? 1.0 : -1.0) * kDrivatarInitDist[di];
+        const double lat = (di % 2 == 0) ? kEuroRightLaneM : -kEuroRightLaneM;
+        const double wx = player_pos.x + pfx * along + prx * lat;
+        const double wz = player_pos.z + pfz * along + prz * lat;
+        const double head = (di % 2 == 0) ? player_heading : (player_heading + 3.141592653589793);
+        double gy = player_pos.y;
+        ground_road_vehicle_4wheels(col, wx, wz, gy, head, gy, dr.orientation);
+        dr.position = {wx, gy, wz};
+        dr.heading = head;
+        dr.road = -1;
+        dr.dir = (di % 2 == 0) ? 1 : -1;
+        dr.active = true;
+      }
+      drivatars_.push_back(std::move(dr));
+    }
+    initialized_ = true;
+  }
+
+  void step(double dt, const traffic::Roads* roads, const world::ICollisionWorld& col, const drive::Vec3& player_pos,
+            double player_heading, double player_speed) {
+    if (!initialized_ || dt <= 0.0) return;
+    const bool have_roads = (roads != nullptr && !roads->roads().empty());
+    const double pfx = std::sin(player_heading);
+    const double pfz = std::cos(player_heading);
+
+    auto nearest_obstacle_ahead = [&](uint32_t self_id, const drive::Vec3& pos, double heading,
+                                      double& out_gap, double& out_speed) -> bool {
+      const double fx = std::sin(heading);
+      const double fz = std::cos(heading);
+      const double rx = fz;
+      const double rz = -fx;
+      bool found = false;
+      out_gap = 1e9;
+      out_speed = 40.0;
+
+      auto test_other = [&](const drive::Vec3& opos, double ospeed) {
+        const double dx = opos.x - pos.x;
+        const double dz = opos.z - pos.z;
+        const double along = dx * fx + dz * fz;
+        if (along <= 1.5 || along > 42.0) return;
+        const double lat = std::fabs(dx * rx + dz * rz);
+        if (lat > 2.8) return;
+        if (along < out_gap) {
+          out_gap = along;
+          out_speed = ospeed;
+          found = true;
+        }
+      };
+
+      // Check player vehicle.
+      const double p_proj = pfx * fx + pfz * fz;
+      test_other(player_pos, (p_proj > 0.25) ? std::max(0.0, player_speed) : 0.0);
+
+      for (const auto& t : traffic_) {
+        if (!t.active || t.id == self_id) continue;
+        test_other(t.position, t.speed);
+      }
+      for (const auto& d : drivatars_) {
+        if (!d.active || d.id == self_id) continue;
+        test_other(d.position, d.speed);
+      }
+      return found;
+    };
+
+    auto recycle_agent = [&](uint32_t id, int& road_io, double& s_io, int& dir_io, drive::Vec3& pos_io,
+                             drive::Quat& ori_io, double& head_io, double min_r, double max_r) {
+      if (have_roads) {
+        const auto segs = roads->segments_within(player_pos.x, player_pos.z, max_r);
+        if (!segs.empty()) {
+          const size_t start = size_t(next_rand_u32()) % segs.size();
+          for (size_t tries = 0; tries < std::min<size_t>(segs.size(), 40u); ++tries) {
+            const auto [r, seg] = segs[(start + tries * 7u) % segs.size()];
+            if (r < 0 || size_t(r) >= roads->roads().size()) continue;
+            const auto& rd = roads->roads()[size_t(r)];
+            if (rd.disabled || rd.length < 20.0 || seg < 0 || size_t(seg) >= rd.s.size()) continue;
+            const double s = std::clamp(rd.s[size_t(seg)] + 4.0, 2.0, std::max(2.0, rd.length - 2.0));
+            const int d = (!rd.oneway && ((id + next_rand_u32()) % 2u == 1u)) ? -1 : 1;
+            std::array<double, 2> tan{0.0, 1.0};
+            const traffic::P3 pt = roads->point_at(r, s, nullptr, &tan);
+            const double fx = tan[0] * double(d);
+            const double fz = tan[1] * double(d);
+            const auto rgt = traffic::right_of(fx, fz);
+            const double wx = pt.x + rgt[0] * kEuroRightLaneM;
+            const double wz = pt.z + rgt[1] * kEuroRightLaneM;
+            const double pd = std::hypot(wx - player_pos.x, wz - player_pos.z);
+            if (pd < min_r || pd > max_r) continue;
+            double gy = pt.y;
+            if (!col.sample_height(wx, wz, gy)) continue;
+            road_io = r;
+            s_io = s;
+            dir_io = d;
+            head_io = std::atan2(fx, fz);
+            ground_road_vehicle_4wheels(col, wx, wz, gy, head_io, gy, ori_io);
+            pos_io = {wx, gy, wz};
+            return;
+          }
+        }
+      }
+      // Straight-line recycle fallback.
+      const double along = (next_rand_u32() % 2u == 0u ? 1.0 : -1.0) * (min_r + 40.0);
+      const double lat = (dir_io > 0) ? kEuroRightLaneM : -kEuroRightLaneM;
+      const double wx = player_pos.x + pfx * along + pfz * lat;
+      const double wz = player_pos.z + pfz * along - pfx * lat;
+      double gy = player_pos.y;
+      head_io = (dir_io > 0) ? player_heading : (player_heading + 3.141592653589793);
+      ground_road_vehicle_4wheels(col, wx, wz, gy, head_io, gy, ori_io);
+      pos_io = {wx, gy, wz};
+      road_io = -1;
+    };
+
+    // Update 14 traffic vehicles.
+    for (auto& t : traffic_) {
+      if (!t.active) continue;
+      double target_spd = t.base_speed;
+      if (have_roads && t.road >= 0 && size_t(t.road) < roads->roads().size()) {
+        const auto& rd = roads->roads()[size_t(t.road)];
+        int seg = 0;
+        (void)roads->point_at(t.road, t.s, &seg, nullptr);
+        if (seg >= 0 && size_t(seg) < rd.radius.size() && rd.radius[size_t(seg)] > 2.0 &&
+            rd.radius[size_t(seg)] < 80.0) {
+          target_spd = std::min(target_spd, std::sqrt(5.5 * rd.radius[size_t(seg)]));
+        }
+      }
+      double gap = 1e9, ahead_spd = 40.0;
+      bool slowing_for_obstacle = false;
+      if (nearest_obstacle_ahead(t.id, t.position, t.heading, gap, ahead_spd)) {
+        if (gap < 9.5) {
+          target_spd = 0.0;
+          slowing_for_obstacle = true;
+        } else if (gap < 34.0) {
+          const double blend = std::clamp((gap - 9.5) / 24.5, 0.0, 1.0);
+          const double desired = ahead_spd * 0.92 + (target_spd - ahead_spd * 0.92) * blend;
+          if (desired < target_spd - 0.5) slowing_for_obstacle = true;
+          target_spd = std::min(target_spd, desired);
+        }
+      }
+      const double raw_accel = (target_spd - t.speed) * 2.4;
+      t.accel = std::clamp(raw_accel, -8.5, 2.8);
+      t.speed = std::clamp(t.speed + t.accel * dt, 0.0, 26.0);
+      t.braking = slowing_for_obstacle || (t.accel < -0.55) || (t.speed < 1.0);
+      t.wheel_spin += t.speed * dt / 0.33;
+
+      const double prev_head = t.heading;
+      if (have_roads && t.road >= 0 && size_t(t.road) < roads->roads().size()) {
+        if (!walk_along(*roads, t.road, t.s, t.dir, t.speed * dt, t.id)) {
+          recycle_agent(t.id, t.road, t.s, t.dir, t.position, t.orientation, t.heading, 110.0, 290.0);
+          continue;
+        }
+        std::array<double, 2> tan{0.0, 1.0};
+        const traffic::P3 pt = roads->point_at(t.road, t.s, nullptr, &tan);
+        const double fx = tan[0] * double(t.dir);
+        const double fz = tan[1] * double(t.dir);
+        const auto rgt = traffic::right_of(fx, fz);
+        const double wx = pt.x + rgt[0] * t.lateral;
+        const double wz = pt.z + rgt[1] * t.lateral;
+        const double target_head = std::atan2(fx, fz);
+        t.heading = lerp_angle(prev_head, target_head, std::clamp(dt * 8.0, 0.0, 1.0));
+        t.steer_angle = std::clamp(wrap_angle(target_head - prev_head) * 2.2, -0.42, 0.42);
+        double gy = pt.y;
+        ground_road_vehicle_4wheels(col, wx, wz, gy, t.heading, gy, t.orientation);
+        t.position = {wx, gy, wz};
+      } else {
+        const double wx = t.position.x + std::sin(t.heading) * t.speed * dt;
+        const double wz = t.position.z + std::cos(t.heading) * t.speed * dt;
+        double gy = t.position.y;
+        ground_road_vehicle_4wheels(col, wx, wz, gy, t.heading, gy, t.orientation);
+        t.position = {wx, gy, wz};
+        t.steer_angle = 0.0;
+      }
+
+      if (std::hypot(t.position.x - player_pos.x, t.position.z - player_pos.z) > 325.0) {
+        recycle_agent(t.id, t.road, t.s, t.dir, t.position, t.orientation, t.heading, 120.0, 290.0);
+      }
+    }
+
+    // Update 6 roaming Horizon Drivatars.
+    for (auto& dr : drivatars_) {
+      if (!dr.active) continue;
+      double target_spd = dr.base_speed;
+      if (have_roads && dr.road >= 0 && size_t(dr.road) < roads->roads().size()) {
+        const auto& rd = roads->roads()[size_t(dr.road)];
+        int seg = 0;
+        (void)roads->point_at(dr.road, dr.s, &seg, nullptr);
+        if (seg >= 0 && size_t(seg) < rd.radius.size() && rd.radius[size_t(seg)] > 2.0 &&
+            rd.radius[size_t(seg)] < 110.0) {
+          target_spd = std::min(target_spd, std::sqrt(9.5 * rd.radius[size_t(seg)]));
+        }
+      }
+      double gap = 1e9, ahead_spd = 45.0;
+      dr.target_lateral = kEuroRightLaneM;
+      bool slowing = false;
+      if (nearest_obstacle_ahead(dr.id, dr.position, dr.heading, gap, ahead_spd)) {
+        if (gap < 28.0 && ahead_spd < dr.base_speed - 3.0) {
+          // Overtake smoothly around slower road traffic.
+          dr.target_lateral = -1.6;
+        }
+        if (gap < 10.0) {
+          target_spd = std::min(target_spd, std::max(0.0, ahead_spd * 0.85));
+          slowing = true;
+        } else if (gap < 26.0) {
+          const double blend = std::clamp((gap - 10.0) / 16.0, 0.0, 1.0);
+          target_spd = std::min(target_spd, ahead_spd + (target_spd - ahead_spd) * blend);
+          if (target_spd < dr.speed - 1.5) slowing = true;
+        }
+      }
+      dr.lateral += (dr.target_lateral - dr.lateral) * std::clamp(dt * 3.5, 0.0, 1.0);
+      const double raw_accel = (target_spd - dr.speed) * 2.8;
+      dr.accel = std::clamp(raw_accel, -10.5, 5.8);
+      dr.speed = std::clamp(dr.speed + dr.accel * dt, 0.0, 42.0);
+      dr.braking = slowing || (dr.accel < -1.0);
+      dr.wheel_spin += dr.speed * dt / 0.33;
+
+      const double prev_head = dr.heading;
+      if (have_roads && dr.road >= 0 && size_t(dr.road) < roads->roads().size()) {
+        if (!walk_along(*roads, dr.road, dr.s, dr.dir, dr.speed * dt, dr.id)) {
+          recycle_agent(dr.id, dr.road, dr.s, dr.dir, dr.position, dr.orientation, dr.heading, 95.0, 235.0);
+          continue;
+        }
+        std::array<double, 2> tan{0.0, 1.0};
+        const traffic::P3 pt = roads->point_at(dr.road, dr.s, nullptr, &tan);
+        const double fx = tan[0] * double(dr.dir);
+        const double fz = tan[1] * double(dr.dir);
+        const auto rgt = traffic::right_of(fx, fz);
+        const double wx = pt.x + rgt[0] * dr.lateral;
+        const double wz = pt.z + rgt[1] * dr.lateral;
+        const double target_head = std::atan2(fx, fz);
+        dr.heading = lerp_angle(prev_head, target_head, std::clamp(dt * 9.5, 0.0, 1.0));
+        dr.steer_angle = std::clamp(wrap_angle(target_head - prev_head) * 2.4, -0.45, 0.45);
+        double gy = pt.y;
+        ground_road_vehicle_4wheels(col, wx, wz, gy, dr.heading, gy, dr.orientation);
+        dr.position = {wx, gy, wz};
+      } else {
+        const double wx = dr.position.x + std::sin(dr.heading) * dr.speed * dt;
+        const double wz = dr.position.z + std::cos(dr.heading) * dr.speed * dt;
+        double gy = dr.position.y;
+        ground_road_vehicle_4wheels(col, wx, wz, gy, dr.heading, gy, dr.orientation);
+        dr.position = {wx, gy, wz};
+        dr.steer_angle = 0.0;
+      }
+
+      if (std::hypot(dr.position.x - player_pos.x, dr.position.z - player_pos.z) > 265.0) {
+        recycle_agent(dr.id, dr.road, dr.s, dr.dir, dr.position, dr.orientation, dr.heading, 95.0, 235.0);
+      }
+    }
+  }
+
+  // Walks forward along an Anthem.nav road through connected junctions; returns false on dead-end.
+  static bool walk_along(const traffic::Roads& roads, int& road_idx, double& s, int& dir, double dist_m,
+                         uint32_t branch_salt) {
+    if (road_idx < 0 || size_t(road_idx) >= roads.roads().size() || dist_m < 0.0) return false;
+    double rem = dist_m;
+    for (int hops = 0; hops < 12; ++hops) {
+      const auto& rd = roads.roads()[size_t(road_idx)];
+      if (rd.length <= 0.1 || rd.nodes.size() < 2u) return false;
+      const double next_s = s + double(dir) * rem;
+      if (next_s >= 0.0 && next_s <= rd.length) {
+        s = next_s;
+        return true;
+      }
+      const double consumed = (dir > 0) ? std::max(0.0, rd.length - s) : std::max(0.0, s);
+      rem = std::max(0.0, rem - consumed);
+      const uint32_t end_node = (dir > 0) ? rd.nodes.back() : rd.nodes.front();
+      std::array<double, 2> end_tan{0.0, 1.0};
+      (void)roads.point_at(road_idx, (dir > 0) ? rd.length : 0.0, nullptr, &end_tan);
+      const double in_x = end_tan[0] * double(dir);
+      const double in_z = end_tan[1] * double(dir);
+
+      int best_road = -1;
+      int best_dir = 1;
+      double best_s = 0.0;
+      double best_score = -1e9;
+      if (end_node < roads.node_count()) {
+        const auto& adj = roads.at_node(end_node);
+        for (size_t ai = 0; ai < adj.size(); ++ai) {
+          const int nr_idx = adj[ai].first;
+          const int npos = adj[ai].second;
+          if (nr_idx == road_idx || nr_idx < 0 || size_t(nr_idx) >= roads.roads().size()) continue;
+          const auto& nr = roads.roads()[size_t(nr_idx)];
+          if (nr.disabled || nr.nodes.size() < 2u || npos < 0 || size_t(npos) >= nr.s.size()) continue;
+
+          auto consider = [&](int cand_dir) {
+            const double cs = nr.s[size_t(npos)];
+            std::array<double, 2> ctan{0.0, 1.0};
+            (void)roads.point_at(nr_idx, cs, nullptr, &ctan);
+            const double ox = ctan[0] * double(cand_dir);
+            const double oz = ctan[1] * double(cand_dir);
+            const double dot = in_x * ox + in_z * oz;
+            if (dot < -0.35) return;
+            const double jitter = double((branch_salt * 31u + uint32_t(nr_idx) * 17u) & 15u) * 0.012;
+            const double score = dot + jitter;
+            if (score > best_score) {
+              best_score = score;
+              best_road = nr_idx;
+              best_dir = cand_dir;
+              best_s = cs;
+            }
+          };
+          if (size_t(npos + 1) < nr.nodes.size()) consider(1);
+          if (npos > 0 && !nr.oneway) consider(-1);
+        }
+      }
+      if (best_road < 0) {
+        if (!rd.oneway) {
+          dir = -dir;
+          s = std::clamp(s, 0.0, rd.length);
+          return true;
+        }
+        return false;
+      }
+      road_idx = best_road;
+      dir = best_dir;
+      s = best_s;
+    }
+    return true;
+  }
+
+  const std::vector<Fh2TrafficAgent>& traffic() const { return traffic_; }
+  const std::vector<Fh2DrivatarAgent>& drivatars() const { return drivatars_; }
+  bool initialized() const { return initialized_; }
+
+ private:
+  static double wrap_angle(double a) {
+    constexpr double kPi = 3.14159265358979323846;
+    while (a > kPi) a -= 2.0 * kPi;
+    while (a < -kPi) a += 2.0 * kPi;
+    return a;
+  }
+  static double lerp_angle(double a, double b, double t) { return a + wrap_angle(b - a) * t; }
+
+  uint32_t next_rand_u32() {
+    rng_ ^= rng_ << 13;
+    rng_ ^= rng_ >> 7;
+    rng_ ^= rng_ << 17;
+    return static_cast<uint32_t>(rng_ & 0xFFFFFFFFULL);
+  }
+
+  std::vector<Fh2TrafficAgent> traffic_;
+  std::vector<Fh2DrivatarAgent> drivatars_;
+  bool initialized_ = false;
+  uint64_t rng_ = 0x464832524F414453ULL;
 };
 
 // Computes the exact logical 720p rect & Vulkan NDC rect for the top-center 4:1 Rearview Mirror RTT.
@@ -751,6 +1549,118 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   const float vw = float(fb_w) / ui_scale;
   const float vh = float(fb_h) / ui_scale;
   const size_t hud_start_idx = out_ui.items().size();
+
+  // FH2 3D-to-2D Projected Overhead Horizon Drivatar Gamertag Pills (drawn behind foreground HUD panels).
+  if (is_fh2 && !mode_overlay.is_showroom && active_screen == MultiGameUiScreen::kHud &&
+      mode_overlay.has_view_proj && !mode_overlay.drivatar_tags.empty()) {
+    struct ProjectedDrivatarPill {
+      float sx = 0.0f;
+      float sy = 0.0f;
+      float dist = 0.0f;
+      float alpha = 1.0f;
+      const DrivatarHudTag* tag = nullptr;
+    };
+    std::vector<ProjectedDrivatarPill> pills;
+    pills.reserve(mode_overlay.drivatar_tags.size());
+    const auto& vp = mode_overlay.view_proj;
+    const auto& eye = mode_overlay.camera_eye;
+
+    for (const auto& tag : mode_overlay.drivatar_tags) {
+      const float wx = tag.position[0];
+      const float wy = tag.position[1] + 2.15f;
+      const float wz = tag.position[2];
+      const float dx = wx - eye[0];
+      const float dy = wy - eye[1];
+      const float dz = wz - eye[2];
+      const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (dist < 12.0f || dist > 175.0f) continue;
+
+      const float cx = vp[0] * wx + vp[4] * wy + vp[8] * wz + vp[12];
+      const float cy = vp[1] * wx + vp[5] * wy + vp[9] * wz + vp[13];
+      const float cz = vp[2] * wx + vp[6] * wy + vp[10] * wz + vp[14];
+      const float cw = vp[3] * wx + vp[7] * wy + vp[11] * wz + vp[15];
+      if (cw <= 0.1f) continue;
+
+      const float ndc_x = cx / cw;
+      const float ndc_y = cy / cw;
+      const float ndc_z = cz / cw;
+      if (!std::isfinite(ndc_x) || !std::isfinite(ndc_y) || !std::isfinite(ndc_z)) continue;
+      if (ndc_z < 0.0f || ndc_z > 1.0f) continue;
+      if (ndc_x < -1.02f || ndc_x > 1.02f || ndc_y < -1.02f || ndc_y > 1.02f) continue;
+
+      const float sx = (ndc_x * 0.5f + 0.5f) * vw;
+      const float sy = (ndc_y * 0.5f + 0.5f) * vh;
+      if (sx < 32.0f || sx > vw - 32.0f || sy < 72.0f || sy > vh - 32.0f) continue;
+
+      const float alpha = (dist <= 110.0f) ? 1.0f : std::clamp((175.0f - dist) / (175.0f - 110.0f), 0.0f, 1.0f);
+      if (alpha <= 0.03f) continue;
+      pills.push_back(ProjectedDrivatarPill{sx, sy, dist, alpha, &tag});
+    }
+
+    // Sort far-to-near so closer Drivatars cleanly overlap distant ones.
+    std::sort(pills.begin(), pills.end(),
+              [](const ProjectedDrivatarPill& a, const ProjectedDrivatarPill& b) { return a.dist > b.dist; });
+
+    for (const auto& pill : pills) {
+      const auto& tag = *pill.tag;
+      const uint8_t bg_a = uint8_t(std::clamp(pill.alpha * 204.0f, 0.0f, 255.0f));
+      const uint8_t bd_a = uint8_t(std::clamp(pill.alpha * 54.0f, 0.0f, 255.0f));
+      const uint8_t tx_a = uint8_t(std::clamp(pill.alpha * 248.0f, 0.0f, 255.0f));
+      const uint8_t pi_a = uint8_t(std::clamp(pill.alpha * 198.0f, 0.0f, 255.0f));
+      const uint8_t sq_a = uint8_t(std::clamp(pill.alpha * 242.0f, 0.0f, 255.0f));
+
+      ui::TextStyle name_st{};
+      name_st.font = ui::Font::kB;
+      name_st.size = 9.2f;
+      name_st.color = ui::rgba(246, 248, 252, tx_a);
+
+      ui::TextStyle cls_st{};
+      cls_st.font = ui::Font::kE;
+      cls_st.size = 8.0f;
+      cls_st.color = ui::rgba(255, 255, 255, tx_a);
+      cls_st.align = ui::Align::kCenter;
+
+      char pi_buf[16];
+      std::snprintf(pi_buf, sizeof(pi_buf), "%d", tag.pi);
+      ui::TextStyle pi_st{};
+      pi_st.font = ui::Font::kB;
+      pi_st.size = 8.2f;
+      pi_st.color = ui::rgba(196, 208, 224, pi_a);
+
+      const float cls_w = (tag.car_class.size() > 1u) ? 20.0f : 16.0f;
+      const float name_w = ui::List::measure(tag.name, name_st);
+      const float pi_w = ui::List::measure(pi_buf, pi_st);
+      const float pill_w = 5.0f + cls_w + 6.0f + name_w + 6.0f + pi_w + 7.0f;
+      const float pill_h = 20.0f;
+      const float x0 = std::clamp(pill.sx - 0.5f * pill_w, 8.0f, vw - pill_w - 8.0f);
+      const float y1 = pill.sy - 6.0f;
+      const float y0 = y1 - pill_h;
+      const float tip_x = std::clamp(pill.sx, x0 + 8.0f, x0 + pill_w - 8.0f);
+
+      // Subtle dark glass backing + border.
+      out_ui.shadow(x0, y0, x0 + pill_w, y1, ui::rgba(0, 0, 0, uint8_t(pill.alpha * 110.0f)), 4.0f, 6.0f);
+      out_ui.rect(x0, y0, x0 + pill_w, y1, ui::rgba(12, 16, 24, bg_a), 4.0f);
+      out_ui.frame(x0, y0, x0 + pill_w, y1, ui::rgba(255, 255, 255, bd_a), 1.0f, 4.0f);
+
+      // Colored class badge square on the left (A / S1 / S2 / B).
+      const uint32_t cls_col = fh2_class_badge_color(tag.car_class, sq_a);
+      const float sq_x0 = x0 + 3.0f;
+      const float sq_y0 = y0 + 2.5f;
+      const float sq_y1 = y1 - 2.5f;
+      out_ui.rect(sq_x0, sq_y0, sq_x0 + cls_w, sq_y1, cls_col, 2.5f);
+      out_ui.text(sq_x0 + 0.5f * cls_w, sq_y0 + 3.5f, tag.car_class, cls_st);
+
+      // Crisp Drivatar gamertag + PI number.
+      const float tx = sq_x0 + cls_w + 6.0f;
+      out_ui.text(tx, y0 + 5.2f, tag.name, name_st);
+      out_ui.text(tx + name_w + 6.0f, y0 + 5.8f, pi_buf, pi_st);
+
+      // Subtle downward pointer tick.
+      const uint32_t tick_col = ui::rgba(246, 152, 24, uint8_t(pill.alpha * 220.0f));
+      out_ui.line(tip_x - 4.0f, y1 + 0.5f, tip_x, y1 + 5.0f, 1.5f, tick_col);
+      out_ui.line(tip_x + 4.0f, y1 + 0.5f, tip_x, y1 + 5.0f, 1.5f, tick_col);
+    }
+  }
 
   // Top-left crisp title/track/GPU pill (dynamically sized and clamped away from top-center Rearview Mirror).
   const float pad = 14.0f;
@@ -962,6 +1872,93 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
       const float py1 = by + 50.0f;
       out_ui.rect(px0, py0, px1, py1, ui::rgba(46, 56, 72, 220), 3.0f);
       out_ui.rect(px0, py0, px0 + (px1 - px0) * p01, py1, bacc, 3.0f);
+    }
+  }
+
+  // FH2 Speed Trap crisp white camera-flash edge pulse (0.45s decay).
+  if (mode_overlay.speed_trap_flash_alpha > 0.005f) {
+    const float fa = std::clamp(mode_overlay.speed_trap_flash_alpha, 0.0f, 1.0f);
+    const uint8_t veil_a = uint8_t(std::clamp(fa * fa * 64.0f, 0.0f, 255.0f));
+    const uint8_t edge_a = uint8_t(std::clamp(fa * 224.0f, 0.0f, 255.0f));
+    const uint8_t inner_a = uint8_t(std::clamp(fa * 116.0f, 0.0f, 255.0f));
+    if (veil_a > 0) {
+      out_ui.rect(0.0f, 0.0f, vw, vh, ui::rgba(255, 255, 255, veil_a), 0.0f);
+    }
+    const float border_w = 18.0f;
+    out_ui.frame(0.0f, 0.0f, vw, vh, ui::rgba(255, 255, 255, edge_a), border_w, 0.0f);
+    out_ui.frame(border_w, border_w, vw - border_w, vh - border_w, ui::rgba(255, 250, 236, inner_a), 12.0f, 0.0f);
+  }
+
+  // FH2 Top-Center Speed Trap Banner (SPEED TRAP // <speed> KM/H - NEW PERSONAL BEST, 4s).
+  float next_toast_y = mode_overlay.show_mirror ? (mirror_y1 + 18.0f) : (pad + 64.0f);
+  if (mode_overlay.show_speed_trap_banner && !mode_overlay.speed_trap_title.empty()) {
+    const float a = std::clamp(mode_overlay.speed_trap_alpha, 0.0f, 1.0f);
+    ui::TextStyle st_title{};
+    st_title.font = ui::Font::kE;
+    st_title.size = 13.0f;
+    st_title.color = ui::rgba(255, 255, 255, uint8_t(a * 255.0f));
+    st_title.align = ui::Align::kCenter;
+
+    ui::TextStyle st_det{};
+    st_det.font = ui::Font::kB;
+    st_det.size = 9.5f;
+    st_det.color = ui::rgba(255, 214, 128, uint8_t(a * 242.0f));
+    st_det.align = ui::Align::kCenter;
+
+    const float max_stw = std::min(620.0f, vw - 40.0f);
+    while (st_title.size > 9.0f && ui::List::measure(mode_overlay.speed_trap_title, st_title) > max_stw - 36.0f) {
+      st_title.size -= 0.5f;
+    }
+    const float text_w = std::max(ui::List::measure(mode_overlay.speed_trap_title, st_title),
+                                  ui::List::measure(mode_overlay.speed_trap_detail, st_det));
+    const float sw = std::clamp(text_w + 48.0f, 360.0f, max_stw);
+    const float sh = mode_overlay.speed_trap_detail.empty() ? 34.0f : 48.0f;
+    const float sx = 0.5f * (vw - sw);
+    const float sy = next_toast_y;
+    const uint32_t st_acc = ui::rgba(248, 162, 24, uint8_t(a * 255.0f));
+
+    out_ui.shadow(sx, sy, sx + sw, sy + sh, ui::rgba(0, 0, 0, uint8_t(a * 145.0f)), 6.0f, 12.0f);
+    out_ui.rect(sx, sy, sx + sw, sy + sh, ui::rgba(14, 18, 26, uint8_t(a * 232.0f)), 6.0f);
+    out_ui.rect(sx, sy, sx + sw, sy + 3.0f, st_acc, 2.0f);
+    out_ui.rect(sx, sy + sh - 3.0f, sx + sw, sy + sh, st_acc, 2.0f);
+    out_ui.text(sx + 0.5f * sw, sy + 9.0f, mode_overlay.speed_trap_title, st_title);
+    if (!mode_overlay.speed_trap_detail.empty()) {
+      out_ui.text(sx + 0.5f * sw, sy + 27.5f, mode_overlay.speed_trap_detail, st_det);
+    }
+    next_toast_y = sy + sh + 8.0f;
+  }
+
+  // FH2 Bonus Board Smashed Horizon Toast (+1,000 XP - BONUS BOARD SMASHED).
+  if (mode_overlay.show_board_toast && !mode_overlay.board_toast_title.empty()) {
+    const float a = std::clamp(mode_overlay.board_toast_alpha, 0.0f, 1.0f);
+    ui::TextStyle bt_title{};
+    bt_title.font = ui::Font::kE;
+    bt_title.size = 12.5f;
+    bt_title.color = ui::rgba(255, 246, 214, uint8_t(a * 255.0f));
+    bt_title.align = ui::Align::kCenter;
+
+    ui::TextStyle bt_det{};
+    bt_det.font = ui::Font::kB;
+    bt_det.size = 9.2f;
+    bt_det.color = ui::rgba(220, 232, 246, uint8_t(a * 236.0f));
+    bt_det.align = ui::Align::kCenter;
+
+    const float max_btw = std::min(540.0f, vw - 40.0f);
+    const float text_w = std::max(ui::List::measure(mode_overlay.board_toast_title, bt_title),
+                                  ui::List::measure(mode_overlay.board_toast_detail, bt_det));
+    const float bw = std::clamp(text_w + 44.0f, 320.0f, max_btw);
+    const float bh = mode_overlay.board_toast_detail.empty() ? 32.0f : 44.0f;
+    const float bx = 0.5f * (vw - bw);
+    const float by = next_toast_y;
+    const uint32_t gold_acc = ui::rgba(250, 194, 34, uint8_t(a * 255.0f));
+
+    out_ui.shadow(bx, by, bx + bw, by + bh, ui::rgba(0, 0, 0, uint8_t(a * 135.0f)), 6.0f, 10.0f);
+    out_ui.rect(bx, by, bx + bw, by + bh, ui::rgba(16, 18, 24, uint8_t(a * 228.0f)), 6.0f);
+    out_ui.rect(bx, by, bx + 5.0f, by + bh, gold_acc, 2.0f);
+    out_ui.rect(bx + bw - 5.0f, by, bx + bw, by + bh, gold_acc, 2.0f);
+    out_ui.text(bx + 0.5f * bw, by + 8.0f, mode_overlay.board_toast_title, bt_title);
+    if (!mode_overlay.board_toast_detail.empty()) {
+      out_ui.text(bx + 0.5f * bw, by + 25.0f, mode_overlay.board_toast_detail, bt_det);
     }
   }
   out_ui.scale_from(hud_start_idx, ui_scale);
@@ -1437,6 +2434,18 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     (void)sky_assets.load_from_vfs(vfs, "media/realtimesky.zip", nullptr);
   }
   world::IblTodPreset tod_preset = world::parse_ibl_tod_preset(cfg.tod_preset);
+  if (!cfg.tod_preset.empty() && !cfg.hour_explicit) {
+    switch (tod_preset) {
+      case world::IblTodPreset::kMorning: tod_clock.set_hour(8.0); break;
+      case world::IblTodPreset::kNoon: tod_clock.set_hour(13.0); break;
+      case world::IblTodPreset::kAfternoon: tod_clock.set_hour(15.5); break;
+      case world::IblTodPreset::kDusk: tod_clock.set_hour(18.7); break;
+      case world::IblTodPreset::kNight: tod_clock.set_hour(22.5); break;
+    }
+    if (has_tod) {
+      tod_state = tod_system.evaluate(tod_clock);
+    }
+  }
   if (is_fm4 && cfg.tod_preset.empty() && cfg.hour_explicit) {
     double h = std::fmod(cfg.hour, 24.0);
     if (h < 0.0) h += 24.0;
@@ -1960,6 +2969,19 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   double vfx_time = 0.0;
   std::vector<uint8_t> prev_board_smashed;
   std::vector<size_t> traffic_asset_indices;
+  std::vector<size_t> drivatar_asset_indices;
+  Fh2RoadAiSystem fh2_road_ai;
+  std::vector<Fh2SpeedTrapInstance> fh2_speed_traps;
+  std::vector<BoardDebrisParticle> board_debris;
+  uint64_t debris_rng_state = 0x534D415348424F44ULL;
+  float speed_trap_flash_timer = 0.0f;
+  float speed_trap_banner_timer = 0.0f;
+  double speed_trap_banner_kmh = 0.0;
+  bool speed_trap_banner_pb = true;
+  std::string speed_trap_banner_name;
+  float board_toast_timer = 0.0f;
+  std::string board_toast_title;
+  std::string board_toast_detail;
 
   // Title-scoped career, showcase & race mode sessions (FH2 Open-World/Showcases, FM3 Motorsport, FM4 World Tour/Rivals).
   std::unique_ptr<shift::games::fh2::Fh2OpenWorldSession> fh2_session;
@@ -1970,6 +2992,180 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   std::array<float, 3> festival_anchor{0.0f, 0.0f, 0.0f};
   float festival_anchor_heading = 0.0f;
   bool has_festival_anchor = false;
+
+  auto populate_fh2_speed_traps = [&]() {
+    fh2_speed_traps.clear();
+    if (!is_fh2 || showroom_mode || vehicles.empty()) return;
+    const traffic::Roads* roads_ptr =
+        (fh2_session && fh2_session->navigation().ready()) ? &fh2_session->navigation().roads() : nullptr;
+
+    if (fh2_session) {
+      for (const auto& t : fh2_session->catalog().speed_activities.traps) {
+        Fh2SpeedTrapInstance inst{};
+        inst.id = t.id;
+        inst.name = t.display_name.empty() ? "SPEED TRAP" : t.display_name;
+        inst.road_center = t.gate.center;
+        double gdx = t.gate.right[0] - t.gate.left[0];
+        double gdz = t.gate.right[2] - t.gate.left[2];
+        double glen = std::hypot(gdx, gdz);
+        double fx = 0.0, fz = 1.0;
+        double rx = 1.0, rz = 0.0;
+        if (glen > 0.5) {
+          rx = gdx / glen;
+          rz = gdz / glen;
+          fx = -rz;
+          fz = rx;
+        } else if (roads_ptr && !roads_ptr->roads().empty()) {
+          const auto hit = roads_ptr->nearest(t.gate.center[0], t.gate.center[2], false, 80.0);
+          if (hit.road >= 0) {
+            std::array<double, 2> tan{0.0, 1.0};
+            (void)roads_ptr->point_at(hit.road, hit.s, nullptr, &tan);
+            fx = tan[0];
+            fz = tan[1];
+            const auto rgt = traffic::right_of(fx, fz);
+            rx = rgt[0];
+            rz = rgt[1];
+          }
+        }
+        const double gx = inst.road_center[0] + rx * 5.5;
+        const double gz = inst.road_center[2] + rz * 5.5;
+        double gy = inst.road_center[1];
+        (void)backend->collision().sample_height(gx, gz, gy);
+        inst.gantry_pos = {float(gx), float(gy), float(gz)};
+        inst.yaw_rad = float(std::atan2(fx, fz));
+        fh2_speed_traps.push_back(std::move(inst));
+      }
+    }
+
+    // Guarantee at least one crisp roadside Speed Trap gantry ~65m ahead along the player's starting Anthem.nav road
+    // (offset 5.5m to the right kerb so it frames the highway like retail FH2 without blocking the lane).
+    const drive::Vec3 p0 = vehicles[0]->position();
+    const drive::Vec3 fwd0 = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+    const double h0 = std::atan2(fwd0.x, fwd0.z);
+    double cx = p0.x + std::sin(h0) * 65.0;
+    double cy = p0.y;
+    double cz = p0.z + std::cos(h0) * 65.0;
+    double fx = std::sin(h0);
+    double fz = std::cos(h0);
+    if (roads_ptr && !roads_ptr->roads().empty()) {
+      const auto hit = roads_ptr->nearest(p0.x, p0.z, false, 140.0);
+      if (hit.road >= 0 && size_t(hit.road) < roads_ptr->roads().size()) {
+        std::array<double, 2> rtan{fx, fz};
+        (void)roads_ptr->point_at(hit.road, hit.s, nullptr, &rtan);
+        int r = hit.road;
+        double s = hit.s;
+        int d = (rtan[0] * fx + rtan[1] * fz >= 0.0) ? 1 : -1;
+        if (Fh2RoadAiSystem::walk_along(*roads_ptr, r, s, d, 65.0, 77u)) {
+          std::array<double, 2> tan{fx, fz};
+          const traffic::P3 pt = roads_ptr->point_at(r, s, nullptr, &tan);
+          cx = pt.x;
+          cy = pt.y;
+          cz = pt.z;
+          fx = tan[0] * double(d);
+          fz = tan[1] * double(d);
+        }
+      }
+    }
+    bool have_near_trap = false;
+    for (const auto& t : fh2_speed_traps) {
+      if (std::hypot(t.road_center[0] - cx, t.road_center[2] - cz) < 85.0) {
+        have_near_trap = true;
+        break;
+      }
+    }
+    if (!have_near_trap) {
+      const auto rgt = traffic::right_of(fx, fz);
+      const double gx = cx + rgt[0] * 5.5;
+      const double gz = cz + rgt[1] * 5.5;
+      double road_gy = cy;
+      (void)backend->collision().sample_height(cx, cz, road_gy);
+      double gantry_gy = road_gy;
+      (void)backend->collision().sample_height(gx, gz, gantry_gy);
+      Fh2SpeedTrapInstance guaranteed{};
+      guaranteed.id = "fh2_roadside_trap_01";
+      guaranteed.name = "SOUTHERN EUROPE SPEED TRAP";
+      guaranteed.road_center = {cx, road_gy, cz};
+      guaranteed.gantry_pos = {float(gx), float(gantry_gy), float(gz)};
+      guaranteed.yaw_rad = float(std::atan2(fx, fz));
+      fh2_speed_traps.push_back(std::move(guaranteed));
+    }
+  };
+
+  auto sync_fh2_ocean_and_post_zone = [&](bool log_startup) {
+    if (!is_fh2 || showroom_mode || vehicles.empty()) {
+      gpu_host.set_regional_grading(RegionalGradingParams{});
+      gpu_host.set_ocean_plane(false, -100.0f);
+      return;
+    }
+    const drive::Vec3 ppos = vehicles[0]->position();
+    const world::WorldPostGradingSample pz = backend->sample_post_zone(ppos.x, ppos.z);
+    RegionalGradingParams rg{};
+    rg.active = pz.matched;
+    rg.tint_rgb = pz.tint_rgb;
+    rg.fog_rgb = pz.fog_rgb;
+    rg.fog_density = pz.fog_density;
+    rg.warmth = pz.warmth;
+    rg.saturation = pz.saturation;
+    gpu_host.set_regional_grading(rg);
+
+    // Keep the Mediterranean Sea safely below ALL nearby coastal roads (<= min_road_y - 4.0m, capped at -1.5m)
+    // so coastal cliffs overlook shimmering azure water without ever flooding any road.
+    double player_gy = ppos.y;
+    (void)backend->collision().sample_height(ppos.x, ppos.z, player_gy);
+    double min_road_y = player_gy;
+    for (const auto& t : fh2_road_ai.traffic()) {
+      if (t.active) min_road_y = std::min(min_road_y, t.position.y);
+    }
+    for (const auto& dr : fh2_road_ai.drivatars()) {
+      if (dr.active) min_road_y = std::min(min_road_y, dr.position.y);
+    }
+    const float sea_level_y = std::min(-1.5f, float(min_road_y) - 4.0f);
+    gpu_host.set_ocean_plane(true, sea_level_y, {0.03f, 0.24f, 0.40f});
+
+    if (log_startup) {
+      std::printf("[FH2] post-zones: loaded=%zu active=%s\n", backend->post_zone_count(),
+                  (pz.matched && !pz.zone_name.empty()) ? pz.zone_name.c_str() : "default");
+      std::printf("[FH2] ocean-plane: enabled sea_level_y=%.2fm (player_ground_y=%.2fm)\n", sea_level_y,
+                  float(player_gy));
+    }
+  };
+
+  auto spawn_board_splinter_burst = [&](const std::array<float, 3>& origin, const std::array<float, 3>& impact_vel,
+                                        float ground_y) {
+    auto next_u32 = [&]() -> uint32_t {
+      debris_rng_state ^= debris_rng_state << 13;
+      debris_rng_state ^= debris_rng_state >> 7;
+      debris_rng_state ^= debris_rng_state << 17;
+      return static_cast<uint32_t>(debris_rng_state & 0xFFFFFFFFULL);
+    };
+    auto rand01 = [&]() -> float { return float(next_u32() & 0xFFFFu) / 65535.0f; };
+    constexpr float kTwoPi = 6.28318530718f;
+    board_debris.reserve(board_debris.size() + 32u);
+    for (int i = 0; i < 32; ++i) {
+      const float ang = (float(i) / 32.0f) * kTwoPi + (rand01() - 0.5f) * 0.35f;
+      const float horiz_spd = 3.2f + rand01() * 7.8f;
+      const float up_spd = 4.2f + rand01() * 6.4f;
+      BoardDebrisParticle bp{};
+      bp.pos = {origin[0] + (rand01() - 0.5f) * 0.65f, origin[1] + (rand01() - 0.2f) * 0.70f,
+                origin[2] + (rand01() - 0.5f) * 0.65f};
+      bp.vel = {std::cos(ang) * horiz_spd + impact_vel[0] * 0.38f, up_spd + std::max(0.0f, impact_vel[1] * 0.25f),
+                std::sin(ang) * horiz_spd + impact_vel[2] * 0.38f};
+      bp.spin = rand01() * kTwoPi;
+      bp.spin_rate = (rand01() < 0.5f ? -1.0f : 1.0f) * (6.0f + rand01() * 11.0f);
+      bp.is_gold = (i % 2 == 0);
+      bp.size_x = bp.is_gold ? (0.12f + rand01() * 0.08f) : (0.10f + rand01() * 0.09f);
+      bp.size_y = bp.is_gold ? (0.24f + rand01() * 0.14f) : (0.28f + rand01() * 0.18f);
+      bp.age = 0.0f;
+      bp.life = 1.25f + rand01() * 0.95f;
+      bp.ground_y = ground_y;
+      board_debris.push_back(bp);
+    }
+    if (board_debris.size() > 256u) {
+      const auto excess = static_cast<std::vector<BoardDebrisParticle>::difference_type>(board_debris.size() - 256u);
+      board_debris.erase(board_debris.begin(), board_debris.begin() + excess);
+    }
+  };
+
   const fs::path base_state_root = cfg.resolved_state_paths.root.has_parent_path()
                                        ? cfg.resolved_state_paths.root.parent_path().parent_path()
                                        : cfg.resolved_state_paths.root;
@@ -2039,32 +3235,6 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         }
       }
 
-      // Pre-load up to 4 distinct traffic/drivatar car models from swappable_cars.
-      if (!swappable_cars.empty()) {
-        const size_t n = swappable_cars.size();
-        const size_t stride = std::max<size_t>(1, n / 8u);
-        const size_t start_off = (current_car_swap_idx + stride) % n;
-        const std::string player_lo = lower_ascii(car_stats.media_name);
-        size_t attempts = 0;
-        for (size_t k = 0; k < n && traffic_asset_indices.size() < 4u && attempts < 16u; k += stride) {
-          const std::string& tname = swappable_cars[(start_off + k) % n];
-          const std::string tlo = lower_ascii(tname);
-          if (tlo.empty() || tlo == "null" || tlo == player_lo) continue;
-          ++attempts;
-          LoadedCarStats tstats{};
-          size_t tidx = player_asset_idx;
-          std::string terr;
-          if (!gpu_host.load_and_upload_car(vfs, *catalog, tname, default_car, mat_profile, tstats, tidx, terr)) {
-            continue;
-          }
-          if (std::find(traffic_asset_indices.begin(), traffic_asset_indices.end(), tidx) !=
-              traffic_asset_indices.end()) {
-            continue;
-          }
-          traffic_asset_indices.push_back(tidx);
-        }
-        std::printf("[%s] traffic-cars: loaded=%zu distinct models\n", badge.c_str(), traffic_asset_indices.size());
-      }
       prev_board_smashed = fh2_session->collectibles().board_smashed_flags();
 
       if (mode_lo == "roadtrip") (void)fh2_session->start_road_trip(0);
@@ -2093,6 +3263,97 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                   hs.driver_xp);
     } else {
       fh2_session.reset();
+    }
+
+    // Load up to 5 distinct real .carbin traffic/road cars + 5 distinct real .carbin Drivatar sports/supercars.
+    if (!swappable_cars.empty()) {
+      const std::string player_lo = lower_ascii(car_stats.media_name);
+      auto is_supercar_media = [](const std::string& lo) {
+        return lo.rfind("fer_", 0) == 0 || lo.rfind("lam_", 0) == 0 || lo.rfind("mcl_", 0) == 0 ||
+               lo.rfind("por_", 0) == 0 || lo.rfind("ast_", 0) == 0 || lo.rfind("bug_", 0) == 0 ||
+               lo.rfind("pag_", 0) == 0 || lo.rfind("koe_", 0) == 0 || lo.rfind("mas_", 0) == 0 ||
+               lo.rfind("jag_", 0) == 0 || lo.find("r8") != std::string::npos ||
+               lo.find("gtr") != std::string::npos || lo.find("corvette") != std::string::npos ||
+               lo.find("viper") != std::string::npos || lo.find("sls") != std::string::npos ||
+               lo.find("amg") != std::string::npos || lo.find("4c") != std::string::npos ||
+               lo.find("m4") != std::string::npos || lo.find("m3") != std::string::npos;
+      };
+      auto is_road_traffic_media = [](const std::string& lo) {
+        return lo.rfind("vw_", 0) == 0 || lo.rfind("fia_", 0) == 0 || lo.rfind("ren_", 0) == 0 ||
+               lo.rfind("peu_", 0) == 0 || lo.rfind("cit_", 0) == 0 || lo.rfind("ope_", 0) == 0 ||
+               lo.rfind("min_", 0) == 0 || lo.rfind("for_", 0) == 0 || lo.rfind("vol_", 0) == 0 ||
+               lo.rfind("hon_", 0) == 0 || lo.rfind("toy_", 0) == 0 || lo.rfind("maz_", 0) == 0 ||
+               lo.rfind("sub_", 0) == 0 || lo.rfind("jee_", 0) == 0 || lo.rfind("lan_", 0) == 0 ||
+               lo.rfind("alf_", 0) == 0 || lo.rfind("aud_", 0) == 0 || lo.rfind("bmw_", 0) == 0 ||
+               lo.rfind("mer_", 0) == 0;
+      };
+
+      std::vector<std::string> road_cands;
+      std::vector<std::string> sport_cands;
+      std::vector<std::string> general_cands;
+      for (const auto& cname : swappable_cars) {
+        const std::string lo = lower_ascii(cname);
+        if (lo.empty() || lo == "null" || lo == player_lo) continue;
+        const auto* cc = catalog->find_car_by_media(cname);
+        if (is_supercar_media(lo) || (cc && cc->class_id >= 4)) {
+          sport_cands.push_back(cname);
+        } else if (is_road_traffic_media(lo) || (cc && cc->class_id > 0 && cc->class_id <= 3)) {
+          road_cands.push_back(cname);
+        } else {
+          general_cands.push_back(cname);
+        }
+      }
+
+      auto fill_pool = [&](std::vector<size_t>& dst, const std::vector<size_t>& avoid,
+                           const std::vector<std::string>& primary, const std::vector<std::string>& secondary,
+                           size_t target_count) {
+        auto try_from = [&](const std::vector<std::string>& src) {
+          if (src.empty() || dst.size() >= target_count) return;
+          const size_t stride = std::max<size_t>(1, src.size() / std::max<size_t>(1, target_count * 3u));
+          size_t attempts = 0;
+          for (size_t k = 0; k < src.size() && dst.size() < target_count && attempts < 20u; k += stride) {
+            ++attempts;
+            LoadedCarStats tstats{};
+            size_t tidx = player_asset_idx;
+            std::string terr;
+            if (!gpu_host.load_and_upload_car(vfs, *catalog, src[k], default_car, mat_profile, tstats, tidx, terr)) {
+              continue;
+            }
+            if (tidx == player_asset_idx) continue;
+            if (std::find(dst.begin(), dst.end(), tidx) != dst.end()) continue;
+            if (std::find(avoid.begin(), avoid.end(), tidx) != avoid.end()) continue;
+            dst.push_back(tidx);
+          }
+        };
+        try_from(primary);
+        try_from(secondary);
+        try_from(swappable_cars);
+      };
+
+      fill_pool(traffic_asset_indices, {}, road_cands, general_cands, 5u);
+      fill_pool(drivatar_asset_indices, traffic_asset_indices, sport_cands, general_cands, 5u);
+      // Clean fallback if disc has a tiny car catalog so every slot still uses a real disc .carbin mesh.
+      if (traffic_asset_indices.empty()) traffic_asset_indices = drivatar_asset_indices;
+      if (drivatar_asset_indices.empty()) drivatar_asset_indices = traffic_asset_indices;
+      if (traffic_asset_indices.empty()) traffic_asset_indices.push_back(player_asset_idx);
+      if (drivatar_asset_indices.empty()) drivatar_asset_indices.push_back(player_asset_idx);
+      std::printf("[%s] traffic-cars: loaded=%zu traffic + %zu drivatar distinct models\n", badge.c_str(),
+                  traffic_asset_indices.size(), drivatar_asset_indices.size());
+    }
+
+    // Populate 14 Anthem.nav AI traffic vehicles + 6 roaming Horizon Drivatars, roadside Speed Trap gantries,
+    // live regional PostProcessingZones grading, and Mediterranean ocean plane!
+    if (!vehicles.empty()) {
+      const drive::Vec3 p0 = vehicles[0]->position();
+      const drive::Vec3 fwd0 = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+      const double h0 = std::atan2(fwd0.x, fwd0.z);
+      const traffic::Roads* roads_ptr =
+          (fh2_session && fh2_session->navigation().ready()) ? &fh2_session->navigation().roads() : nullptr;
+      fh2_road_ai.populate_initial(roads_ptr, backend->collision(), p0, h0);
+      populate_fh2_speed_traps();
+      sync_fh2_ocean_and_post_zone(/*log_startup=*/true);
+      std::printf("[FH2] road-ai: traffic=%zu drivatars=%zu speed_traps=%zu\n", fh2_road_ai.traffic().size(),
+                  fh2_road_ai.drivatars().size(), fh2_speed_traps.size());
     }
   } else if (!showroom_mode && is_fm3) {
     fm3_session = std::make_unique<shift::games::fm3::Fm3MotorsportSession>();
@@ -2148,9 +3409,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     if (fh2_session) {
       const auto hs = fh2_session->hud_summary();
       char buf[192];
+      std::string display_hub = !cfg.hub_name.empty() ? cfg.hub_name : hs.active_hub_name;
+      for (char& ch : display_hub) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
       std::snprintf(buf, sizeof(buf), "FH2 %s - CR %lld - LVL %d - BOARDS %d/%d - BARNS %d/%d",
-                    hs.road_trip_active ? (std::string("ROAD TRIP: ") + hs.active_hub_name).c_str()
-                                        : (hs.bucket_list_active ? hs.active_bucket_list_name.c_str() : hs.active_hub_name.c_str()),
+                    hs.road_trip_active ? (std::string("ROAD TRIP: ") + display_hub).c_str()
+                                        : (hs.bucket_list_active ? hs.active_bucket_list_name.c_str() : display_hub.c_str()),
                     static_cast<long long>(hs.credits), hs.driver_level, hs.bonus_boards_smashed, hs.bonus_boards_total,
                     hs.barns_collected, hs.barns_total);
       return buf;
@@ -2863,15 +4126,97 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
             }
             const std::array<float, 3> bpos{float(boards[bi].position[0]), float(gy + 0.9),
                                             float(boards[bi].position[2])};
+            spawn_board_splinter_burst(bpos, pvel_f, float(gy));
             particle_sys.spawn_burst("sparkscollision", bpos, {0.0f, 1.0f, 0.0f}, pvel_f, 18, 1.25f, float(gy));
             particle_sys.spawn_burst("dust1", bpos, {0.0f, 1.0f, 0.0f}, pvel_f, 14, 1.10f, float(gy));
             prev_board_smashed[bi] = now_smashed[bi];
+
+            board_toast_timer = 4.0f;
+            if (boards[bi].kind == shift::games::fh2::Fh2BonusBoardKind::kFastTravel) {
+              board_toast_title = "FAST TRAVEL DISCOUNT  -  BONUS BOARD SMASHED";
+            } else {
+              const int xp_val = (boards[bi].xp_value > 0) ? boards[bi].xp_value : 1000;
+              board_toast_title = "+" + format_comma_int(xp_val) + " XP  -  BONUS BOARD SMASHED";
+            }
+            char bdet[96];
+            std::snprintf(bdet, sizeof(bdet), "BOARDS SMASHED: %d / %d",
+                          fh2_session->collectibles().boards_smashed(), fh2_session->collectibles().total_boards());
+            board_toast_detail = bdet;
           }
         }
       }
     } else if (fm3_session && mlp_provider) {
       (void)fm3_session->step(drive::Vehicle::kStep, mut_ptrs, consumables);
     }
+
+    // FH2 Pillar 3: step 14 Anthem.nav AI traffic + 6 roaming Horizon Drivatars, Speed Trap triggers,
+    // and Bonus Board flying gold/wood splinter debris particles.
+    if (is_fh2 && !showroom_mode && !vehicles.empty()) {
+      const float step_dt_f = float(drive::Vehicle::kStep);
+      const drive::Vec3 p_now = vehicles[0]->position();
+      const drive::Vec3 pfwd = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+      const double phead = std::atan2(pfwd.x, pfwd.z);
+      const double pspeed = std::fabs(vehicles[0]->speed());
+      const traffic::Roads* roads_ptr =
+          (fh2_session && fh2_session->navigation().ready()) ? &fh2_session->navigation().roads() : nullptr;
+      fh2_road_ai.step(drive::Vehicle::kStep, roads_ptr, backend->collision(), p_now, phead, pspeed);
+
+      // Speed Trap proximity detection (<= 14m at > 30 km/h -> 0.45s white flash + 4s PB banner).
+      const double speed_kmh = pspeed * 3.6;
+      if (speed_kmh > 30.0) {
+        for (auto& trap : fh2_speed_traps) {
+          if (trap.triggered) continue;
+          const double d_road = std::hypot(p_now.x - trap.road_center[0], p_now.z - trap.road_center[2]);
+          const double d_gantry = std::hypot(p_now.x - double(trap.gantry_pos[0]), p_now.z - double(trap.gantry_pos[2]));
+          if (std::min(d_road, d_gantry) <= 14.0) {
+            trap.triggered = true;
+            const bool is_pb = (speed_kmh > trap.best_kmh);
+            if (is_pb) trap.best_kmh = speed_kmh;
+            speed_trap_flash_timer = 0.45f;
+            speed_trap_banner_timer = 4.0f;
+            speed_trap_banner_kmh = speed_kmh;
+            speed_trap_banner_pb = is_pb;
+            speed_trap_banner_name = trap.name;
+            particle_sys.trigger_speed_camera_flash(trap.gantry_pos);
+            std::printf("[FH2] speed-trap triggered: %s @ %.1f km/h%s\n", trap.name.c_str(), speed_kmh,
+                        is_pb ? " (NEW PERSONAL BEST)" : "");
+          }
+        }
+      }
+
+      if (speed_trap_flash_timer > 0.0f) speed_trap_flash_timer = std::max(0.0f, speed_trap_flash_timer - step_dt_f);
+      if (speed_trap_banner_timer > 0.0f) speed_trap_banner_timer = std::max(0.0f, speed_trap_banner_timer - step_dt_f);
+      if (board_toast_timer > 0.0f) board_toast_timer = std::max(0.0f, board_toast_timer - step_dt_f);
+
+      // Advance animated gold/wood Bonus Board splinter debris particles.
+      size_t write_idx = 0;
+      for (size_t i = 0; i < board_debris.size(); ++i) {
+        BoardDebrisParticle& bp = board_debris[i];
+        bp.age += step_dt_f;
+        if (bp.age >= bp.life) continue;
+        bp.vel[1] -= 13.5f * step_dt_f;
+        const float drag = std::max(0.0f, 1.0f - 0.55f * step_dt_f);
+        bp.vel[0] *= drag;
+        bp.vel[2] *= drag;
+        bp.pos[0] += bp.vel[0] * step_dt_f;
+        bp.pos[1] += bp.vel[1] * step_dt_f;
+        bp.pos[2] += bp.vel[2] * step_dt_f;
+        bp.spin += bp.spin_rate * step_dt_f;
+        if (bp.pos[1] < bp.ground_y + 0.06f) {
+          bp.pos[1] = bp.ground_y + 0.06f;
+          if (bp.vel[1] < -0.5f) {
+            bp.vel[1] = -bp.vel[1] * 0.36f;
+            bp.vel[0] *= 0.65f;
+            bp.vel[2] *= 0.65f;
+          } else {
+            bp.vel[1] = 0.0f;
+          }
+        }
+        board_debris[write_idx++] = bp;
+      }
+      board_debris.resize(write_idx);
+    }
+
     particle_sys.step(float(drive::Vehicle::kStep), {1.0f, 0.0f, 0.0f}, 1.5f);
   };
 
@@ -2982,7 +4327,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   auto build_poses_with_fx = [&](bool is_cockpit) {
     std::vector<GpuCarPose> poses;
-    poses.reserve(total_cars + 16u);
+    poses.reserve(total_cars + 24u);
     const std::vector<ReplayCarPose> replay_cars = replay_dir.is_active() ? replay_dir.evaluate_cars()
                                                                           : std::vector<ReplayCarPose>{};
     const double cur_hour = has_tod ? tod_clock.hour() : cfg.hour;
@@ -2992,10 +4337,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     const bool dusk_or_night =
         has_switch_curve ? (tod_state.switch_on_lights > 0.15f)
                          : (has_tod ? (tod_state.switch_on_lights > 0.15f || tod_state.is_moon ||
-                                       wrapped_hour < 6.5 || wrapped_hour > 18.0)
+                                       tod_state.night_color_grade > 0.25f || wrapped_hour < 6.5 || wrapped_hour > 18.0)
                                     : (wrapped_hour < 6.5 || wrapped_hour > 18.0 ||
                                        (is_fm4 && (tod_preset == world::IblTodPreset::kDusk ||
                                                    tod_preset == world::IblTodPreset::kNight))));
+    const bool night_lights = dusk_or_night || (has_tod && tod_state.night_color_grade > 0.25f) ||
+                              (sky_sample.sun_direction[1] < 0.08f);
 
     for (size_t i = 0; i < total_cars; ++i) {
       auto p = make_gpu_car_pose(*vehicles[i], car_paints[i], car_asset_indices[i]);
@@ -3024,121 +4371,135 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       poses.push_back(p);
     }
 
-    if (fh2_session) {
+    if (is_fh2 && !showroom_mode && !vehicles.empty()) {
       const drive::Vec3 ppos = vehicles[0]->position();
 
-      if (fh2_session->navigation().ready()) {
-        auto append_ambient_car = [&](uint32_t id, const traffic::P3& pos, double heading, double speed,
-                                      double steer_angle, bool braking, bool reversing, bool flash_lamps,
-                                      size_t asset_salt, size_t paint_salt) {
-          const double dx = pos.x - ppos.x;
-          const double dz = pos.z - ppos.z;
-          if (dx * dx + dz * dz > 350.0 * 350.0) return;
+      auto append_fh2_road_car = [&](const drive::Vec3& pos, const drive::Quat& ori, double steer_angle,
+                                     double wheel_spin, bool braking, size_t asset_idx,
+                                     const std::array<float, 3>& paint) {
+        const double dx = pos.x - ppos.x;
+        const double dz = pos.z - ppos.z;
+        if (dx * dx + dz * dz > 360.0 * 360.0) return;
 
-          double py = pos.y;
-          double gy = 0.0;
-          if (backend->collision().sample_height(pos.x, pos.z, gy)) {
-            py = gy;
-          }
-
-          GpuCarPose p{};
-          p.position = drive::Vec3{pos.x, py, pos.z};
-          const double half_h = heading * 0.5;
-          p.orientation = drive::Quat{0.0, std::sin(half_h), 0.0, std::cos(half_h)};
-          p.asset_index = traffic_asset_indices.empty()
-                              ? player_asset_idx
-                              : traffic_asset_indices[(size_t(id) + asset_salt) % traffic_asset_indices.size()];
-          p.paint = kGridPaints[(size_t(id) + paint_salt) % kGridPaints.size()];
-          const float spin = float(vfx_time * speed / 0.33);
-          const float steer_f = float(steer_angle);
-          for (size_t wi = 0; wi < 4; ++wi) {
-            p.wheels[wi].local_centre = {float(base_params.wheel_centres[wi].x), float(base_params.wheel_centres[wi].y),
-                                         float(base_params.wheel_centres[wi].z)};
-            p.wheels[wi].steer_rad = (wi < 2) ? steer_f : 0.0f;
-            p.wheels[wi].spin_rad = spin;
-            p.wheels[wi].radius = float(base_params.tyre_radius[wi]);
-            p.wheels[wi].right_side = (wi == 1 || wi == 3);
-          }
-          p.steer_wheel_rad = steer_f * 2.2f;
-          p.headlights_on = dusk_or_night || flash_lamps;
-          p.brake_lights_on = braking;
-          p.reverse_lights_on = reversing;
-          p.is_cockpit_view = false;
-          poses.push_back(p);
-        };
-
-        if (const auto* pop = fh2_session->navigation().traffic_population()) {
-          for (const auto& c : pop->cars()) {
-            if (c.alpha <= 0.05f) continue;
-            const bool braking = (c.accel < -1.0) || (c.speed < 0.5);
-            append_ambient_car(c.id, c.position, c.heading, c.speed, c.steer_angle, braking, false, c.flash_headlamps,
-                               0u, 1u);
-          }
+        GpuCarPose p{};
+        p.position = pos;
+        p.orientation = ori;
+        p.asset_index = asset_idx;
+        p.paint = paint;
+        const float spin_f = float(wheel_spin);
+        const float steer_f = float(steer_angle);
+        for (size_t wi = 0; wi < 4; ++wi) {
+          p.wheels[wi].local_centre = {float(base_params.wheel_centres[wi].x), float(base_params.wheel_centres[wi].y),
+                                       float(base_params.wheel_centres[wi].z)};
+          p.wheels[wi].steer_rad = (wi < 2) ? steer_f : 0.0f;
+          p.wheels[wi].spin_rad = spin_f;
+          p.wheels[wi].radius = float(base_params.tyre_radius[wi]);
+          p.wheels[wi].right_side = (wi == 1 || wi == 3);
         }
-        if (const auto* driv = fh2_session->navigation().drivatars()) {
-          for (const auto& c : driv->cars()) {
-            append_ambient_car(c.id, c.position, c.heading, c.speed, c.steer_angle, c.braking, c.reversing, false, 2u,
-                               3u);
-          }
-        }
+        p.steer_wheel_rad = steer_f * 2.2f;
+        p.headlights_on = night_lights;
+        p.brake_lights_on = braking;
+        p.reverse_lights_on = false;
+        p.is_cockpit_view = false;
+        poses.push_back(p);
+      };
+
+      // 14 active Anthem.nav multi-model AI traffic vehicles (5 distinct real .carbin road cars + distinct paints).
+      for (const auto& t : fh2_road_ai.traffic()) {
+        if (!t.active) continue;
+        const size_t aidx = traffic_asset_indices.empty()
+                                ? player_asset_idx
+                                : traffic_asset_indices[t.asset_slot % traffic_asset_indices.size()];
+        append_fh2_road_car(t.position, t.orientation, t.steer_angle, t.wheel_spin, t.braking, aidx, t.paint);
       }
 
-      // Publish visible unsmashed FH2 bonus boards within 300 m of player.
-      std::vector<BonusBoardPose> visible_boards;
-      const auto& boards = fh2_session->collectibles().boards();
-      const auto& smashed = fh2_session->collectibles().board_smashed_flags();
-      for (size_t bi = 0; bi < boards.size(); ++bi) {
-        if (bi < smashed.size() && smashed[bi] != 0) continue;
-        const double bx = boards[bi].position[0];
-        const double bz = boards[bi].position[2];
-        const double dx = bx - ppos.x;
-        const double dz = bz - ppos.z;
-        if (dx * dx + dz * dz > 300.0 * 300.0) continue;
-        double gy = boards[bi].position[1];
-        double hit_y = 0.0;
-        if (backend->collision().sample_height(bx, bz, hit_y)) gy = hit_y;
-        const float yaw = std::fmod(float(boards[bi].id) * 1.13f, 6.2831853f);
-        visible_boards.push_back(BonusBoardPose{
-            {float(bx), float(gy), float(bz)},
-            yaw,
-            boards[bi].kind == shift::games::fh2::Fh2BonusBoardKind::kFastTravel,
-        });
+      // 6 roaming Horizon Drivatars (5 distinct real .carbin sports/supercars + vivid paints).
+      for (const auto& dr : fh2_road_ai.drivatars()) {
+        if (!dr.active) continue;
+        const size_t aidx = drivatar_asset_indices.empty()
+                                ? (traffic_asset_indices.empty()
+                                       ? player_asset_idx
+                                       : traffic_asset_indices[dr.asset_slot % traffic_asset_indices.size()])
+                                : drivatar_asset_indices[dr.asset_slot % drivatar_asset_indices.size()];
+        append_fh2_road_car(dr.position, dr.orientation, dr.steer_angle, dr.wheel_spin, dr.braking, aidx, dr.paint);
       }
-      gpu_host.set_bonus_boards(visible_boards);
 
-      // Publish animated Horizon festival sail-banners & live Showcase rival prop (FH2-24).
-      if (has_festival_anchor) {
-        const auto banners = shift::games::fh2::build_festival_banners(
-            festival_anchor, festival_anchor_heading, float(vfx_time), 8u);
-        std::vector<FestivalBannerGpuPose> gpu_banners;
-        gpu_banners.reserve(banners.size());
-        for (const auto& bn : banners) {
-          double bgy = bn.position[1];
+      // Publish visible FH2 roadside Speed Trap gantries within 500 m of player.
+      std::vector<SpeedTrapGpuPose> visible_traps;
+      visible_traps.reserve(fh2_speed_traps.size());
+      for (const auto& trap : fh2_speed_traps) {
+        const double dx = double(trap.gantry_pos[0]) - ppos.x;
+        const double dz = double(trap.gantry_pos[2]) - ppos.z;
+        if (dx * dx + dz * dz > 500.0 * 500.0) continue;
+        visible_traps.push_back(SpeedTrapGpuPose{trap.gantry_pos, trap.yaw_rad, trap.triggered});
+      }
+      gpu_host.set_speed_traps(visible_traps);
+
+      // Update live regional PostProcessingZones grading + Mediterranean ocean plane every frame.
+      sync_fh2_ocean_and_post_zone(/*log_startup=*/false);
+
+      if (fh2_session) {
+        // Publish visible unsmashed FH2 bonus boards within 300 m of player.
+        std::vector<BonusBoardPose> visible_boards;
+        const auto& boards = fh2_session->collectibles().boards();
+        const auto& smashed = fh2_session->collectibles().board_smashed_flags();
+        for (size_t bi = 0; bi < boards.size(); ++bi) {
+          if (bi < smashed.size() && smashed[bi] != 0) continue;
+          const double bx = boards[bi].position[0];
+          const double bz = boards[bi].position[2];
+          const double dx = bx - ppos.x;
+          const double dz = bz - ppos.z;
+          if (dx * dx + dz * dz > 300.0 * 300.0) continue;
+          double gy = boards[bi].position[1];
           double hit_y = 0.0;
-          if (backend->collision().sample_height(bn.position[0], bn.position[2], hit_y)) bgy = hit_y;
-          gpu_banners.push_back(FestivalBannerGpuPose{
-              {bn.position[0], float(bgy), bn.position[2]}, bn.yaw_rad, bn.sway_rad, bn.height_m, bn.style});
+          if (backend->collision().sample_height(bx, bz, hit_y)) gy = hit_y;
+          const float yaw = std::fmod(float(boards[bi].id) * 1.13f, 6.2831853f);
+          visible_boards.push_back(BonusBoardPose{
+              {float(bx), float(gy), float(bz)},
+              yaw,
+              boards[bi].kind == shift::games::fh2::Fh2BonusBoardKind::kFastTravel,
+          });
         }
-        gpu_host.set_festival_banners(gpu_banners);
+        gpu_host.set_bonus_boards(visible_boards);
+
+        // Publish animated Horizon festival sail-banners & live Showcase rival prop (FH2-24).
+        if (has_festival_anchor) {
+          const auto banners = shift::games::fh2::build_festival_banners(
+              festival_anchor, festival_anchor_heading, float(vfx_time), 8u);
+          std::vector<FestivalBannerGpuPose> gpu_banners;
+          gpu_banners.reserve(banners.size());
+          for (const auto& bn : banners) {
+            double bgy = bn.position[1];
+            double hit_y = 0.0;
+            if (backend->collision().sample_height(bn.position[0], bn.position[2], hit_y)) bgy = hit_y;
+            gpu_banners.push_back(FestivalBannerGpuPose{
+                {bn.position[0], float(bgy), bn.position[2]}, bn.yaw_rad, bn.sway_rad, bn.height_m, bn.style});
+          }
+          gpu_host.set_festival_banners(gpu_banners);
+        }
+        if (showcase_dir.active()) {
+          const auto rpose = showcase_dir.rival_pose();
+          const drive::Vec3 pfwd = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+          const float player_yaw = std::atan2(float(pfwd.x), float(pfwd.z));
+          ShowcaseRivalGpuPose sr{};
+          sr.active = true;
+          // Frame the 3-jet Frecce Tricolori V-formation soaring cleanly in the center sky below the top HUD cards.
+          sr.position = {float(ppos.x) + float(pfwd.x) * 76.0f,
+                         float(ppos.y) + 10.8f + std::sin(float(vfx_time) * 0.9f) * 1.1f,
+                         float(ppos.z) + float(pfwd.z) * 76.0f};
+          sr.yaw_rad = player_yaw + 0.12f;
+          sr.pitch_rad = -0.05f + rpose.pitch_rad * 0.20f;
+          sr.roll_rad = 0.18f * std::sin(float(vfx_time) * 0.8f);
+          sr.scale = 1.15f;
+          gpu_host.set_showcase_rival(sr);
+        } else {
+          gpu_host.set_showcase_rival(ShowcaseRivalGpuPose{});
+        }
       }
-      if (showcase_dir.active()) {
-        const auto rpose = showcase_dir.rival_pose();
-        const drive::Vec3 pfwd = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-        const float player_yaw = std::atan2(float(pfwd.x), float(pfwd.z));
-        ShowcaseRivalGpuPose sr{};
-        sr.active = true;
-        // Frame the 3-jet Frecce Tricolori V-formation soaring cleanly in the center sky below the top HUD cards.
-        sr.position = {float(ppos.x) + float(pfwd.x) * 76.0f,
-                       float(ppos.y) + 10.8f + std::sin(float(vfx_time) * 0.9f) * 1.1f,
-                       float(ppos.z) + float(pfwd.z) * 76.0f};
-        sr.yaw_rad = player_yaw + 0.12f;
-        sr.pitch_rad = -0.05f + rpose.pitch_rad * 0.20f;
-        sr.roll_rad = 0.18f * std::sin(float(vfx_time) * 0.8f);
-        sr.scale = 1.15f;
-        gpu_host.set_showcase_rival(sr);
-      } else {
-        gpu_host.set_showcase_rival(ShowcaseRivalGpuPose{});
-      }
+    } else {
+      gpu_host.set_speed_traps({});
+      gpu_host.set_regional_grading(RegionalGradingParams{});
+      gpu_host.set_ocean_plane(false, -100.0f);
     }
 
     return poses;
@@ -3213,6 +4574,38 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   auto push_frame_vfx = [&](const std::array<float, 3>& cam_eye) {
     skid_sys.build_geometry(asphalt_skids, rut_skids);
     particle_sys.build_sprites(cam_eye, alpha_sprites, add_sprites);
+    if (!board_debris.empty()) {
+      alpha_sprites.reserve(alpha_sprites.size() + board_debris.size());
+      add_sprites.reserve(add_sprites.size() + board_debris.size() / 2u + 1u);
+      for (const auto& bp : board_debris) {
+        const float t = std::clamp(bp.age / std::max(bp.life, 0.01f), 0.0f, 1.0f);
+        const float fade = (t < 0.65f) ? 1.0f : std::clamp((1.0f - t) / 0.35f, 0.0f, 1.0f);
+        world::ParticleSprite sp{};
+        sp.pos = bp.pos;
+        sp.vel = bp.vel;
+        sp.size_x = bp.size_x;
+        sp.size_y = bp.size_y;
+        sp.spin_rad = bp.spin;
+        sp.soft_depth_m = 0.0f;
+        if (bp.is_gold) {
+          sp.rgba = {1.0f, 0.80f, 0.16f, 0.96f * fade};
+        } else {
+          sp.rgba = {0.76f, 0.54f, 0.28f, 0.94f * fade};
+        }
+        sp.additive = false;
+        sp.velocity_aligned = false;
+        alpha_sprites.push_back(sp);
+
+        if (bp.is_gold && t < 0.72f) {
+          world::ParticleSprite gl = sp;
+          gl.size_x = bp.size_x * 0.70f;
+          gl.size_y = bp.size_y * 0.85f;
+          gl.rgba = {1.0f, 0.92f, 0.48f, 0.72f * fade};
+          gl.additive = true;
+          add_sprites.push_back(gl);
+        }
+      }
+    }
     gpu_host.set_vfx(asphalt_skids, rut_skids, alpha_sprites, add_sprites);
 
     racing_line_verts.clear();
@@ -3245,6 +4638,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   auto build_mode_overlay = [&](bool capture_clean_photo) -> HudModeOverlay {
     HudModeOverlay ov{};
+    ov.is_showroom = showroom_mode;
     if (capture_clean_photo) {
       ov.hide_all_hud = true;
       return ov;
@@ -3262,6 +4656,31 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                     assists_cfg.stm ? (last_assist_tel.stm_active ? "ACT" : "ON") : "OFF", lstr,
                     difficulty_cr_bonus_pct(assists_cfg));
       ov.assist_badge = abuf;
+
+      if (is_fh2) {
+        if (speed_trap_flash_timer > 0.0f) {
+          ov.speed_trap_flash_alpha = std::clamp(speed_trap_flash_timer / 0.45f, 0.0f, 1.0f);
+        }
+        if (speed_trap_banner_timer > 0.0f) {
+          ov.show_speed_trap_banner = true;
+          ov.speed_trap_alpha = std::clamp(std::min(speed_trap_banner_timer / 0.45f, 1.0f), 0.0f, 1.0f);
+          char stbuf[160];
+          if (speed_trap_banner_pb) {
+            std::snprintf(stbuf, sizeof(stbuf), "SPEED TRAP  //  %.1f KM/H  -  NEW PERSONAL BEST",
+                          speed_trap_banner_kmh);
+          } else {
+            std::snprintf(stbuf, sizeof(stbuf), "SPEED TRAP  //  %.1f KM/H", speed_trap_banner_kmh);
+          }
+          ov.speed_trap_title = stbuf;
+          ov.speed_trap_detail = speed_trap_banner_name;
+        }
+        if (board_toast_timer > 0.0f && !board_toast_title.empty()) {
+          ov.show_board_toast = true;
+          ov.board_toast_alpha = std::clamp(std::min(board_toast_timer / 0.45f, 1.0f), 0.0f, 1.0f);
+          ov.board_toast_title = board_toast_title;
+          ov.board_toast_detail = board_toast_detail;
+        }
+      }
     }
     if (photo_mode.active()) {
       ov.show_banner = true;
@@ -3392,6 +4811,17 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const traffic::P3 tp0{float(p0.x), float(p0.y), float(p0.z)};
         (void)fh2_session->navigation().spawn_drivatar_ahead(tp0, double(hhead), 18.0);
         (void)fh2_session->navigation().spawn_drivatar_ahead(tp0, double(hhead), 36.0);
+      }
+      if (!showroom_mode && !vehicles.empty()) {
+        const drive::Vec3 p0 = vehicles[0]->position();
+        const drive::Vec3 f0 = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+        const double h0 = std::atan2(f0.x, f0.z);
+        const traffic::Roads* roads_ptr =
+            (fh2_session && fh2_session->navigation().ready()) ? &fh2_session->navigation().roads() : nullptr;
+        fh2_road_ai.populate_initial(roads_ptr, backend->collision(), p0, h0);
+        populate_fh2_speed_traps();
+        board_debris.clear();
+        sync_fh2_ocean_and_post_zone(/*log_startup=*/true);
       }
       skid_sys.clear();
       rewind_buf.reset();
@@ -4091,6 +5521,21 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const std::string active_hub = active_fh2_hub_name();
         HudModeOverlay mode_ov = build_mode_overlay(false);
         mode_ov.show_mirror = want_mirror;
+        if (is_fh2 && !showroom_mode && !mode_ov.hide_all_hud && ui4_host.active_screen() == MultiGameUiScreen::kHud) {
+          mode_ov.has_view_proj = true;
+          std::copy(vp, vp + 16, mode_ov.view_proj.begin());
+          mode_ov.camera_eye = eye;
+          mode_ov.drivatar_tags.reserve(fh2_road_ai.drivatars().size());
+          for (const auto& dr : fh2_road_ai.drivatars()) {
+            if (!dr.active) continue;
+            mode_ov.drivatar_tags.push_back(DrivatarHudTag{
+                {float(dr.position.x), float(dr.position.y), float(dr.position.z)},
+                dr.name,
+                dr.car_class,
+                dr.pi,
+            });
+          }
+        }
         build_gpu_hud(renderer, ui_bridge, gauge_host, &ui4_host, ui_vm, float(dt), *vehicles[0], consumables[0],
                       racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page, is_fh2,
                       active_hub, badge, active_car_label, track_label, gpu_label, cam_name, radio_line,
@@ -4327,6 +5772,22 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         MultiGameUi4Host* active_ui4 = !cfg.photo_mode ? &ui4_host : nullptr;
         HudModeOverlay mode_ov = build_mode_overlay(cfg.photo_mode);
         mode_ov.show_mirror = want_mirror;
+        if (is_fh2 && !showroom_mode && !mode_ov.hide_all_hud &&
+            (!active_ui4 || active_ui4->active_screen() == MultiGameUiScreen::kHud)) {
+          mode_ov.has_view_proj = true;
+          std::copy(vp, vp + 16, mode_ov.view_proj.begin());
+          mode_ov.camera_eye = eye;
+          mode_ov.drivatar_tags.reserve(fh2_road_ai.drivatars().size());
+          for (const auto& dr : fh2_road_ai.drivatars()) {
+            if (!dr.active) continue;
+            mode_ov.drivatar_tags.push_back(DrivatarHudTag{
+                {float(dr.position.x), float(dr.position.y), float(dr.position.z)},
+                dr.name,
+                dr.car_class,
+                dr.pi,
+            });
+          }
+        }
         build_gpu_hud(renderer, ui_bridge, gauge_host, active_ui4, ui_vm, float(drive::Vehicle::kStep), *vehicles[0],
                       consumables[0], racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars,
                       tel_page, is_fh2, active_hub, badge, active_car_label, track_label, gpu_label, cam_name,

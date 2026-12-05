@@ -97,6 +97,28 @@ struct CircuitTrackLighting {
 
 bool parse_track_settings_xml(std::string_view xml, CircuitTrackLighting& out);
 
+// Regional post-processing zones parsed from FH2 PostProcessingZones_Safe.xml (FH2-15).
+struct WorldPostZone {
+  std::string name;
+  std::string color_grading_day;
+  std::string color_grading_night;
+  std::string fog_preset;
+  std::vector<std::array<float, 6>> triangles_xz;  // x0, z0, x1, z1, x2, z2
+};
+
+struct WorldPostGradingSample {
+  std::string zone_name;
+  std::array<float, 3> tint_rgb{1.0f, 1.0f, 1.0f};
+  std::array<float, 3> fog_rgb{0.72f, 0.84f, 0.95f};
+  float fog_density = 1.0f;
+  float warmth = 0.0f;       // [-0.25..+0.25] subtle regional warmth shift
+  float saturation = 1.0f;   // [0.85..1.20]
+  bool matched = false;
+};
+
+bool parse_post_processing_zones_xml(std::string_view xml, std::vector<WorldPostZone>& out_zones);
+WorldPostGradingSample sample_post_processing_zones(std::span<const WorldPostZone> zones, double x, double z);
+
 // Material classification flags for GPU-ready world/track batches.
 enum WorldMaterialFlags : uint32_t {
   kMatTextured = 1u << 0,
@@ -178,6 +200,8 @@ class IWorldBackend {
   virtual bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) {
     return update_visual_stream(focus_x, focus_z, radius_m);
   }
+  virtual WorldPostGradingSample sample_post_zone(double /*x*/, double /*z*/) const { return {}; }
+  virtual size_t post_zone_count() const { return 0; }
   virtual std::string summary() const = 0;
 };
 
@@ -219,6 +243,10 @@ class OpenWorldBackend final : public IWorldBackend {
   uint64_t visual_generation() const override { return visual_generation_; }
   bool update_visual_stream(double focus_x, double focus_z, double radius_m) override;
   bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) override;
+  WorldPostGradingSample sample_post_zone(double x, double z) const override {
+    return sample_post_processing_zones(post_zones_, x, z);
+  }
+  size_t post_zone_count() const override { return post_zones_.size(); }
   std::string summary() const override;
 
   const ft360::ColIndex& col_index() const { return col_index_; }
@@ -263,6 +291,7 @@ class OpenWorldBackend final : public IWorldBackend {
   CircuitTrackLighting lighting_;
   std::vector<WorldTriangle> scenery_;
   std::vector<WorldVisualBatch> visual_batches_;
+  std::vector<WorldPostZone> post_zones_;
   ft360::CrowdData crowd_;
 };
 

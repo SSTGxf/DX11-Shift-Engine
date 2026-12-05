@@ -628,13 +628,14 @@ void build_bonus_board_mesh(bool is_fast_travel, std::vector<Vertex>& verts, std
                             std::vector<fh1::RgbaImage>& levels) {
   verts.clear();
   indices.clear();
-  auto add_box = [&](float x0, float y0, float z0, float x1, float y1, float z1, float u0, float u1) {
+  auto add_box = [&](float x0, float y0, float z0, float x1, float y1, float z1, float u0, float v0, float u1, float v1,
+                     float occ, MaterialKind kind) {
     auto quad = [&](V3 a, V3 b, V3 c, V3 d, V3 n) {
       const uint32_t base = uint32_t(verts.size());
-      verts.push_back(Vertex{{a.x, a.y, a.z}, {n.x, n.y, n.z}, {u0, 1.0f}, 1.0f, float(MaterialKind::kTextured)});
-      verts.push_back(Vertex{{b.x, b.y, b.z}, {n.x, n.y, n.z}, {u1, 1.0f}, 1.0f, float(MaterialKind::kTextured)});
-      verts.push_back(Vertex{{c.x, c.y, c.z}, {n.x, n.y, n.z}, {u1, 0.0f}, 1.0f, float(MaterialKind::kTextured)});
-      verts.push_back(Vertex{{d.x, d.y, d.z}, {n.x, n.y, n.z}, {u0, 0.0f}, 1.0f, float(MaterialKind::kTextured)});
+      verts.push_back(Vertex{{a.x, a.y, a.z}, {n.x, n.y, n.z}, {u0, v1}, occ, float(kind)});
+      verts.push_back(Vertex{{b.x, b.y, b.z}, {n.x, n.y, n.z}, {u1, v1}, occ, float(kind)});
+      verts.push_back(Vertex{{c.x, c.y, c.z}, {n.x, n.y, n.z}, {u1, v0}, occ, float(kind)});
+      verts.push_back(Vertex{{d.x, d.y, d.z}, {n.x, n.y, n.z}, {u0, v0}, occ, float(kind)});
       indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
     };
     quad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, {0, 0, 1});
@@ -642,37 +643,356 @@ void build_bonus_board_mesh(bool is_fast_travel, std::vector<Vertex>& verts, std
     quad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, {-1, 0, 0});
     quad({x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {1, 0, 0});
     quad({x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}, {0, 1, 0});
+    quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, {0, -1, 0});
   };
-  // Two wooden support posts + bright 1.8m x 1.1m signboard.
-  add_box(-0.72f, 0.0f, -0.06f, -0.58f, 1.45f, 0.06f, 0.0f, 0.25f);
-  add_box(0.58f, 0.0f, -0.06f, 0.72f, 1.45f, 0.06f, 0.0f, 0.25f);
-  add_box(-0.95f, 0.42f, -0.09f, 0.95f, 1.52f, 0.09f, 0.30f, 1.0f);
+  auto add_face_quad = [&](V3 a, V3 b, V3 c, V3 d, V3 n, float u0, float v0, float u1, float v1, float occ,
+                           MaterialKind kind) {
+    const uint32_t base = uint32_t(verts.size());
+    verts.push_back(Vertex{{a.x, a.y, a.z}, {n.x, n.y, n.z}, {u0, v1}, occ, float(kind)});
+    verts.push_back(Vertex{{b.x, b.y, b.z}, {n.x, n.y, n.z}, {u1, v1}, occ, float(kind)});
+    verts.push_back(Vertex{{c.x, c.y, c.z}, {n.x, n.y, n.z}, {u1, v0}, occ, float(kind)});
+    verts.push_back(Vertex{{d.x, d.y, d.z}, {n.x, n.y, n.z}, {u0, v0}, occ, float(kind)});
+    indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+  };
+
+  // Atlas layout (128x128):
+  //   u in [0.00, 0.16]: dark brushed metallic frame & slim steel legs (alpha = 255 -> metallic specular)
+  //   u in [0.17, 0.24]: glowing border accent trim (alpha = 0 -> driven by pc.paint.rgb)
+  //   u in [0.26, 0.99]: high-contrast FH2 XP (purple) or Fast Travel (orange-gold) signboard face
+  // Dual slim steel ground footings + vertical legs cleanly seated at y = 0.
+  add_box(-0.74f, 0.00f, -0.11f, -0.56f, 0.04f, 0.11f, 0.02f, 0.05f, 0.14f, 0.95f, 0.80f, MaterialKind::kPaint);
+  add_box(0.56f, 0.00f, -0.11f, 0.74f, 0.04f, 0.11f, 0.02f, 0.05f, 0.14f, 0.95f, 0.80f, MaterialKind::kPaint);
+  add_box(-0.68f, 0.04f, -0.028f, -0.62f, 1.56f, 0.028f, 0.02f, 0.05f, 0.14f, 0.95f, 0.92f, MaterialKind::kPaint);
+  add_box(0.62f, 0.04f, -0.028f, 0.68f, 1.56f, 0.028f, 0.02f, 0.05f, 0.14f, 0.95f, 0.92f, MaterialKind::kPaint);
+
+  // Slim metallic perimeter frame (top/bottom/left/right rails).
+  add_box(-0.96f, 1.50f, -0.045f, 0.96f, 1.57f, 0.045f, 0.02f, 0.05f, 0.14f, 0.95f, 0.98f, MaterialKind::kPaint);
+  add_box(-0.96f, 0.43f, -0.045f, 0.96f, 0.50f, 0.045f, 0.02f, 0.05f, 0.14f, 0.95f, 0.88f, MaterialKind::kPaint);
+  add_box(-0.96f, 0.50f, -0.045f, -0.89f, 1.50f, 0.045f, 0.02f, 0.05f, 0.14f, 0.95f, 0.94f, MaterialKind::kPaint);
+  add_box(0.89f, 0.50f, -0.045f, 0.96f, 1.50f, 0.045f, 0.02f, 0.05f, 0.14f, 0.95f, 0.94f, MaterialKind::kPaint);
+
+  // Inner backing core panel.
+  add_box(-0.89f, 0.50f, -0.026f, 0.89f, 1.50f, 0.026f, 0.02f, 0.05f, 0.14f, 0.95f, 0.95f, MaterialKind::kPaint);
+
+  // Crisp glowing border accent rails on both front (+Z) and rear (-Z) faces.
+  for (float s : {1.0f, -1.0f}) {
+    const float z0 = s > 0.0f ? 0.026f : -0.049f;
+    const float z1 = s > 0.0f ? 0.049f : -0.026f;
+    add_box(-0.90f, 1.47f, z0, 0.90f, 1.505f, z1, 0.185f, 0.1f, 0.225f, 0.9f, 1.0f, MaterialKind::kPaint);
+    add_box(-0.90f, 0.495f, z0, 0.90f, 0.53f, z1, 0.185f, 0.1f, 0.225f, 0.9f, 1.0f, MaterialKind::kPaint);
+    add_box(-0.90f, 0.53f, z0, -0.865f, 1.47f, z1, 0.185f, 0.1f, 0.225f, 0.9f, 1.0f, MaterialKind::kPaint);
+    add_box(0.865f, 0.53f, z0, 0.90f, 1.47f, z1, 0.185f, 0.1f, 0.225f, 0.9f, 1.0f, MaterialKind::kPaint);
+  }
+
+  // Front (+Z) and Back (-Z) signboard faces.
+  add_face_quad({-0.87f, 0.52f, 0.034f}, {0.87f, 0.52f, 0.034f}, {0.87f, 1.48f, 0.034f}, {-0.87f, 1.48f, 0.034f},
+                {0.0f, 0.0f, 1.0f}, 0.27f, 0.02f, 0.98f, 0.98f, 1.0f, MaterialKind::kTextured);
+  add_face_quad({0.87f, 0.52f, -0.034f}, {-0.87f, 0.52f, -0.034f}, {-0.87f, 1.48f, -0.034f}, {0.87f, 1.48f, -0.034f},
+                {0.0f, 0.0f, -1.0f}, 0.27f, 0.02f, 0.98f, 0.98f, 1.0f, MaterialKind::kTextured);
 
   fh1::RgbaImage img;
-  img.width = 64;
-  img.height = 64;
-  img.rgba.assign(64u * 64u * 4u, 255);
-  for (uint32_t y = 0; y < 64; ++y) {
-    for (uint32_t x = 0; x < 64; ++x) {
-      uint8_t* p = img.rgba.data() + (size_t(y) * 64u + x) * 4u;
-      if (x < 18) {
-        // Wood posts
-        p[0] = 128; p[1] = 88; p[2] = 52; p[3] = 255;
+  img.width = 128;
+  img.height = 128;
+  img.rgba.assign(128u * 128u * 4u, 255);
+  auto seg_dist = [](float px, float py, float ax, float ay, float bx, float by) -> float {
+    const float vx = bx - ax, vy = by - ay;
+    const float wx = px - ax, wy = py - ay;
+    const float len2 = vx * vx + vy * vy;
+    const float t = len2 > 1e-6f ? std::clamp((wx * vx + wy * vy) / len2, 0.0f, 1.0f) : 0.0f;
+    const float dx = px - (ax + vx * t);
+    const float dy = py - (ay + vy * t);
+    return std::sqrt(dx * dx + dy * dy);
+  };
+  for (uint32_t y = 0; y < 128; ++y) {
+    const float v = float(y) / 127.0f;
+    for (uint32_t x = 0; x < 128; ++x) {
+      uint8_t* p = img.rgba.data() + (size_t(y) * 128u + x) * 4u;
+      if (x < 21) {
+        // Dark brushed gunmetal frame & legs.
+        const float grain = (hash2d(int(x), int(y / 2)) - 0.5f) * 14.0f;
+        p[0] = uint8_t(std::clamp(44.0f + grain, 20.0f, 80.0f));
+        p[1] = uint8_t(std::clamp(48.0f + grain, 22.0f, 84.0f));
+        p[2] = uint8_t(std::clamp(56.0f + grain, 28.0f, 94.0f));
+        p[3] = 255;
+      } else if (x < 32) {
+        // Glowing border accent strip (alpha=0 -> car.frag uses pc.paint.rgb).
+        p[0] = 255;
+        p[1] = 255;
+        p[2] = 255;
+        p[3] = 0;
       } else {
-        const bool border = (x < 22 || x >= 60 || y < 5 || y >= 59);
-        if (border) {
-          p[0] = 248; p[1] = 248; p[2] = 252; p[3] = 255;
-        } else if (is_fast_travel) {
-          // Horizon Fast Travel cyan-teal lightning board
-          p[0] = 24; p[1] = 188; p[2] = 242; p[3] = 255;
+        // Signboard local coordinates sx, sy in [0..1].
+        const float sx = float(x - 32) / 95.0f;
+        const float sy = v;
+        const bool inner_border = (sx < 0.045f || sx > 0.955f || sy < 0.06f || sy > 0.94f);
+        const float diag = std::fabs((sx * 0.65f + sy) - 1.15f);
+        const bool stripe = (diag < 0.075f) || (std::fabs((sx * 0.65f + sy) - 0.48f) < 0.045f);
+
+        float r = 0.0f, g = 0.0f, b = 0.0f;
+        if (is_fast_travel) {
+          // Horizon Fast Travel orange-gold signboard gradient.
+          r = 228.0f + 26.0f * (1.0f - sy);
+          g = 112.0f + 78.0f * (1.0f - sy);
+          b = 14.0f + 26.0f * (1.0f - sy);
         } else {
-          // Horizon XP magenta-purple bonus board
-          p[0] = 216; p[1] = 36; p[2] = 148; p[3] = 255;
+          // Horizon XP rich royal-purple signboard gradient.
+          r = 116.0f + 64.0f * (1.0f - sy);
+          g = 24.0f + 26.0f * (1.0f - sy);
+          b = 178.0f + 46.0f * (1.0f - sy);
         }
+        if (stripe) {
+          r = std::min(255.0f, r * 1.16f + 18.0f);
+          g = std::min(255.0f, g * 1.16f + 16.0f);
+          b = std::min(255.0f, b * 1.16f + 14.0f);
+        }
+
+        // Bold crisp center emblem: lightning bolt (Fast Travel) or geometric "XP" monogram.
+        bool emblem = false;
+        if (is_fast_travel) {
+          const float d1 = seg_dist(sx, sy, 0.56f, 0.16f, 0.37f, 0.52f);
+          const float d2 = seg_dist(sx, sy, 0.37f, 0.52f, 0.54f, 0.52f);
+          const float d3 = seg_dist(sx, sy, 0.54f, 0.52f, 0.42f, 0.84f);
+          const float d4 = seg_dist(sx, sy, 0.42f, 0.84f, 0.64f, 0.46f);
+          const float d5 = seg_dist(sx, sy, 0.64f, 0.46f, 0.48f, 0.46f);
+          emblem = std::min({d1, d2, d3, d4, d5}) < 0.052f;
+        } else {
+          // Left 'X' + Right 'P'
+          const float dx1 = seg_dist(sx, sy, 0.25f, 0.26f, 0.47f, 0.74f);
+          const float dx2 = seg_dist(sx, sy, 0.47f, 0.26f, 0.25f, 0.74f);
+          const float dp1 = seg_dist(sx, sy, 0.56f, 0.26f, 0.56f, 0.74f);
+          const float dp2 = seg_dist(sx, sy, 0.56f, 0.26f, 0.73f, 0.26f);
+          const float dp3 = seg_dist(sx, sy, 0.73f, 0.26f, 0.73f, 0.50f);
+          const float dp4 = seg_dist(sx, sy, 0.56f, 0.50f, 0.73f, 0.50f);
+          emblem = std::min({dx1, dx2, dp1, dp2, dp3, dp4}) < 0.044f;
+        }
+        if (inner_border || emblem) {
+          r = is_fast_travel ? 255.0f : 250.0f;
+          g = is_fast_travel ? 248.0f : 244.0f;
+          b = is_fast_travel ? 228.0f : 255.0f;
+        }
+        p[0] = uint8_t(std::clamp(r, 0.0f, 255.0f));
+        p[1] = uint8_t(std::clamp(g, 0.0f, 255.0f));
+        p[2] = uint8_t(std::clamp(b, 0.0f, 255.0f));
+        p[3] = 255;
       }
     }
   }
   levels = {std::move(img)};
+}
+
+void build_speed_trap_mesh(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                           std::vector<fh1::RgbaImage>& levels) {
+  verts.clear();
+  indices.clear();
+  levels.clear();
+
+  auto add_box = [&](float x0, float y0, float z0, float x1, float y1, float z1, float u0, float u1, float occ,
+                     MaterialKind kind) {
+    auto quad = [&](V3 a, V3 b, V3 c, V3 d, V3 n) {
+      const uint32_t base = uint32_t(verts.size());
+      verts.push_back(Vertex{{a.x, a.y, a.z}, {n.x, n.y, n.z}, {u0, 0.92f}, occ, float(kind)});
+      verts.push_back(Vertex{{b.x, b.y, b.z}, {n.x, n.y, n.z}, {u1, 0.92f}, occ, float(kind)});
+      verts.push_back(Vertex{{c.x, c.y, c.z}, {n.x, n.y, n.z}, {u1, 0.08f}, occ, float(kind)});
+      verts.push_back(Vertex{{d.x, d.y, d.z}, {n.x, n.y, n.z}, {u0, 0.08f}, occ, float(kind)});
+      indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    };
+    quad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, {0, 0, 1});
+    quad({x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {0, 0, -1});
+    quad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, {-1, 0, 0});
+    quad({x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {1, 0, 0});
+    quad({x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}, {0, 1, 0});
+    quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, {0, -1, 0});
+  };
+  auto add_cyl = [&](float cx, float cz, float y0, float y1, float rad, int segs, float u0, float u1, float occ,
+                     MaterialKind kind) {
+    for (int i = 0; i < segs; ++i) {
+      const float a0 = float(i) / float(segs) * 2.0f * kPi;
+      const float a1 = float(i + 1) / float(segs) * 2.0f * kPi;
+      const float c0 = std::cos(a0), s0 = std::sin(a0);
+      const float c1 = std::cos(a1), s1 = std::sin(a1);
+      const uint32_t base = uint32_t(verts.size());
+      verts.push_back(Vertex{{cx + rad * c0, y0, cz + rad * s0}, {c0, 0.0f, s0}, {u0, 0.9f}, occ, float(kind)});
+      verts.push_back(Vertex{{cx + rad * c1, y0, cz + rad * s1}, {c1, 0.0f, s1}, {u1, 0.9f}, occ, float(kind)});
+      verts.push_back(Vertex{{cx + rad * c1, y1, cz + rad * s1}, {c1, 0.0f, s1}, {u1, 0.1f}, occ, float(kind)});
+      verts.push_back(Vertex{{cx + rad * c0, y1, cz + rad * s0}, {c0, 0.0f, s0}, {u0, 0.1f}, occ, float(kind)});
+      indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    }
+  };
+
+  // Atlas regions (128x64):
+  //   u in [0.02, 0.32]: dark brushed gunmetal structure (kPaint, alpha=255 -> crisp metallic highlight)
+  //   u in [0.37, 0.52]: satin anodized aluminum trim/bezel (kPaint, alpha=255)
+  //   u in [0.57, 0.75]: dark recessed optical radar lens glass (kGlass, shine=0.9)
+  //   u in [0.81, 0.97]: glowing Horizon LED beacon strip (kPaint, alpha=0 -> pc.paint.rgb cyan or white-gold)
+
+  // 1. Anchored steel base footings seated cleanly at y = 0.
+  add_box(-0.36f, 0.00f, -0.14f, -0.12f, 0.07f, 0.14f, 0.03f, 0.31f, 0.75f, MaterialKind::kPaint);
+  add_box(0.12f, 0.00f, -0.14f, 0.36f, 0.07f, 0.14f, 0.03f, 0.31f, 0.75f, MaterialKind::kPaint);
+  add_box(-0.30f, 0.07f, -0.09f, -0.18f, 0.13f, 0.09f, 0.38f, 0.51f, 0.85f, MaterialKind::kPaint);
+  add_box(0.18f, 0.07f, -0.09f, 0.30f, 0.13f, 0.09f, 0.38f, 0.51f, 0.85f, MaterialKind::kPaint);
+
+  // 2. Slim dark gunmetal twin vertical cylindrical pylons (height 3.36m).
+  add_cyl(-0.24f, 0.0f, 0.12f, 3.36f, 0.048f, 10, 0.03f, 0.31f, 0.92f, MaterialKind::kPaint);
+  add_cyl(0.24f, 0.0f, 0.12f, 3.36f, 0.048f, 10, 0.03f, 0.31f, 0.92f, MaterialKind::kPaint);
+
+  // 3. Structural cross-braces & compact roadside radar control cabinet.
+  add_box(-0.22f, 0.54f, -0.095f, 0.22f, 1.08f, 0.095f, 0.03f, 0.31f, 0.86f, MaterialKind::kPaint);
+  add_box(-0.18f, 0.62f, 0.095f, 0.18f, 1.00f, 0.108f, 0.38f, 0.51f, 0.90f, MaterialKind::kPaint);
+  add_box(-0.24f, 1.65f, -0.025f, 0.24f, 1.71f, 0.025f, 0.38f, 0.51f, 0.92f, MaterialKind::kPaint);
+  add_box(-0.24f, 2.48f, -0.025f, 0.24f, 2.54f, 0.025f, 0.38f, 0.51f, 0.94f, MaterialKind::kPaint);
+  add_box(-0.24f, 3.10f, -0.028f, 0.24f, 3.16f, 0.028f, 0.38f, 0.51f, 0.96f, MaterialKind::kPaint);
+
+  // 4. Sleek overhead gantry header beam (y = 3.28..3.52m, width 1.04m).
+  add_box(-0.52f, 3.28f, -0.14f, 0.52f, 3.52f, 0.14f, 0.03f, 0.31f, 0.98f, MaterialKind::kPaint);
+  add_box(-0.54f, 3.50f, -0.15f, 0.54f, 3.54f, 0.15f, 0.38f, 0.51f, 1.00f, MaterialKind::kPaint);
+
+  // 5. Dual speed-radar camera housings on top (y = 3.54..3.82m) with overhanging weather visors & recessed optics.
+  for (float cx : {-0.26f, 0.26f}) {
+    // Main gunmetal camera body.
+    add_box(cx - 0.135f, 3.54f, -0.16f, cx + 0.135f, 3.79f, 0.16f, 0.03f, 0.31f, 0.98f, MaterialKind::kPaint);
+    // Forward & rear projecting weather visors/sun hoods.
+    add_box(cx - 0.145f, 3.78f, -0.23f, cx + 0.145f, 3.825f, 0.24f, 0.03f, 0.31f, 1.00f, MaterialKind::kPaint);
+    // Satin silver optical lens bezel & dark recessed optical glass (both +Z and -Z faces).
+    for (float s : {1.0f, -1.0f}) {
+      const float bz0 = s > 0.0f ? 0.158f : -0.182f;
+      const float bz1 = s > 0.0f ? 0.182f : -0.158f;
+      add_box(cx - 0.095f, 3.585f, bz0, cx + 0.095f, 3.755f, bz1, 0.38f, 0.51f, 0.96f, MaterialKind::kPaint);
+      const float gz0 = s > 0.0f ? 0.175f : -0.190f;
+      const float gz1 = s > 0.0f ? 0.190f : -0.175f;
+      add_box(cx - 0.072f, 3.608f, gz0, cx + 0.072f, 3.732f, gz1, 0.59f, 0.74f, 1.00f, MaterialKind::kGlass);
+    }
+  }
+
+  // 6. Glowing Horizon LED beacon strips: horizontal gantry light bars (front & rear) + twin post accent strips.
+  add_box(-0.48f, 3.36f, 0.140f, 0.48f, 3.44f, 0.162f, 0.83f, 0.96f, 1.0f, MaterialKind::kPaint);
+  add_box(-0.48f, 3.36f, -0.162f, 0.48f, 3.44f, -0.140f, 0.83f, 0.96f, 1.0f, MaterialKind::kPaint);
+  add_box(-0.305f, 1.35f, -0.022f, -0.280f, 3.24f, 0.022f, 0.83f, 0.96f, 1.0f, MaterialKind::kPaint);
+  add_box(0.280f, 1.35f, -0.022f, 0.305f, 3.24f, 0.022f, 0.83f, 0.96f, 1.0f, MaterialKind::kPaint);
+
+  fh1::RgbaImage img;
+  img.width = 128;
+  img.height = 64;
+  img.rgba.assign(128u * 64u * 4u, 255);
+  for (uint32_t y = 0; y < 64; ++y) {
+    for (uint32_t x = 0; x < 128; ++x) {
+      uint8_t* p = img.rgba.data() + (size_t(y) * 128u + x) * 4u;
+      if (x < 45) {
+        // Dark brushed gunmetal steel.
+        const float n = (hash2d(int(x), int(y / 2)) - 0.5f) * 12.0f;
+        const bool seam = (y == 8 || y == 55);
+        const float base = seam ? 28.0f : 44.0f + n;
+        p[0] = uint8_t(std::clamp(base, 18.0f, 76.0f));
+        p[1] = uint8_t(std::clamp(base + 4.0f, 22.0f, 82.0f));
+        p[2] = uint8_t(std::clamp(base + 11.0f, 28.0f, 92.0f));
+        p[3] = 255;
+      } else if (x < 70) {
+        // Anodized satin silver-aluminum trim & louver ribs.
+        const float n = (hash2d(int(x / 2), int(y)) - 0.5f) * 10.0f;
+        const float rib = ((y % 6) == 0) ? -18.0f : 0.0f;
+        p[0] = uint8_t(std::clamp(146.0f + n + rib, 90.0f, 190.0f));
+        p[1] = uint8_t(std::clamp(154.0f + n + rib, 96.0f, 198.0f));
+        p[2] = uint8_t(std::clamp(166.0f + n + rib, 108.0f, 212.0f));
+        p[3] = 255;
+      } else if (x < 99) {
+        // Dark recessed optical camera lens with subtle sapphire anti-reflective coating ring.
+        const float lx = (float(x - 70) / 28.0f) * 2.0f - 1.0f;
+        const float ly = (float(y) / 63.0f) * 2.0f - 1.0f;
+        const float rr = std::sqrt(lx * lx + ly * ly);
+        const float glint = std::exp(-((lx + 0.25f) * (lx + 0.25f) + (ly + 0.25f) * (ly + 0.25f)) * 9.0f);
+        const float ring = (rr > 0.55f && rr < 0.78f) ? 1.0f : 0.0f;
+        p[0] = uint8_t(std::clamp(12.0f + 22.0f * ring + 60.0f * glint, 0.0f, 255.0f));
+        p[1] = uint8_t(std::clamp(22.0f + 46.0f * ring + 95.0f * glint, 0.0f, 255.0f));
+        p[2] = uint8_t(std::clamp(38.0f + 78.0f * ring + 135.0f * glint, 0.0f, 255.0f));
+        p[3] = 255;
+      } else {
+        // Glowing Horizon LED beacon strip (alpha=0 -> car.frag paints via pc.paint.rgb).
+        p[0] = 255;
+        p[1] = 255;
+        p[2] = 255;
+        p[3] = 0;
+      }
+    }
+  }
+  levels.push_back(std::move(img));
+}
+
+std::vector<fh1::RgbaImage> make_ocean_wave_normal_mipchain(uint32_t sz, int variant) {
+  struct WaveTerm {
+    float kx, kz, amp, phase;
+  };
+  // Strictly integer wave frequencies ensure C-infinity seamless tiling on [0, 1]^2.
+  const WaveTerm waves_a[6] = {
+      {1.0f, 0.0f, 0.19f, 0.4f},   {0.0f, 1.0f, 0.16f, 1.7f},   {1.0f, 2.0f, 0.12f, 2.9f},
+      {-2.0f, 1.0f, 0.10f, 0.8f},  {3.0f, -2.0f, 0.065f, 4.1f}, {-4.0f, -3.0f, 0.042f, 5.2f},
+  };
+  const WaveTerm waves_b[6] = {
+      {0.0f, 1.0f, 0.17f, 2.1f},   {1.0f, -1.0f, 0.15f, 0.6f},  {2.0f, 1.0f, 0.11f, 3.8f},
+      {-1.0f, 3.0f, 0.085f, 1.3f}, {3.0f, 2.0f, 0.058f, 4.7f},  {-3.0f, 4.0f, 0.038f, 2.5f},
+  };
+  const WaveTerm* w = (variant == 0) ? waves_a : waves_b;
+
+  std::vector<fh1::RgbaImage> levels;
+  fh1::RgbaImage base{};
+  base.width = sz;
+  base.height = sz;
+  base.rgba.resize(size_t(sz) * sz * 4u);
+  const float two_pi = 2.0f * kPi;
+  for (uint32_t y = 0; y < sz; ++y) {
+    const float v = (float(y) + 0.5f) / float(sz);
+    for (uint32_t x = 0; x < sz; ++x) {
+      const float u = (float(x) + 0.5f) / float(sz);
+      float dhdu = 0.0f, dhdv = 0.0f;
+      for (int i = 0; i < 6; ++i) {
+        const float th = two_pi * (w[i].kx * u + w[i].kz * v) + w[i].phase;
+        const float c = std::cos(th) * w[i].amp;
+        dhdu += c * w[i].kx;
+        dhdv += c * w[i].kz;
+      }
+      // Tangent-space normal scaled to produce lively sunlit wave facets after world_frag's 0.10 mix.
+      const float nx = -dhdu * 0.85f;
+      const float ny = -dhdv * 0.85f;
+      const float nz = 1.0f;
+      const float inv = 1.0f / std::sqrt(nx * nx + ny * ny + nz * nz);
+      const size_t o = (size_t(y) * sz + x) * 4u;
+      base.rgba[o + 0] = uint8_t(std::clamp(int(std::lround((nx * inv * 0.5f + 0.5f) * 255.0f)), 0, 255));
+      base.rgba[o + 1] = uint8_t(std::clamp(int(std::lround((ny * inv * 0.5f + 0.5f) * 255.0f)), 0, 255));
+      base.rgba[o + 2] = uint8_t(std::clamp(int(std::lround((nz * inv * 0.5f + 0.5f) * 255.0f)), 0, 255));
+      base.rgba[o + 3] = 255;
+    }
+  }
+  levels.push_back(std::move(base));
+  while (levels.back().width > 1u || levels.back().height > 1u) {
+    const auto& src = levels.back();
+    const uint32_t dw = std::max(1u, src.width / 2u);
+    const uint32_t dh = std::max(1u, src.height / 2u);
+    fh1::RgbaImage mip{};
+    mip.width = dw;
+    mip.height = dh;
+    mip.rgba.resize(size_t(dw) * dh * 4u);
+    for (uint32_t y = 0; y < dh; ++y) {
+      for (uint32_t x = 0; x < dw; ++x) {
+        float sx = 0.0f, sy = 0.0f, sz_n = 0.0f;
+        for (uint32_t dy = 0; dy < 2u; ++dy) {
+          for (uint32_t dx = 0; dx < 2u; ++dx) {
+            const uint32_t px = std::min(x * 2u + dx, src.width - 1u);
+            const uint32_t py = std::min(y * 2u + dy, src.height - 1u);
+            const size_t so = (size_t(py) * src.width + px) * 4u;
+            sx += float(src.rgba[so + 0]) * (2.0f / 255.0f) - 1.0f;
+            sy += float(src.rgba[so + 1]) * (2.0f / 255.0f) - 1.0f;
+            sz_n += float(src.rgba[so + 2]) * (2.0f / 255.0f) - 1.0f;
+          }
+        }
+        const float len = std::max(1e-5f, std::sqrt(sx * sx + sy * sy + sz_n * sz_n));
+        const size_t dst_o = (size_t(y) * dw + x) * 4u;
+        mip.rgba[dst_o + 0] = uint8_t(std::clamp(int(std::lround((sx / len * 0.5f + 0.5f) * 255.0f)), 0, 255));
+        mip.rgba[dst_o + 1] = uint8_t(std::clamp(int(std::lround((sy / len * 0.5f + 0.5f) * 255.0f)), 0, 255));
+        mip.rgba[dst_o + 2] = uint8_t(std::clamp(int(std::lround((sz_n / len * 0.5f + 0.5f) * 255.0f)), 0, 255));
+        mip.rgba[dst_o + 3] = 255;
+      }
+    }
+    levels.push_back(std::move(mip));
+  }
+  return levels;
 }
 
 struct MgHeadlightBeam {
@@ -725,9 +1045,12 @@ static_assert(sizeof(MgSkyUniforms) == 31 * 16);
 constexpr uint32_t kWfTextured = 1u;
 constexpr uint32_t kWfSky = 2u;
 constexpr uint32_t kWfAlphaTest = 64u;
+constexpr uint32_t kWfNormalMap = 4096u;
 constexpr uint32_t kWfWater = 32768u;
+constexpr uint32_t kWfAnimFlag = 131072u;
 constexpr uint32_t kWfGrass = 262144u;
 constexpr uint32_t kWfRoad = 1048576u;
+constexpr uint32_t kWfWaterNormalB = 4194304u;
 
 inline int8_t pack_snorm8(float v) {
   return static_cast<int8_t>(std::clamp<long>(std::lround(std::clamp(v, -1.0f, 1.0f) * 127.0f), -127L, 127L));
@@ -1252,6 +1575,9 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
   if (!upload_environment_cubemap(empty_vfs, {}, init_sky, error)) return false;
   if (!upload_sky_assets(nullptr, error)) return false;
   if (!upload_fallback_texture_entry(make_solid_rgba(220, 220, 220, 255), true, default_world_mat_, error)) {
+    return false;
+  }
+  if (!init_ocean_resources(error)) {
     return false;
   }
 
@@ -2051,7 +2377,7 @@ bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
     return false;
   }
 
-  // 6. Build reusable FH2 Bonus Board, Festival Banner & Showcase Rival props.
+  // 6. Build reusable FH2 Bonus Board, Festival Banner, Showcase Rival & Speed Trap Gantry props.
   {
     std::vector<Vertex> bv;
     std::vector<uint32_t> bi;
@@ -2067,8 +2393,92 @@ bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
     (void)upload_mesh(bv, bi, btex, banner_cyan_mesh_, berr);
     build_showcase_rival_mesh(bv, bi, btex);
     (void)upload_mesh(bv, bi, btex, showcase_rival_mesh_, berr);
+    build_speed_trap_mesh(bv, bi, btex);
+    (void)upload_mesh(bv, bi, btex, speed_trap_mesh_, berr);
   }
   return true;
+}
+
+bool MultiGameGpuHost::init_ocean_resources(std::string& error) {
+  // 1. Build tileable dual-scroll wave normal maps (128x128 mipmapped UNORM) & bind world_mat_layout_ set.
+  if (!upload_rgba_image(make_ocean_wave_normal_mipchain(128, 0), /*srgb=*/false, ocean_normal_a_, error)) {
+    return false;
+  }
+  if (!upload_rgba_image(make_ocean_wave_normal_mipchain(128, 1), /*srgb=*/false, ocean_normal_b_, error)) {
+    return false;
+  }
+
+  VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  dsai.descriptorPool = pool_;
+  dsai.descriptorSetCount = 1;
+  dsai.pSetLayouts = &world_mat_layout_;
+  if (vkAllocateDescriptorSets(r_.device_, &dsai, &ocean_mat_set_) != VK_SUCCESS) {
+    error = "vkAllocateDescriptorSets (ocean mat)";
+    return false;
+  }
+  VkDescriptorImageInfo imgs[8]{};
+  VkWriteDescriptorSet writes[8]{};
+  const VkImageView views[8] = {
+      dummy_white_.view,      // 0: albedo
+      ocean_normal_b_.view,   // 1: layer_b (secondary cross-swell water normal)
+      dummy_black_.view,      // 2: splat_map
+      dummy_black_.view,      // 3: light_map
+      ocean_normal_a_.view,   // 4: normal_map (primary wave normal)
+      dummy_white_.view,      // 5: ao_map
+      dummy_black_.view,      // 6: layer_c
+      dummy_white_.view,      // 7: spec_map
+  };
+  for (uint32_t b = 0; b < 8; ++b) {
+    imgs[b] = {sampler_, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    writes[b].dstSet = ocean_mat_set_;
+    writes[b].dstBinding = b;
+    writes[b].descriptorCount = 1;
+    writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[b].pImageInfo = &imgs[b];
+  }
+  vkUpdateDescriptorSets(r_.device_, 8, writes, 0, nullptr);
+
+  // 2. Build 32x32 subdivided ocean plane spanning [-3500m..+3500m] in X and Z (local Y = 0).
+  //    uv0 = (x/200, z/200) -> world_frag's 50x & 30x wave tilings repeat every 4.0m & 6.667m,
+  //    making 200m camera-following snaps an exact integer number of periods (50 & 30) with zero swim.
+  constexpr int kGrid = 32;
+  constexpr float kHalfSpan = 3500.0f;
+  constexpr float kStep = (2.0f * kHalfSpan) / float(kGrid);
+  std::vector<WorldVertex> verts;
+  std::vector<uint32_t> indices;
+  verts.reserve(size_t(kGrid + 1) * size_t(kGrid + 1));
+  indices.reserve(size_t(kGrid) * size_t(kGrid) * 6u);
+
+  for (int iz = 0; iz <= kGrid; ++iz) {
+    const float z = -kHalfSpan + float(iz) * kStep;
+    for (int ix = 0; ix <= kGrid; ++ix) {
+      const float x = -kHalfSpan + float(ix) * kStep;
+      world::WorldVisualVertex wvv{};
+      wvv.pos = {x, 0.0f, z};
+      wvv.normal = {0.0f, 1.0f, 0.0f};
+      wvv.uv0 = {x * 0.005f, z * 0.005f};
+      wvv.uv1 = {x * 0.005f, z * 0.005f};
+      // R=0 (flat horizon depth, no vertex lift), G=128 (~0.50 base alpha for Fresnel over deep body),
+      // B=255, A=128 (non-fallback water attributes).
+      wvv.rgba = 0x80FF8000u;
+      verts.push_back(pack_world_vertex(wvv));
+    }
+  }
+  const uint32_t row_stride = uint32_t(kGrid + 1);
+  for (int iz = 0; iz < kGrid; ++iz) {
+    for (int ix = 0; ix < kGrid; ++ix) {
+      const uint32_t i0 = uint32_t(iz) * row_stride + uint32_t(ix);
+      const uint32_t i1 = i0 + 1u;
+      const uint32_t i2 = i0 + row_stride;
+      const uint32_t i3 = i2 + 1u;
+      indices.insert(indices.end(), {i0, i2, i1, i1, i2, i3});
+    }
+  }
+  return upload_world_chunk(verts.data(), verts.size(), indices, ocean_mat_set_, {-kHalfSpan, -1.0f, -kHalfSpan},
+                            {kHalfSpan, 1.0f, kHalfSpan}, {1.0f, 1.0f, 1.0f, 1.0f},
+                            kWfWater | kWfNormalMap | kWfWaterNormalB, /*pass=*/2, /*cast_shadow=*/false, 0,
+                            ocean_mesh_, error);
 }
 
 bool MultiGameGpuHost::init_rearview_mirror(std::string& error) {
@@ -2380,6 +2790,29 @@ void MultiGameGpuHost::set_showcase_rival(const ShowcaseRivalGpuPose& rival) {
   frame_showcase_rival_ = rival;
 }
 
+void MultiGameGpuHost::set_ocean_plane(bool enabled, float sea_level_y, std::array<float, 3> deep_color) {
+  ocean_enabled_ = enabled;
+  ocean_sea_level_y_ = std::isfinite(sea_level_y) ? sea_level_y : 0.0f;
+  for (size_t i = 0; i < 3; ++i) {
+    ocean_deep_color_[i] = std::isfinite(deep_color[i]) ? std::clamp(deep_color[i], 0.0f, 1.0f) : 0.0f;
+  }
+}
+
+void MultiGameGpuHost::set_speed_traps(std::span<const SpeedTrapGpuPose> traps) {
+  frame_speed_traps_.assign(traps.begin(), traps.end());
+}
+
+void MultiGameGpuHost::set_regional_grading(const RegionalGradingParams& grading) {
+  regional_grading_ = grading;
+  for (size_t i = 0; i < 3; ++i) {
+    if (!std::isfinite(regional_grading_.tint_rgb[i])) regional_grading_.tint_rgb[i] = 1.0f;
+    if (!std::isfinite(regional_grading_.fog_rgb[i])) regional_grading_.fog_rgb[i] = 0.8f;
+  }
+  if (!std::isfinite(regional_grading_.fog_density)) regional_grading_.fog_density = 1.0f;
+  if (!std::isfinite(regional_grading_.warmth)) regional_grading_.warmth = 0.0f;
+  if (!std::isfinite(regional_grading_.saturation)) regional_grading_.saturation = 1.0f;
+}
+
 bool MultiGameGpuHost::set_car_livery_rgba(size_t asset_index, std::span<const uint8_t> rgba, uint32_t width,
                                            uint32_t height, std::string& error) {
   if (asset_index >= cars_.size() || width == 0 || height == 0 || rgba.size() < size_t(width) * size_t(height) * 4u) {
@@ -2595,6 +3028,16 @@ void MultiGameGpuHost::shutdown() {
   destroy_mesh(banner_orange_mesh_);
   destroy_mesh(banner_cyan_mesh_);
   destroy_mesh(showcase_rival_mesh_);
+  destroy_mesh(speed_trap_mesh_);
+  r_.destroy_buffer(ocean_mesh_.vb);
+  r_.destroy_buffer(ocean_mesh_.ib);
+  ocean_mesh_ = WorldGpuChunk{};
+  r_.destroy_image(ocean_normal_a_);
+  r_.destroy_image(ocean_normal_b_);
+  if (ocean_mat_set_ && pool_) {
+    vkFreeDescriptorSets(r_.device_, pool_, 1, &ocean_mat_set_);
+    ocean_mat_set_ = VK_NULL_HANDLE;
+  }
   show_cockpit_gauge_ = false;
   for (auto& c : cars_) {
     destroy_pbr_car_mesh(c.pbr_body);
@@ -3587,15 +4030,20 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
         pass = 2;
         sflags |= kWfWater;
         cast_shadow = false;
-      } else if (b.material_flags & world::kMatCutout) {
+      } else if (b.material_flags & (world::kMatCutout | world::kMatFoliage)) {
         pass = 1;
         sflags |= kWfAlphaTest;
       } else if (b.material_flags & world::kMatDecal) {
         pass = 4;
         cast_shadow = false;
       }
-      if (b.material_flags & world::kMatRoad) sflags |= kWfRoad;
-      if (b.material_flags & world::kMatFoliage) sflags |= kWfGrass;
+      // Note: Do not set kWfRoad without FH1's multi-layer H_ROAD spec_map/splat_map/layer_b
+      // bindings; otherwise world_frag.glsl's grazing road_env_col washes out dusk/noon asphalt.
+      if (b.material_flags & world::kMatFoliage) {
+        // Pair kWfGrass with kWfAnimFlag so world.frag applies two-sided foliage normals & sunlit
+        // subsurface translucency while world.vert skips the 150m ground-grass clip cutoff.
+        sflags |= kWfGrass | kWfAnimFlag;
+      }
 
       const float cx = 0.5f * (b.aabb_min[0] + b.aabb_max[0]);
       const float cz = 0.5f * (b.aabb_min[2] + b.aabb_max[2]);
@@ -3675,15 +4123,24 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
     for (auto& cb : buckets) {
       if (cb.verts.empty() || cb.indices.empty()) continue;
       bool has_tex = false;
-      VkDescriptorSet mat_set = resolve_tex_set(cb.tex_id, cb.tex_hint, has_tex);
+      VkDescriptorSet mat_set = default_world_mat_.mat_set;
       uint32_t sflags = cb.shader_flags;
       std::array<float, 4> tint = cb.tint;
-      if (has_tex) {
-        sflags |= kWfTextured;
-        tint = {1.0f, 1.0f, 1.0f, 1.0f};  // world.frag multiplies uv0 * draw.tint.xy when kFlagTextured!
+      if (cb.pass == 2 && (sflags & kWfWater) != 0u && ocean_mat_set_) {
+        // Bind our mipmapped dual-scroll wave normal maps so real disc water surfaces render with
+        // animated ripples, Fresnel sky reflections, and crisp sunlit glints.
+        mat_set = ocean_mat_set_;
+        sflags |= kWfNormalMap | kWfWaterNormalB;
+        tint = {1.0f, 1.0f, 1.0f, 1.0f};
       } else {
-        // Untextured fallback tint: clamp to sensible albedo so it never renders flat black.
-        if (tint[0] + tint[1] + tint[2] < 0.05f) tint = {0.42f, 0.44f, 0.46f, 1.0f};
+        mat_set = resolve_tex_set(cb.tex_id, cb.tex_hint, has_tex);
+        if (has_tex) {
+          sflags |= kWfTextured;
+          tint = {1.0f, 1.0f, 1.0f, 1.0f};  // world.frag multiplies uv0 * draw.tint.xy when kFlagTextured!
+        } else {
+          // Untextured fallback tint: clamp to sensible albedo so it never renders flat black.
+          if (tint[0] + tint[1] + tint[2] < 0.05f) tint = {0.42f, 0.44f, 0.46f, 1.0f};
+        }
       }
       WorldGpuChunk chunk{};
       if (!upload_world_chunk(cb.verts.data(), cb.verts.size(), cb.indices, mat_set, cb.bmin, cb.bmax, tint, sflags,
@@ -4892,8 +5349,106 @@ void MultiGameGpuHost::set_frame_state(const float view_proj[16], const std::arr
   r_.scene_.clear[3] = 1.0f;
 }
 
+void MultiGameGpuHost::update_regional_grading(float dt_sec) {
+  const float target_w = regional_grading_.active ? 1.0f : 0.0f;
+  if (!smooth_grading_init_ || dt_sec <= 1e-5f) {
+    smooth_grading_ = regional_grading_;
+    regional_blend_weight_ = target_w;
+    smooth_grading_init_ = true;
+  } else {
+    const float alpha = 1.0f - std::exp(-std::clamp(dt_sec, 0.0f, 0.25f) / 1.25f);
+    auto lerp_f = [alpha](float a, float b) { return a + (b - a) * alpha; };
+    regional_blend_weight_ = lerp_f(regional_blend_weight_, target_w);
+    if (regional_grading_.active) {
+      for (size_t k = 0; k < 3; ++k) {
+        smooth_grading_.tint_rgb[k] = lerp_f(smooth_grading_.tint_rgb[k], regional_grading_.tint_rgb[k]);
+        smooth_grading_.fog_rgb[k] = lerp_f(smooth_grading_.fog_rgb[k], regional_grading_.fog_rgb[k]);
+      }
+      smooth_grading_.fog_density = lerp_f(smooth_grading_.fog_density, regional_grading_.fog_density);
+      smooth_grading_.warmth = lerp_f(smooth_grading_.warmth, regional_grading_.warmth);
+      smooth_grading_.saturation = lerp_f(smooth_grading_.saturation, regional_grading_.saturation);
+      smooth_grading_.active = true;
+    } else if (regional_blend_weight_ < 0.002f) {
+      regional_blend_weight_ = 0.0f;
+      smooth_grading_.active = false;
+    }
+  }
+
+  if (!r_.options_.post.enabled) return;
+
+  // Capture any externally uploaded 16^3 base LUT (e.g. FH2 ColorGradingLookup.dds) without double-modulating
+  // our own previously uploaded regional LUT.
+  bool base_lut_changed = false;
+  if (r_.lut_pending_size_ == world::ColorLut16::kSize &&
+      r_.lut_pending_.size() == world::ColorLut16::kByteSize &&
+      r_.lut_pending_ != last_regional_lut_rgba_) {
+    std::memcpy(regional_base_lut_.rgba.data(), r_.lut_pending_.data(), world::ColorLut16::kByteSize);
+    has_regional_base_lut_ = true;
+    base_lut_changed = true;
+  }
+  if (!has_regional_base_lut_) {
+    regional_base_lut_ = world::ColorLut16::identity();
+    has_regional_base_lut_ = true;
+  }
+
+  const float w = std::clamp(regional_blend_weight_, 0.0f, 1.0f);
+  if (w > 0.005f) {
+    r_.options_.post.lut_enabled = true;
+  }
+  const bool params_changed =
+      base_lut_changed || (last_lut_weight_ < 0.0f && w > 0.005f) ||
+      std::fabs(w - last_lut_weight_) > 0.003f ||
+      (w > 0.005f &&
+       (std::fabs(smooth_grading_.tint_rgb[0] - last_lut_grading_.tint_rgb[0]) > 0.002f ||
+        std::fabs(smooth_grading_.tint_rgb[1] - last_lut_grading_.tint_rgb[1]) > 0.002f ||
+        std::fabs(smooth_grading_.tint_rgb[2] - last_lut_grading_.tint_rgb[2]) > 0.002f ||
+        std::fabs(smooth_grading_.warmth - last_lut_grading_.warmth) > 0.002f ||
+        std::fabs(smooth_grading_.saturation - last_lut_grading_.saturation) > 0.002f));
+  if (!params_changed) return;
+  if (w <= 0.005f && last_lut_weight_ <= 0.005f) return;
+
+  world::ColorLut16 modulated = regional_base_lut_;
+  if (w > 0.005f) {
+    const float sat = std::clamp(1.0f + (smooth_grading_.saturation - 1.0f) * w, 0.72f, 1.32f);
+    const float warm = std::clamp(smooth_grading_.warmth, -0.5f, 0.5f) * w;
+    const float tr = 1.0f + (std::clamp(smooth_grading_.tint_rgb[0], 0.75f, 1.25f) - 1.0f) * 0.45f * w;
+    const float tg = 1.0f + (std::clamp(smooth_grading_.tint_rgb[1], 0.75f, 1.25f) - 1.0f) * 0.45f * w;
+    const float tb = 1.0f + (std::clamp(smooth_grading_.tint_rgb[2], 0.75f, 1.25f) - 1.0f) * 0.45f * w;
+    constexpr size_t kVoxels = size_t(world::ColorLut16::kSize) * world::ColorLut16::kSize * world::ColorLut16::kSize;
+    for (size_t i = 0; i < kVoxels; ++i) {
+      const size_t o = i * 4u;
+      float r = float(regional_base_lut_.rgba[o + 0]) * (1.0f / 255.0f);
+      float g = float(regional_base_lut_.rgba[o + 1]) * (1.0f / 255.0f);
+      float b = float(regional_base_lut_.rgba[o + 2]) * (1.0f / 255.0f);
+      const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+      r = luma + (r - luma) * sat;
+      g = luma + (g - luma) * sat;
+      b = luma + (b - luma) * sat;
+      const float mid_bell = 4.0f * luma * (1.0f - luma);
+      r = r * tr + warm * 0.085f * mid_bell;
+      g = g * tg + warm * 0.022f * mid_bell;
+      b = b * tb - warm * 0.090f * mid_bell;
+      modulated.rgba[o + 0] = uint8_t(std::clamp(int(std::lround(std::clamp(r, 0.0f, 1.0f) * 255.0f)), 0, 255));
+      modulated.rgba[o + 1] = uint8_t(std::clamp(int(std::lround(std::clamp(g, 0.0f, 1.0f) * 255.0f)), 0, 255));
+      modulated.rgba[o + 2] = uint8_t(std::clamp(int(std::lround(std::clamp(b, 0.0f, 1.0f) * 255.0f)), 0, 255));
+      modulated.rgba[o + 3] = 255;
+    }
+  }
+  r_.set_post_lut(modulated.rgba, world::ColorLut16::kSize);
+  last_regional_lut_rgba_.assign(modulated.rgba.begin(), modulated.rgba.end());
+  last_lut_grading_ = smooth_grading_;
+  last_lut_weight_ = w;
+}
+
 void MultiGameGpuHost::update_world_and_sky_ubos() {
   if (!world_frame_mapped_) return;
+
+  const float grading_dt =
+      (last_grading_time_sec_ >= 0.0f && real_time_sec_ > last_grading_time_sec_)
+          ? std::clamp(real_time_sec_ - last_grading_time_sec_, 0.0f, 0.25f)
+          : 0.0f;
+  last_grading_time_sec_ = real_time_sec_;
+  update_regional_grading(grading_dt);
 
   const V3 raw_sun = has_tod_state_
                          ? vnorm({tod_state_.sun_dir[0], tod_state_.sun_dir[1], tod_state_.sun_dir[2]})
@@ -5117,6 +5672,51 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     f.fog_params[3] = 0.85f;
   }
 
+  // Smooth open-world horizon fade & atmospheric coastal haze (FH2-13):
+  //   - world_fade sets gentle prop/distant fade bands so distant open-world geometry dissolves smoothly.
+  //   - When regional PostProcessingZones grading or the Mediterranean ocean plane is active, calibrate
+  //     distance fog density and luminance-matched regional fog tint so far mountains (800-1500m+) melt
+  //     cleanly into the sunlit horizon sky instead of hard geometry cutoffs.
+  f.world_fade[0] = 220.0f;
+  f.world_fade[1] = 80.0f;
+  f.world_fade[2] = 1100.0f;
+  f.world_fade[3] = 1650.0f;
+
+  if (ocean_enabled_ || regional_blend_weight_ > 0.005f) {
+    const float w = std::clamp(regional_blend_weight_, 0.0f, 1.0f);
+    // Guarantee smooth horizon dissolution over ~800-2500m while keeping foreground (<200m) crystal clear.
+    const float base_start = std::clamp(f.fog_color[3], 120.0f, 260.0f);
+    f.fog_color[3] = base_start;
+    const float dens_mul = 1.0f + (std::clamp(smooth_grading_.fog_density, 0.35f, 2.4f) - 1.0f) * w;
+    const float min_coastal_dens = ocean_enabled_ ? 0.00058f : 0.00042f;
+    f.fog_params[0] = std::clamp(std::max(f.fog_params[0], min_coastal_dens) * dens_mul, 0.00025f, 0.0022f);
+    // Keep high coastal/alpine ridges enveloped in natural atmospheric perspective rather than clearing to 0% fog.
+    f.fog_params[1] = std::max(f.fog_params[1], 240.0f);
+    f.fog_params[2] = std::max(f.fog_params[2], 2800.0f);
+    f.fog_params[3] = std::min(f.fog_params[3], 0.58f);
+
+    if (w > 0.005f) {
+      const float reg_c[3] = {
+          (has_tod_state_ || hdr_post) ? srgb_to_lin(smooth_grading_.fog_rgb[0]) : smooth_grading_.fog_rgb[0],
+          (has_tod_state_ || hdr_post) ? srgb_to_lin(smooth_grading_.fog_rgb[1]) : smooth_grading_.fog_rgb[1],
+          (has_tod_state_ || hdr_post) ? srgb_to_lin(smooth_grading_.fog_rgb[2]) : smooth_grading_.fog_rgb[2],
+      };
+      const float base_luma =
+          std::max(0.015f, 0.2126f * f.fog_color[0] + 0.7152f * f.fog_color[1] + 0.0722f * f.fog_color[2]);
+      const float reg_luma = std::max(0.015f, 0.2126f * reg_c[0] + 0.7152f * reg_c[1] + 0.0722f * reg_c[2]);
+      // Match TOD brightness (preserving dark nights & dusk) while infusing regional Mediterranean/Alpine/Tuscan hue.
+      const float target_luma =
+          has_tod_state_
+              ? (base_luma * (0.88f + 0.12f * std::clamp(reg_luma / std::max(base_luma, 0.12f), 0.65f, 1.45f)))
+              : (hdr_post ? reg_luma * non_tod_sky_gain * 0.82f : reg_luma);
+      const float luma_scale = (has_tod_state_ || hdr_post) ? std::clamp(target_luma / reg_luma, 0.02f, 2.0f) : 1.0f;
+      const float fog_mix = 0.55f * w;
+      for (int k = 0; k < 3; ++k) {
+        f.fog_color[k] = f.fog_color[k] * (1.0f - fog_mix) + (reg_c[k] * luma_scale) * fog_mix;
+      }
+    }
+  }
+
   f.paint_finish[0] = 1.0f;  // metallic clearcoat default
   f.paint_finish[3] = 0.15f;
   f.phase_b_params[0] = 1.0f;
@@ -5317,8 +5917,8 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
         su.close_back_dense_col[k] = t.close_back_dense_color[size_t(k)];
         su.close_back_thin_col[k] = t.close_back_thin_color[size_t(k)];
         su.close_back_bot_col[k] = t.close_back_bottom_color[size_t(k)];
-        su.fog_color[k] = t.fog_color[size_t(k)];
-        su.fog_scatter[k] = t.fog_sun_scatter_color[size_t(k)];
+        su.fog_color[k] = f.fog_color[k];
+        su.fog_scatter[k] = f.fog_scatter[k];
       }
       su.atmo_top[3] = t.atmo_color_power;
       su.atmo_bottom[3] = t.atmo_clamp_lo;
@@ -5358,9 +5958,9 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
       constexpr float kHorizonRefDist = 10000.0f;
       const float sky_fog_start = std::clamp(t.fog_sky_height_fade_start / kHorizonRefDist, 0.0f, 0.20f);
       const float sky_fog_end = std::clamp(t.fog_sky_height_fade_end / kHorizonRefDist, sky_fog_start + 0.08f, 0.40f);
-      const float fog_dens_rate = std::max(t.fog_density, 0.0f) * 0.01f;
+      const float fog_dens_rate = std::max(f.fog_params[0], 0.0f);
       const float sky_fog_dens =
-          std::clamp(1.0f - std::exp2(-std::max(kHorizonRefDist - t.fog_start, 0.0f) * fog_dens_rate), 0.0f, 1.0f);
+          std::clamp(1.0f - std::exp2(-std::max(kHorizonRefDist - f.fog_color[3], 0.0f) * fog_dens_rate), 0.0f, 1.0f);
       su.fog_color[3] = sky_fog_start;
       su.fog_scatter[3] = t.fog_sun_scatter_power;
       su.fog_sky[0] = sky_fog_end;
@@ -5385,7 +5985,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
           su.atmo_bottom[k] = sky_sample_.sky_horizon_rgb[size_t(k)];
           su.atmo_haze[k] = sky_sample_.sun_rgb[size_t(k)];
           su.sun_obj_col[k] = sky_sample_.sun_rgb[size_t(k)];
-          su.fog_color[k] = sky_sample_.fog_rgb[size_t(k)];
+          su.fog_color[k] = f.fog_color[k];
         }
       }
       su.atmo_top[3] = 0.65f;
@@ -5659,7 +6259,7 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
   const VkDeviceSize zero = 0;
   const FrustumPlanes frust = extract_frustum_planes(vp);
 
-  if (!world_chunks_.empty() && world_opaque_pipe_) {
+  if ((!world_chunks_.empty() || (ocean_enabled_ && ocean_mesh_.index_count > 0)) && world_opaque_pipe_) {
     const V3 push_sun = has_tod_state_
                             ? vnorm({tod_state_.sun_dir[0], tod_state_.sun_dir[1], tod_state_.sun_dir[2]})
                             : vnorm({sky_sample_.sun_direction[0], sky_sample_.sun_direction[1],
@@ -5714,6 +6314,37 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
       vkCmdBindIndexBuffer(cmd, crowd_chunk_.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
       vkCmdDrawIndexed(cmd, crowd_chunk_.index_count, 1, 0, 0, 0);
     }
+
+    // Mediterranean Ocean deep turquoise-azure body underlay (FH2-04, FH2-13):
+    // 32x32 subdivided mesh spanning [-3500..+3500]m snapped in 200m steps around the camera.
+    const float ocean_snap_x = std::floor(eye[0] / 200.0f) * 200.0f;
+    const float ocean_snap_z = std::floor(eye[2] / 200.0f) * 200.0f;
+    if (ocean_enabled_ && ocean_mesh_.index_count > 0 && default_world_mat_.mat_set) {
+      auto to_ocean_lin = [](float c) {
+        const float cl = std::clamp(c, 0.0f, 1.0f);
+        return std::pow(cl, 2.2f) * 0.78f + cl * 0.22f;
+      };
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_opaque_pipe_);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 0, 1, &frame_set, 0, nullptr);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 1, 1,
+                              &default_world_mat_.mat_set, 0, nullptr);
+      mat4_translate(ocean_snap_x, ocean_sea_level_y_ - 0.03f, ocean_snap_z, pc.model);
+      pc.tint[0] = to_ocean_lin(ocean_deep_color_[0]);
+      pc.tint[1] = to_ocean_lin(ocean_deep_color_[1]);
+      pc.tint[2] = to_ocean_lin(ocean_deep_color_[2]);
+      pc.tint[3] = 1.0f;
+      pc.params[0] = 0.0f;
+      pc.params[1] = 0.0f;
+      pc.params[2] = 0.0f;
+      pc.params[3] = 0.0f;
+      vkCmdPushConstants(cmd, world_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(pc), &pc);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &ocean_mesh_.vb.buffer, &zero);
+      vkCmdBindIndexBuffer(cmd, ocean_mesh_.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+      vkCmdDrawIndexed(cmd, ocean_mesh_.index_count, 1, 0, 0, 0);
+      motion_math::mat4_identity(pc.model);
+    }
+
     draw_pass(1, world_cutout_pipe_, 1.0f);
     // Full-screen real-time 24h atmospheric sky dome drawn at far depth (Hardware Early-Z skips occluded pixels).
     if (sky_pipe_ && sky_set) {
@@ -5722,6 +6353,31 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
       vkCmdDraw(cmd, 3, 1, 0, 0);
     }
     draw_pass(2, world_water_pipe_, 2.0f);
+
+    // Mediterranean Ocean shimmering wave surface: dual-scroll normal-mapped ripples, Fresnel sky
+    // reflections, sunlit wave glints, and seamless atmospheric horizon fog blend (kFlagWater).
+    if (ocean_enabled_ && ocean_mesh_.index_count > 0 && world_water_pipe_ && ocean_mat_set_) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_water_pipe_);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 0, 1, &frame_set, 0, nullptr);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 1, 1, &ocean_mat_set_, 0,
+                              nullptr);
+      mat4_translate(ocean_snap_x, ocean_sea_level_y_, ocean_snap_z, pc.model);
+      pc.tint[0] = 1.0f;
+      pc.tint[1] = 1.0f;
+      pc.tint[2] = 1.0f;
+      pc.tint[3] = 1.0f;
+      pc.params[0] = 2.0f;  // kAlpha: Fresnel-blends wave ripples over the deep turquoise body
+      pc.params[1] = float(kWfWater | kWfNormalMap | kWfWaterNormalB);
+      pc.params[2] = 0.0f;
+      pc.params[3] = 0.0f;
+      vkCmdPushConstants(cmd, world_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(pc), &pc);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &ocean_mesh_.vb.buffer, &zero);
+      vkCmdBindIndexBuffer(cmd, ocean_mesh_.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+      vkCmdDrawIndexed(cmd, ocean_mesh_.index_count, 1, 0, 0, 0);
+      motion_math::mat4_identity(pc.model);
+    }
+
     draw_pass(4, world_alpha_pipe_, 2.0f);
   } else if (r_.pipeline_) {
     // Fallback path when no visual_batches() exist.
@@ -6077,12 +6733,44 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
   // 2b. Analytical under-car soft contact AO shadows (contact_shadow.vert / contact_shadow.frag).
   record_contact_shadows(cmd);
 
-  // 3. FH2 Smashable Bonus Boards, Animated Festival Banners & Showcase Rival prop (FH2-24).
-  if ((!frame_boards_.empty() || !frame_banners_.empty() || frame_showcase_rival_.active) && r_.pipeline_) {
+  // 3. FH2 Smashable Bonus Boards, Speed Trap Camera Gantries, Animated Festival Banners & Showcase Rival (FH2-24).
+  if ((!frame_boards_.empty() || !frame_speed_traps_.empty() || !frame_banners_.empty() ||
+       frame_showcase_rival_.active) &&
+      r_.pipeline_) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
+    const FrustumPlanes prop_frust = extract_frustum_planes(view_proj_);
+    constexpr float kPropMaxDistSq = 350.0f * 350.0f;
+    const V3 prop_sun = has_tod_state_
+                            ? vnorm({tod_state_.sun_dir[0], std::max(0.25f, tod_state_.sun_dir[1]),
+                                     tod_state_.sun_dir[2]})
+                            : vnorm({sky_sample_.sun_direction[0], std::max(0.25f, sky_sample_.sun_direction[1]),
+                                     sky_sample_.sun_direction[2]});
+    auto prop_visible = [&](const std::array<float, 3>& pos, float rx, float h) -> bool {
+      const float dx = pos[0] - eye_[0];
+      const float dy = pos[1] - eye_[1];
+      const float dz = pos[2] - eye_[2];
+      if (dx * dx + dy * dy + dz * dz > kPropMaxDistSq) return false;
+      return frustum_intersects_aabb(prop_frust, {pos[0] - rx, pos[1] - 0.25f, pos[2] - rx},
+                                     {pos[0] + rx, pos[1] + h, pos[2] + rx});
+    };
+    auto set_local_light_and_eye = [&](FrameConstants& fc, const std::array<float, 3>& pos, float yaw_rad) {
+      // Inverse of mat4_rot_y(yaw_rad): transforms world sun/eye vectors into prop local space for accurate specular.
+      const float c = std::cos(yaw_rad);
+      const float s = std::sin(yaw_rad);
+      fc.light_direction[0] = c * prop_sun.x - s * prop_sun.z;
+      fc.light_direction[1] = prop_sun.y;
+      fc.light_direction[2] = s * prop_sun.x + c * prop_sun.z;
+      const float ex = eye_[0] - pos[0];
+      const float ey = eye_[1] - pos[1];
+      const float ez = eye_[2] - pos[2];
+      fc.eye[0] = c * ex - s * ez;
+      fc.eye[1] = ey;
+      fc.eye[2] = s * ex + c * ez;
+    };
+
     for (const auto& b : frame_boards_) {
       const GpuMesh& bm = b.is_fast_travel ? board_ft_mesh_ : board_xp_mesh_;
-      if (bm.index_count == 0) continue;
+      if (bm.index_count == 0 || !prop_visible(b.position, 1.15f, 1.85f)) continue;
       float t[16], ry[16], mod[16], mvp[16];
       mat4_translate(b.position[0], b.position[1], b.position[2], t);
       mat4_rot_y(b.yaw_rad, ry);
@@ -6090,16 +6778,42 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
       motion_math::mat4_mul(view_proj_, mod, mvp);
       FrameConstants fc{};
       std::memcpy(fc.view_projection, mvp, sizeof(mvp));
-      fc.light_direction[0] = sky_sample_.sun_direction[0];
-      fc.light_direction[1] = std::max(0.25f, sky_sample_.sun_direction[1]);
-      fc.light_direction[2] = sky_sample_.sun_direction[2];
-      fc.paint[0] = fc.paint[1] = fc.paint[2] = fc.paint[3] = 1.0f;
-      fc.eye[0] = eye_[0]; fc.eye[1] = eye_[1]; fc.eye[2] = eye_[2];
+      set_local_light_and_eye(fc, b.position, b.yaw_rad);
+      if (b.is_fast_travel) {
+        // Luminous orange-gold glowing border accent for FH2 Fast Travel boards.
+        fc.paint[0] = 2.05f; fc.paint[1] = 1.32f; fc.paint[2] = 0.24f; fc.paint[3] = 1.0f;
+      } else {
+        // Luminous purple-violet glowing border accent for FH2 XP boards.
+        fc.paint[0] = 1.45f; fc.paint[1] = 0.38f; fc.paint[2] = 1.95f; fc.paint[3] = 1.0f;
+      }
       draw_mesh(cmd, bm, fc);
     }
+
+    if (speed_trap_mesh_.index_count > 0) {
+      for (const auto& st : frame_speed_traps_) {
+        if (!prop_visible(st.position, 0.85f, 4.10f)) continue;
+        float t[16], ry[16], mod[16], mvp[16];
+        mat4_translate(st.position[0], st.position[1], st.position[2], t);
+        mat4_rot_y(st.yaw_rad, ry);
+        motion_math::mat4_mul(t, ry, mod);
+        motion_math::mat4_mul(view_proj_, mod, mvp);
+        FrameConstants fc{};
+        std::memcpy(fc.view_projection, mvp, sizeof(mvp));
+        set_local_light_and_eye(fc, st.position, st.yaw_rad);
+        if (st.triggered) {
+          // Bright white-gold Horizon flash beacon when the speed trap has been triggered.
+          fc.paint[0] = 2.35f; fc.paint[1] = 2.05f; fc.paint[2] = 1.15f; fc.paint[3] = 1.0f;
+        } else {
+          // Crisp glowing Riviera cyan LED beacon strip on active roadside speed traps.
+          fc.paint[0] = 0.18f; fc.paint[1] = 1.55f; fc.paint[2] = 2.05f; fc.paint[3] = 1.0f;
+        }
+        draw_mesh(cmd, speed_trap_mesh_, fc);
+      }
+    }
+
     for (const auto& bn : frame_banners_) {
       const GpuMesh& bm = (bn.style & 1u) ? banner_cyan_mesh_ : banner_orange_mesh_;
-      if (bm.index_count == 0) continue;
+      if (bm.index_count == 0 || !prop_visible(bn.position, 2.0f, std::max(bn.height_m + 0.8f, 3.0f))) continue;
       float t[16], ry[16], rz[16], sc[16], m1[16], m2[16], mod[16], mvp[16];
       mat4_translate(bn.position[0], bn.position[1], bn.position[2], t);
       mat4_rot_y(bn.yaw_rad, ry);
@@ -6114,11 +6828,8 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
       motion_math::mat4_mul(view_proj_, mod, mvp);
       FrameConstants fc{};
       std::memcpy(fc.view_projection, mvp, sizeof(mvp));
-      fc.light_direction[0] = sky_sample_.sun_direction[0];
-      fc.light_direction[1] = std::max(0.25f, sky_sample_.sun_direction[1]);
-      fc.light_direction[2] = sky_sample_.sun_direction[2];
+      set_local_light_and_eye(fc, bn.position, bn.yaw_rad);
       fc.paint[0] = fc.paint[1] = fc.paint[2] = fc.paint[3] = 1.0f;
-      fc.eye[0] = eye_[0]; fc.eye[1] = eye_[1]; fc.eye[2] = eye_[2];
       draw_mesh(cmd, bm, fc);
     }
     if (frame_showcase_rival_.active && showcase_rival_mesh_.index_count > 0) {

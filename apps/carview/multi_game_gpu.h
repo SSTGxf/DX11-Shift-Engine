@@ -85,6 +85,21 @@ struct ShowcaseRivalGpuPose {
   uint8_t kind = 0;  // 0 = Jet, 1 = Train/Airship/Cargo
 };
 
+struct SpeedTrapGpuPose {
+  std::array<float, 3> position{};
+  float yaw_rad = 0.0f;
+  bool triggered = false;
+};
+
+struct RegionalGradingParams {
+  bool active = false;
+  std::array<float, 3> tint_rgb{1.0f, 1.0f, 1.0f};
+  std::array<float, 3> fog_rgb{0.72f, 0.84f, 0.95f};
+  float fog_density = 1.0f;
+  float warmth = 0.0f;
+  float saturation = 1.0f;
+};
+
 struct LoadedCarStats {
   std::string media_name;
   std::string carbin_member;
@@ -170,6 +185,16 @@ class MultiGameGpuHost {
   // Updates animated FH2 festival banners / stage props and active Showcase rival prop (FH2-24).
   void set_festival_banners(std::span<const FestivalBannerGpuPose> banners);
   void set_showcase_rival(const ShowcaseRivalGpuPose& rival);
+
+  // Configures the infinite-horizon Mediterranean ocean water plane (FH2-04, FH2-13).
+  void set_ocean_plane(bool enabled, float sea_level_y,
+                       std::array<float, 3> deep_color = {0.03f, 0.24f, 0.40f});
+
+  // Updates visible FH2 Speed Trap camera gantries near the player (FH2-24).
+  void set_speed_traps(std::span<const SpeedTrapGpuPose> traps);
+
+  // Sets smooth regional PostProcessingZones atmosphere & 3D LUT color grading (FH2-13).
+  void set_regional_grading(const RegionalGradingParams& grading);
 
   // Uploads a mipmapped baked RGBA8 custom vinyl livery (ARCH-27 / FM3-30) onto `asset_index`,
   // binding it to showroom_frag.glsl `set=1 binding=2` (`livery`) with clearcoat compositing.
@@ -297,8 +322,10 @@ class MultiGameGpuHost {
   void destroy_mesh(GpuMesh& m);
   void destroy_world_resources();
 
+  bool init_ocean_resources(std::string& error);
   bool init_rearview_mirror(std::string& error);
   void update_mirror_quad_verts();
+  void update_regional_grading(float dt_sec);
   void update_world_and_sky_ubos();
   void record_shadows(VkCommandBuffer cmd);
   void record_contact_shadows(VkCommandBuffer cmd);
@@ -397,7 +424,16 @@ class MultiGameGpuHost {
   WorldGpuChunk crowd_chunk_;
   size_t crowd_spectators_ = 0;
 
-  // Legacy car.vert / car.frag fallback sky & world + vehicles + 3D cockpit DigitalGauge quad + bonus board prop.
+  // Mediterranean Ocean water plane (32x32 grid spanning [-3500..+3500]m, FH2-04, FH2-13).
+  WorldGpuChunk ocean_mesh_;
+  Renderer::Image ocean_normal_a_;
+  Renderer::Image ocean_normal_b_;
+  VkDescriptorSet ocean_mat_set_ = VK_NULL_HANDLE;
+  bool ocean_enabled_ = false;
+  float ocean_sea_level_y_ = 0.0f;
+  std::array<float, 3> ocean_deep_color_{0.03f, 0.24f, 0.40f};
+
+  // Legacy car.vert / car.frag fallback sky & world + vehicles + 3D cockpit DigitalGauge quad + roadside props.
   GpuMesh sky_;
   GpuMesh world_fallback_;
   GpuMesh cockpit_gauge_quad_;
@@ -406,6 +442,7 @@ class MultiGameGpuHost {
   GpuMesh banner_orange_mesh_;
   GpuMesh banner_cyan_mesh_;
   GpuMesh showcase_rival_mesh_;
+  GpuMesh speed_trap_mesh_;
   bool show_cockpit_gauge_ = false;
   std::vector<GpuCarAsset> cars_;
   std::unordered_map<std::string, size_t> car_asset_cache_;
@@ -425,7 +462,18 @@ class MultiGameGpuHost {
   std::vector<GpuCarPose> frame_cars_;
   std::vector<BonusBoardPose> frame_boards_;
   std::vector<FestivalBannerGpuPose> frame_banners_;
+  std::vector<SpeedTrapGpuPose> frame_speed_traps_;
   ShowcaseRivalGpuPose frame_showcase_rival_{};
+  RegionalGradingParams regional_grading_{};
+  RegionalGradingParams smooth_grading_{};
+  float regional_blend_weight_ = 0.0f;
+  bool smooth_grading_init_ = false;
+  float last_grading_time_sec_ = -1.0f;
+  world::ColorLut16 regional_base_lut_ = world::ColorLut16::identity();
+  bool has_regional_base_lut_ = false;
+  std::vector<uint8_t> last_regional_lut_rgba_;
+  RegionalGradingParams last_lut_grading_{};
+  float last_lut_weight_ = -1.0f;
   float shadow_matrices_[3][16] = {};
   uint32_t active_cascades_ = 0;
 

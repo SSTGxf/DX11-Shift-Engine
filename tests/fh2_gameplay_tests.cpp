@@ -40,6 +40,7 @@
 #include "games/fh2/fh2_showcases.h"
 #include "profile/profile.h"
 #include "shift/vfs/vfs.h"
+#include "world/world_backend.h"
 
 namespace fs = std::filesystem;
 namespace fh2 = shift::games::fh2;
@@ -1224,6 +1225,128 @@ void test_fh2_24_showcases_and_festival_banners() {
   CHECK(sway_changed);
 }
 
+void test_fh2_15_post_processing_zones() {
+  constexpr std::string_view kZonesXml = R"xml(
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Synthetic FH2 regional post-processing zones -->
+<PostProcessingZones>
+  <PostProcessingZone Name="Nice_Coast" ColorGradingMap="LUT_Nice_Day" ColorGradingMapNight="LUT_Nice_Night" Fog="Nice_Coastal">
+    <PostProcessingZoneTriangle>
+      <PostProcessingZoneTrianglePoint posX="-500.0" posZ="-6000.0" />
+      <PostProcessingZoneTrianglePoint posX="0.0" posZ="-6000.0" />
+      <PostProcessingZoneTrianglePoint posX="-250.0" posZ="-5500.0" />
+    </PostProcessingZoneTriangle>
+  </PostProcessingZone>
+  <postprocessingzone name='Sisteron_Mountain' colorgradingmap='LUT_Alps_Day' colorgradingmapnight='LUT_Alps_Night' fog='Alpine'>
+    <postprocessingzonetriangle>
+      <!-- Reversed winding (CW vs CCW) to verify orientation-independent hit test -->
+      <postprocessingzonetrianglepoint posX="-4500.0" posZ="-2000.0"/>
+      <postprocessingzonetrianglepoint posX="-4200.0" posZ="-1400.0"/>
+      <postprocessingzonetrianglepoint posX="-3900.0" posZ="-2000.0"/>
+    </postprocessingzonetriangle>
+  </postprocessingzone>
+  <PostProcessingZone Name="Montellino_Vineyard" ColorGradingMap="LUT_Tuscany_Day" ColorGradingMapNight="LUT_Tuscany_Night" Fog="Tuscan">
+    <PostProcessingZoneTriangle>
+      <PostProcessingZoneTrianglePoint posX="8600.0" posZ="-3100.0" />
+      <PostProcessingZoneTrianglePoint posX="9200.0" posZ="-3100.0" />
+      <PostProcessingZoneTrianglePoint posX="8900.0" posZ="-2500.0" />
+    </PostProcessingZoneTriangle>
+  </PostProcessingZone>
+  <PostProcessingZone Name="Fogsville_Tunnel" ColorGradingMap="LUT_Tunnel" ColorGradingMapNight="LUT_Tunnel" Fog="Fogsville">
+    <PostProcessingZoneTriangle>
+      <PostProcessingZoneTrianglePoint posX="100.0" posZ="100.0" />
+      <PostProcessingZoneTrianglePoint posX="300.0" posZ="100.0" />
+      <PostProcessingZoneTrianglePoint posX="200.0" posZ="300.0" />
+    </PostProcessingZoneTriangle>
+  </PostProcessingZone>
+</PostProcessingZones>
+)xml";
+
+  std::vector<world::WorldPostZone> zones;
+  CHECK(world::parse_post_processing_zones_xml(kZonesXml, zones));
+  CHECK(zones.size() == 4u);
+  CHECK(zones[0].name == "Nice_Coast");
+  CHECK(zones[0].color_grading_day == "LUT_Nice_Day");
+  CHECK(zones[0].color_grading_night == "LUT_Nice_Night");
+  CHECK(zones[0].fog_preset == "Nice_Coastal");
+  CHECK(zones[0].triangles_xz.size() == 1u);
+
+  // Coastal Riviera / Nice sampling
+  const auto riviera = world::sample_post_processing_zones(zones, -250.0, -5800.0);
+  CHECK(riviera.matched);
+  CHECK(riviera.zone_name == "Nice_Coast");
+  CHECK(std::fabs(riviera.tint_rgb[0] - 1.03f) < 1e-4f);
+  CHECK(std::fabs(riviera.tint_rgb[1] - 1.01f) < 1e-4f);
+  CHECK(std::fabs(riviera.tint_rgb[2] - 0.97f) < 1e-4f);
+  CHECK(std::fabs(riviera.fog_rgb[0] - 0.72f) < 1e-4f);
+  CHECK(std::fabs(riviera.fog_rgb[1] - 0.87f) < 1e-4f);
+  CHECK(std::fabs(riviera.fog_rgb[2] - 0.96f) < 1e-4f);
+  CHECK(std::fabs(riviera.fog_density - 0.85f) < 1e-4f);
+  CHECK(std::fabs(riviera.warmth - 0.08f) < 1e-4f);
+  CHECK(std::fabs(riviera.saturation - 1.08f) < 1e-4f);
+
+  // Alpine / Sisteron sampling (reversed triangle winding)
+  const auto alpine = world::sample_post_processing_zones(zones, -4200.0, -1800.0);
+  CHECK(alpine.matched);
+  CHECK(alpine.zone_name == "Sisteron_Mountain");
+  CHECK(std::fabs(alpine.tint_rgb[0] - 0.97f) < 1e-4f);
+  CHECK(std::fabs(alpine.tint_rgb[1] - 1.00f) < 1e-4f);
+  CHECK(std::fabs(alpine.tint_rgb[2] - 1.05f) < 1e-4f);
+  CHECK(std::fabs(alpine.fog_rgb[0] - 0.70f) < 1e-4f);
+  CHECK(std::fabs(alpine.fog_rgb[1] - 0.82f) < 1e-4f);
+  CHECK(std::fabs(alpine.fog_rgb[2] - 0.96f) < 1e-4f);
+  CHECK(std::fabs(alpine.fog_density - 0.92f) < 1e-4f);
+  CHECK(std::fabs(alpine.warmth - (-0.05f)) < 1e-4f);
+  CHECK(std::fabs(alpine.saturation - 1.04f) < 1e-4f);
+
+  // Tuscany / Montellino sampling
+  const auto tuscany = world::sample_post_processing_zones(zones, 8900.0, -2900.0);
+  CHECK(tuscany.matched);
+  CHECK(tuscany.zone_name == "Montellino_Vineyard");
+  CHECK(std::fabs(tuscany.tint_rgb[0] - 1.06f) < 1e-4f);
+  CHECK(std::fabs(tuscany.tint_rgb[1] - 1.01f) < 1e-4f);
+  CHECK(std::fabs(tuscany.tint_rgb[2] - 0.93f) < 1e-4f);
+  CHECK(std::fabs(tuscany.fog_rgb[0] - 0.82f) < 1e-4f);
+  CHECK(std::fabs(tuscany.fog_rgb[1] - 0.86f) < 1e-4f);
+  CHECK(std::fabs(tuscany.fog_rgb[2] - 0.90f) < 1e-4f);
+  CHECK(std::fabs(tuscany.fog_density - 0.95f) < 1e-4f);
+  CHECK(std::fabs(tuscany.warmth - 0.12f) < 1e-4f);
+  CHECK(std::fabs(tuscany.saturation - 1.10f) < 1e-4f);
+
+  // Tunnel / Fogsville elevated fog density
+  const auto tunnel = world::sample_post_processing_zones(zones, 200.0, 180.0);
+  CHECK(tunnel.matched);
+  CHECK(tunnel.zone_name == "Fogsville_Tunnel");
+  CHECK(std::fabs(tunnel.fog_density - 1.25f) < 1e-4f);
+
+  // Outside all triangles -> unmatched default
+  const auto miss = world::sample_post_processing_zones(zones, 50000.0, 50000.0);
+  CHECK(!miss.matched);
+  CHECK(miss.zone_name.empty());
+  CHECK(std::fabs(miss.fog_density - 1.0f) < 1e-4f);
+
+  // Empty XML returns false
+  std::vector<world::WorldPostZone> empty_zones;
+  CHECK(!world::parse_post_processing_zones_xml("<!-- empty -->", empty_zones));
+  CHECK(empty_zones.empty());
+
+  // OpenWorldBackend VFS integration: parses media/tracks/anthem/ribbon_00/postprocessingzones_safe.xml
+  shift::vfs::VirtualFileSystem vfs;
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("synth_pp");
+  mem->add_file("media/tracks/anthem/ribbon_00/postprocessingzones_safe.xml", str_bytes(kZonesXml));
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+
+  world::WorldManifest m = world::make_fh2_anthem_manifest();
+  m.is_showroom = true;  // allow opening without synthetic .col binary
+  world::OpenWorldBackend backend;
+  CHECK(backend.open_from_vfs(vfs, m));
+  const world::IWorldBackend& iface = backend;
+  CHECK(iface.post_zone_count() == 4u);
+  const auto via_iface = iface.sample_post_zone(-250.0, -5800.0);
+  CHECK(via_iface.matched && via_iface.zone_name == "Nice_Coast");
+  CHECK(std::fabs(via_iface.warmth - 0.08f) < 1e-4f);
+}
+
 int run_corpus() {
   const char* iso_env = std::getenv("SHIFT_FH2_ISO");
   if (!iso_env || !*iso_env) iso_env = std::getenv("SHIFT_FH2_ROOT");
@@ -1328,6 +1451,7 @@ int main(int argc, char** argv) {
   test_fh2_28_save_persistence_and_lavender_importer();
   test_fh2_14_16_tu2_stfs_and_offroad_surfaces();
   test_fh2_24_showcases_and_festival_banners();
+  test_fh2_15_post_processing_zones();
 
   if (g_failures) {
     std::fprintf(stderr, "fh2_gameplay_tests: %d failure(s)\n", g_failures);
