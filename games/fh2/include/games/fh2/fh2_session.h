@@ -137,6 +137,8 @@ struct Fh2HudSummary {
 
   int bonus_boards_smashed = 0;
   int bonus_boards_total = 150;
+  int fast_travel_boards_smashed = 0;
+  int fast_travel_boards_total = 50;
   int64_t fast_travel_cost_cr = 10000;
   bool fast_travel_anywhere = false;
   int barns_found = 0;
@@ -144,8 +146,18 @@ struct Fh2HudSummary {
   int barns_total = 10;
   int roads_discovered = 0;
   int roads_total = 0;
+  std::string last_road_discovered_name;
   size_t speed_traps_completed = 0;
   size_t speed_zones_completed = 0;
+  size_t speed_traps_cleared = 0;
+  size_t speed_zones_cleared = 0;
+  bool speed_zone_active = false;
+  std::string active_speed_zone_name;
+  double active_speed_zone_avg_kmh = 0.0;
+  std::string last_speed_event_label;
+  double last_speed_event_kmh = 0.0;
+  bool last_speed_event_is_pb = false;
+  int championship_trophies = 0;
 
   bool gps_active = false;
   double gps_distance_m = 0.0;
@@ -169,6 +181,8 @@ class Fh2OpenWorldSession {
             std::string* error = nullptr);
 
   void step(double dt, const drive::Vehicle& vehicle, bool skill_song_active = false);
+  void step(double dt, const drive::Vehicle& vehicle, double skill_score_delta, double drift_score_delta,
+            int near_miss_delta = 0, bool off_road = false, bool skill_song_active = false);
   void step(double dt, const Fh2VehicleInput& input, bool skill_song_active = false);
 
   bool save(std::string* error = nullptr);
@@ -194,12 +208,18 @@ class Fh2OpenWorldSession {
   bool start_bucket_list(int id);
   bool start_championship(int64_t id, const Fh2CarEligibilityInput& player_car = {}, std::string* error = nullptr);
   Fh2StagePayout complete_championship_stage(int player_place, const std::vector<int>& ai_places = {});
+  bool advance_championship_stage();
   Fh2ChampionshipOutcome finalize_championship();
 
   bool start_head_to_head(uint32_t car_id = 0);
   bool enter_car_meet(std::string_view hub_key);
   void leave_car_meet();
+  int64_t fast_travel_cost_cr() const;
+  bool can_fast_travel(bool is_hub = false) const;
   bool fast_travel_to(const std::array<double, 3>& dest, bool is_hub = false, std::string* error = nullptr);
+
+  const std::vector<freeroam::SpeedActivityEvent>& last_speed_events() const { return last_speed_events_; }
+  const std::vector<freeroam::RoadDiscoveredEvent>& last_road_events() const { return last_road_events_; }
 
   // Subsystem accessors
   const Fh2Catalog& catalog() const { return catalog_; }
@@ -250,7 +270,7 @@ class Fh2OpenWorldSession {
   std::vector<Fh2FnfCampaignEvent> fnf_events_;
 
   std::string active_car_media_ = "LAM_Huracan_15";
-  std::array<double, 3> last_pos_{0.0, 2.0, 0.0};
+  std::array<double, 3> last_pos_{6276.0, 120.0, -5944.0};
   double last_heading_ = 0.0;
   bool has_last_pos_ = false;
   double session_time_s_ = 0.0;
@@ -260,6 +280,15 @@ class Fh2OpenWorldSession {
   double skill_chain_idle_s_ = 0.0;
   size_t last_traffic_count_ = 0;
   size_t last_drivatar_count_ = 0;
+  bool speed_zone_active_ = false;
+  std::string active_speed_zone_name_;
+  double active_speed_zone_avg_kmh_ = 0.0;
+  std::string last_speed_event_label_;
+  double last_speed_event_kmh_ = 0.0;
+  bool last_speed_event_is_pb_ = false;
+  std::string last_road_discovered_name_;
+  std::vector<freeroam::SpeedActivityEvent> last_speed_events_;
+  std::vector<freeroam::RoadDiscoveredEvent> last_road_events_;
 };
 
 }  // namespace shift::games::fh2

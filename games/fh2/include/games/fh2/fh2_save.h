@@ -25,8 +25,8 @@ namespace shift::games::fh2 {
 struct Fh2SaveState {
   static constexpr int kVersion = 1;
 
-  std::string active_car_media = "LAM_Huracan_14";
-  std::array<double, 3> position{0.0, 2.0, 0.0};
+  std::string active_car_media = "LAM_Huracan_15";
+  std::array<double, 3> position{6276.0, 120.0, -5944.0};
   double heading_rad = 0.0;
   double total_distance_m = 0.0;
 

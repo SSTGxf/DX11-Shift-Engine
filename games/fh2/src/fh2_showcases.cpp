@@ -142,17 +142,18 @@ bool parse_fcx_with_preroll(std::span<const uint8_t> bytes, std::vector<Fh2Showc
 }
 
 float showcase_altitude_offset(std::string_view slug) {
-  if (slug == "jets") return 34.0f;
-  if (slug == "airship") return 58.0f;
-  if (slug == "cargo_plane") return 42.0f;
-  if (slug == "steam_boat") return 26.0f;
-  return 0.0f;  // train runs on ground rails
+  if (slug == "jets") return 18.0f;
+  if (slug == "helicopter") return 16.0f;
+  if (slug == "cargo_plane") return 22.0f;
+  if (slug == "crop_duster") return 15.0f;
+  if (slug == "balloon") return 46.0f;
+  return 0.0f;  // Horizon Express train runs on ground rails
 }
 
 std::vector<Fh2ShowcaseWaypoint> build_fallback_spline(const Fh2ShowcaseEventDef& ev, const std::array<float, 3>& anchor,
                                                        float heading_rad) {
   constexpr size_t kSteps = 64u;
-  double duration = 50.0;
+  double duration = (ev.duration_s > 5.0) ? ev.duration_s : 50.0;
   float length_m = 1600.0f;
   float curve_amp = 95.0f;
   float base_alt = showcase_altitude_offset(ev.slug);
@@ -160,35 +161,35 @@ std::vector<Fh2ShowcaseWaypoint> build_fallback_spline(const Fh2ShowcaseEventDef
   float bank_amp = 0.0f;
 
   if (ev.slug == "train") {
-    duration = 52.0;
     length_m = 1650.0f;
     curve_amp = 75.0f;
     alt_amp = 4.0f;
     bank_amp = 0.04f;
   } else if (ev.slug == "jets") {
-    duration = 44.0;
     length_m = 2200.0f;
     curve_amp = 160.0f;
     alt_amp = 22.0f;
     bank_amp = 0.65f;
-  } else if (ev.slug == "airship") {
-    duration = 60.0;
-    length_m = 1400.0f;
-    curve_amp = 140.0f;
-    alt_amp = 12.0f;
-    bank_amp = 0.12f;
+  } else if (ev.slug == "helicopter") {
+    length_m = 1550.0f;
+    curve_amp = 125.0f;
+    alt_amp = 14.0f;
+    bank_amp = 0.28f;
   } else if (ev.slug == "cargo_plane") {
-    duration = 54.0;
     length_m = 2050.0f;
     curve_amp = 110.0f;
     alt_amp = 24.0f;
     bank_amp = 0.35f;
-  } else if (ev.slug == "steam_boat") {
-    duration = 48.0;
-    length_m = 1900.0f;
+  } else if (ev.slug == "crop_duster") {
+    length_m = 1750.0f;
     curve_amp = 145.0f;
-    alt_amp = 16.0f;
+    alt_amp = 18.0f;
     bank_amp = 0.52f;
+  } else if (ev.slug == "balloon") {
+    length_m = 1350.0f;
+    curve_amp = 130.0f;
+    alt_amp = 12.0f;
+    bank_amp = 0.08f;
   }
 
   const float sin_h = std::sin(heading_rad);
@@ -221,18 +222,30 @@ std::vector<Fh2ShowcaseWaypoint> build_fallback_spline(const Fh2ShowcaseEventDef
 std::vector<Fh2ShowcaseWaypoint> anchor_recording_track(const std::vector<Fh2ShowcaseWaypoint>& local_track,
                                                         const std::array<float, 3>& anchor, float heading_rad,
                                                         float extra_altitude_m) {
-  const float sin_h = std::sin(heading_rad);
-  const float cos_h = std::cos(heading_rad);
+  if (local_track.empty()) return {};
+  const auto& p0 = local_track.front().pos;
+  // Real Anthem .fcx recordings store absolute Southern Europe world coordinates (|p0| > 100m);
+  // normalize them to local offsets before anchoring to the active hub. Local recordings starting
+  // near the origin keep their exact authored offsets.
+  const bool world_space_rec = (std::hypot(p0[0], p0[2]) > 100.0f);
+  const float ox = world_space_rec ? p0[0] : 0.0f;
+  const float oy = world_space_rec ? p0[1] : 0.0f;
+  const float oz = world_space_rec ? p0[2] : 0.0f;
+  const float rot = world_space_rec ? (heading_rad - local_track.front().yaw_rad) : heading_rad;
+  const float sin_r = std::sin(rot);
+  const float cos_r = std::cos(rot);
+
   std::vector<Fh2ShowcaseWaypoint> out;
   out.reserve(local_track.size());
   for (const auto& src : local_track) {
     Fh2ShowcaseWaypoint wp = src;
-    const float lx = src.pos[0];
-    const float lz = src.pos[2];
-    wp.pos[0] = anchor[0] + lx * cos_h + lz * sin_h;
-    wp.pos[1] = anchor[1] + src.pos[1] + extra_altitude_m;
-    wp.pos[2] = anchor[2] - lx * sin_h + lz * cos_h;
-    wp.yaw_rad = wrap_angle(src.yaw_rad + heading_rad);
+    const float lx = src.pos[0] - ox;
+    const float ly = src.pos[1] - oy;
+    const float lz = src.pos[2] - oz;
+    wp.pos[0] = anchor[0] + lx * cos_r + lz * sin_r;
+    wp.pos[1] = anchor[1] + ly + extra_altitude_m;
+    wp.pos[2] = anchor[2] - lx * sin_r + lz * cos_r;
+    wp.yaw_rad = wrap_angle(src.yaw_rad + rot);
     out.push_back(wp);
   }
   return out;
@@ -244,68 +257,105 @@ const std::vector<Fh2ShowcaseEventDef>& canonical_fh2_showcases() {
   static const std::vector<Fh2ShowcaseEventDef> kEvents = {
       Fh2ShowcaseEventDef{
           0,
+          92,
           "train",
-          "Steam Train Showcase",
-          "Flying Scotsman Steam Express",
+          "Horizon Express Showcase",
+          "Horizon Express",
           "Castelletto",
+          "Anim_WBTrain",
           "media/carrecordings/showcase_playercar.fcx",
-          {680.0f, 10.0f, -1520.0f},
+          {9544.5f, 3.8f, -7944.3f},
           0.35f,
           3.2f,
-          35000u,
-          3200u,
+          52.0,
+          35000,
+          3200,
+          {},
       },
       Fh2ShowcaseEventDef{
           1,
+          210,
           "jets",
-          "Aerobatic Jet Team Showcase",
-          "Frecce Tricolori Jet Team",
+          "Red Arrows Showcase",
+          "Red Arrows Jet Team",
           "Nice",
+          "Red_Arrows",
           "media/carrecordings/showcase_displayteam_playercar.fcx",
-          {1450.0f, 5.0f, -900.0f},
+          {-344.9f, 6.5f, -5813.2f},
           0.78f,
           2.6f,
-          40000u,
-          3600u,
+          46.0,
+          40000,
+          3600,
+          {},
       },
       Fh2ShowcaseEventDef{
           2,
-          "airship",
-          "Horizon Airship Showcase",
-          "Horizon Blimp / Dirigible",
+          544,
+          "helicopter",
+          "Attack Helicopter Showcase",
+          "Attack Helicopter",
           "Sisteron",
+          "ANIM_Attack_Helicopter_Showcase",
           "media/carrecordings/roadtrip_destinationsisteron_playercar.fcx",
-          {-1200.0f, 12.0f, 800.0f},
+          {-4150.0f, 67.8f, -1727.4f},
           3.14f,
-          6.5f,
-          42000u,
-          3800u,
+          3.5f,
+          50.0,
+          42000,
+          3800,
+          {},
       },
       Fh2ShowcaseEventDef{
           3,
+          560,
           "cargo_plane",
           "Cargo Plane Showcase",
-          "C-130 Cargo Plane",
+          "Cargo Plane",
           "Montellino",
+          "Anim_Cargo_Plane_Showcase",
           "media/carrecordings/roadtrip_departure_02_car_01.fcx",
-          {2100.0f, 18.0f, 1100.0f},
+          {8845.0f, 156.2f, -2810.0f},
           -0.62f,
           5.5f,
-          48000u,
-          4200u,
+          54.0,
+          48000,
+          4200,
+          {},
       },
       Fh2ShowcaseEventDef{
           4,
-          "steam_boat",
-          "Jet-Fighter / Coastal Showcase",
-          "Red Arrows / Coastal Finale",
+          561,
+          "crop_duster",
+          "Crop Duster Showcase",
+          "Crop Duster",
           "San Giovanni",
+          "ANIM_Crop_Duster_Showcase",
           "media/carrecordings/jetty_drive_car_01.fcx",
-          {-1850.0f, 8.0f, -1100.0f},
+          {5221.8f, 181.5f, -3423.0f},
           1.25f,
-          3.0f,
-          60000u,
-          5000u,
+          2.8f,
+          48.0,
+          52000,
+          4600,
+          {},
+      },
+      Fh2ShowcaseEventDef{
+          5,
+          562,
+          "balloon",
+          "Hot Air Balloon Showcase",
+          "Hot Air Balloon",
+          "Saint-Martin",
+          "ANIM_Showcase_Event_Balloon_Race",
+          "media/carrecordings/roadtrip_arrival_01_car_01.fcx",
+          {1965.0f, 146.0f, -3075.0f},
+          -0.45f,
+          6.5f,
+          60.0,
+          60000,
+          5000,
+          {},
       },
   };
   return kEvents;
@@ -384,11 +434,63 @@ const Fh2ShowcaseEventDef* Fh2ShowcaseDirector::active_event() const {
 }
 
 size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs) {
+  events_ = canonical_fh2_showcases();
+  vfs_tracks_.assign(events_.size(), {});
+  paired_vpaths_.assign(events_.size(), {});
   discovered_recordings_.clear();
-  for (auto& t : vfs_tracks_) t.clear();
-  for (auto& p : paired_vpaths_) p.clear();
+  loaded_airborne_xml_ = false;
 
-  // Discover all .fcx and .fcr files anywhere in VFS (real disc: media/carrecordings/*.fcx/.fcr).
+  // 1. Populate retail showcase specs from media/tracks/anthem/airborne_challenges.xml when present.
+  for (std::string_view p : {"media/tracks/anthem/airborne_challenges.xml", "tracks/anthem/airborne_challenges.xml"}) {
+    std::vector<uint8_t> xml_bytes;
+    if (vfs.read_file(p, xml_bytes) && !xml_bytes.empty()) {
+      std::string xml(xml_bytes.begin(), xml_bytes.end());
+      std::vector<Fh2ShowcaseSpec> specs;
+      if (parse_fh2_airborne_challenges_xml(xml, specs, nullptr) && !specs.empty()) {
+        loaded_airborne_xml_ = true;
+        for (const auto& sp : specs) {
+          Fh2ShowcaseEventDef* target = nullptr;
+          for (auto& ev : events_) {
+            if ((sp.event_id > 0 && ev.event_id == sp.event_id) ||
+                (!sp.slug.empty() && lower_ascii(ev.slug) == lower_ascii(sp.slug)) ||
+                (!sp.pgeo_stem.empty() && lower_ascii(ev.pgeo_stem) == lower_ascii(sp.pgeo_stem))) {
+              target = &ev;
+              break;
+            }
+          }
+          if (target) {
+            if (sp.event_id > 0) target->event_id = sp.event_id;
+            if (!sp.pgeo_stem.empty()) target->pgeo_stem = sp.pgeo_stem;
+            if (sp.duration_s > 1.0) target->duration_s = sp.duration_s;
+            if (!sp.title.empty()) target->title = sp.title;
+            if (!sp.rival_vehicle.empty()) target->rival_vehicle = sp.rival_vehicle;
+            if (!sp.hub.empty()) target->hub = sp.hub;
+            target->timing_checkpoints = sp.timing_checkpoints;
+          } else {
+            Fh2ShowcaseEventDef ev{};
+            ev.id = static_cast<int>(events_.size());
+            ev.event_id = sp.event_id;
+            ev.slug = sp.slug;
+            ev.title = sp.title;
+            ev.rival_vehicle = sp.rival_vehicle;
+            ev.hub = sp.hub;
+            ev.pgeo_stem = sp.pgeo_stem;
+            ev.duration_s = (sp.duration_s > 1.0) ? sp.duration_s : 50.0;
+            ev.start_pos = {-344.9f, 6.5f, -5813.2f};
+            ev.reward_cr = 40000;
+            ev.reward_xp = 3600;
+            ev.timing_checkpoints = sp.timing_checkpoints;
+            events_.push_back(std::move(ev));
+          }
+        }
+        vfs_tracks_.assign(events_.size(), {});
+        paired_vpaths_.assign(events_.size(), {});
+      }
+      break;
+    }
+  }
+
+  // 2. Discover all .fcx and .fcr files anywhere in VFS (real disc: media/carrecordings/*.fcx/.fcr).
   std::vector<std::string> candidates;
   for (const auto& vpath : vfs.list_files("")) {
     if (ends_with_ci(vpath, ".fcx") || ends_with_ci(vpath, ".fcr")) {
@@ -420,19 +522,20 @@ size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& v
     return {};
   };
 
-  const std::array<std::vector<std::string_view>, 5> kKeywordSets = {{
-      {"showcase_playercar.fcx", "showcase_playercar.fcr", "train", "showcase", "festival_departure"},
-      {"showcase_displayteam_playercar.fcx", "showcase_displayteam_playercar.fcr", "displayteam", "jet", "e3_looping"},
-      {"destinationsisteron_playercar", "sisteron", "airship", "blimp", "roadtrip_arrival"},
+  const std::array<std::vector<std::string_view>, 6> kKeywordSets = {{
+      {"showcase_playercar.fcx", "showcase_playercar.fcr", "train", "wbtrain", "showcase", "festival_departure"},
+      {"showcase_displayteam_playercar.fcx", "showcase_displayteam_playercar.fcr", "displayteam", "red_arrows", "jet"},
+      {"destinationsisteron_playercar", "helicopter", "sisteron", "roadtrip_arrival"},
       {"roadtrip_departure_02", "cargo", "plane", "destinationamalfi", "montellino"},
-      {"jetty_drive", "ferry", "boat", "coastal", "sangimi"},
+      {"jetty_drive", "crop_duster", "duster", "biplane", "sangimi"},
+      {"balloon", "saint_martin", "roadtrip_arrival_01", "roadtrip_departure_01"},
   }};
 
   size_t paired_count = 0u;
   for (size_t i = 0; i < events_.size(); ++i) {
     std::string chosen;
     const std::string preferred = lower_ascii(events_[i].recording_vpath);
-    if (parsed_cache.find(preferred) != parsed_cache.end()) {
+    if (!preferred.empty() && parsed_cache.find(preferred) != parsed_cache.end()) {
       chosen = preferred;
     } else if (i < kKeywordSets.size()) {
       for (std::string_view kw : kKeywordSets[i]) {
@@ -463,7 +566,7 @@ bool Fh2ShowcaseDirector::start_showcase(int index_or_id, const std::array<float
     resolved = index_or_id;
   } else {
     for (size_t i = 0; i < events_.size(); ++i) {
-      if (events_[i].id == index_or_id) {
+      if (events_[i].id == index_or_id || (events_[i].event_id > 0 && events_[i].event_id == index_or_id)) {
         resolved = static_cast<int>(i);
         break;
       }
@@ -479,6 +582,7 @@ bool Fh2ShowcaseDirector::start_showcase(int index_or_id, const std::array<float
   active_ = true;
   finished_ = false;
   player_won_ = false;
+  completion_claimed_ = false;
   elapsed_s_ = 0.0;
 
   if (static_cast<size_t>(resolved) < vfs_tracks_.size() && vfs_tracks_[static_cast<size_t>(resolved)].size() >= 2u) {
@@ -506,7 +610,7 @@ bool Fh2ShowcaseDirector::start_showcase_by_name(std::string_view name, const st
   if (name.empty()) return false;
   const std::string lo = lower_ascii(name);
 
-  // Numeric index ("0".."4" or 1-based "5" -> last showcase)
+  // Numeric index ("0".."5", 1-based "6", or retail event_id "92"/"210"/"544"/"560"/"561"/"562")
   bool all_digits = true;
   for (char ch : lo) {
     if (!std::isdigit(static_cast<unsigned char>(ch))) {
@@ -516,8 +620,8 @@ bool Fh2ShowcaseDirector::start_showcase_by_name(std::string_view name, const st
   }
   if (all_digits) {
     const int n = std::atoi(lo.c_str());
-    if (n >= 0 && static_cast<size_t>(n) < events_.size()) {
-      return start_showcase(n, anchor_pos, anchor_heading_rad);
+    if (start_showcase(n, anchor_pos, anchor_heading_rad)) {
+      return true;
     }
     if (n == static_cast<int>(events_.size())) {
       return start_showcase(n - 1, anchor_pos, anchor_heading_rad);
@@ -525,46 +629,51 @@ bool Fh2ShowcaseDirector::start_showcase_by_name(std::string_view name, const st
     return false;
   }
 
-  // Exact slug match first.
+  // Exact slug or pgeo_stem match first.
   for (size_t i = 0; i < events_.size(); ++i) {
-    if (lower_ascii(events_[i].slug) == lo) {
+    if (lower_ascii(events_[i].slug) == lo || lower_ascii(events_[i].pgeo_stem) == lo) {
       return start_showcase(static_cast<int>(i), anchor_pos, anchor_heading_rad);
     }
   }
 
-  // Fuzzy substring match across slug, title, rival_vehicle, hub, and common aliases.
+  // Fuzzy substring match across title, rival_vehicle, hub, pgeo_stem.
+  for (size_t i = 0; i < events_.size(); ++i) {
+    if (lower_ascii(events_[i].title).find(lo) != std::string::npos ||
+        lower_ascii(events_[i].rival_vehicle).find(lo) != std::string::npos ||
+        lower_ascii(events_[i].hub).find(lo) != std::string::npos ||
+        lower_ascii(events_[i].pgeo_stem).find(lo) != std::string::npos) {
+      return start_showcase(static_cast<int>(i), anchor_pos, anchor_heading_rad);
+    }
+  }
+
+  // Common aliases for the 6 retail FH2 showcases.
   auto match_alias = [](std::string_view token) -> int {
-    if (token.find("train") != std::string_view::npos || token.find("scotsman") != std::string_view::npos) return 0;
-    if (token.find("jet") != std::string_view::npos || token.find("frecce") != std::string_view::npos ||
-        token.find("aerobatic") != std::string_view::npos) {
-      if (token.find("coastal") != std::string_view::npos || token.find("boat") != std::string_view::npos ||
-          token.find("arrows") != std::string_view::npos) {
-        return 4;
-      }
+    if (token.find("train") != std::string_view::npos || token.find("express") != std::string_view::npos ||
+        token.find("wbtrain") != std::string_view::npos) {
+      return 0;
+    }
+    if (token.find("jet") != std::string_view::npos || token.find("arrows") != std::string_view::npos ||
+        token.find("aerobatic") != std::string_view::npos || token.find("displayteam") != std::string_view::npos) {
       return 1;
     }
-    if (token.find("airship") != std::string_view::npos || token.find("blimp") != std::string_view::npos ||
-        token.find("dirigible") != std::string_view::npos) {
+    if (token.find("heli") != std::string_view::npos || token.find("chopper") != std::string_view::npos ||
+        token.find("apache") != std::string_view::npos) {
       return 2;
     }
     if (token.find("cargo") != std::string_view::npos || token.find("c-130") != std::string_view::npos ||
         token.find("c130") != std::string_view::npos || token.find("plane") != std::string_view::npos) {
       return 3;
     }
-    if (token.find("boat") != std::string_view::npos || token.find("coastal") != std::string_view::npos ||
-        token.find("arrows") != std::string_view::npos) {
+    if (token.find("crop") != std::string_view::npos || token.find("duster") != std::string_view::npos ||
+        token.find("biplane") != std::string_view::npos) {
       return 4;
+    }
+    if (token.find("balloon") != std::string_view::npos || token.find("airship") != std::string_view::npos ||
+        token.find("blimp") != std::string_view::npos) {
+      return 5;
     }
     return -1;
   };
-
-  for (size_t i = 0; i < events_.size(); ++i) {
-    if (lower_ascii(events_[i].title).find(lo) != std::string::npos ||
-        lower_ascii(events_[i].rival_vehicle).find(lo) != std::string::npos ||
-        lower_ascii(events_[i].hub).find(lo) != std::string::npos) {
-      return start_showcase(static_cast<int>(i), anchor_pos, anchor_heading_rad);
-    }
-  }
 
   const int alias_idx = match_alias(lo);
   if (alias_idx >= 0) {
@@ -635,11 +744,29 @@ std::string Fh2ShowcaseDirector::hud_banner() const {
   return buf;
 }
 
+bool Fh2ShowcaseDirector::claim_completion(int64_t& out_cr, int& out_xp) {
+  out_cr = 0;
+  out_xp = 0;
+  if (!finished_ || completion_claimed_) return false;
+  const auto* ev = active_event();
+  if (!ev) return false;
+  completion_claimed_ = true;
+  if (player_won_) {
+    out_cr = ev->reward_cr;
+    out_xp = ev->reward_xp;
+  } else {
+    out_cr = ev->reward_cr / 4;
+    out_xp = ev->reward_xp / 4;
+  }
+  return true;
+}
+
 void Fh2ShowcaseDirector::reset() {
   active_index_ = -1;
   active_ = false;
   finished_ = false;
   player_won_ = false;
+  completion_claimed_ = false;
   using_real_recording_ = false;
   elapsed_s_ = 0.0;
   duration_s_ = 0.0;

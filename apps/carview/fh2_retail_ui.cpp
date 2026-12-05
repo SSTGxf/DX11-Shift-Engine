@@ -3717,7 +3717,13 @@ bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const Fh2RetailMenuCo
   if (gm1 >= 0) {
     if (const int tt = child_path(sd, gm1, "TitleTape/Group"); tt >= 0) {
       sc.text(child(sd, tt, "TitleTapeText_Previous"), upper_ascii(ctx.hub_name));
-      sc.text(child(sd, tt, "TitleTapeText"), loc_upper(ctx.loc, "Events", "IDS_HorizonEvents", "HORIZON EVENTS"));
+      const int tt_cur = child(sd, tt, "TitleTapeText");
+      const std::string ev_lbl = loc_upper(ctx.loc, "Events", "IDS_HorizonEvents", "HORIZON EVENTS");
+      sc.text(tt_cur, ev_lbl);
+      if (tt_cur >= 0) {
+        const float w = sd.measure(tt_cur, ev_lbl);
+        if (w > 186.0f) sc.at(tt_cur).scale *= std::clamp(186.0f / w, 0.72f, 0.94f);
+      }
     }
 
     // Scrolling 3-tile window around shell.event_cursor() across shell.fh2_career_events().
@@ -3766,7 +3772,12 @@ bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const Fh2RetailMenuCo
       if (const int timg = child(sd, btn, "TicketImage"); timg >= 0) {
         sc.at(timg).texture = "LOADING/BGLOADINGIMAGES/IMAGE" + std::to_string(((ridx % 6u) + 1u));
       }
-      sc.text(child(sd, btn, "Button_Text"), cat_s);
+      const int bt_node = child(sd, btn, "Button_Text");
+      sc.text(bt_node, cat_s);
+      if (bt_node >= 0 && slot > 0u) {
+        const float bw = sd.measure(bt_node, cat_s);
+        if (bw > 144.0f) sc.at(bt_node).scale *= std::clamp(144.0f / bw, 0.68f, 0.92f);
+      }
       if (const int rd = child(sd, btn, "RaceDetails"); rd >= 0) {
         sc.text(child(sd, rd, "Race_Title_01_Text"), title_s);
         sc.text(child(sd, rd, "Race_Title_02_Text"), sub_s);
@@ -3783,7 +3794,12 @@ bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const Fh2RetailMenuCo
       }
       if (const int clg = child(sd, btn, "CLASS_LG"); clg >= 0) {
         sc.show(clg, 1.0f);
-        sc.text(child_path(sd, clg, "Group/TEXT_PI"), std::to_string(ctx.car_pi));
+        const int pi_node = child_path(sd, clg, "Group/TEXT_PI");
+        sc.text(pi_node, std::to_string(ctx.car_pi));
+        if (pi_node >= 0) {
+          sc.at(pi_node).dy += 34.0f;
+          sc.at(pi_node).tint = ui::rgba(24, 26, 32, 255);
+        }
         if (const int cls_m = child_path(sd, clg, "Group/CLASS"); cls_m >= 0) {
           sc.at(cls_m).texture = class_lg_texture(ctx.car_class);
         }

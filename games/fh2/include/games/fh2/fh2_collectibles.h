@@ -23,6 +23,8 @@
 
 namespace shift::games::fh2 {
 
+using Fh2SpeedTracker = freeroam::SpeedActivityTracker;
+
 enum class Fh2BarnState : uint8_t {
   kNotSpawned = 0,
   kPending = 1,

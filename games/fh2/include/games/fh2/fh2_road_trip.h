@@ -70,6 +70,7 @@ struct Fh2ChampionshipOutcome {
   int player_points = 0;
   bool podium = false;
   bool won = false;
+  bool trophy_awarded = false;
   int64_t bonus_credits = 0;
   int bonus_xp = 0;
   std::vector<Fh2ChampionshipStanding> standings;
@@ -89,11 +90,15 @@ class Fh2ChampionshipSession {
                                         double credits_mult = 1.0, double xp_mult = 1.0,
                                         const shift::vfs::VirtualFileSystem* vfs = nullptr);
 
-  // Finalizes championship standings and calculates podium/victory bonus payout.
+  // Advances to the next stage (1..4) and loads its route; returns false once all stages are finished.
+  bool advance_to_next_stage(const shift::vfs::VirtualFileSystem* vfs = nullptr);
+
+  // Finalizes championship standings and calculates podium/victory bonus payout & trophy award.
   Fh2ChampionshipOutcome finalize(double credits_mult = 1.0, double xp_mult = 1.0);
 
   bool is_active() const { return active_; }
   bool is_complete() const { return active_ && stage_index_ >= def_.stages.size(); }
+  bool is_championship_complete() const { return is_complete(); }
   size_t current_stage_index() const { return stage_index_; }
   size_t total_stages() const { return def_.stages.size(); }
   const Fh2ChampionshipDef& definition() const { return def_; }
@@ -114,6 +119,7 @@ class Fh2ChampionshipSession {
   bool active_ = false;
   Fh2ChampionshipDef def_{};
   size_t stage_index_ = 0;
+  bool stage_just_advanced_ = false;
   bool has_owt_ = false;
   race::AiLineFile active_owt_{};
   std::vector<std::array<double, 3>> active_waypoints_;
@@ -163,6 +169,7 @@ class Fh2RoadTripDirector {
 
   int total_championships_completed() const;
   int total_championships_won() const;
+  int championship_trophies() const { return total_championships_won(); }
   int visited_hub_count() const;
 
   void restore_state(const Fh2RoadTripState& st, const std::vector<Fh2HubProgress>& prog,

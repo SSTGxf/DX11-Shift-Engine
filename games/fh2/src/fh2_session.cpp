@@ -7,6 +7,7 @@ namespace shift::games::fh2 {
 namespace {
 
 constexpr double kMpsToMph = 2.2369362920544;
+constexpr double kMphToKmh = 1.609344;
 
 int class_id_from_letter(std::string_view letter) {
   if (letter == "D") return 1;
@@ -158,6 +159,15 @@ bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const s
   active_skill_chain_mult_ = 1.0;
   skill_chain_idle_s_ = 0.0;
   has_last_pos_ = false;
+  speed_zone_active_ = false;
+  active_speed_zone_name_.clear();
+  active_speed_zone_avg_kmh_ = 0.0;
+  last_speed_event_label_.clear();
+  last_speed_event_kmh_ = 0.0;
+  last_speed_event_is_pb_ = false;
+  last_road_discovered_name_.clear();
+  last_speed_events_.clear();
+  last_road_events_.clear();
 
   if (!catalog_.load_from_vfs(vfs, error)) {
     return false;
@@ -241,6 +251,12 @@ void Fh2OpenWorldSession::apply_save_state(const Fh2SaveState& s) {
 }
 
 void Fh2OpenWorldSession::step(double dt, const drive::Vehicle& vehicle, bool skill_song_active) {
+  step(dt, vehicle, 0.0, 0.0, 0, false, skill_song_active);
+}
+
+void Fh2OpenWorldSession::step(double dt, const drive::Vehicle& vehicle, double skill_score_delta,
+                               double drift_score_delta, int near_miss_delta, bool off_road,
+                               bool skill_song_active) {
   Fh2VehicleInput in{};
   const drive::Vec3 pos = vehicle.position();
   const drive::Vec3 vel = vehicle.velocity();
@@ -257,8 +273,12 @@ void Fh2OpenWorldSession::step(double dt, const drive::Vehicle& vehicle, bool sk
     max_slip = std::max(max_slip, std::fabs(w.slip_angle));
   }
   in.in_air = (wheels_touching == 0);
-  in.is_drifting = (in.speed_mps > 8.0 && max_slip > 1.2);
+  in.is_drifting = (in.speed_mps > 8.0 && max_slip > 1.2) || (drift_score_delta > 0.0);
   in.collided = (vehicle.body_contact_force() > 25000.0);
+  in.off_road = off_road;
+  in.skill_score_delta = skill_score_delta;
+  in.drift_score_delta = drift_score_delta;
+  in.near_miss_delta = near_miss_delta;
   step(dt, in, skill_song_active);
 }
 
@@ -303,20 +323,65 @@ void Fh2OpenWorldSession::step(double dt, const Fh2VehicleInput& in, bool skill_
   // 3. Collectibles (Bonus Boards, Barn Finds, Speed Traps/Zones, Road Discovery).
   const auto col_res = collectibles_.step(dt, session_time_s_, prev_x, prev_z, in.position, in.speed_mps, dist_delta,
                                           in.off_road);
+  last_speed_events_ = col_res.speed_events;
+  last_road_events_ = col_res.road_events;
   if (col_res.xp_awarded > 0) {
     (void)progression_.add_xp(col_res.xp_awarded, true);
   }
   if (!col_res.boards_smashed.empty()) {
     (void)progression_.record_sponsor_action("boards", static_cast<int>(col_res.boards_smashed.size()));
   }
+  for (const auto& sev : col_res.speed_events) {
+    if (sev.kind == freeroam::SpeedActivityEvent::kTrapTriggered) {
+      last_speed_event_label_ = sev.label;
+      last_speed_event_kmh_ = sev.speed_mph * kMphToKmh;
+      last_speed_event_is_pb_ = sev.is_new_pb;
+    } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneEntered) {
+      speed_zone_active_ = true;
+      active_speed_zone_name_ = sev.label;
+      active_speed_zone_avg_kmh_ = sev.speed_mph * kMphToKmh;
+    } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCompleted) {
+      speed_zone_active_ = false;
+      active_speed_zone_name_.clear();
+      active_speed_zone_avg_kmh_ = 0.0;
+      last_speed_event_label_ = sev.label;
+      last_speed_event_kmh_ = sev.speed_mph * kMphToKmh;
+      last_speed_event_is_pb_ = sev.is_new_pb;
+    } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCancelled) {
+      speed_zone_active_ = false;
+      active_speed_zone_name_.clear();
+      active_speed_zone_avg_kmh_ = 0.0;
+    }
+  }
+  if (const auto* st = collectibles_.speed_tracker()) {
+    const auto shud = st->hud(session_time_s_);
+    if (shud.zone_active) {
+      speed_zone_active_ = true;
+      active_speed_zone_name_ = shud.active_zone_id;
+      if (shud.live_avg_mph > 0.0) {
+        active_speed_zone_avg_kmh_ = shud.live_avg_mph * kMphToKmh;
+      }
+    } else {
+      speed_zone_active_ = false;
+      active_speed_zone_name_.clear();
+      active_speed_zone_avg_kmh_ = 0.0;
+    }
+  }
+  for (const auto& rev : col_res.road_events) {
+    if (!rev.road_name.empty()) {
+      last_road_discovered_name_ = rev.road_name;
+    }
+  }
 
   // 4. Skill chain accumulation & Skill Song 2x banking.
+  const double effective_skill_delta =
+      (in.skill_score_delta > 0.0) ? in.skill_score_delta : std::max(0.0, in.drift_score_delta);
   if (in.collided) {
     active_skill_chain_pts_ = 0;
     active_skill_chain_mult_ = 1.0;
     skill_chain_idle_s_ = 0.0;
-  } else if (in.skill_score_delta > 0.0) {
-    active_skill_chain_pts_ += static_cast<int64_t>(std::llround(in.skill_score_delta));
+  } else if (effective_skill_delta > 0.0) {
+    active_skill_chain_pts_ += static_cast<int64_t>(std::llround(effective_skill_delta));
     active_skill_chain_mult_ = std::min(5.0 + progression_.perks().skill_chain_multiplier_bonus(),
                                         active_skill_chain_mult_ + 0.25);
     skill_chain_idle_s_ = 0.0;
@@ -337,9 +402,9 @@ void Fh2OpenWorldSession::step(double dt, const Fh2VehicleInput& in, bool skill_
     sample.dt = dt;
     sample.position = in.position;
     sample.speed_mph = in.speed_mps * kMpsToMph;
-    sample.skill_score_delta = in.skill_score_delta;
-    sample.drift_score_delta = in.drift_score_delta;
-    sample.near_miss_delta = in.near_miss_delta;
+    sample.skill_score_delta = effective_skill_delta;
+    sample.drift_score_delta = std::max(0.0, in.drift_score_delta);
+    sample.near_miss_delta = std::max(0, in.near_miss_delta);
     Fh2BucketListOutcome out{};
     const auto status = bucket_list_.step(sample, &out);
     if (status == Fh2BucketListStatus::kPassed) {
@@ -467,17 +532,29 @@ Fh2HudSummary Fh2OpenWorldSession::hud_summary() const {
 
   hud.bonus_boards_smashed = collectibles_.boards_smashed();
   hud.bonus_boards_total = collectibles_.total_boards();
-  hud.fast_travel_cost_cr = collectibles_.fast_travel_cost();
+  hud.fast_travel_boards_smashed = collectibles_.fast_travel_boards_smashed();
+  hud.fast_travel_boards_total = collectibles_.fast_travel_boards_total();
+  hud.fast_travel_cost_cr = fast_travel_cost_cr();
   hud.fast_travel_anywhere = progression_.perks().fast_travel_anywhere();
   hud.barns_found = collectibles_.barns_found_count();
   hud.barns_collected = collectibles_.barns_collected_count();
   hud.barns_total = collectibles_.total_barns();
   hud.roads_discovered = collectibles_.road_discovery().discovered_count();
   hud.roads_total = collectibles_.road_discovery().total_roads();
+  hud.last_road_discovered_name = last_road_discovered_name_;
   if (collectibles_.speed_tracker()) {
     hud.speed_traps_completed = collectibles_.speed_tracker()->traps_completed();
     hud.speed_zones_completed = collectibles_.speed_tracker()->zones_completed();
+    hud.speed_traps_cleared = hud.speed_traps_completed;
+    hud.speed_zones_cleared = hud.speed_zones_completed;
   }
+  hud.speed_zone_active = speed_zone_active_;
+  hud.active_speed_zone_name = active_speed_zone_name_;
+  hud.active_speed_zone_avg_kmh = active_speed_zone_avg_kmh_;
+  hud.last_speed_event_label = last_speed_event_label_;
+  hud.last_speed_event_kmh = last_speed_event_kmh_;
+  hud.last_speed_event_is_pb = last_speed_event_is_pb_;
+  hud.championship_trophies = road_trip_.championship_trophies();
 
   if (navigation_.ready()) {
     hud.gps_active = navigation_.gps_navigator().active();
@@ -501,7 +578,7 @@ Fh2HudSummary Fh2OpenWorldSession::hud_summary() const {
 void Fh2OpenWorldSession::start_opening_sequence() {
   opening_.reset();
   active_car_media_ = opening_.cover_car_media();
-  last_pos_ = {0.0, 2.0, 0.0};
+  last_pos_ = Fh2Catalog::kFestivalHubAnchor;
   last_heading_ = 0.0;
   has_last_pos_ = true;
 }
@@ -609,6 +686,8 @@ Fh2StagePayout Fh2OpenWorldSession::complete_championship_stage(int player_place
   return payout;
 }
 
+bool Fh2OpenWorldSession::advance_championship_stage() { return championship_.advance_to_next_stage(vfs_); }
+
 Fh2ChampionshipOutcome Fh2OpenWorldSession::finalize_championship() {
   const auto out =
       championship_.finalize(progression_.perks().credits_multiplier(), progression_.perks().xp_multiplier());
@@ -632,12 +711,18 @@ bool Fh2OpenWorldSession::enter_car_meet(std::string_view hub_key) { return car_
 
 void Fh2OpenWorldSession::leave_car_meet() { car_meets_.leave_car_meet(); }
 
+int64_t Fh2OpenWorldSession::fast_travel_cost_cr() const { return collectibles_.fast_travel_cost(); }
+
+bool Fh2OpenWorldSession::can_fast_travel(bool is_hub) const {
+  return is_hub || progression_.perks().fast_travel_anywhere();
+}
+
 bool Fh2OpenWorldSession::fast_travel_to(const std::array<double, 3>& dest, bool is_hub, std::string* error) {
-  if (!is_hub && !progression_.perks().fast_travel_anywhere()) {
+  if (!can_fast_travel(is_hub)) {
     if (error) *error = "Fast Travel Anywhere perk required for non-hub destinations";
     return false;
   }
-  const int64_t cost = collectibles_.fast_travel_cost();
+  const int64_t cost = fast_travel_cost_cr();
   if (!progression_.spend_credits(cost)) {
     if (error) *error = "Insufficient credits for Fast Travel";
     return false;

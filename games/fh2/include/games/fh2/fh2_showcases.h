@@ -1,5 +1,5 @@
-// FH2-24: Forza Horizon 2's 5 iconic Showcase Events driven by real disc .fcx/.fcr
-// recordings (with deterministic spline fallback) plus animated festival banner props.
+// FH2-24: All 6 retail Forza Horizon 2 Showcase Events driven by airborne_challenges.xml
+// and real disc .fcx/.fcr recordings (with deterministic spline fallback) plus animated festival banner props.
 #pragma once
 
 #include <array>
@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "games/fh2/fh2_catalog.h"
 #include "shift/vfs/vfs.h"
 
 namespace shift::games::fh2 {
@@ -25,24 +26,31 @@ struct Fh2ShowcaseWaypoint {
 
 struct Fh2ShowcaseEventDef {
   int id = 0;
+  int event_id = 0;
   std::string slug;
   std::string title;
   std::string rival_vehicle;
   std::string hub;
+  std::string pgeo_stem;
   std::string recording_vpath;
   std::array<float, 3> start_pos{};
   float start_heading_rad = 0.0f;
   float rival_scale = 1.0f;
-  uint64_t reward_cr = 35000;
-  uint32_t reward_xp = 3200;
+  double duration_s = 50.0;
+  int64_t reward_cr = 35000;
+  int reward_xp = 3200;
+  std::vector<Fh2ShowcaseTimingCheckpoint> timing_checkpoints;
 };
 
-// Returns the 5 canonical Forza Horizon 2 Showcase Events:
-//   0: train        - Steam Train Showcase (Flying Scotsman / Steam Express, Castelletto)
-//   1: jets         - Aerobatic Jet Team Showcase (Frecce Tricolori Jet Team, Nice / Airport)
-//   2: airship      - Horizon Airship Showcase (Horizon Blimp / Dirigible, Sisteron)
-//   3: cargo_plane  - Cargo Plane Showcase (C-130 Cargo Plane, Montellino)
-//   4: steam_boat   - Jet-Fighter / Coastal Showcase (Red Arrows / Coastal Finale, San Giovanni)
+using Fh2ShowcaseEvent = Fh2ShowcaseEventDef;
+
+// Returns the 6 retail Forza Horizon 2 Showcase Events:
+//   0 (92):  train       - Horizon Express Showcase (Anim_WBTrain, Castelletto)
+//   1 (210): jets        - Red Arrows Showcase (Red_Arrows, Nice)
+//   2 (544): helicopter  - Attack Helicopter Showcase (ANIM_Attack_Helicopter_Showcase, Sisteron)
+//   3 (560): cargo_plane - Cargo Plane Showcase (Anim_Cargo_Plane_Showcase, Montellino)
+//   4 (561): crop_duster - Crop Duster Showcase (ANIM_Crop_Duster_Showcase, San Giovanni)
+//   5 (562): balloon     - Hot Air Balloon Showcase (ANIM_Showcase_Event_Balloon_Race, Saint-Martin)
 const std::vector<Fh2ShowcaseEventDef>& canonical_fh2_showcases();
 
 // Parses a real FH2 .fcx or .fcr showcase recording (big-endian v2 telemetry frames)
@@ -60,17 +68,18 @@ class Fh2ShowcaseDirector {
   const std::vector<Fh2ShowcaseEventDef>& events() const { return events_; }
   const Fh2ShowcaseEventDef* active_event() const;
 
-  // Discovers real .fcx/.fcr recordings from VFS and pairs them with the 5 showcase events.
-  // Returns the number of showcase events paired with a parsed VFS recording (0..5).
+  // Loads airborne_challenges.xml (when present) and discovers real .fcx/.fcr recordings from VFS,
+  // pairing them with all 6 retail showcase events.
+  // Returns the number of showcase events paired with a parsed VFS recording (0..6).
   size_t load_from_vfs(const shift::vfs::VirtualFileSystem& vfs);
 
-  // Starts a showcase by 0-based index / id (0..4). If `anchor_pos` is provided, the
-  // showcase trajectory is anchored at `*anchor_pos` rotated by `anchor_heading_rad`.
+  // Starts a showcase by 0-based index / id (0..5) or retail event_id (92, 210, 544, 560, 561, 562).
+  // If `anchor_pos` is provided, the showcase trajectory is anchored at `*anchor_pos` rotated by `anchor_heading_rad`.
   bool start_showcase(int index_or_id, const std::array<float, 3>* anchor_pos = nullptr,
                       float anchor_heading_rad = 0.0f);
 
-  // Starts a showcase by slug ("train", "jets", "airship", "cargo_plane", "steam_boat"),
-  // numeric string ("0".."4" or "1".."5"), hub name, or partial title/rival match.
+  // Starts a showcase by slug ("train", "jets", "helicopter", "cargo_plane", "crop_duster", "balloon"),
+  // numeric string ("0".."5" or retail event_id), hub name, pgeo stem, or partial title/rival match.
   bool start_showcase_by_name(std::string_view name, const std::array<float, 3>* anchor_pos = nullptr,
                               float anchor_heading_rad = 0.0f);
 
@@ -83,6 +92,10 @@ class Fh2ShowcaseDirector {
   bool active() const { return active_; }
   bool finished() const { return finished_; }
   bool player_won() const { return player_won_; }
+  // One-shot payout guard: returns true exactly once after a showcase finishes and outputs CR/XP reward.
+  bool claim_completion(int64_t& out_cr, int& out_xp);
+  bool completion_claimed() const { return completion_claimed_; }
+  bool loaded_airborne_xml() const { return loaded_airborne_xml_; }
   float progress_01() const;
   bool using_real_recording() const { return using_real_recording_; }
 
@@ -105,6 +118,8 @@ class Fh2ShowcaseDirector {
   bool active_ = false;
   bool finished_ = false;
   bool player_won_ = false;
+  bool completion_claimed_ = false;
+  bool loaded_airborne_xml_ = false;
   bool using_real_recording_ = false;
   double elapsed_s_ = 0.0;
   double duration_s_ = 0.0;

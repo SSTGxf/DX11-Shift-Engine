@@ -127,6 +127,7 @@ struct Fh2BucketListDef {
   std::string hero_car_media;
   std::array<double, 3> start_pos{0.0, 0.0, 0.0};
   std::array<double, 3> end_pos{0.0, 0.0, 0.0};
+  double start_yaw_rad = 0.0;
   double trigger_radius_m = 25.0;
   Fh2BucketListObjective objective = Fh2BucketListObjective::kSpeed;
   double target_value = 120.0;
@@ -144,8 +145,9 @@ struct Fh2BonusBoardDef {
   int id = 0;  // 0..149
   std::string key;
   Fh2BonusBoardKind kind = Fh2BonusBoardKind::kXp;
-  int xp_value = 1000;  // 0 for Fast Travel boards
+  int xp_value = 5000;  // 0 for Fast Travel boards; 5000 / 10000 / 20000 for XP boards
   std::array<double, 3> position{0.0, 0.0, 0.0};
+  double yaw_rad = 0.0;
 };
 
 struct Fh2BarnFindDef {
@@ -155,12 +157,46 @@ struct Fh2BarnFindDef {
   std::string car_media;
   std::string car_name;
   std::array<double, 3> position{0.0, 0.0, 0.0};
+  double yaw_rad = 0.0;
   std::array<double, 3> rumour_center{0.0, 0.0, 0.0};
   double rumour_radius_m = 250.0;
   double trigger_radius_m = 18.0;
   double restore_distance_m = 8000.0;
   double unlock_distance_m = 0.0;
 };
+
+struct Fh2GameObjPlacement {
+  std::string gameplay_id;
+  std::array<double, 3> position{0.0, 0.0, 0.0};
+  double yaw_rad = 0.0;
+};
+
+struct Fh2ShowcaseTimingCheckpoint {
+  double time_s = 0.0;
+  double spline_dist_to_next = 0.0;
+  double additional_rb_offset = 0.0;
+};
+
+struct Fh2ShowcaseSpec {
+  int event_id = 0;
+  std::string slug;
+  std::string title;
+  std::string rival_vehicle;
+  std::string hub;
+  std::string ref_name;
+  std::string pgeo_stem;
+  std::string anim_in_race;
+  std::string pilot_name_ids;
+  std::string vehicle_name_ids;
+  double in_race_anim_cross_start_time = 0.0;
+  double in_race_anim_cross_finish_time = 0.0;
+  double duration_s = 50.0;
+  std::vector<Fh2ShowcaseTimingCheckpoint> timing_checkpoints;
+};
+
+// Parses retail media/tracks/anthem/airborne_challenges.xml into Fh2ShowcaseSpec entries.
+bool parse_fh2_airborne_challenges_xml(std::string_view xml, std::vector<Fh2ShowcaseSpec>& out,
+                                       std::string* error = nullptr);
 
 struct Fh2CarChallengeEntry {
   int64_t car_id = 0;
@@ -173,13 +209,23 @@ struct Fh2CatalogLoadStats {
   bool used_db = false;
   bool used_gamemodes_zip = false;
   bool used_carchallenges_zip = false;
+  bool used_gameobjs_xml = false;
+  bool used_airborne_challenges_xml = false;
   size_t db_tables_found = 0;
   size_t xml_files_loaded = 0;
+  size_t gameobjs_parsed = 0;
+  size_t boards_from_gameobjs = 0;
+  size_t barns_from_gameobjs = 0;
+  size_t traps_from_gameobjs = 0;
+  size_t zones_from_gameobjs = 0;
+  size_t bucket_transforms_parsed = 0;
   std::vector<std::string> found_tables;
   std::vector<std::string> loaded_xmls;
 };
 
 struct Fh2Catalog {
+  static constexpr std::array<double, 3> kFestivalHubAnchor{6276.0, 120.0, -5944.0};
+
   std::vector<Fh2DestinationHub> hubs;
   std::vector<Fh2RoadTripDef> road_trips;
   std::vector<Fh2CarBucketDef> car_buckets;
@@ -190,16 +236,19 @@ struct Fh2Catalog {
   std::vector<Fh2BucketListDef> bucket_lists;
   std::vector<Fh2BonusBoardDef> bonus_boards;
   std::vector<Fh2BarnFindDef> barn_finds;
+  std::vector<Fh2ShowcaseSpec> showcases;
   std::vector<Fh2CarChallengeEntry> car_challenges;
+  std::map<std::string, Fh2GameObjPlacement> game_objects;
   freeroam::SpeedActivitiesData speed_activities;
   freeroam::club::Locations named_locations;
   Fh2CatalogLoadStats stats;
 
-  // Schema-adaptive load from VFS (gamedb.slt + media/gamemodes.zip + media/carchallenges.zip),
+  // Schema-adaptive load from VFS (gamedb.slt + GameObjs.xml + Bucket_Challenges_StartEnd_Locations.xml
+  // + airborne_challenges.xml + media/gamemodes.zip + media/carchallenges.zip),
   // automatically filling missing entries with canonical FH2 fallbacks.
   bool load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string* error = nullptr);
 
-  // Pure canonical FH2 catalog (6 hubs, 25 perks, 30 bucket lists, 150 bonus boards, 10 barn finds).
+  // Pure canonical FH2 catalog (6 hubs, 25 perks, 30 bucket lists, 150 bonus boards, 10 barn finds, 6 showcases).
   static Fh2Catalog make_canonical_fallback();
 
   // Ensures canonical FH2 counts/structures exist even when partial DB/XML data is mounted.
@@ -212,6 +261,7 @@ struct Fh2Catalog {
   const Fh2BucketListDef* find_bucket_list(int id) const;
   const Fh2BarnFindDef* find_barn_find(int id) const;
   const Fh2PerkDef* find_perk(int id) const;
+  const Fh2ShowcaseSpec* find_showcase_by_event_id(int event_id) const;
 };
 
 }  // namespace shift::games::fh2

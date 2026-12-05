@@ -390,7 +390,7 @@ bool Fh2CarMeetManager::enter_car_meet(std::string_view hub_key, const shift::vf
   active_hub_key_ = low;
   showdown_ = {};
   entries_ = {
-      {"Luca Rossi", 2001, "LAM_Huracan_14", "2014 Lamborghini Huracan LP 610-4", 880, "Twin-Turbo Street S1", "", {},
+      {"Luca Rossi", 2001, "LAM_Huracan_15", "2014 Lamborghini Huracan LP 610-4", 880, "Twin-Turbo Street S1", "", {},
        false},
       {"Camille Laurent", 2002, "FER_458Italia_09", "2009 Ferrari 458 Italia", 860, "Riviera Grip Build", "", {},
        false},

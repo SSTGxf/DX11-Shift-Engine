@@ -89,6 +89,7 @@ bool Fh2ChampionshipSession::start(const Fh2ChampionshipDef& def, const Fh2CarBu
 
   def_ = def;
   stage_index_ = 0;
+  stage_just_advanced_ = false;
   active_ = true;
   has_owt_ = false;
   active_owt_ = {};
@@ -111,6 +112,7 @@ bool Fh2ChampionshipSession::start(const Fh2ChampionshipDef& def, const Fh2CarBu
 void Fh2ChampionshipSession::cancel() {
   active_ = false;
   stage_index_ = 0;
+  stage_just_advanced_ = false;
   has_owt_ = false;
   active_owt_ = {};
   active_waypoints_.clear();
@@ -220,10 +222,28 @@ Fh2StagePayout Fh2ChampionshipSession::complete_current_stage(int player_place, 
 
   sort_standings();
   ++stage_index_;
+  stage_just_advanced_ = true;
   if (stage_index_ < def_.stages.size()) {
     (void)load_stage_route(vfs, nullptr);
   }
   return payout;
+}
+
+bool Fh2ChampionshipSession::advance_to_next_stage(const shift::vfs::VirtualFileSystem* vfs) {
+  if (!active_) return false;
+  if (stage_just_advanced_) {
+    stage_just_advanced_ = false;
+    if (stage_index_ >= def_.stages.size()) return false;
+    if (vfs && !has_owt_) {
+      (void)load_stage_route(vfs, nullptr);
+    }
+    return true;
+  }
+  if (stage_index_ >= def_.stages.size()) return false;
+  ++stage_index_;
+  if (stage_index_ >= def_.stages.size()) return false;
+  (void)load_stage_route(vfs, nullptr);
+  return true;
 }
 
 Fh2ChampionshipOutcome Fh2ChampionshipSession::finalize(double credits_mult, double xp_mult) {
@@ -245,6 +265,7 @@ Fh2ChampionshipOutcome Fh2ChampionshipSession::finalize(double credits_mult, dou
   }
   out.podium = (out.final_position >= 1 && out.final_position <= 3);
   out.won = (out.final_position == 1);
+  out.trophy_awarded = out.won;
 
   double bonus_scale = 0.25;
   if (out.final_position == 1) {

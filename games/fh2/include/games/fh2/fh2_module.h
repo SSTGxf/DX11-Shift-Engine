@@ -75,7 +75,7 @@ class Fh2GameModule final : public shift::IGameModule {
   const GameDescriptor& descriptor() const override { return desc_; }
   WorldSpawn default_spawn() const override;
   std::vector<WorldSpawn> named_spawns() const override;
-  std::string default_car_media_name() const override { return "LAM_Huracan_14"; }
+  std::string default_car_media_name() const override { return "LAM_Huracan_15"; }
   std::string default_world_name() const override { return "anthem"; }
   bool matches_directory(const std::filesystem::path& game_root) const override;
   bool playable_runtime_ready() const override { return true; }

@@ -39,7 +39,7 @@ std::string quote_id(std::string_view id) {
   return out;
 }
 
-std::string col_text(sqlite3_stmt* st, int idx) {
+[[maybe_unused]] std::string col_text(sqlite3_stmt* st, int idx) {
   if (idx < 0 || sqlite3_column_type(st, idx) == SQLITE_NULL) return {};
   const unsigned char* t = sqlite3_column_text(st, idx);
   return t ? reinterpret_cast<const char*>(t) : std::string{};

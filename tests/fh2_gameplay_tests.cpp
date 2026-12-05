@@ -481,7 +481,7 @@ std::shared_ptr<shift::vfs::MemoryMount> make_synthetic_fh2_mount() {
       "</Destinations>";
   const std::string bucket_xml =
       "<BucketLists>"
-      "<Bucket id=\"1\" name=\"Huracan Coastal Blast\" car=\"LAM_Huracan_14\" startx=\"100\" starty=\"0\" startz=\"100\" endx=\"900\" endy=\"0\" endz=\"100\" radius=\"30\" objective=\"speed\" target=\"150\" timelimit=\"60\"/>"
+      "<Bucket id=\"1\" name=\"Huracan Coastal Blast\" car=\"LAM_Huracan_15\" startx=\"100\" starty=\"0\" startz=\"100\" endx=\"900\" endy=\"0\" endz=\"100\" radius=\"30\" objective=\"speed\" target=\"150\" timelimit=\"60\"/>"
       "</BucketLists>";
   const std::string barn_xml =
       "<BarnFinds>"
@@ -1148,17 +1148,25 @@ void test_fh2_14_16_tu2_stfs_and_offroad_surfaces() {
 }
 
 void test_fh2_24_showcases_and_festival_banners() {
-  // 1. All 5 iconic FH2 Showcase event definitions.
+  // 1. All 6 retail FH2 Showcase event definitions.
   const auto& defs = fh2::canonical_fh2_showcases();
-  CHECK(defs.size() == 5u);
-  CHECK(defs[0].slug == "train" && defs[0].hub == "Castelletto");
-  CHECK(defs[1].slug == "jets" && defs[1].hub == "Nice");
-  CHECK(defs[2].slug == "airship" && defs[2].hub == "Sisteron");
-  CHECK(defs[3].slug == "cargo_plane" && defs[3].hub == "Montellino");
-  CHECK(defs[4].slug == "steam_boat" && defs[4].hub == "San Giovanni");
+  CHECK(defs.size() == 6u);
+  CHECK(defs[0].event_id == 92 && defs[0].slug == "train" && defs[0].hub == "Castelletto" &&
+        defs[0].pgeo_stem == "Anim_WBTrain");
+  CHECK(defs[1].event_id == 210 && defs[1].slug == "jets" && defs[1].hub == "Nice" &&
+        defs[1].pgeo_stem == "Red_Arrows");
+  CHECK(defs[2].event_id == 544 && defs[2].slug == "helicopter" && defs[2].hub == "Sisteron" &&
+        defs[2].pgeo_stem == "ANIM_Attack_Helicopter_Showcase");
+  CHECK(defs[3].event_id == 560 && defs[3].slug == "cargo_plane" && defs[3].hub == "Montellino" &&
+        defs[3].pgeo_stem == "Anim_Cargo_Plane_Showcase");
+  CHECK(defs[4].event_id == 561 && defs[4].slug == "crop_duster" && defs[4].hub == "San Giovanni" &&
+        defs[4].pgeo_stem == "ANIM_Crop_Duster_Showcase");
+  CHECK(defs[5].event_id == 562 && defs[5].slug == "balloon" && defs[5].hub == "Saint-Martin" &&
+        defs[5].pgeo_stem == "ANIM_Showcase_Event_Balloon_Race");
   for (const auto& ev : defs) {
-    CHECK(!ev.title.empty() && !ev.rival_vehicle.empty() && !ev.recording_vpath.empty());
-    CHECK(ev.reward_cr >= 35000u && ev.reward_xp >= 3200u);
+    CHECK(!ev.title.empty() && !ev.rival_vehicle.empty() && !ev.recording_vpath.empty() && !ev.pgeo_stem.empty());
+    CHECK(ev.duration_s > 10.0);
+    CHECK(ev.reward_cr >= 35000 && ev.reward_xp >= 3200);
   }
 
   // 2. Synthetic .fcx recording parsing + smooth waypoint interpolation + invalid rejection.
@@ -1179,7 +1187,7 @@ void test_fh2_24_showcases_and_festival_banners() {
   std::vector<fh2::Fh2ShowcaseWaypoint> bad_out;
   CHECK(!fh2::parse_showcase_recording(bad_bytes, bad_out, &err));
 
-  // 3. Fh2ShowcaseDirector with real VFS .fcx discovery -> start, step, rival_pose, player win.
+  // 3. Fh2ShowcaseDirector with real VFS .fcx discovery -> start, step, rival_pose, player win + one-shot claim.
   shift::vfs::VirtualFileSystem vfs;
   auto mem = std::make_shared<shift::vfs::MemoryMount>("fh2_showcase_syn");
   mem->add_file("media/carrecordings/showcase_playercar.fcx", fcx_bytes);
@@ -1187,13 +1195,17 @@ void test_fh2_24_showcases_and_festival_banners() {
   vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
 
   fh2::Fh2ShowcaseDirector director;
-  CHECK(director.load_from_vfs(vfs) == 5u);
+  CHECK(director.load_from_vfs(vfs) == 6u);
   CHECK(director.discovered_vfs_recordings() == 2u);
 
   const std::array<float, 3> anchor{10.0f, 0.0f, 20.0f};
   CHECK(director.start_showcase_by_name("train", &anchor, 0.0f));
   CHECK(director.active() && !director.finished() && director.using_real_recording());
   CHECK(!director.hud_banner().empty());
+
+  int64_t claim_cr = 0;
+  int claim_xp = 0;
+  CHECK(!director.claim_completion(claim_cr, claim_xp));  // cannot claim before finishing
 
   director.step(0.75, {10.0f, 0.0f, 25.0f});
   CHECK(director.active() && !director.finished());
@@ -1208,19 +1220,23 @@ void test_fh2_24_showcases_and_festival_banners() {
   CHECK(director.finished() && !director.active() && director.player_won());
   CHECK(director.progress_01() == 1.0f);
   CHECK(director.hud_banner().find("VICTORY") != std::string::npos);
+  CHECK(director.claim_completion(claim_cr, claim_xp));
+  CHECK(claim_cr == defs[0].reward_cr && claim_xp == defs[0].reward_xp);
+  CHECK(!director.claim_completion(claim_cr, claim_xp));  // one-shot guard
+  CHECK(claim_cr == 0 && claim_xp == 0);
 
   // 4. Deterministic spline fallback when no VFS recordings exist (rival finishes first -> loss).
   fh2::Fh2ShowcaseDirector fallback_dir;
-  CHECK(fallback_dir.start_showcase_by_name("airship"));
+  CHECK(fallback_dir.start_showcase_by_name("balloon"));
   CHECK(fallback_dir.active() && !fallback_dir.using_real_recording());
   const auto air_start = fallback_dir.rival_pose();
-  CHECK(air_start.pos[1] > 40.0f);  // airborne dirigible altitude
+  CHECK(air_start.pos[1] > 40.0f);  // hot air balloon altitude
   fallback_dir.step(100.0, {0.0f, 0.0f, 0.0f});
   CHECK(fallback_dir.finished() && !fallback_dir.player_won());
 
   // 5. Animated festival banner props generator: count, symmetry, and time-varying wind sway.
-  const auto banners_t0 = fh2::build_festival_banners({1450.0f, 5.0f, -900.0f}, 0.5f, 0.0f, 8u);
-  const auto banners_t1 = fh2::build_festival_banners({1450.0f, 5.0f, -900.0f}, 0.5f, 0.75f, 8u);
+  const auto banners_t0 = fh2::build_festival_banners({-344.9f, 6.5f, -5813.2f}, 0.5f, 0.0f, 8u);
+  const auto banners_t1 = fh2::build_festival_banners({-344.9f, 6.5f, -5813.2f}, 0.5f, 0.75f, 8u);
   CHECK(banners_t0.size() == 8u && banners_t1.size() == 8u);
   bool sway_changed = false;
   for (size_t i = 0; i < banners_t0.size(); ++i) {
@@ -1872,6 +1888,395 @@ void test_fh2_35_e2e_career_playtest() {
   }
 }
 
+void test_wave_c1_retail_xml_placements_and_cover_car() {
+  // 1. Cover car unification (LAM_Huracan_15) & real Anthem hub coordinates.
+  fh2::Fh2GameModule mod;
+  CHECK(mod.default_car_media_name() == "LAM_Huracan_15");
+  const auto def_spawn = mod.default_spawn();
+  CHECK(std::fabs(def_spawn.x - 6276.0) < 1e-3 && std::fabs(def_spawn.y - 120.0) < 1e-3 &&
+        std::fabs(def_spawn.z - (-5944.0)) < 1e-3);
+  CHECK(mod.named_spawns().size() == 7u);
+
+  fh2::Fh2SaveState def_save{};
+  CHECK(def_save.active_car_media == "LAM_Huracan_15");
+  CHECK(std::fabs(def_save.position[0] - 6276.0) < 1e-3 && std::fabs(def_save.position[2] - (-5944.0)) < 1e-3);
+
+  const fh2::Fh2Catalog canon = fh2::Fh2Catalog::make_canonical_fallback();
+  CHECK(canon.hubs.size() == 6u);
+  const auto* nice = canon.find_hub_by_key("nice");
+  const auto* sisteron = canon.find_hub_by_key("sisteron");
+  const auto* montellino = canon.find_hub_by_key("montellino");
+  const auto* castelletto = canon.find_hub_by_key("castelletto");
+  const auto* san_giovanni = canon.find_hub_by_key("san_giovanni");
+  const auto* saint_martin = canon.find_hub_by_key("saint_martin");
+  CHECK(nice && std::fabs(nice->position[0] - (-344.9)) < 1e-3 && std::fabs(nice->position[2] - (-5813.2)) < 1e-3);
+  CHECK(sisteron && std::fabs(sisteron->position[0] - (-4150.0)) < 1e-3 &&
+        std::fabs(sisteron->position[2] - (-1727.4)) < 1e-3);
+  CHECK(montellino && std::fabs(montellino->position[0] - 8845.0) < 1e-3 &&
+        std::fabs(montellino->position[2] - (-2810.0)) < 1e-3);
+  CHECK(castelletto && std::fabs(castelletto->position[0] - 9544.5) < 1e-3 &&
+        std::fabs(castelletto->position[2] - (-7944.3)) < 1e-3);
+  CHECK(san_giovanni && std::fabs(san_giovanni->position[0] - 5221.8) < 1e-3 &&
+        std::fabs(san_giovanni->position[2] - (-3423.0)) < 1e-3);
+  CHECK(saint_martin && std::fabs(saint_martin->position[0] - 1965.0) < 1e-3 &&
+        std::fabs(saint_martin->position[2] - (-3075.0)) < 1e-3);
+  // Synthetic fallback boards centered around Nice instead of (0,0,0).
+  CHECK(canon.bonus_boards.size() == 150u);
+  double avg_bx = 0.0, avg_bz = 0.0;
+  for (const auto& b : canon.bonus_boards) {
+    avg_bx += b.position[0];
+    avg_bz += b.position[2];
+  }
+  avg_bx /= static_cast<double>(canon.bonus_boards.size());
+  avg_bz /= static_cast<double>(canon.bonus_boards.size());
+  CHECK(std::hypot(avg_bx - (-344.9), avg_bz - (-5813.2)) < 500.0);
+
+  // 2. Retail-format GameObjs.xml + Bucket_Challenges_StartEnd_Locations.xml + airborne_challenges.xml parsing.
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("fh2_retail_xml_syn");
+  const std::string gameobjs_xml = R"XML(
+    <GameObjs>
+      <Obj0 GameplayID="DISCOUNT_BOARD_CREDITS_A_01">
+        <Pos x="-310.0" y="6.5" z="-5800.0"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj0>
+      <Obj1 GameplayID="DISCOUNT_BOARD_CREDITS_B_01">
+        <Pos x="-420.0" y="7.0" z="-5700.0"/>
+        <Orientation><XAxis x="0" y="0" z="-1"/><YAxis x="0" y="1" z="0"/><ZAxis x="1" y="0" z="0"/></Orientation>
+      </Obj1>
+      <Obj2 GameplayID="DISCOUNT_BOARD_CREDITS_C_01">
+        <Pos x="8810.0" y="155.0" z="-2820.0"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj2>
+      <Obj3 GameplayID="DISCOUNT_BOARD_FAST_TRAVEL_01">
+        <Pos x="9500.0" y="4.0" z="-7900.0"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj3>
+      <Obj4 GameplayID="BARN_FIND_01_CLOSED">
+        <Pos x="-4110.0" y="68.0" z="-1700.0"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj4>
+      <Obj5 GameplayID="BARN_FIND_01_COLL_CLOSED">
+        <Pos x="-4110.5" y="68.0" z="-1700.5"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj5>
+      <Obj6 GameplayID="BARN_FIND_02_CLOSED">
+        <Pos x="5200.0" y="180.0" z="-3400.0"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj6>
+      <Obj7 GameplayID="SPEEDCAMERA_NICE_01_A">
+        <Pos x="-360.0" y="6.5" z="-5820.0"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj7>
+      <Obj8 GameplayID="SPEEDCAMERA_NICE_01_B">
+        <Pos x="-340.0" y="6.5" z="-5820.0"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj8>
+      <Obj9 GameplayID="SPEEDCAMERAZONE_COAST_01_START_A">
+        <Pos x="1955.0" y="146.0" z="-3000.0"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj9>
+      <Obj10 GameplayID="SPEEDCAMERAZONE_COAST_01_START_B">
+        <Pos x="1975.0" y="146.0" z="-3000.0"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj10>
+      <Obj11 GameplayID="SPEEDCAMERAZONE_COAST_01_END_A">
+        <Pos x="1955.0" y="146.0" z="-2400.0"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj11>
+      <Obj12 GameplayID="SPEEDCAMERAZONE_COAST_01_END_B">
+        <Pos x="1975.0" y="146.0" z="-2400.0"/>
+        <Orientation><XAxis x="1" y="0" z="0"/><YAxis x="0" y="1" z="0"/><ZAxis x="0" y="0" z="1"/></Orientation>
+      </Obj12>
+      <Obj13 GameplayID="bl02_start">
+        <Pos x="8860.0" y="156.0" z="-2790.0"/>
+        <Orientation><XAxis x="0" y="0" z="-1"/><YAxis x="0" y="1" z="0"/><ZAxis x="1" y="0" z="0"/></Orientation>
+      </Obj13>
+    </GameObjs>
+  )XML";
+  mem->add_file("media/tracks/anthem/ribbon_00/gameobjs.xml", str_bytes(gameobjs_xml));
+
+  const std::string bl_loc_xml = R"XML(
+    <NamedTransforms>
+      <NamedTransform name='bucket_list_slot_01_start1'>
+        <Transform pos.x='-350.0' pos.y='6.5' pos.z='-5810.0' facing.x='0.0' facing.z='1.0'/>
+      </NamedTransform>
+      <NamedTransform name='bucket_list_slot_01_end1'>
+        <Transform pos.x='-350.0' pos.y='6.5' pos.z='-4910.0' facing.x='0.0' facing.z='1.0'/>
+      </NamedTransform>
+    </NamedTransforms>
+  )XML";
+  mem->add_file("media/tracks/anthem/ribbon_00/bucket_challenges_startend_locations.xml", str_bytes(bl_loc_xml));
+
+  const std::string barn_retail_xml = R"XML(
+    <Activities>
+      <Activity type="ActivityBarnFind" name="BarnFind_01">
+        <TriggerZone object="BARN_FIND_01_CLOSED" radius="20" maxMPH="50"/>
+        <HintRegion x_offset="40" y_offset="-30" x_radius="220" y_radius="220"/>
+        <DoorInfo closed_id="BARN_FIND_01_CLOSED" open_id="BARN_FIND_01_OPEN"/>
+        <UnlockCar id="7001"/>
+        <DistanceDriven distanceMin="2.0" distanceMax="4.0" threshold="1.0"/>
+      </Activity>
+    </Activities>
+  )XML";
+  mem->add_file("media/gamemodes.zip", make_stored_zip({{"Anthem/barnfinds.xml", str_bytes(barn_retail_xml)}}));
+
+  const std::string db_sql = R"SQL(
+    CREATE TABLE BarnfindCars(Id INTEGER, CarId INTEGER, MediaName TEXT, RestoreDistance REAL);
+    INSERT INTO BarnfindCars VALUES (0, 7001, 'FER_250GTO_62', 5000.0);
+    INSERT INTO BarnfindCars VALUES (1, 7002, 'MAS_Tipo61_61', 6000.0);
+  )SQL";
+  mem->add_file("media/db/gamedb.slt", build_sqlite_bytes(db_sql));
+
+  const std::string airborne_xml = R"XML(
+    <AirborneChallenges>
+      <ChallengeEvent eventid="92" refname="HorizonExpress">
+        <Names objectfilename="Anim_WBTrain" anim_in_race="Train_Race"/>
+        <Timing in_race_anim_cross_start_time="4.0" in_race_anim_cross_finish_time="58.0"/>
+        <TimingCheckpoints>
+          <Checkpoint time="0.0" splinedisttonext="50.0" additionalrubberbandoffset="0.0"/>
+          <Checkpoint time="4.0" splinedisttonext="800.0" additionalrubberbandoffset="0.0"/>
+          <Checkpoint time="58.0" splinedisttonext="0.0" additionalrubberbandoffset="0.0"/>
+        </TimingCheckpoints>
+      </ChallengeEvent>
+      <ChallengeEvent eventid="210" refname="RedArrows">
+        <Names objectfilename="Red_Arrows" anim_in_race="Jets_Race"/>
+        <Timing in_race_anim_cross_start_time="2.0" in_race_anim_cross_finish_time="48.0"/>
+        <TimingCheckpoints>
+          <Checkpoint time="2.0" splinedisttonext="900.0" additionalrubberbandoffset="0.0"/>
+          <Checkpoint time="48.0" splinedisttonext="0.0" additionalrubberbandoffset="0.0"/>
+        </TimingCheckpoints>
+      </ChallengeEvent>
+      <ChallengeEvent eventid="544" refname="AttackHelicopter">
+        <Names objectfilename="ANIM_Attack_Helicopter_Showcase" anim_in_race="Heli_Race"/>
+        <Timing in_race_anim_cross_start_time="3.0" in_race_anim_cross_finish_time="55.0"/>
+      </ChallengeEvent>
+      <ChallengeEvent eventid="560" refname="CargoPlane">
+        <Names objectfilename="Anim_Cargo_Plane_Showcase" anim_in_race="Cargo_Race"/>
+        <Timing in_race_anim_cross_start_time="5.0" in_race_anim_cross_finish_time="61.0"/>
+      </ChallengeEvent>
+      <ChallengeEvent eventid="561" refname="CropDuster">
+        <Names objectfilename="ANIM_Crop_Duster_Showcase" anim_in_race="Duster_Race"/>
+        <Timing in_race_anim_cross_start_time="2.5" in_race_anim_cross_finish_time="51.5"/>
+      </ChallengeEvent>
+      <ChallengeEvent eventid="562" refname="Balloon">
+        <Names objectfilename="ANIM_Showcase_Event_Balloon_Race" anim_in_race="Balloon_Race"/>
+        <Timing in_race_anim_cross_start_time="1.0" in_race_anim_cross_finish_time="64.0"/>
+      </ChallengeEvent>
+    </AirborneChallenges>
+  )XML";
+  mem->add_file("media/tracks/anthem/airborne_challenges.xml", str_bytes(airborne_xml));
+
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+
+  fh2::Fh2Catalog cat;
+  CHECK(cat.load_from_vfs(vfs));
+  CHECK(cat.stats.used_gameobjs_xml);
+  CHECK(cat.stats.used_airborne_challenges_xml);
+  CHECK(cat.stats.gameobjs_parsed == 14u);
+
+  // Bonus Boards: exact 4 parsed from GameObjs.xml (NOT overwritten with synthetic spiral!).
+  CHECK(cat.bonus_boards.size() == 4u);
+  CHECK(cat.stats.boards_from_gameobjs == 4u);
+  CHECK(cat.bonus_boards[0].kind == fh2::Fh2BonusBoardKind::kXp && cat.bonus_boards[0].xp_value == 5000);
+  CHECK(std::fabs(cat.bonus_boards[0].position[0] - (-310.0)) < 1e-3);
+  CHECK(cat.bonus_boards[1].kind == fh2::Fh2BonusBoardKind::kXp && cat.bonus_boards[1].xp_value == 10000);
+  CHECK(cat.bonus_boards[2].kind == fh2::Fh2BonusBoardKind::kXp && cat.bonus_boards[2].xp_value == 20000);
+  CHECK(cat.bonus_boards[3].kind == fh2::Fh2BonusBoardKind::kFastTravel && cat.bonus_boards[3].xp_value == 0);
+
+  // Barn Finds: BARN_FIND_01_CLOSED deduplicated against BARN_FIND_01_COLL_CLOSED + bound to gamedb BarnfindCars.
+  CHECK(cat.stats.barns_from_gameobjs == 2u);
+  CHECK(cat.barn_finds.size() == 10u);
+  CHECK(cat.barn_finds[0].car_id == 7001 && cat.barn_finds[0].car_media == "FER_250GTO_62");
+  CHECK(std::fabs(cat.barn_finds[0].position[0] - (-4110.0)) < 1e-3 &&
+        std::fabs(cat.barn_finds[0].position[2] - (-1700.0)) < 1e-3);
+  CHECK(std::fabs(cat.barn_finds[0].rumour_center[0] - (-4070.0)) < 1e-3);
+  CHECK(cat.barn_finds[1].car_id == 7002 && cat.barn_finds[1].car_media == "MAS_Tipo61_61");
+  CHECK(std::fabs(cat.barn_finds[1].position[0] - 5200.0) < 1e-3 &&
+        std::fabs(cat.barn_finds[1].position[2] - (-3400.0)) < 1e-3);
+
+  // Speed Traps & Speed Zones from GameObjs.xml paired A/B poles & entry/exit markers.
+  CHECK(cat.stats.traps_from_gameobjs == 1u);
+  CHECK(cat.speed_activities.traps.size() == 1u);
+  CHECK(std::fabs(cat.speed_activities.traps[0].gate.center[0] - (-350.0)) < 1e-3);
+  CHECK(std::fabs(cat.speed_activities.traps[0].gate.width - 20.0) < 1e-3);
+  CHECK(cat.stats.zones_from_gameobjs == 1u);
+  CHECK(cat.speed_activities.zones.size() == 1u);
+  CHECK(std::fabs(cat.speed_activities.zones[0].gate1.center[2] - (-3000.0)) < 1e-3);
+  CHECK(std::fabs(cat.speed_activities.zones[0].gate2.center[2] - (-2400.0)) < 1e-3);
+  CHECK(std::fabs(cat.speed_activities.zones[0].corridor_distance_m - 600.0) < 1e-3);
+
+  // Bucket Lists from NamedTransform + GameObjs bl02_start.
+  const auto* bl1 = cat.find_bucket_list(1);
+  const auto* bl2 = cat.find_bucket_list(2);
+  CHECK(bl1 != nullptr && std::fabs(bl1->start_pos[0] - (-350.0)) < 1e-3 &&
+        std::fabs(bl1->end_pos[2] - (-4910.0)) < 1e-3);
+  CHECK(bl2 != nullptr && std::fabs(bl2->start_pos[0] - 8860.0) < 1e-3 &&
+        std::fabs(bl2->start_yaw_rad - 1.5707963) < 1e-2);
+
+  // airborne_challenges.xml 6 Showcases on catalog + Fh2ShowcaseDirector.
+  CHECK(cat.showcases.size() == 6u);
+  const auto* sc92 = cat.find_showcase_by_event_id(92);
+  const auto* sc210 = cat.find_showcase_by_event_id(210);
+  const auto* sc544 = cat.find_showcase_by_event_id(544);
+  const auto* sc560 = cat.find_showcase_by_event_id(560);
+  const auto* sc561 = cat.find_showcase_by_event_id(561);
+  const auto* sc562 = cat.find_showcase_by_event_id(562);
+  CHECK(sc92 && sc92->pgeo_stem == "Anim_WBTrain" && std::fabs(sc92->duration_s - 54.0) < 1e-3 &&
+        sc92->timing_checkpoints.size() == 3u);
+  CHECK(sc210 && sc210->pgeo_stem == "Red_Arrows" && std::fabs(sc210->duration_s - 46.0) < 1e-3);
+  CHECK(sc544 && sc544->pgeo_stem == "ANIM_Attack_Helicopter_Showcase" && std::fabs(sc544->duration_s - 52.0) < 1e-3);
+  CHECK(sc560 && sc560->pgeo_stem == "Anim_Cargo_Plane_Showcase" && std::fabs(sc560->duration_s - 56.0) < 1e-3);
+  CHECK(sc561 && sc561->pgeo_stem == "ANIM_Crop_Duster_Showcase" && std::fabs(sc561->duration_s - 49.0) < 1e-3);
+  CHECK(sc562 && sc562->pgeo_stem == "ANIM_Showcase_Event_Balloon_Race" && std::fabs(sc562->duration_s - 63.0) < 1e-3);
+
+  fh2::Fh2ShowcaseDirector dir;
+  (void)dir.load_from_vfs(vfs);
+  CHECK(dir.loaded_airborne_xml());
+  CHECK(dir.events().size() == 6u);
+  CHECK(dir.start_showcase(544));  // start by retail event_id (Attack Helicopter)
+  CHECK(dir.active_event() != nullptr && dir.active_event()->event_id == 544);
+  CHECK(std::fabs(dir.duration_sec() - 52.0) < 0.2);
+  const auto fin = dir.finish_pos();
+  dir.step(10.0, fin);
+  CHECK(dir.finished() && dir.player_won());
+  int64_t cr = 0;
+  int xp = 0;
+  CHECK(dir.claim_completion(cr, xp));
+  CHECK(cr == 42000 && xp == 3800);
+  CHECK(!dir.claim_completion(cr, xp));  // one-shot payout guard
+}
+
+void test_wave_c1_bucket_lists_speed_rerun_championship_fast_travel() {
+  TempDir tmp("wave_c1_gameplay");
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(make_synthetic_fh2_mount(), shift::vfs::MountLayer::kBaseDisc);
+
+  fh2::Fh2OpenWorldSession session;
+  std::string err;
+  CHECK(session.init(vfs, tmp.path, &err));
+  CHECK(session.active_car_media() == "LAM_Huracan_15");
+
+  // 1. All 5 Bucket List objective types completing via Fh2OpenWorldSession::step() (including drive::Vehicle overload).
+  //    (a) kSpeed (id 1)
+  CHECK(session.start_bucket_list(1));
+  session.step(1.0,
+               fh2::Fh2VehicleInput{{100.0, 0.0, 100.0}, {0.0, 0.0, 75.0}, 0.0, 75.0, 5, false, false, false, false,
+                                    865, 0.0, 0.0, 0},
+               false);
+  CHECK(session.bucket_list().is_completed(1));
+
+  //    (b) kSkillScore (id 2) via extended drive::Vehicle step() overload!
+  const auto* bl2 = session.catalog().find_bucket_list(2);
+  CHECK(bl2 != nullptr && bl2->objective == fh2::Fh2BucketListObjective::kSkillScore);
+  drive::CarParams params{};
+  drive::Vehicle veh(params);
+  veh.reset({bl2->start_pos[0], bl2->start_pos[1], bl2->start_pos[2]}, 0.0);
+  CHECK(session.start_bucket_list(2));
+  session.step(1.0, veh, bl2->target_value + 250.0, 0.0, 0, false, true);
+  CHECK(session.bucket_list().is_completed(2));
+
+  //    (c) kTimeToDestination (id 3) via extended drive::Vehicle step() overload!
+  const auto* bl3 = session.catalog().find_bucket_list(3);
+  CHECK(bl3 != nullptr && bl3->objective == fh2::Fh2BucketListObjective::kTimeToDestination);
+  CHECK(session.start_bucket_list(3));
+  veh.reset({bl3->end_pos[0], bl3->end_pos[1], bl3->end_pos[2]}, 0.0);
+  session.step(1.0, veh, 0.0, 0.0, 0, false, false);
+  CHECK(session.bucket_list().is_completed(3));
+
+  //    (d) kDrift (id 4) via extended drive::Vehicle step() overload!
+  const auto* bl4 = session.catalog().find_bucket_list(4);
+  CHECK(bl4 != nullptr && bl4->objective == fh2::Fh2BucketListObjective::kDrift);
+  CHECK(session.start_bucket_list(4));
+  session.step(1.0, veh, 0.0, bl4->target_value + 500.0, 0, false, false);
+  CHECK(session.bucket_list().is_completed(4));
+
+  //    (e) kNearMiss (id 5) via extended drive::Vehicle step() overload!
+  const auto* bl5 = session.catalog().find_bucket_list(5);
+  CHECK(bl5 != nullptr && bl5->objective == fh2::Fh2BucketListObjective::kNearMiss);
+  CHECK(session.start_bucket_list(5));
+  session.step(1.0, veh, 0.0, 0.0, static_cast<int>(bl5->target_value) + 1, false, false);
+  CHECK(session.bucket_list().is_completed(5));
+  CHECK(session.hud_summary().bucket_lists_completed == 5);
+
+  // 2. Speed Trap re-run PB & Speed Zone live average speed + Road Discovery on Fh2HudSummary.
+  fh2::Fh2VehicleInput in{};
+  in.position = {0.0, 0.0, 480.0};
+  in.velocity = {0.0, 0.0, 45.0};
+  in.speed_mps = 45.0;  // ~100.7 mph
+  session.step(0.5, in, false);
+  in.position = {0.0, 0.0, 520.0};
+  session.step(0.8, in, false);
+  const double pb1 = session.collectibles().speed_tracker()->best_trap_mph("nice_trap_01");
+  CHECK(pb1 > 95.0 && pb1 < 106.0);
+  CHECK(session.hud_summary().speed_traps_cleared == 1u);
+  CHECK(session.hud_summary().last_speed_event_is_pb);
+
+  // Wait past 8s cooldown and re-run the SAME Speed Trap faster -> beats personal best!
+  in.position = {0.0, 0.0, 480.0};
+  in.speed_mps = 65.0;  // ~145.4 mph
+  session.step(9.0, in, false);
+  in.position = {0.0, 0.0, 520.0};
+  session.step(0.6, in, false);
+  const double pb2 = session.collectibles().speed_tracker()->best_trap_mph("nice_trap_01");
+  CHECK(pb2 > pb1 + 35.0);
+  CHECK(session.hud_summary().last_speed_event_is_pb);
+  CHECK(session.hud_summary().last_speed_event_kmh > 220.0);
+
+  // Speed Zone live tracking & completion (z=1000..1400).
+  in.position = {0.0, 0.0, 980.0};
+  in.speed_mps = 50.0;
+  session.step(0.5, in, false);
+  in.position = {0.0, 0.0, 1040.0};
+  session.step(1.2, in, false);
+  in.position = {0.0, 0.0, 1200.0};
+  session.step(3.2, in, false);
+  const auto mid_hud = session.hud_summary();
+  CHECK(mid_hud.speed_zone_active);
+  CHECK(!mid_hud.active_speed_zone_name.empty());
+  CHECK(mid_hud.active_speed_zone_avg_kmh > 50.0);
+  in.position = {0.0, 0.0, 1420.0};
+  session.step(4.4, in, false);
+  const auto end_hud = session.hud_summary();
+  CHECK(!end_hud.speed_zone_active);
+  CHECK(end_hud.speed_zones_cleared == 1u);
+  CHECK(end_hud.roads_total > 0);
+
+  // 3. 4-Stage Championship progression with advance_to_next_stage(), is_championship_complete(), trophy award.
+  fh2::Fh2CarEligibilityInput huracan{};
+  huracan.props.year = 2015;
+  huracan.pi = 865;
+  CHECK(session.start_championship(1, huracan, &err));
+  CHECK(!session.championship().is_championship_complete());
+  for (int stage = 0; stage < 4; ++stage) {
+    const auto p = session.complete_championship_stage(1);
+    CHECK(p.points_awarded == 20);
+    const bool has_next = session.advance_championship_stage();
+    CHECK(has_next == (stage < 3));
+  }
+  CHECK(session.championship().is_championship_complete());
+  const auto ch_out = session.finalize_championship();
+  CHECK(ch_out.finished && ch_out.won && ch_out.trophy_awarded);
+  CHECK(ch_out.player_points == 80);
+  CHECK(session.hud_summary().championship_trophies == 1);
+
+  // 4. Fast Travel cost formula: ONLY Fast Travel boards reduce cost; XP boards do NOT; perk gates non-hub travel.
+  CHECK(session.fast_travel_cost_cr() == 10000);
+  CHECK(!session.can_fast_travel(/*is_hub=*/false));
+  CHECK(session.can_fast_travel(/*is_hub=*/true));
+  int xp_got = 0;
+  for (int id = 0; id < 20; ++id) CHECK(session.collectibles().smash_board(id, &xp_got));
+  CHECK(session.fast_travel_cost_cr() == 10000);  // XP boards did not change Fast Travel cost!
+  for (int id = 100; id < 150; ++id) CHECK(session.collectibles().smash_board(id, &xp_got));
+  CHECK(session.fast_travel_cost_cr() == 0);  // 50/50 Fast Travel boards -> 0 CR!
+  session.progression().set_skill_points(20);
+  CHECK(session.progression().unlock_perk(7));
+  CHECK(session.progression().unlock_perk(2));
+  CHECK(session.progression().unlock_perk(1));  // Fast Travel Anywhere
+  CHECK(session.can_fast_travel(/*is_hub=*/false));
+  CHECK(session.fast_travel_to({-344.9, 6.5, -5813.2}, /*is_hub=*/false, &err));
+}
+
 int run_corpus() {
   const char* iso_env = std::getenv("SHIFT_FH2_ISO");
   if (!iso_env || !*iso_env) iso_env = std::getenv("SHIFT_FH2_ROOT");
@@ -1940,7 +2345,7 @@ int run_corpus() {
   fh2::Fh2ShowcaseDirector showcases;
   const size_t paired = showcases.load_from_vfs(vfs);
   CHECK(showcases.discovered_vfs_recordings() > 0u);
-  CHECK(paired == 5u);
+  CHECK(paired == 6u);
   CHECK(showcases.start_showcase_by_name("jets"));
   CHECK(showcases.active() && showcases.using_real_recording());
   const auto p0 = showcases.rival_pose();
@@ -2219,6 +2624,8 @@ int main(int argc, char** argv) {
   test_fh2_21_opening_sequence();
   test_fh2_36_fast_and_furious_standalone();
   test_fh2_35_e2e_career_playtest();
+  test_wave_c1_retail_xml_placements_and_cover_car();
+  test_wave_c1_bucket_lists_speed_rerun_championship_fast_travel();
 
   if (g_failures) {
     std::fprintf(stderr, "fh2_gameplay_tests: %d failure(s)\n", g_failures);
