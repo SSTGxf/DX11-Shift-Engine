@@ -30,6 +30,7 @@
 #include "games/fh2/fh2_showcases.h"
 #include "games/fm3/fm3_module.h"
 #include "games/fm3/fm3_session.h"
+#include "fh2_retail_ui.h"
 #include "fm4_autovista.h"
 #include "games/fm4/fm4_career.h"
 #include "games/fm4/fm4_module.h"
@@ -2724,13 +2725,21 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
                    std::string_view track_label, std::string_view gpu_label, std::string_view cam_label,
                    std::string_view radio_label, std::string_view vo_subtitle, std::string_view career_status,
                    const HudModeOverlay& mode_overlay, uint32_t fb_w, uint32_t fb_h, bool metric_units,
-                   ui::List& out_ui) {
+                   ui::List& out_ui, const Fh2RetailMenuContext* fh2_menu_ctx = nullptr) {
   out_ui.clear();
   if (mode_overlay.hide_all_hud) {
     return;
   }
   const MultiGameUiScreen active_screen = ui4_host ? ui4_host->active_screen() : MultiGameUiScreen::kHud;
   const bool fullscreen_overlay = is_fullscreen_overlay_screen(active_screen);
+
+  // Real retail FH2 Anark UI4 overlay screens (Title, Loading, Controls, Pause, World Map, Pre-Race, Post-Race).
+  if (is_fh2 && active_screen != MultiGameUiScreen::kHud && ui4_host != nullptr && fh2_menu_ctx != nullptr) {
+    if (draw_fh2_retail_overlay_screen(active_screen, &renderer, ui_bridge, *ui4_host, ui_vm, *fh2_menu_ctx, fb_w,
+                                       fb_h, out_ui)) {
+      return;
+    }
+  }
   if (active_screen != MultiGameUiScreen::kHud && ui4_host != nullptr) {
     bool ui4_rendered = ui4_host->render_active(&renderer, ui_bridge, ui_vm, dt_seconds, fb_w, fb_h, out_ui);
     if (!ui4_rendered && is_fh2 && active_screen == MultiGameUiScreen::kMapOrSeason) {
@@ -2743,6 +2752,87 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     }
   }
   if (fullscreen_overlay) {
+    return;
+  }
+
+  // Real retail FH2 947_HUD SceneScreen path (zero invented dev boxes: GPU/WHEELS/ABS/permanent AUDIO stripped).
+  if (is_fh2 && !mode_overlay.is_showroom && active_screen == MultiGameUiScreen::kHud) {
+    Fh2RetailHudInput hin{};
+    hin.speed_kmh = std::fabs(vehicle.speed()) * 3.6;
+    hin.rpm = vehicle.rpm();
+    hin.redline_rpm = vehicle.params().redline_rpm;
+    hin.gear = vehicle.gear();
+    hin.metric_units = metric_units;
+    hin.abs_enabled = true;
+    hin.tcs_enabled = true;
+    hin.stm_enabled = false;
+    hin.abs_active = mode_overlay.abs_active;
+    hin.tcs_active = mode_overlay.tcs_active;
+    hin.sim_time = vehicle.time();
+
+    if (player_prog && total_cars > 1u) {
+      hin.in_race = true;
+      hin.circuit = (minimap_line != nullptr && minimap_line->is_closed_circuit());
+      hin.place = int(player_prog->position);
+      hin.total_cars = int(total_cars);
+      hin.lap = int(player_prog->lap);
+      hin.total_laps = hin.circuit ? 3 : 1;
+      hin.progress_01 = (minimap_line && minimap_line->lap_length_m() > 1.0)
+                            ? std::clamp(player_prog->lap_distance_m / minimap_line->lap_length_m(), 0.0, 1.0)
+                            : 0.0;
+      hin.race_clock_s = vehicle.time();
+      hin.current_lap_s = player_prog->current_lap_s;
+      hin.best_lap_s = player_prog->best_lap_s;
+      if (fh2_menu_ctx) {
+        hin.standings = fh2_menu_ctx->grid_rows;
+      }
+    }
+
+    hin.show_skill_chain = mode_overlay.show_skill_chain;
+    hin.skill_points = int(mode_overlay.skill_chain_points);
+    hin.skill_mult = mode_overlay.skill_chain_mult;
+    hin.skill_timer_01 = mode_overlay.skill_chain_timer_01;
+    hin.skill_label = mode_overlay.skill_chain_label;
+
+    if (mode_overlay.show_speed_trap_banner) {
+      hin.show_speed_trap = true;
+      hin.speed_trap_kmh = std::fabs(vehicle.speed()) * 3.6;
+      hin.speed_trap_pb = mode_overlay.speed_trap_alpha <= 0.7f;
+      hin.speed_trap_name = mode_overlay.speed_trap_detail;
+    }
+    if (mode_overlay.show_board_toast && !mode_overlay.board_toast_title.empty()) {
+      hin.show_notification = true;
+      hin.notify_title = mode_overlay.board_toast_title;
+      hin.notify_detail = mode_overlay.board_toast_detail;
+      hin.notify_is_board = (mode_overlay.board_toast_title.find("BOARD") != std::string::npos);
+      hin.notify_is_barn = (mode_overlay.board_toast_title.find("BARN") != std::string::npos);
+    }
+
+    hin.has_view_proj = mode_overlay.has_view_proj;
+    hin.view_proj = mode_overlay.view_proj;
+    hin.camera_eye = mode_overlay.camera_eye;
+    hin.drivatars.reserve(mode_overlay.drivatar_tags.size());
+    for (const auto& t : mode_overlay.drivatar_tags) {
+      hin.drivatars.push_back(Fh2RetailNameTag{t.position, t.name, t.car_class, t.pi});
+    }
+
+    hin.minimap_line = minimap_line;
+    hin.minimap_cars.reserve(minimap_cars.size());
+    for (const auto& mc : minimap_cars) {
+      hin.minimap_cars.push_back(Fh2RetailMinimapCar{mc.world_x, mc.world_z, mc.heading_rad, mc.is_player,
+                                                     mc.color_rgba});
+    }
+    const drive::Vec3 vp = vehicle.position();
+    hin.player_x = vp.x;
+    hin.player_z = vp.z;
+    hin.player_heading_rad = minimap_cars.empty() ? 0.0 : minimap_cars[0].heading_rad;
+
+    if (draw_fh2_retail_hud(out_ui, hin, fb_w, fb_h)) {
+      return;
+    }
+  }
+  if (is_fh2 && mode_overlay.is_showroom) {
+    // Retail FH2 showrooms are clean studio views — zero developer GPU/cam/radio overlay bars.
     return;
   }
 
@@ -4162,6 +4252,13 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   MultiGameUi4Host ui4_host;
   ui4_host.set_screen(parse_multi_game_ui_screen(cfg.ui_screen));
+
+  // Wire FH2's real retail Media/UI.zip + Media/ui/Textures.zip + Media/StringTables/ into
+  // carview's SceneDraw / SceneScreen / SceneTimeline / HudScreen retail Anark UI4 runtime.
+  std::shared_ptr<Fh2RetailUiBridge> fh2_retail_ui;
+  if (is_fh2) {
+    fh2_retail_ui = install_fh2_retail_ui_vfs(vfs, loc);
+  }
   if (!is_third_party) {
     std::string ui4_err;
     (void)ui4_host.init(vfs, game_id, &ui4_err);
@@ -7348,10 +7445,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         }
       }
       const bool active_event_mode =
-          (total_cars > 1u) || (mode_lo == "race") || (mode_lo == "championship") || (mode_lo == "roadtrip") ||
-          (mode_lo == "showcase") || (mode_lo == "bucketlist") || showcase_dir.active() ||
-          (fh2_session && (fh2_session->championship().is_active() || fh2_session->road_trip().state().active ||
-                           fh2_session->bucket_list().is_active()));
+          (total_cars > 1u) || (mode_lo == "race") || (mode_lo == "championship") || (mode_lo == "showcase") ||
+          (mode_lo == "bucketlist") || showcase_dir.active() || fh2_intro_active ||
+          (fh2_session && (fh2_session->championship().is_active() || fh2_session->bucket_list().is_active()));
+      const bool suppress_free_roam_ribbon =
+          photo_mode.active() || (!active_event_mode && !fh2_map_waypoint_active && !fh2_h2h.active);
       CheckpointArchGpuPose h2h_fin_arch{};
       const CheckpointArchGpuPose* h2h_arch_ptr = nullptr;
       if (fh2_h2h.active) {
@@ -7366,7 +7464,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       }
       build_fh2_checkpoints_and_gps(*vehicles[0], backend->collision(), racing_line, fh2_session.get(),
                                     active_event_mode, mode_lo, fh2_map_waypoint_active, fh2_map_waypoint_pos,
-                                    photo_mode.active(), float(vfx_time), frame_checkpoints, gps_ribbon_tris,
+                                    suppress_free_roam_ribbon, float(vfx_time), frame_checkpoints, gps_ribbon_tris,
                                     alpha_sprites, add_sprites, h2h_arch_ptr);
     }
 
@@ -7400,6 +7498,82 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       }
     }
     gpu_host.set_racing_line(racing_line_verts);
+  };
+
+  auto build_fh2_retail_menu_ctx = [&](double anim_time_sec) -> Fh2RetailMenuContext {
+    Fh2RetailMenuContext mctx{};
+    mctx.hub_name = active_fh2_hub_name();
+    mctx.car_name = active_car_label;
+    mctx.car_pi = game_shell.active_car_pi();
+    mctx.car_class = MultiGameShell::class_letter_for_pi(game_id, mctx.car_pi);
+    mctx.player_name = "HORIZON DRIVER";
+    mctx.credits = int64_t(game_shell.credits());
+    mctx.driver_level = int(game_shell.driver_level());
+    mctx.anim_time = anim_time_sec;
+    mctx.vfs = &vfs;
+    mctx.loc = &loc;
+    if (!vehicles.empty()) {
+      const drive::Vec3 vp = vehicles[0]->position();
+      mctx.map_player_x = float(vp.x);
+      mctx.map_player_z = float(vp.z);
+    }
+    if (fh2_session) {
+      const auto hs = fh2_session->hud_summary();
+      mctx.boards_smashed = hs.bonus_boards_smashed;
+      mctx.barns_found = hs.barns_collected;
+      mctx.fast_travel_free = (hs.bonus_boards_smashed >= 50);
+      mctx.fast_travel_cost_cr = mctx.fast_travel_free ? 0 : 10000;
+    }
+    mctx.hubs_unlocked = std::max(1, game_shell.context().fh2_championships_done + 1);
+    mctx.championships_won = game_shell.context().fh2_championships_done;
+    mctx.skill_points_avail = game_shell.context().fh2_skill_points;
+    if (ui4_host.loading_tip_count() > 0u) {
+      const auto [tk, bk] = ui4_host.loading_tip_keys(0u);
+      if (auto t = loc.resolve(tk); t && !t->empty()) mctx.loading_title = *t;
+      if (auto b = loc.resolve(bk); b && !b->empty()) mctx.loading_tip = *b;
+    }
+    static constexpr const char* kRivalNames[8] = {"HORIZON DRIVER", "M. ROSSI",  "D. DARIUS",  "S. BENNETT",
+                                                   "L. MOREAU",      "A. CONTI",  "K. TAKAHASHI", "E. VOGEL"};
+    struct GridSortEntry {
+      RaceHudRow row;
+      std::string car;
+      std::string cls;
+      int pi = 700;
+    };
+    const size_t n_grid = std::max<size_t>(1u, total_cars);
+    std::vector<GridSortEntry> sorted_grid;
+    sorted_grid.reserve(n_grid);
+    for (size_t i = 0; i < n_grid; ++i) {
+      GridSortEntry e{};
+      const auto* rp = (racing_line && i < total_cars) ? director.racer(i) : nullptr;
+      e.row.place = rp ? int(rp->position) : int(i + 1);
+      e.row.player = (i == 0);
+      e.row.name = kRivalNames[i % 8u];
+      const std::string cmedia = (i < car_media_names.size()) ? car_media_names[i] : active_car_label;
+      e.car = (i == 0) ? active_car_label : resolve_car_label(cmedia);
+      e.pi = (i == 0) ? mctx.car_pi : std::clamp(mctx.car_pi - int(i) * 8, 300, 999);
+      e.cls = MultiGameShell::class_letter_for_pi(game_id, e.pi);
+      sorted_grid.push_back(std::move(e));
+    }
+    std::sort(sorted_grid.begin(), sorted_grid.end(),
+              [](const GridSortEntry& a, const GridSortEntry& b) { return a.row.place < b.row.place; });
+    mctx.grid_rows.reserve(n_grid);
+    mctx.grid_cars.reserve(n_grid);
+    mctx.grid_classes.reserve(n_grid);
+    mctx.grid_pis.reserve(n_grid);
+    for (auto& e : sorted_grid) {
+      mctx.grid_rows.push_back(std::move(e.row));
+      mctx.grid_cars.push_back(std::move(e.car));
+      mctx.grid_classes.push_back(std::move(e.cls));
+      mctx.grid_pis.push_back(e.pi);
+    }
+    if (const auto* rp0 = racing_line ? director.racer(0) : nullptr) {
+      mctx.post_race_place = std::max(1, int(rp0->position));
+      mctx.post_race_time_s = vehicles.empty() ? 0.0 : vehicles[0]->time();
+    }
+    mctx.post_race_cr_award = 18500;
+    mctx.post_race_xp_award = 3200;
+    return mctx;
   };
 
   auto build_mode_overlay = [&](bool capture_clean_photo) -> HudModeOverlay {
@@ -8869,7 +9043,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (game_shell.is_open()) {
         ensure_shell_visible_artwork();
         ui_list.clear();
-        game_shell.render(ui_list, rw, rh, display_track_label, active_car_label);
+        const Fh2RetailMenuContext fh2_mctx = is_fh2 ? build_fh2_retail_menu_ctx(double(elapsed_sec))
+                                                     : Fh2RetailMenuContext{};
+        if (!is_fh2 || !draw_fh2_retail_shell_screen(game_shell, fh2_mctx, rw, rh, ui_list)) {
+          game_shell.render(ui_list, rw, rh, display_track_label, active_car_label);
+        }
       } else if (autovista_active) {
         ui_list.clear();
         const auto av_specs = build_autovista_specs();
@@ -8880,6 +9058,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const std::string radio_line = audio_host.now_playing_label();
         const auto ui_vm = build_ui_view_model(career_line, radio_line, double(elapsed_sec));
         const std::string active_hub = active_fh2_hub_name();
+        const Fh2RetailMenuContext fh2_mctx = is_fh2 ? build_fh2_retail_menu_ctx(double(elapsed_sec))
+                                                     : Fh2RetailMenuContext{};
         HudModeOverlay mode_ov = build_mode_overlay(false);
         mode_ov.show_mirror = want_mirror;
         if (is_fh2 && !showroom_mode && !mode_ov.hide_all_hud && !fullscreen_overlay &&
@@ -8901,7 +9081,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         build_gpu_hud(renderer, ui_bridge, gauge_host, &ui4_host, ui_vm, float(dt), *vehicles[0], consumables[0],
                       racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page, is_fh2,
                       active_hub, badge, active_car_label, display_track_label, gpu_label, cam_name, radio_line,
-                      audio_host.active_vo_subtitle(), career_line, mode_ov, rw, rh, cfg.metric_units, ui_list);
+                      audio_host.active_vo_subtitle(), career_line, mode_ov, rw, rh, cfg.metric_units, ui_list,
+                      is_fh2 ? &fh2_mctx : nullptr);
         const std::string cd_label = race_flow.countdown_label();
         if (!cd_label.empty() && ui4_host.active_screen() == MultiGameUiScreen::kHud) {
           const uint32_t cd_acc = is_fm4 ? ui::rgba(198, 28, 42, 255)
@@ -9112,7 +9293,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (game_shell.is_open() && !cfg.photo_mode) {
         ensure_shell_visible_artwork();
         ui_list.clear();
-        game_shell.render(ui_list, fb_w, fb_h, display_track_label, active_car_label);
+        const Fh2RetailMenuContext fh2_mctx =
+            is_fh2 ? build_fh2_retail_menu_ctx(double(step) * drive::Vehicle::kStep) : Fh2RetailMenuContext{};
+        if (!is_fh2 || !draw_fh2_retail_shell_screen(game_shell, fh2_mctx, fb_w, fb_h, ui_list)) {
+          game_shell.render(ui_list, fb_w, fb_h, display_track_label, active_car_label);
+        }
       } else if (autovista_active && !cfg.photo_mode) {
         ui_list.clear();
         const auto av_specs = build_autovista_specs();
@@ -9123,6 +9308,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const std::string radio_line = audio_host.now_playing_label();
         const auto ui_vm = build_ui_view_model(career_line, radio_line, double(step) * drive::Vehicle::kStep);
         const std::string active_hub = active_fh2_hub_name();
+        const Fh2RetailMenuContext fh2_mctx =
+            is_fh2 ? build_fh2_retail_menu_ctx(double(step) * drive::Vehicle::kStep) : Fh2RetailMenuContext{};
         MultiGameUi4Host* active_ui4 = !cfg.photo_mode ? &ui4_host : nullptr;
         HudModeOverlay mode_ov = build_mode_overlay(cfg.photo_mode);
         mode_ov.show_mirror = want_mirror;
@@ -9146,7 +9333,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                       consumables[0], racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars,
                       tel_page, is_fh2, active_hub, badge, active_car_label, display_track_label, gpu_label, cam_name,
                       radio_line, audio_host.active_vo_subtitle(), career_line, mode_ov, fb_w, fb_h, cfg.metric_units,
-                      ui_list);
+                      ui_list, is_fh2 ? &fh2_mctx : nullptr);
       }
       flush_ui_atlas_patches();
       renderer.set_ui(ui_list.items());

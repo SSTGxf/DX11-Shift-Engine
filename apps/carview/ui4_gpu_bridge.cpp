@@ -181,14 +181,23 @@ int score_scene_for_screen(std::string_view stem, std::string_view game_id, Mult
                  {"hud", 90}});
       break;
     case MultiGameUiScreen::kPause:
-      match_any({{"pausemenu", 125}, {"pause_menu", 125}, {"h_pause", 115}, {"pause", 95}});
+      if (is_fh2) {
+        match_any({{"anth_925_pause_menu_firstpass", 160},
+                   {"anth_925_pause_menu", 150},
+                   {"pausemenu", 125},
+                   {"pause_menu", 125},
+                   {"h_pause", 115},
+                   {"pause", 95}});
+      } else {
+        match_any({{"pausemenu", 125}, {"pause_menu", 125}, {"h_pause", 115}, {"pause", 95}});
+      }
       break;
     case MultiGameUiScreen::kMapOrSeason:
       if (is_fh2) {
-        match_any({{"worldmap", 125},
+        match_any({{"h_map", 155},
+                   {"worldmap", 125},
                    {"world_map", 125},
                    {"horizonmap", 120},
-                   {"h_map", 115},
                    {"roadtrip", 110},
                    {"road_trip", 110},
                    {"map", 90}});
@@ -210,7 +219,9 @@ int score_scene_for_screen(std::string_view stem, std::string_view game_id, Mult
       break;
     case MultiGameUiScreen::kPreRace:
       if (is_fh2) {
-        match_any({{"prerace", 125},
+        match_any({{"anth_starting_grid", 160},
+                   {"anth_racemenu", 145},
+                   {"prerace", 125},
                    {"pre_race", 125},
                    {"eventticket", 120},
                    {"event_ticket", 120},
@@ -228,44 +239,90 @@ int score_scene_for_screen(std::string_view stem, std::string_view game_id, Mult
       }
       break;
     case MultiGameUiScreen::kPostRace:
-      match_any({{"924_post_race", 140},
-                 {"postrace", 125},
-                 {"post_race", 125},
-                 {"results", 115},
-                 {"result", 105},
-                 {"leaderboard", 100},
-                 {"podium", 95}});
+      if (is_fh2) {
+        match_any({{"h_post_race_results", 160},
+                   {"924_post_race", 140},
+                   {"postrace", 125},
+                   {"post_race", 125},
+                   {"results", 115},
+                   {"result", 105},
+                   {"leaderboard", 100},
+                   {"podium", 95}});
+      } else {
+        match_any({{"924_post_race", 140},
+                   {"postrace", 125},
+                   {"post_race", 125},
+                   {"results", 115},
+                   {"result", 105},
+                   {"leaderboard", 100},
+                   {"podium", 95}});
+      }
       break;
     case MultiGameUiScreen::kTitle:
-      match_any({{"pressstart", 140},
-                 {"press_start", 140},
-                 {"titlescreen", 135},
-                 {"title_screen", 135},
-                 {"h_title", 130},
-                 {"startscreen", 125},
-                 {"start_screen", 125},
-                 {"boot", 110},
-                 {"title", 95}});
+      if (is_fh2) {
+        match_any({{"e3_startscreen", 160},
+                   {"h_opening_titles", 150},
+                   {"pressstart", 140},
+                   {"press_start", 140},
+                   {"titlescreen", 135},
+                   {"title_screen", 135},
+                   {"h_title", 130},
+                   {"startscreen", 125},
+                   {"start_screen", 125},
+                   {"boot", 110},
+                   {"title", 95}});
+      } else {
+        match_any({{"pressstart", 140},
+                   {"press_start", 140},
+                   {"titlescreen", 135},
+                   {"title_screen", 135},
+                   {"h_title", 130},
+                   {"startscreen", 125},
+                   {"start_screen", 125},
+                   {"boot", 110},
+                   {"title", 95}});
+      }
       break;
     case MultiGameUiScreen::kLoading:
       if (lo.find("controller") != std::string::npos || lo.find("gamma") != std::string::npos) {
         return 0;
       }
-      match_any({{"035_d_loading", 150},
-                 {"d_loading", 135},
-                 {"loadingscreen", 130},
-                 {"loading_screen", 130},
-                 {"dynamic_loading", 120},
-                 {"loading", 100}});
+      if (is_fh2) {
+        match_any({{"2_c_ini_loading", 160},
+                   {"035_d_loading", 150},
+                   {"d_loading", 135},
+                   {"loadingscreen", 130},
+                   {"loading_screen", 130},
+                   {"dynamic_loading", 120},
+                   {"loading", 100}});
+      } else {
+        match_any({{"035_d_loading", 150},
+                   {"d_loading", 135},
+                   {"loadingscreen", 130},
+                   {"loading_screen", 130},
+                   {"dynamic_loading", 120},
+                   {"loading", 100}});
+      }
       break;
     case MultiGameUiScreen::kControls:
-      match_any({{"16_dynamic_loading_controller", 150},
-                 {"dynamic_loading_controller", 145},
-                 {"loading_controller", 135},
-                 {"controller", 125},
-                 {"controls", 120},
-                 {"control_layout", 120},
-                 {"gamma", 105}});
+      if (is_fh2) {
+        match_any({{"h_controller_loading_screen", 165},
+                   {"16_dynamic_loading_controller", 150},
+                   {"dynamic_loading_controller", 145},
+                   {"loading_controller", 135},
+                   {"controller", 125},
+                   {"controls", 120},
+                   {"control_layout", 120},
+                   {"gamma", 105}});
+      } else {
+        match_any({{"16_dynamic_loading_controller", 150},
+                   {"dynamic_loading_controller", 145},
+                   {"loading_controller", 135},
+                   {"controller", 125},
+                   {"controls", 120},
+                   {"control_layout", 120},
+                   {"gamma", 105}});
+      }
       break;
   }
 
