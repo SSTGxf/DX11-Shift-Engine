@@ -8,6 +8,7 @@
 #include <fstream>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "drive/cameras.h"
 #include "drive/damage.h"
@@ -74,6 +75,16 @@ std::unordered_map<const TrafficView*, std::unordered_map<uint32_t, TrafficDamag
   return s_store;
 }
 
+std::unordered_set<const TrafficView*>& traffic_player_collision_disabled_set() {
+  static std::unordered_set<const TrafficView*> s_disabled;
+  return s_disabled;
+}
+
+const drive::CarParams& default_traffic_sedan_params() {
+  static const drive::CarParams kDefault{};
+  return kDefault;
+}
+
 template <typename InstT>
 void apply_traffic_instance_extras(InstT& inst, const cars::bake::Colour* col, const drive::CarDamageState* dmg) {
   (void)inst;
@@ -114,11 +125,19 @@ void apply_traffic_instance_extras(InstT& inst, const cars::bake::Colour* col, c
 
 }  // namespace
 
+void set_traffic_player_collision_enabled(const TrafficView* tv, bool enabled) {
+  if (!tv) return;
+  auto& s = traffic_player_collision_disabled_set();
+  if (enabled) s.erase(tv);
+  else s.insert(tv);
+}
+
 TrafficView::TrafficView(Renderer& renderer, Showroom& host, std::filesystem::path bake_dir, bool sync_loads)
     : r_(renderer), host_(host), bake_dir_(std::move(bake_dir)), sync_(sync_loads) {}
 
 TrafficView::~TrafficView() {
   traffic_damage_store().erase(this);
+  traffic_player_collision_disabled_set().erase(this);
   drive::clear_camera_vehicle_obbs(drive::CameraObstacleSource::kTraffic);
   drive::clear_camera_vehicle_obbs(drive::CameraObstacleSource::kRaceAi);
   host_.set_instances({});
@@ -193,8 +212,20 @@ bool TrafficView::open(const std::filesystem::path& game_root, const drive::Grou
   bodies_ = std::make_unique<traffic::Bodies>(
       *population_,
       [this](int64_t m) -> const drive::CarParams* {
-        const auto it = params_.find(m);
-        return it == params_.end() ? nullptr : &it->second;
+        if (const auto it = params_.find(m); it != params_.end()) return &it->second;
+        // Resolve via shown_model(c) if a visible car is locked onto a resident fallback model.
+        if (population_) {
+          for (const auto& c : population_->cars()) {
+            if (c.model != m) continue;
+            const int64_t sm = shown_model(c);
+            if (sm != m) {
+              if (const auto sit = params_.find(sm); sit != params_.end()) return &sit->second;
+            }
+          }
+        }
+        // Guarantee every visible traffic car receives a collision box even while async models load.
+        if (!params_.empty()) return &params_.begin()->second;
+        return &default_traffic_sedan_params();
       },
       bo);
   std::printf("traffic: %zu roads, %zu of %zu models baked, %02d:%02d\n", roads_.roads().size(), media_.size(),
@@ -300,7 +331,8 @@ void TrafficView::step(drive::Vehicle& player, std::span<const traffic::External
     guests_at_ = population_->time();
     update_guests();
   }
-  if (ground_ && *ground_) bodies_->step(**ground_, &player);
+  const bool collide_player = traffic_player_collision_disabled_set().count(this) == 0;
+  if (ground_ && *ground_) bodies_->step(**ground_, collide_player ? &player : nullptr);
   publish_camera_obbs(p);
 }
 
@@ -586,7 +618,7 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
       render_model = resident_models[size_t(c.id) % resident_models.size()];
       primary_sr = resident_sr(render_model);
       if (!primary_sr) continue;
-      if (!target_loading) locked_model_.emplace(c.id, render_model);
+      if (!target_loading || c.physics) locked_model_.emplace(c.id, render_model);
     }
 
     const bool is_new = !lamps_.count(c.id);

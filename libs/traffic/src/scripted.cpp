@@ -4,6 +4,9 @@
 #include <cctype>
 #include <cmath>
 
+#include "drive/vehicle.h"
+#include "traffic/population.h"
+
 namespace traffic {
 namespace {
 
@@ -12,7 +15,6 @@ constexpr double kWheelbase = 2.75;
 constexpr double kHalfW = 0.96;
 constexpr double kHalfL = 2.25;
 constexpr double kCollisionRestitution = 0.32;
-constexpr double kCollisionGhostDuration = 2.5;
 
 bool ieq(std::string_view a, std::string_view b) {
   if (a.size() != b.size()) return false;
@@ -577,13 +579,6 @@ ScriptedCollisionImpulse ScriptedCars::resolve_player_collision(const P3& player
     const double ai_dv_lat_x = ai_dv_x - ai_dv_fwd * fx;
     const double ai_dv_lat_z = ai_dv_z - ai_dv_fwd * fz;
     const double kb_scale = car.released ? 1.0 : 0.35;
-    car.knockback_vx += (ai_dv_lat_x + ai_dv_fwd * 0.45 * fx) * kb_scale;
-    car.knockback_vz += (ai_dv_lat_z + ai_dv_fwd * 0.45 * fz) * kb_scale;
-    const double kb_mag = std::hypot(car.knockback_vx, car.knockback_vz);
-    if (kb_mag > 12.0) {
-      car.knockback_vx *= 12.0 / kb_mag;
-      car.knockback_vz *= 12.0 / kb_mag;
-    }
 
     const double ai_lat_imp = -(j_mag * (nx * rx + nz * rz));
     const double ai_long_imp = -(j_mag * (nx * fx + nz * fz));
@@ -596,15 +591,38 @@ ScriptedCollisionImpulse ScriptedCars::resolve_player_collision(const P3& player
     car.pitch_impulse =
         std::clamp(car.pitch_impulse + std::clamp((-ai_long_imp / ai_mass) * 0.014, -0.12, 0.12), -0.16, 0.16);
 
-    if (car.released) {
-      if (ai_dv_fwd < 0.0) {
-        car.speed = std::max(0.0, car.speed + ai_dv_fwd * 0.6);
-      } else {
-        car.speed = std::min(car.speed + std::min(ai_dv_fwd * 0.25, 4.5), 48.0);
+    const double dv_ai = j_mag / ai_mass;
+    if (car.released && (std::fabs(car.spin_yaw_rate) > 0.3 || dv_ai > 2.5)) {
+      // Transfer forward velocity + impact impulse into world-space slide momentum so
+      // spinning cars skid along their momentum vector while braking instead of driving
+      // forward along their spinning nose. Keep collision box active (no crash ghosting).
+      car.knockback_vx = fx * car.speed + car.knockback_vx + ai_dv_x * 0.75;
+      car.knockback_vz = fz * car.speed + car.knockback_vz + ai_dv_z * 0.75;
+      const double kb_mag = std::hypot(car.knockback_vx, car.knockback_vz);
+      if (kb_mag > 22.0) {
+        car.knockback_vx *= 22.0 / kb_mag;
+        car.knockback_vz *= 22.0 / kb_mag;
       }
-      const double dv_ai = j_mag / ai_mass;
+      car.speed = 0.0;
+    } else {
+      car.knockback_vx += (ai_dv_lat_x + ai_dv_fwd * 0.45 * fx) * kb_scale;
+      car.knockback_vz += (ai_dv_lat_z + ai_dv_fwd * 0.45 * fz) * kb_scale;
+      const double kb_mag = std::hypot(car.knockback_vx, car.knockback_vz);
+      if (kb_mag > 12.0) {
+        car.knockback_vx *= 12.0 / kb_mag;
+        car.knockback_vz *= 12.0 / kb_mag;
+      }
+      if (car.released) {
+        if (ai_dv_fwd < 0.0) {
+          car.speed = std::max(0.0, car.speed + ai_dv_fwd * 0.6);
+        } else {
+          car.speed = std::min(car.speed + std::min(ai_dv_fwd * 0.25, 4.5), 48.0);
+        }
+      }
+    }
+
+    if (car.released) {
       if (dv_ai > 1.8) car.recovery_timer = std::max(car.recovery_timer, std::clamp(0.7 + dv_ai * 0.15, 0.7, 3.0));
-      if (dv_ai >= 8.5 || std::fabs(car.spin_yaw_rate) >= 2.6) car.ghost_timer = kCollisionGhostDuration;
     }
 
     if (j_mag > out.impulse_magnitude) {
@@ -635,13 +653,35 @@ void ScriptedCars::step(double dt, const Roads* roads, const GroundFn& ground, c
     car.pitch_impulse *= imp_decay;
 
     if (!car.released) {
-      // Allow parked cars to recoil and settle cleanly if bumped by the player.
+      // Allow parked cars to recoil and settle cleanly if bumped by the player,
+      // clamped against .fiz walls so bumped parked cars cannot slide through barriers.
       if (std::hypot(car.knockback_vx, car.knockback_vz) > 0.01 || std::fabs(car.spin_yaw_rate) > 0.005) {
-        car.position.x += car.knockback_vx * dt;
-        car.position.z += car.knockback_vz * dt;
+        const double old_x = car.position.x, old_z = car.position.z;
+        double next_x = old_x + car.knockback_vx * dt;
+        double next_z = old_z + car.knockback_vz * dt;
+        const double step_dx = next_x - old_x, step_dz = next_z - old_z;
+        const double step_len = std::hypot(step_dx, step_dz);
+        if (step_len > 1e-5) {
+          if (const drive::Ground* wg = active_wall_ground()) {
+            const double ux = step_dx / step_len, uz = step_dz / step_len;
+            constexpr double kCarRadius = 1.8;
+            drive::Hit wh{};
+            if (wg->raycast({old_x, car.position.y + 0.7, old_z}, {ux, 0.0, uz}, step_len + kCarRadius, wh) &&
+                std::fabs(wh.normal.y) < 0.70) {
+              const double allowed = std::max(0.0, wh.distance - kCarRadius);
+              next_x = old_x + ux * allowed;
+              next_z = old_z + uz * allowed;
+              car.knockback_vx *= -0.25;
+              car.knockback_vz *= -0.25;
+              car.spin_yaw_rate *= 0.5;
+            }
+          }
+        }
+        car.position.x = next_x;
+        car.position.z = next_z;
         car.heading = wrap_angle(car.heading + car.spin_yaw_rate * dt);
-        car.vx = car.knockback_vx;
-        car.vz = car.knockback_vz;
+        car.vx = (car.position.x - old_x) / dt;
+        car.vz = (car.position.z - old_z) / dt;
         car.knockback_vx *= std::exp(-8.0 * dt);
         car.knockback_vz *= std::exp(-8.0 * dt);
         car.spin_yaw_rate *= std::exp(-8.0 * dt);
@@ -724,15 +764,21 @@ void ScriptedCars::step(double dt, const Roads* roads, const GroundFn& ground, c
       desired = std::min(desired, curve_limit);
     }
 
-    // Smooth longitudinal acceleration & braking (no harsh -16 m/s^2 panic stops).
+    // Smooth longitudinal acceleration & braking; during post-impact spin or fast slide,
+    // brake to a stop instead of accelerating along the spinning nose direction.
+    const bool spinning = std::fabs(car.spin_yaw_rate) > 0.3;
+    const bool crash_braking = spinning || std::hypot(car.knockback_vx, car.knockback_vz) > 2.5;
+    if (crash_braking) desired = 0.0;
+    else if (car.recovery_timer > 0.0) desired = std::min(desired, 14.0);
     const double dv = desired - car.speed;
-    if (dv >= 0.0) {
+    if (dv >= 0.0 && !crash_braking) {
       const double accel_cap = (car.recovery_timer > 0.0) ? 7.0 : 10.5;
       car.speed += std::min(dv, accel_cap * dt);
       car.braking = false;
     } else {
-      car.speed += std::max(dv, -11.0 * dt);
-      car.braking = dv < -1.8;
+      const double decel_cap = crash_braking ? 14.0 : 11.0;
+      car.speed += std::max(dv, -decel_cap * dt);
+      car.braking = crash_braking || dv < -1.8;
     }
     car.speed = std::max(0.0, car.speed);
     const double long_accel = (car.speed - prev_speed) / std::max(dt, 1e-4);
@@ -764,12 +810,72 @@ void ScriptedCars::step(double dt, const Roads* roads, const GroundFn& ground, c
     car.heading = wrap_angle(car.heading + car.yaw_rate * dt);
 
     const P3 old_pos = car.position;
-    car.vx = std::sin(car.heading) * car.speed + car.knockback_vx;
-    car.vz = std::cos(car.heading) * car.speed + car.knockback_vz;
-    car.position.x += car.vx * dt;
-    car.position.z += car.vz * dt;
-    car.knockback_vx *= kb_decay;
-    car.knockback_vz *= kb_decay;
+    const double nfx = std::sin(car.heading), nfz = std::cos(car.heading);
+    const double move_vx = spinning ? car.knockback_vx : (nfx * car.speed + car.knockback_vx);
+    const double move_vz = spinning ? car.knockback_vz : (nfz * car.speed + car.knockback_vz);
+    double next_x = old_pos.x + move_vx * dt;
+    double next_z = old_pos.z + move_vz * dt;
+    const double step_dx = next_x - old_pos.x;
+    const double step_dz = next_z - old_pos.z;
+    const double step_len = std::hypot(step_dx, step_dz);
+    if (step_len > 1e-5) {
+      // Clamp & bounce against .fiz vertical walls/barriers so crashed scripted cars
+      // cannot spiral straight through guardrails, walls, or cliffs.
+      if (const drive::Ground* wg = active_wall_ground()) {
+        const double ux = step_dx / step_len, uz = step_dz / step_len;
+        constexpr double kCarRadius = 1.8;
+        drive::Hit wh{};
+        if (wg->raycast({old_pos.x, old_pos.y + 0.7, old_pos.z}, {ux, 0.0, uz}, step_len + kCarRadius, wh) &&
+            std::fabs(wh.normal.y) < 0.70) {
+          const double allowed = std::max(0.0, wh.distance - kCarRadius);
+          next_x = old_pos.x + ux * allowed;
+          next_z = old_pos.z + uz * allowed;
+          const double nlen = std::hypot(wh.normal.x, wh.normal.z);
+          if (nlen > 1e-4) {
+            const double wnx = wh.normal.x / nlen, wnz = wh.normal.z / nlen;
+            const double vn = car.knockback_vx * wnx + car.knockback_vz * wnz;
+            if (vn < 0.0) {
+              car.knockback_vx = (car.knockback_vx - 1.35 * vn * wnx) * 0.65;
+              car.knockback_vz = (car.knockback_vz - 1.35 * vn * wnz) * 0.65;
+            }
+            if (nfx * wnx + nfz * wnz < -0.2) car.speed *= 0.35;
+            next_x += wnx * 0.05;
+            next_z += wnz * 0.05;
+          } else {
+            car.knockback_vx *= -0.3;
+            car.knockback_vz *= -0.3;
+            car.speed *= 0.3;
+          }
+          car.spin_yaw_rate *= 0.5;
+        }
+      }
+      if (ground && (spinning || car.recovery_timer > 0.0 || std::hypot(car.knockback_vx, car.knockback_vz) > 1.0)) {
+        double probe_y = old_pos.y;
+        const bool has_g = ground(next_x, old_pos.y, next_z, probe_y);
+        if (!has_g || (probe_y - old_pos.y) > 0.85 || (old_pos.y - probe_y) > 2.2) {
+          next_x = old_pos.x;
+          next_z = old_pos.z;
+          car.knockback_vx *= -0.35;
+          car.knockback_vz *= -0.35;
+          car.speed *= 0.25;
+          car.spin_yaw_rate *= 0.5;
+        }
+      }
+    }
+    car.position.x = next_x;
+    car.position.z = next_z;
+    car.vx = (car.position.x - old_pos.x) / dt;
+    car.vz = (car.position.z - old_pos.z) / dt;
+    const double kb_spd0 = std::hypot(car.knockback_vx, car.knockback_vz);
+    if (kb_spd0 > 0.05 && (spinning || car.recovery_timer > 0.0)) {
+      const double kb_spd1 = std::max(0.0, kb_spd0 - 9.0 * dt) * std::exp(-1.4 * dt);
+      const double sc = kb_spd1 / kb_spd0;
+      car.knockback_vx *= sc;
+      car.knockback_vz *= sc;
+    } else {
+      car.knockback_vx *= kb_decay;
+      car.knockback_vz *= kb_decay;
+    }
     car.spin_yaw_rate *= spin_decay;
 
     // Update road progress (s, lateral) by projecting the car's integrated

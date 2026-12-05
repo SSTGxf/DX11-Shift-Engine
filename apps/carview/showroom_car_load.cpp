@@ -920,6 +920,10 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
   car_has_crush_weights_ = false;
   has_blur_rim_mesh_ = false;
   has_car_dirt_mask_ = false;
+  stock_rim_rgb_[0] = 0.68f;
+  stock_rim_rgb_[1] = 0.70f;
+  stock_rim_rgb_[2] = 0.74f;
+  has_stock_rim_rgb_ = false;
   stripped_baked_driver_ = false;
   baked_driver_min_ = {0.0f, 0.0f, 0.0f};
   baked_driver_max_ = {0.0f, 0.0f, 0.0f};
@@ -1124,6 +1128,67 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
       return false;
     }
   }
+  // Extract representative linear OEM wheel albedo from the wheel texture's coarsest mip
+  // for RT/PT parity on unpainted stock wheels (Zonda R gold, Sesto Elemento black, Veyron SS orange).
+  {
+    const bake::Texture* wtex = nullptr;
+    for (const auto& tx : wheel_.textures) {
+      const std::string tn = lower(tx.name);
+      if (tn == "wheel_lod0.xds") {
+        wtex = &tx;
+        break;
+      }
+      if (!wtex && tn == "wheel.xds") wtex = &tx;
+    }
+    if (wtex && !wtex->levels.empty()) {
+      const auto& lvl = wtex->levels.back();
+      double sr = 0.0, sg = 0.0, sb = 0.0;
+      size_t cnt = 0;
+      auto acc_565 = [&](uint16_t c) {
+        sr += double((c >> 11) & 31u) / 31.0;
+        sg += double((c >> 5) & 63u) / 63.0;
+        sb += double(c & 31u) / 31.0;
+        ++cnt;
+      };
+      if (wtex->format == bake::TextureFormat::kRgba8) {
+        const size_t n = lvl.data.size() / 4u;
+        for (size_t i = 0; i < n; ++i) {
+          sr += double(lvl.data[i * 4u + 0]) / 255.0;
+          sg += double(lvl.data[i * 4u + 1]) / 255.0;
+          sb += double(lvl.data[i * 4u + 2]) / 255.0;
+          ++cnt;
+        }
+      } else if (wtex->format == bake::TextureFormat::kBc1) {
+        for (size_t off = 0; off + 8u <= lvl.data.size(); off += 8u) {
+          const uint16_t c0 = uint16_t(lvl.data[off] | (uint16_t(lvl.data[off + 1u]) << 8));
+          const uint16_t c1 = uint16_t(lvl.data[off + 2u] | (uint16_t(lvl.data[off + 3u]) << 8));
+          acc_565(c0);
+          acc_565(c1);
+        }
+      } else if (wtex->format == bake::TextureFormat::kBc2 || wtex->format == bake::TextureFormat::kBc3) {
+        for (size_t off = 0; off + 16u <= lvl.data.size(); off += 16u) {
+          const uint16_t c0 = uint16_t(lvl.data[off + 8u] | (uint16_t(lvl.data[off + 9u]) << 8));
+          const uint16_t c1 = uint16_t(lvl.data[off + 10u] | (uint16_t(lvl.data[off + 11u]) << 8));
+          acc_565(c0);
+          acc_565(c1);
+        }
+      }
+      if (cnt > 0) {
+        float mr = float(sr / double(cnt));
+        float mg = float(sg / double(cnt));
+        float mb = float(sb / double(cnt));
+        if (wtex->srgb) {
+          mr = srgb_to_linear(mr);
+          mg = srgb_to_linear(mg);
+          mb = srgb_to_linear(mb);
+        }
+        stock_rim_rgb_[0] = std::clamp(mr, 0.02f, 0.90f);
+        stock_rim_rgb_[1] = std::clamp(mg, 0.02f, 0.90f);
+        stock_rim_rgb_[2] = std::clamp(mb, 0.02f, 0.90f);
+        has_stock_rim_rgb_ = true;
+      }
+    }
+  }
   // Process-wide cache for shared.shiftbake (19.6 MiB) and tyre .shiftbake packs so guest,
   // traffic, race-pack, and hot-switched Showrooms avoid re-reading & decoding ~21 MiB from disk.
   using BakePkg = decltype(tyre_);
@@ -1210,9 +1275,15 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     if (!disc_root.empty()) {
       cars::FolderRef ref;
       const cars::ShaderFinishParams& base_fp = shader_settings_.normal;
+      std::map<int, bool> metallic_by_seq;
+      for (size_t ci = 0; ci < info.colours.size(); ++ci) {
+        metallic_by_seq[int(info.colours[ci].sequence)] = info.colours[ci].metallic;
+        metallic_by_seq.emplace(int(ci + 1), info.colours[ci].metallic);
+      }
       if (DiscCarCache::instance().find_car_ref(disc_root, info.media_name, ref) &&
           (ref.kind == cars::FolderRef::Kind::kArchive || ref.kind == cars::FolderRef::Kind::kDirectory)) {
-        cars::load_car_shader_overrides(ref.path, car_shader_overrides_, &base_fp, nullptr);
+        cars::load_car_shader_overrides(ref.path, car_shader_overrides_, &base_fp, nullptr,
+                                        &shader_settings_.metallic, &metallic_by_seq);
       }
       cars::Folder folder;
       if (!guest_ && open_disc_car_folder(disc_root, info.media_name, folder)) {
@@ -1285,8 +1356,10 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
               const std::string num_s = ml.substr(19, ml.size() - 23);
               char* stop = nullptr;
               const long idx = std::strtol(num_s.c_str(), &stop, 10);
-              if (stop == num_s.c_str() + num_s.size() && idx >= 1 && idx <= 64) {
-                cars::ShaderFinishParams fp = base_fp;
+              if (stop == num_s.c_str() + num_s.size() && idx >= 0 && idx <= 256) {
+                auto mit = metallic_by_seq.find(int(idx));
+                const bool use_met = (mit != metallic_by_seq.end() && mit->second);
+                cars::ShaderFinishParams fp = use_met ? shader_settings_.metallic : base_fp;
                 if (cars::parse_shader_settings_xml(xml_sv, fp)) {
                   car_shader_overrides_.color_overrides[int(idx)] = fp;
                   car_shader_overrides_.loaded_any = true;
@@ -1298,6 +1371,12 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
                   fp.gauge_emissive_scale != base_fp.gauge_emissive_scale) {
                 car_shader_overrides_.gauge_emissive_scale = fp.gauge_emissive_scale;
                 car_shader_overrides_.has_gauge_emissive_override = true;
+                car_shader_overrides_.loaded_any = true;
+              }
+              float ifs = car_shader_overrides_.interior_final_scale;
+              if (cars::parse_interior_final_scale_xml(xml_sv, ifs)) {
+                car_shader_overrides_.interior_final_scale = ifs;
+                car_shader_overrides_.has_interior_final_scale = true;
                 car_shader_overrides_.loaded_any = true;
               }
             }
@@ -2106,12 +2185,9 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     const bake::Colour* col = colours.empty() ? nullptr : &colours[std::min(options_.colour, colours.size() - 1)];
     active_paint_params_ = (col && col->metallic) ? shader_settings_.metallic : shader_settings_.normal;
     if (col) {
-      if (auto it = car_shader_overrides_.color_overrides.find(int(col->sequence));
-          it != car_shader_overrides_.color_overrides.end()) {
-        active_paint_params_ = it->second;
-      } else if (auto it2 = car_shader_overrides_.color_overrides.find(int(options_.colour + 1));
-                 it2 != car_shader_overrides_.color_overrides.end()) {
-        active_paint_params_ = it2->second;
+      if (const cars::ShaderFinishParams* ov =
+              car_shader_overrides_.find_color_override(int(col->sequence), int(options_.colour + 1))) {
+        active_paint_params_ = *ov;
       }
     }
     sync_paint_shader_uniforms();

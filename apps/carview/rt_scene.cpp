@@ -57,9 +57,10 @@ void as_barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 src_stage, VkAccessFl
 
 // Classifies car material class + flags into RT shader material properties.
 void fill_car_geom_material_raw(const ShowroomPush& push, drive::LampChannel lamp_channel, bool brake_lamp,
-                                float paint_finish_x, RtGeomInfoGpu& g) {
+                                float paint_finish_x, RtGeomInfoGpu& g, const float* stock_rim_rgb = nullptr) {
   const uint32_t klass = uint32_t(std::lround(push.params[0]));
   const uint32_t dflags = uint32_t(std::lround(push.params[1]));
+  const uint32_t submat = uint32_t(std::max(push.params[2], 0.0f) + 0.5f);
   g.material_class = klass;
   g.flags = kRtGeomFlagCarVertex;
   g.tint[0] = push.tint[0];
@@ -152,40 +153,110 @@ void fill_car_geom_material_raw(const ShowroomPush& push, drive::LampChannel lam
     g.tint[3] = 0.76f;
   } else if (klass == 7u) {  // kRim
     g.flags |= kRtGeomFlagMetallic;
-    g.tint[0] = 0.68f;
-    g.tint[1] = 0.70f;
-    g.tint[2] = 0.74f;
-    g.tint[3] = 0.14f;
+    if (submat == 3u || submat == 13u) {
+      g.tint[0] = 0.36f;
+      g.tint[1] = 0.37f;
+      g.tint[2] = 0.39f;
+      g.tint[3] = 0.38f;
+    } else if (submat == 14u) {
+      g.tint[0] = 0.14f;
+      g.tint[1] = 0.145f;
+      g.tint[2] = 0.155f;
+      g.tint[3] = 0.65f;
+    } else if (submat == 4u) {
+      g.tint[0] = 0.46f;
+      g.tint[1] = 0.48f;
+      g.tint[2] = 0.52f;
+      g.tint[3] = 0.24f;
+    } else if ((dflags & kFlagRimPaint) != 0u && submat != 2u) {
+      g.tint[0] = push.tint[0];
+      g.tint[1] = push.tint[1];
+      g.tint[2] = push.tint[2];
+      g.tint[3] = (submat == 1u) ? 0.06f : 0.16f;
+    } else if (stock_rim_rgb) {
+      const float barrel_scale = (submat == 2u) ? 0.72f : 1.0f;
+      g.tint[0] = stock_rim_rgb[0] * barrel_scale;
+      g.tint[1] = stock_rim_rgb[1] * barrel_scale;
+      g.tint[2] = stock_rim_rgb[2] * barrel_scale;
+      g.tint[3] = (submat == 1u) ? 0.06f : (submat == 2u ? 0.45f : 0.16f);
+    } else {
+      const float barrel_scale = (submat == 2u) ? 0.12f : 1.0f;
+      g.tint[0] = 0.68f * barrel_scale * push.tint[0];
+      g.tint[1] = 0.70f * barrel_scale * push.tint[1];
+      g.tint[2] = 0.74f * barrel_scale * push.tint[2];
+      g.tint[3] = (submat == 1u) ? 0.06f : (submat == 2u ? 0.45f : 0.16f);
+    }
   } else if (klass == 8u) {  // kCaliper
     g.flags |= kRtGeomFlagMetallic | kRtGeomFlagClearcoat;
-    g.tint[0] = 0.68f;
-    g.tint[1] = 0.44f;
-    g.tint[2] = 0.12f;
+    const float max_c = std::max({push.tint[0], push.tint[1], push.tint[2]});
+    if (max_c > 1e-3f) {
+      g.tint[0] = push.tint[0];
+      g.tint[1] = push.tint[1];
+      g.tint[2] = push.tint[2];
+    } else {
+      g.tint[0] = 0.22f;
+      g.tint[1] = 0.23f;
+      g.tint[2] = 0.25f;
+    }
     g.tint[3] = 0.22f;
   } else if (klass == 9u) {  // kChrome
-    g.flags |= kRtGeomFlagMetallic | kRtGeomFlagChrome;
-    g.tint[0] = 0.80f;
-    g.tint[1] = 0.82f;
-    g.tint[2] = 0.85f;
-    g.tint[3] = 0.05f;
+    g.flags |= kRtGeomFlagMetallic;
+    if (submat == 24u) {
+      g.tint[0] = 0.34f;
+      g.tint[1] = 0.35f;
+      g.tint[2] = 0.38f;
+      g.tint[3] = 0.24f;
+    } else {
+      g.flags |= kRtGeomFlagChrome;
+      g.tint[0] = 0.80f;
+      g.tint[1] = 0.82f;
+      g.tint[2] = 0.85f;
+      g.tint[3] = 0.05f;
+    }
   } else if (klass == 10u) {  // kCarbon
-    g.flags |= kRtGeomFlagClearcoat;
-    g.tint[0] = 0.07f;
-    g.tint[1] = 0.07f;
-    g.tint[2] = 0.08f;
-    g.tint[3] = 0.18f;
+    if (submat == 25u) {
+      g.tint[0] = 0.032f;
+      g.tint[1] = 0.032f;
+      g.tint[2] = 0.035f;
+      g.tint[3] = 0.38f;
+    } else {
+      g.flags |= kRtGeomFlagClearcoat;
+      g.tint[0] = 0.035f;
+      g.tint[1] = 0.035f;
+      g.tint[2] = 0.038f;
+      g.tint[3] = 0.16f;
+    }
   } else if (klass == 4u || klass == 5u) {  // kInterior / kGauge
     // Cool charcoal automotive cabin reflectance so seats, dash, and driver read crisply through rear glass.
     g.tint[0] = 0.095f;
     g.tint[1] = 0.098f;
     g.tint[2] = 0.105f;
     g.tint[3] = 0.72f;
-  } else {  // kOpaque (grilles, wheel arches, underbody, rubber trim, diffusers)
+  } else {  // kOpaque (grilles, wheel arches, underbody, rubber trim, diffusers, emblems, misc)
     const bool is_grille = (dflags & 256u) != 0u;
-    g.tint[0] = is_grille ? 0.035f : 0.055f;
-    g.tint[1] = is_grille ? 0.035f : 0.055f;
-    g.tint[2] = is_grille ? 0.040f : 0.060f;
-    g.tint[3] = is_grille ? 0.36f : 0.58f;
+    if (submat == 26u) {
+      g.flags |= kRtGeomFlagMetallic;
+      g.tint[0] = 0.68f;
+      g.tint[1] = 0.70f;
+      g.tint[2] = 0.74f;
+      g.tint[3] = 0.12f;
+    } else if (submat == 27u) {
+      g.flags |= kRtGeomFlagMetallic;
+      g.tint[0] = 0.12f;
+      g.tint[1] = 0.125f;
+      g.tint[2] = 0.13f;
+      g.tint[3] = 0.42f;
+    } else if (submat == 29u) {
+      g.tint[0] = 0.55f;
+      g.tint[1] = 0.02f;
+      g.tint[2] = 0.02f;
+      g.tint[3] = 0.32f;
+    } else {
+      g.tint[0] = is_grille ? 0.035f : 0.055f;
+      g.tint[1] = is_grille ? 0.035f : 0.055f;
+      g.tint[2] = is_grille ? 0.040f : 0.060f;
+      g.tint[3] = is_grille ? 0.36f : 0.58f;
+    }
   }
 }
 
@@ -718,13 +789,14 @@ bool RtScene::ensure_car_blas(VkCommandBuffer cmd, const Showroom& car, CarBlasS
     const auto& src_draws = out.use_far ? car.far_draws_ : car.draws_;
     if (out.body_draw_indices.size() == out.body.geoms.size()) {
       const float finish_x = car.frame().paint_finish[0];
+      const float* rim_rgb = car.has_stock_rim_rgb_ ? car.stock_rim_rgb_ : nullptr;
       for (size_t gi = 0; gi < out.body.geoms.size(); ++gi) {
         const int draw_idx = out.body_draw_indices[gi];
         if (draw_idx < 0 || size_t(draw_idx) >= src_draws.size()) continue;
         const Showroom::Draw& d = src_draws[size_t(draw_idx)];
         const uint32_t klass = uint32_t(std::lround(d.push.params[0]));
         if (klass == 1u) {
-          fill_car_geom_material_raw(d.push, d.lamp_channel, d.brake_lamp, finish_x, out.body.geoms[gi]);
+          fill_car_geom_material_raw(d.push, d.lamp_channel, d.brake_lamp, finish_x, out.body.geoms[gi], rim_rgb);
         }
       }
     }
@@ -791,7 +863,8 @@ bool RtScene::ensure_car_blas(VkCommandBuffer cmd, const Showroom& car, CarBlasS
       RtGeomInfoGpu gm{};
       gm.vb_off = uint32_t(d.vertex_offset);
       gm.ib_off = d.first_index;
-      fill_car_geom_material_raw(d.push, d.lamp_channel, d.brake_lamp, car.frame().paint_finish[0], gm);
+      fill_car_geom_material_raw(d.push, d.lamp_channel, d.brake_lamp, car.frame().paint_finish[0], gm,
+                                 car.has_stock_rim_rgb_ ? car.stock_rim_rgb_ : nullptr);
       meta.push_back(gm);
       lamps.push_back(uint8_t(d.lamp_channel));
       kept_draws.push_back(idx);

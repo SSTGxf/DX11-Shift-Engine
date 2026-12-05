@@ -123,7 +123,7 @@ precision mediump float;
 
 const uint kOpaque = 0u, kPaint = 1u, kGlass = 2u, kLamp = 3u, kInterior = 4u, kGauge = 5u,
            kTyre = 6u, kRim = 7u, kCaliper = 8u, kChrome = 9u, kCarbon = 10u, kWorld = 11u;
-const uint kFlagSlot1 = 1u, kFlagMetallic = 2u, kFlagBlurRim = 4u, kFlagLivery = 8u, kFlagNoSlot0 = 16u, kFlagStripe = 32u, kFlagFlat = 64u,
+const uint kFlagSlot1 = 1u, kFlagMetallic = 2u, kFlagBlurRim = 4u, kFlagLivery = 8u, kFlagNoSlot0 = 16u, kFlagStripe = 32u, kFlagRimPaint = 32u, kFlagFlat = 64u,
            kFlagRaceLivery = 128u, kFlagGrille = 256u, kFlagCutout = 512u, kFlagCover = 1024u,
            kFlagLampEmissive = 2048u, kFlagMirror = 4096u, kFlagInstanced = 8192u,
            kFlagNormalMap = 524288u, kFlagNormalUv1 = 1048576u, kFlagDamageMap = 2097152u,
@@ -697,8 +697,10 @@ void main() {
   }
   vec4 t0 = (kIsGlassAdd || (flags & kFlagNoSlot0) != 0u) ? vec4(1.0, 1.0, 1.0, 0.0) : texture(slot0, v_uv0);
   vec4 t1 = vec4(1.0);
+  float cf_scale = (submat == 25u) ? 1.0 : 1.5;
+  highp vec2 cf_uv_tex = ((flags & kFlagNormalUv1) != 0u ? v_uv1 : v_uv0) * cf_scale;
   if (!kIsGlassAdd && (flags & kFlagSlot1) != 0u) {
-    highp vec2 uv1_s = (kAllowOpaqueMats && klass == kCarbon) ? (v_uv1 * 1.5) : v_uv0;
+    highp vec2 uv1_s = (kAllowOpaqueMats && klass == kCarbon) ? cf_uv_tex : v_uv0;
     t1 = texture(slot1, uv1_s);
   }
 
@@ -732,7 +734,7 @@ void main() {
   }
   // Tangent-space normal map perturbation (carbonFiberNormal, sidewall/tread NRM, leather/plastic/stitches NRM).
   if (kAllowOpaqueMats && !kEnvProbe && need_tb_nm) {
-    highp vec2 nm_uv = (klass == kCarbon) ? (v_uv1 * 1.5) : ((flags & kFlagNormalUv1) != 0u ? v_uv1 : v_uv0);
+    highp vec2 nm_uv = (klass == kCarbon) ? cf_uv_tex : ((flags & kFlagNormalUv1) != 0u ? v_uv1 : v_uv0);
     vec2 nm_xy = texture(normal_map, nm_uv).xy * 2.0 - 1.0;
     float nm_strength = (klass == kInterior) ? 0.50 : (klass == kTyre ? 1.15 : 1.0);
     nm_xy *= nm_strength;
@@ -746,12 +748,14 @@ void main() {
   float reflectivity = 0.04;
   float gloss = 0.3;
   float metal = 0.0;
+  float diffuse_scale = 1.0;
   float alpha = 1.0;
   vec3 emissive = vec3(0.0);
   float flake_boost = 0.0;
   bool is_clearcoat = false;
   bool coat_uses_smooth_normal = false;
   bool is_matte_paint = false;
+  bool is_factory_matte = false;
   bool is_fading_spoke = false;
   float coat_mask = 1.0;
   float paint_metallic = 0.0;
@@ -848,13 +852,14 @@ void main() {
                                                         : v_local_pos.xy;
       if ((flags & kFlagCarbonTex) != 0u) {
         highp vec2 cf_uv = cuv * 12.0;
-        vec3 cf_diff = texture(slot1, cf_uv).rgb;
+        vec4 cf_tex = texture(slot1, cf_uv);
         vec2 cf_nm = (texture(normal_map, cf_uv).xy * 2.0 - 1.0) * 0.85;
         float cf_nz = sqrt(max(1.0 - dot(cf_nm, cf_nm), 0.04));
         n = normalize(T_frame * cf_nm.x + B_frame * cf_nm.y + n * cf_nz);
         r = reflect(-view, n);
         nv = clamp(dot(n, view), 0.0, 1.0);
-        paint_col = mix(cf_diff * 0.65, paint_col * cf_diff * 1.45, 0.72);
+        // Shared/carbonFiber.xds stores the two-strand weave blend mask in alpha (cf_tex.a).
+        paint_col = mix(paint_col * 0.22, paint_col * 0.62, cf_tex.a);
       } else {
         highp vec2 wuv = v_local_pos.xz * 55.0 + v_local_pos.yy * 55.0;
         float weave = sin(wuv.x) * cos(wuv.y);
@@ -984,9 +989,10 @@ void main() {
       alpha = is_red ? 0.65 : is_amber ? 0.45 : 0.16;
     } else {
       bool is_windshield = (submat == 20u);
+      bool is_instrument_glass = (submat == 9u);
       bool cockpit_interior_glass = (frame.shadow_bias.y > 0.5) && ((flags & kFlagInstanced) == 0u);
       float raw_wtint = ((flags & kFlagInstanced) == 0u) ? clamp(frame.paint_finish.w, 0.0, 1.0) : 0.0;
-      float wtint = is_windshield ? (raw_wtint * 0.15) : raw_wtint;
+      float wtint = is_instrument_glass ? 0.0 : (is_windshield ? (raw_wtint * 0.15) : raw_wtint);
       // CAR-19: Damp cockpit glass tint when looking outward from the interior camera so
       // dark tinted windows never darken the road ahead or wash out the cabin view.
       if (cockpit_interior_glass) {
@@ -995,7 +1001,7 @@ void main() {
       base = mix(vec3(0.0, 0.01, 0.0072), vec3(0.001, 0.003, 0.0025), wtint);
       reflectivity = cockpit_interior_glass ? 0.018 : 0.047;
       gloss = 0.97;
-      alpha = is_windshield ? mix(0.14, 0.22, raw_wtint) : mix(0.29, 0.88, wtint);
+      alpha = is_instrument_glass ? 0.10 : (is_windshield ? mix(0.14, 0.22, raw_wtint) : mix(0.29, 0.88, wtint));
       if (cockpit_interior_glass) {
         alpha *= (is_windshield ? 0.35 : 0.45);
       }
@@ -1177,23 +1183,39 @@ void main() {
                                       : vec3(0.56, 0.58, 0.62);
     vec3 rim_xml_tint = (!kIsInstPass && frame.rim_shader.w > 0.5 && (flags & kFlagInstanced) == 0u) ? frame.rim_tint_dirt.rgb : vec3(1.0);
     // CAR-27 / CAR-25: Exclude inner barrel (2), disc rotors (3/13), drum brakes (14), and hubs (4) from custom rim paint.
-    vec3 rim_paint = (submat == 2u || submat == 3u || submat == 4u || submat == 13u || submat == 14u)
-                         ? rim_default
-                         : (rim_default * draw_tint.rgb * rim_xml_tint);
+    bool is_brake_or_hub = (submat == 3u || submat == 4u || submat == 13u || submat == 14u);
+    bool is_rim_painted = !is_brake_or_hub && (submat != 2u) && ((flags & kFlagRimPaint) != 0u);
+    vec3 rim_paint = is_rim_painted ? (draw_tint.rgb * rim_xml_tint) : rim_default;
     float wblur = clamp(draw.params.w, 0.0, 1.0);
 #ifndef SHOWROOM_OPAQUE_NO_DISCARD
     if ((flags & kFlagBlurRim) != 0u) {
       float blur_vis = smoothstep(0.05, 0.55, wblur) * clamp(draw_tint.a, 0.0, 1.0);
       if (blur_vis <= 0.004) discard;
       vec4 btex = (flags & kFlagSlot1) != 0u ? t1 : t0;
-      base = mix(rim_paint, btex.rgb * draw_tint.rgb * rim_xml_tint, 0.85);
+      if (is_rim_painted) {
+        float bluma = clamp(dot(btex.rgb, vec3(0.2126, 0.7152, 0.0722)) * 1.45 + 0.12, 0.20, 1.15);
+        base = mix(rim_paint * bluma, btex.rgb * rim_xml_tint, 0.15);
+      } else {
+        base = btex.rgb * rim_xml_tint;
+      }
       alpha = clamp(btex.a * blur_vis, 0.0, 1.0);
       if (alpha <= 0.01) discard;
     } else
 #endif
     if (kAllowOpaqueMats || kIsGlassBlend) {
       if ((flags & kFlagNoSlot0) == 0u) {
-        base = mix(rim_paint, t0.rgb, t0.a);
+        if (is_brake_or_hub) {
+          base = mix(rim_default, t0.rgb, t0.a);
+        } else if (is_rim_painted) {
+          // Aftermarket List_Wheels.RGB or Paint Shop custom rim paint: tint paintable regions
+          // (t0.a == 0) modulated by baked wheel AO luma, keeping center caps/lugs (t0.a == 1) intact.
+          float luma_ao = clamp(dot(t0.rgb, vec3(0.2126, 0.7152, 0.0722)) * 1.45 + 0.12, 0.20, 1.15);
+          base = mix(rim_paint * luma_ao, t0.rgb, t0.a);
+        } else {
+          // Unpainted stock wheel (and inner_rim): preserve OEM baked wheel color directly
+          // (Zonda R gold, Sesto Elemento black, Veyron SS orange).
+          base = t0.rgb * rim_xml_tint;
+        }
       } else {
         base = rim_paint;
       }
@@ -1213,7 +1235,14 @@ void main() {
           float ca = cos(a), sa = sin(a);
           highp vec2 ruv = vec2(0.5) + vec2(ca * duv.x - sa * duv.y, sa * duv.x + ca * duv.y);
           vec4 s0 = texture(slot0, ruv);
-          acc += mix(rim_paint, s0.rgb, s0.a);
+          if (is_brake_or_hub) {
+            acc += mix(rim_default, s0.rgb, s0.a);
+          } else if (is_rim_painted) {
+            float sluma = clamp(dot(s0.rgb, vec3(0.2126, 0.7152, 0.0722)) * 1.45 + 0.12, 0.20, 1.15);
+            acc += mix(rim_paint * sluma, s0.rgb, s0.a);
+          } else {
+            acc += s0.rgb * rim_xml_tint;
+          }
         }
         base = mix(base, acc / 7.0, wblur * 0.92);
         base = mix(base, vec3(dot(base, vec3(0.3, 0.59, 0.11))) * 1.08, wblur * 0.22);
@@ -1224,9 +1253,9 @@ void main() {
       gloss = 0.96;
       reflectivity = 0.72;
     } else if (submat == 2u) {
-      metal = 0.12;
-      gloss = 0.22;
-      reflectivity = 0.03;
+      metal = 0.20;
+      gloss = 0.28;
+      reflectivity = 0.04;
     } else if (submat == 3u || submat == 13u) {
       metal = 0.65;
       gloss = 0.52;
@@ -1301,16 +1330,19 @@ void main() {
     reflectivity = 0.02;
     gloss = 0.05;
   } else if (kAllowOpaqueMats && klass == kCarbon) {
-    base = t0.rgb * ((flags & kFlagSlot1) != 0u ? t1.rgb : vec3(1.0));
+    // Shared/carbonFiber.xds encodes the two-strand weave blend mask in alpha (t1.a),
+    // while t1.rgb is near-black (~0.003 linear) and UV0 tiles ~400x so t0 (nodamage) is unusable.
+    float cf_weave = (flags & kFlagSlot1) != 0u ? t1.a : 0.5;
+    base = mix(vec3(0.015), vec3(0.055), cf_weave);
     is_clearcoat = true;
     coat_uses_smooth_normal = true;
-    paint_metallic = 0.12;
-    paint_scale = 0.85;
-    reflectivity = 0.06;
-    gloss = 0.88;
+    paint_metallic = (submat == 25u) ? 0.05 : 0.12;
+    paint_scale = 1.0;
+    reflectivity = (submat == 25u) ? 0.03 : 0.06;
+    gloss = (submat == 25u) ? 0.65 : 0.90;
   } else if (kAllowOpaqueMats && klass == kOpaque) {
 #ifndef SHOWROOM_OPAQUE_NO_DISCARD
-    // Cutout opaque badges (e.g. manufacturer emblems) carry alpha == 0 white surrounds in slot 0.
+    // Cutout opaque badges (e.g. manufacturer emblems, liveryBadge) carry alpha == 0 surrounds in slot 0.
     if ((flags & kFlagCutout) != 0u && (flags & kFlagGrille) == 0u && (flags & kFlagNoSlot0) == 0u) {
       if (t0.a < 0.35) discard;
       alpha = t0.a;
@@ -1322,6 +1354,30 @@ void main() {
     } else if ((flags & kFlagFlat) != 0u) {
       gloss = 0.15;
       reflectivity = 0.03;
+    } else if (submat == 26u) {
+      // Polished aluminum / chrome hardware emblem: scale diffuse so reflective metal never looks chalky white.
+      base = (flags & kFlagNoSlot0) == 0u ? t0.rgb : vec3(0.75);
+      metal = 0.82;
+      gloss = 0.90;
+      reflectivity = 0.65;
+      diffuse_scale = 0.30;
+    } else if (submat == 27u) {
+      // Dark satin anodized metal (`misc`).
+      base = ((flags & kFlagNoSlot0) == 0u ? t0.rgb : vec3(0.40)) * 0.30;
+      metal = 0.45;
+      gloss = 0.50;
+      reflectivity = 0.12;
+    } else if (submat == 28u) {
+      // Satin-matte dielectric (`matte_colors` / `matte` / `dullplastic`).
+      if ((flags & kFlagNoSlot0) != 0u) base = vec3(0.045, 0.047, 0.050);
+      gloss = 0.18;
+      reflectivity = 0.03;
+    } else if (submat == 29u) {
+      // Red race-kit rollcage / tow-hook (`race_kit_red`).
+      vec3 ao_r = (flags & kFlagNoSlot0) == 0u ? mix(vec3(0.45), clamp(t0.rgb, vec3(0.0), vec3(1.0)), 0.55) : vec3(1.0);
+      base = vec3(0.55, 0.02, 0.02) * ao_r;
+      gloss = 0.62;
+      reflectivity = 0.045;
     } else if (submat == 18u) {
       // Undercarriage / chassis / frame / black & rubber trim: sample Shared/undercarriage.xds
       // when bound in slot 1, modulated by @atlas AO (t0) so undersides never render bright white.
@@ -1401,7 +1457,7 @@ void main() {
       bool has_car_dirt = !inst_dd && ((uint(max(frame.rim_tint_dirt.w, 0.0) + 0.5) & 1u) != 0u);
       float m = 0.5;
       float dirt = 0.0;
-      if (has_car_dirt && (flags & kFlagNoSlot0) == 0u && klass != kRim) {
+      if (has_car_dirt && (flags & kFlagNoSlot0) == 0u && klass != kRim && klass != kCarbon) {
         // Sample authentic per-car dirt_mask.xds on atlas UV0 for authored wheel-arch/rocker splatter.
         vec4 dmsk = texture(shared_dirt_mask, v_uv0);
         m = clamp(max(dmsk.r, max(dmsk.g, dmsk.a)), 0.05, 1.0);
@@ -1617,24 +1673,41 @@ void main() {
     float nh_c = clamp(dot(n_coat, h), 0.0, 1.0);
 
     bool is_inst = kIsInstPass || ((flags & kFlagInstanced) != 0u);
-    float p_fidx = is_inst ? 1.55 : clamp(frame.paint_shader_a.x, 1.0, 5.0);
-    float p_fscl = is_inst ? 0.90 : clamp(frame.paint_shader_a.y, 0.0, 1.5);
-    float p_cube = is_inst ? 1.00 : clamp(frame.paint_shader_a.z, 0.05, 2.0);
+    float p_fidx = 1.55;
+    float p_fscl = 0.90;
+    float p_cube = 1.00;
+    if (klass == kCarbon) {
+      // Carbon fiber owns its own resin clearcoat independent of body paint ShaderSettings XML.
+      p_fidx = 1.95;
+      p_fscl = (submat == 25u) ? 0.25 : 0.85;
+      p_cube = 1.00;
+    } else if (!is_inst) {
+      p_fidx = clamp(frame.paint_shader_a.x, 1.0, 5.0);
+      p_fscl = clamp(frame.paint_shader_a.y, 0.0, 1.5);
+      p_cube = clamp(frame.paint_shader_a.z, 0.0, 2.0);
+    }
+    is_factory_matte = (klass != kCarbon) && (p_fidx <= 1.25 && p_fscl <= 0.30);
     float f0_ratio = (p_fidx - 1.0) / (p_fidx + 1.0);
-    float F0_coat = clamp(f0_ratio * f0_ratio, 0.02, 0.35);
+    float F0_coat = clamp(f0_ratio * f0_ratio, is_factory_matte ? 0.004 : 0.02, 0.35);
     float omv_c = 1.0 - nv_c;
     float omv_c2 = omv_c * omv_c;
     float oml_c = 1.0 - nl_c;
     float oml_c2 = oml_c * oml_c;
     float F_coat_v = clamp(F0_coat + (1.0 - F0_coat) * p_fscl * (omv_c2 * omv_c2 * omv_c), F0_coat, 0.90) * coat_mask;
     float F_coat_l = clamp(F0_coat + (1.0 - F0_coat) * p_fscl * (oml_c2 * oml_c2 * oml_c), F0_coat, 0.90) * coat_mask;
-    float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? 0.58 : 0.72) * p_cube;
-    vec3 coat_refl = env(r_coat, 0.65) * frame.reflect_tint.rgb * occ_refl * coat_env_scale;
-    float coat_ggx = float(ggx_d(nh_c, 0.065)) * 0.022;
-    float xml_spec1 = (!is_inst && frame.paint_shader_a.w > 0.001)
+    // Clearcoat env reflection is decoupled from SpecularCubeScalar (0.0 in Normal.xml);
+    // p_cube scales ONLY the metallic basecoat cube below.
+    float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? 0.58 : 0.72) *
+                           (is_factory_matte ? mix(0.18, 0.65, clamp(p_fscl / 0.30, 0.0, 1.0)) : 1.0);
+    float coat_env_lod = is_factory_matte ? 3.8 : ((klass == kCarbon && submat == 25u) ? 2.2 : 0.65);
+    vec3 coat_refl = env(r_coat, coat_env_lod) * frame.reflect_tint.rgb * occ_refl * coat_env_scale;
+    float coat_rough = is_factory_matte ? 0.32 : ((klass == kCarbon && submat == 25u) ? 0.16 : 0.065);
+    float coat_spec_scale = clamp(p_fscl, 0.0, 1.0);
+    float coat_ggx = float(ggx_d(nh_c, coat_rough)) * 0.022 * coat_spec_scale;
+    float xml_spec1 = (!is_inst && klass != kCarbon && frame.paint_shader_a.w > 0.001)
                           ? float(safe_spec_pow(nh_c, clamp(frame.paint_shader_d.z, 8.0, 256.0))) * frame.paint_shader_a.w * 0.35
                           : 0.0;
-    vec3 coat_spec = (direct_col * (coat_ggx + xml_spec1) * nl_c * lit + dyn_spec_coat) * coat_mask;
+    vec3 coat_spec = (direct_col * (coat_ggx + xml_spec1) * nl_c * lit + dyn_spec_coat * coat_spec_scale) * coat_mask;
 
     float base_atten_direct = (1.0 - F_coat_v) * (1.0 - F_coat_l);
     float base_atten_ibl = 1.0 - F_coat_v;
@@ -1731,7 +1804,7 @@ void main() {
                                  ? (direct_col * spec_pow_v * min((spec_exp + 8.0) * 0.04, 12.0) * ndl * lit * spec_gain +
                                     dyn_spec_std * (klass == kInterior ? spec_gain : 1.0))
                                  : (spec_pow_v * direct_col * spec_gain);
-    colour = base * (1.0 - metal) * diffuse_light + specular_colour * (reflection + highlight) + emissive;
+    colour = base * (1.0 - metal) * diffuse_scale * diffuse_light + specular_colour * (reflection + highlight) + emissive;
     if (kAllowOpaqueMats && !(kMobileFast && kIsInstPass) && klass == kTyre) {
       mediump float nh2 = nh * nh;
       mediump float rubber_spec = (nh2 * nh2 * nh) * 0.16 * ndl * lit;
@@ -1763,9 +1836,11 @@ void main() {
       (kCarPassMode != 0 || (flags & kFlagMirror) == 0u)) {
     // Encode automotive surface gloss into HDR alpha for Phase B Hi-Z SSR (0 on matte/tyre/interior).
     if (is_clearcoat) {
-      out_a = clamp(0.52 * coat_mask, 0.0, 0.58);
+      out_a = is_factory_matte ? 0.0 : clamp(0.52 * coat_mask, 0.0, 0.58);
     } else if (klass == kChrome && submat != 24u) {
       out_a = 0.95;
+    } else if (klass == kOpaque && submat == 26u) {
+      out_a = 0.70;
     } else if (klass == kRim) {
       out_a = (submat == 1u) ? 0.85 : ((submat == 2u || submat == 14u) ? 0.0 : 0.45);
     } else {

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "games/fh1/gameplay/club_menu.h"
 #include "game_hud.h"
 #include "pause_screen.h"
 #include "race_screens.h"
@@ -489,6 +490,62 @@ void draw_filter(ui::List& l, const MapScreenHud& ms, const SceneFrame& f) {
   l.line(f.x(track_x(y0)), f.y(y0 + 3.0f), f.x(track_x(y1)), f.y(y1 - 3.0f), 6.0f * k, kThumb);
 }
 
+void draw_club_map_pins(ui::List& l, const DriveHud& st, const MapScreenHud& ms, float w, float h) {
+  if (!st.map_overlay || st.map_overlay->scale_mpp <= 0.01) return;
+  const auto& markers = club_map_markers();
+  const auto& active_pin = club_map_pin();
+  if (markers.empty() && !active_pin.active) return;
+
+  const float s = std::max(0.25f, std::min(w / 1280.0f, h / 720.0f));
+  const float inv_mpp = float(1.0 / st.map_overlay->scale_mpp);
+  const float half_w = 0.5f * w, half_h = 0.5f * h;
+  const float pulse = 0.5f + 0.5f * std::sin(float(ms.age * 5.0));
+
+  auto draw_one = [&](const ClubMapPin& pin, bool is_pinned) {
+    if (!pin.active) return;
+    const float sx = half_w + float(pin.x - st.map_overlay->center_x) * inv_mpp;
+    const float sy = half_h - float(pin.z - st.map_overlay->center_z) * inv_mpp;
+    if (sx < 24.0f * s || sx > w - 24.0f * s || sy < 48.0f * s || sy > h - 48.0f * s) return;
+
+    const float r = (is_pinned ? 14.0f : 11.0f) * s;
+    const uint32_t ring_col = is_pinned ? ui::fade(ui4::kPink, 0.70f + 0.30f * pulse)
+                                        : (pin.completed ? ui::rgba(190, 175, 110, 180) : ui4::kAmber);
+    // Rotated diamond backing + authentic gold medal badge.
+    l.turn(sx, sy, 0.785398f);
+    l.rect(sx - r, sy - r, sx + r, sy + r, ui::rgba(14, 16, 22, 232));
+    l.frame(sx - r, sy - r, sx + r, sy + r, ring_col, (is_pinned ? 2.4f : 1.8f) * s);
+    l.unturn();
+
+    const float icon_r = r * 0.78f;
+    ui4::badge_icon(l, sx - icon_r, sy - icon_r, sx + icon_r, sy + icon_r, ui4::BadgeIconKind::kGoldMedal,
+                    pin.completed ? ui::rgba(220, 210, 170, 200) : ui4::kWhite);
+
+    if (is_pinned) {
+      const std::string lbl = "1000 CLUB: " + (pin.title.empty() ? pin.location_name : pin.title);
+      ui::TextStyle ts = ui4::style(ui::Font::kE, 11.0f * s, ui4::kWhite, ui::Align::kCenter);
+      const float tw = std::min(240.0f * s, ui::List::measure(lbl, ts) + 18.0f * s);
+      const float ph = 20.0f * s;
+      const float py1 = sy - r - 6.0f * s;
+      const float py0 = py1 - ph;
+      ui4::TiltScope tilt(l, sx, 0.5f * (py0 + py1), ui4::kTiltRad);
+      ui4::pill(l, sx - 0.5f * tw, py0, sx + 0.5f * tw, py1, ui4::kBrushBlack, ui4::PillKind::kMapSmall);
+      l.rect(sx - 0.5f * tw, py0, sx - 0.5f * tw + 3.0f * s, py1, ui4::kAmber);
+      ui4::fit_text(lbl, ts, tw - 14.0f * s, 8.0f * s);
+      l.text(sx + 2.0f * s, py0 + 4.5f * s, lbl, ts);
+    }
+  };
+
+  bool pin_drawn = false;
+  for (const auto& m : markers) {
+    const bool matches_pin = active_pin.active && std::hypot(m.x - active_pin.x, m.z - active_pin.z) < 5.0;
+    if (matches_pin) pin_drawn = true;
+    draw_one(m, matches_pin);
+  }
+  if (active_pin.active && !pin_drawn) {
+    draw_one(active_pin, true);
+  }
+}
+
 }  // namespace
 
 SceneFrame map_screen_frame(float w, float h) { return SceneScreen::frame(w, h); }
@@ -501,6 +558,7 @@ bool draw_map_screen(ui::List& l, const DriveHud& st, const MapScreenHud& ms, fl
   }
   const SceneFrame f = SceneScreen::frame(w, h);
   const bool overlay = ms.filter_open || ms.dialog != MapDialog::kNone;
+  if (!overlay && !ms.details) draw_club_map_pins(l, st, ms, w, h);
   draw_map(l, st, ms, f, false);
   std::vector<std::string> keep;
   if (ms.details && draw_event_ticket(l, st, *ms.details, w, h, false)) {

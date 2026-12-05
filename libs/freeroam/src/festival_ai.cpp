@@ -6,6 +6,7 @@
 #include <queue>
 
 #include "drive/cameras.h"
+#include "drive/vehicle.h"
 
 namespace freeroam {
 namespace {
@@ -361,8 +362,63 @@ void FestivalManager::steer_towards(FestivalAiCar& car, const traffic::P3& aim, 
   car.heading = wrap_angle(car.heading + car.yaw_rate * dt);
 
   const double nfx = std::sin(car.heading), nfz = std::cos(car.heading);
-  car.position.x += (nfx * car.speed + car.knockback_vx) * dt;
-  car.position.z += (nfz * car.speed + car.knockback_vz) * dt;
+  const bool spinning = std::fabs(car.spin_yaw_rate) > 0.3;
+  const double old_x = car.position.x, old_z = car.position.z;
+  // During post-impact spin, slide strictly along knockback/momentum vector while braking
+  // instead of driving forward along the spinning nose direction.
+  const double move_vx = spinning ? car.knockback_vx : (nfx * car.speed + car.knockback_vx);
+  const double move_vz = spinning ? car.knockback_vz : (nfz * car.speed + car.knockback_vz);
+  double next_x = old_x + move_vx * dt;
+  double next_z = old_z + move_vz * dt;
+  const double step_dx = next_x - old_x;
+  const double step_dz = next_z - old_z;
+  const double step_len = std::hypot(step_dx, step_dz);
+  if (step_len > 1e-5) {
+    // Clamp & bounce against .fiz vertical walls/barriers so crashed AI cannot spiral through them.
+    if (const drive::Ground* wg = traffic::active_wall_ground()) {
+      const double ux = step_dx / step_len, uz = step_dz / step_len;
+      constexpr double kCarRadius = 1.8;
+      drive::Hit wh{};
+      if (wg->raycast({old_x, car.position.y + 0.7, old_z}, {ux, 0.0, uz}, step_len + kCarRadius, wh) &&
+          std::fabs(wh.normal.y) < 0.70) {
+        const double allowed = std::max(0.0, wh.distance - kCarRadius);
+        next_x = old_x + ux * allowed;
+        next_z = old_z + uz * allowed;
+        const double nlen = std::hypot(wh.normal.x, wh.normal.z);
+        if (nlen > 1e-4) {
+          const double wnx = wh.normal.x / nlen, wnz = wh.normal.z / nlen;
+          const double vn = car.knockback_vx * wnx + car.knockback_vz * wnz;
+          if (vn < 0.0) {
+            car.knockback_vx = (car.knockback_vx - 1.35 * vn * wnx) * 0.65;
+            car.knockback_vz = (car.knockback_vz - 1.35 * vn * wnz) * 0.65;
+          }
+          if (nfx * wnx + nfz * wnz < -0.2) car.speed *= 0.35;
+          next_x += wnx * 0.05;
+          next_z += wnz * 0.05;
+        } else {
+          car.knockback_vx *= -0.3;
+          car.knockback_vz *= -0.3;
+          car.speed *= 0.3;
+        }
+        car.spin_yaw_rate *= 0.5;
+      }
+    }
+    // Cliff / missing-ground / steep-embankment guard during crash spin or off-road recovery.
+    if (ground_ && (spinning || car.off_road_recovery > 0.0 || std::hypot(car.knockback_vx, car.knockback_vz) > 1.0)) {
+      double probe_y = car.position.y;
+      const bool has_g = ground_(next_x, next_z, car.position.y, probe_y);
+      if (!has_g || (probe_y - car.position.y) > 0.85 || (car.position.y - probe_y) > 2.2) {
+        next_x = old_x;
+        next_z = old_z;
+        car.knockback_vx *= -0.35;
+        car.knockback_vz *= -0.35;
+        car.speed *= 0.25;
+        car.spin_yaw_rate *= 0.5;
+      }
+    }
+  }
+  car.position.x = next_x;
+  car.position.z = next_z;
 
   // Smooth ground elevation, suspension roll, and pitch tracking.
   double y_hint = aim.y;
@@ -936,16 +992,25 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
     const traffic::P3 prev_pos = car.position;
     const bool near_player = car.in_h2h || hdist(car.position, player_pos) < kNearPhysicsDistance;
     // Decay collision knockback, spin yaw rate, suspension pitch reaction, and recovery/ghost timers.
-    const double kb_decay = std::exp(-dt * 4.5);
-    car.knockback_vx *= kb_decay;
-    car.knockback_vz *= kb_decay;
-    if (std::hypot(car.knockback_vx, car.knockback_vz) < 0.05) car.knockback_vx = car.knockback_vz = 0.0;
+    const bool in_spin = std::fabs(car.spin_yaw_rate) > 0.3;
+    const double kb_spd0 = std::hypot(car.knockback_vx, car.knockback_vz);
+    if (kb_spd0 > 0.05) {
+      // Tyre-skid braking deceleration during crash slide + smooth damping.
+      const double skid_decel = (in_spin || car.off_road_recovery > 0.0) ? 9.0 : 5.0;
+      const double kb_spd1 = std::max(0.0, kb_spd0 - skid_decel * dt) * std::exp(-dt * 1.4);
+      const double sc = kb_spd1 / kb_spd0;
+      car.knockback_vx *= sc;
+      car.knockback_vz *= sc;
+    } else {
+      car.knockback_vx = car.knockback_vz = 0.0;
+    }
     car.spin_yaw_rate *= std::exp(-dt * 3.2);
     if (std::fabs(car.spin_yaw_rate) < 0.02) car.spin_yaw_rate = 0.0;
     car.pitch_impulse *= std::exp(-dt * 5.5);
     if (std::fabs(car.pitch_impulse) < 1e-4) car.pitch_impulse = 0.0;
     if (car.off_road_recovery > 0.0) car.off_road_recovery = std::max(0.0, car.off_road_recovery - dt);
     if (car.ghost_timer > 0.0) car.ghost_timer = std::max(0.0, car.ghost_timer - dt);
+    const bool crash_braking = std::fabs(car.spin_yaw_rate) > 0.3 || std::hypot(car.knockback_vx, car.knockback_vz) > 2.5;
 
     const double pi_d = std::clamp(double(car.spec.pi), 100.0, 999.0);
     const double mass_kg = std::clamp(car.spec.mass_kg > 100.0 ? car.spec.mass_kg : 1480.0, 700.0, 3200.0);
@@ -986,13 +1051,15 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
         d_prev = look_d;
       }
       eval_avoidance(car, want_spd, 1.5);
+      if (crash_braking) want_spd = 0.0;
+      else if (car.off_road_recovery > 0.0) want_spd = std::min(want_spd, 14.0);
       tracked_want_spd = want_spd;
-      car.braking = want_spd < car.speed - 1.2;
+      car.braking = crash_braking || (want_spd < car.speed - 1.2);
       const double pi_accel_base = std::clamp(3.8 + (pi_d - 100.0) * 0.0115, 3.8, 14.5);
       const double speed_ratio = std::clamp(car.speed / std::max(base_race_spd, 1.0), 0.0, 1.0);
       const double max_accel = std::max(1.8, pi_accel_base * mass_factor * (1.0 - 0.55 * speed_ratio * speed_ratio));
       const double max_decel = std::clamp((10.5 + (pi_d - 100.0) * 0.006) * std::sqrt(mass_factor), 9.5, 17.5);
-      car.speed += std::clamp(want_spd - car.speed, -max_decel * dt, max_accel * dt);
+      car.speed += std::clamp(want_spd - car.speed, -max_decel * dt, crash_braking ? 0.0 : max_accel * dt);
       car.speed = std::max(0.0, car.speed);
 
       if (!car.pose_initialized) {
@@ -1045,14 +1112,16 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
         d_prev = look_d;
       }
       eval_avoidance(car, want_spd, kLane);
+      if (crash_braking) want_spd = 0.0;
+      else if (car.off_road_recovery > 0.0) want_spd = std::min(want_spd, 14.0);
       tracked_want_spd = want_spd;
       // Drive realistic turn indicators on lane changes or upcoming junction turns.
       const double lat_delta = car.target_lateral - car.lateral;
       if (lat_delta < -0.35 || signed_turn_ahead < -0.45) car.turn_left = true;
       else if (lat_delta > 0.35 || signed_turn_ahead > 0.45) car.turn_right = true;
-      car.braking = want_spd < car.speed - 1.0;
+      car.braking = crash_braking || (want_spd < car.speed - 1.0);
       const double cruise_accel = std::clamp(5.0 + (pi_d - 300.0) * 0.005, 4.5, 8.5) * mass_factor;
-      car.speed += std::clamp(want_spd - car.speed, -10.5 * dt, cruise_accel * dt);
+      car.speed += std::clamp(want_spd - car.speed, -10.5 * dt, crash_braking ? 0.0 : cruise_accel * dt);
       car.speed = std::max(0.0, car.speed);
 
       double look_d = std::clamp(car.speed * 0.65, 7.5, 28.0);
@@ -1099,17 +1168,15 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
     car.reversing = (v_along < -0.5);
     car.rpm = estimate_rpm_for_speed(car.speed, car.spec.pi);
 
-    // Post-crash / stuck ghosting recovery (3.0 s): if a nearby Festival AI car is
-    // wedged or unable to make progress while trying to cruise, enter ghosting so
-    // it cleanly un-clips and resumes cruising without static box pushing.
-    if (near_player && !car.ghosted()) {
+    // Wedged recovery without ghosting: keep collision boxes active while damping
+    // residual spin/knockback and nudging smoothly back toward the lane.
+    if (near_player) {
       const double actual_horiz = std::hypot(car.vx, car.vz);
       const bool wedged = (tracked_want_spd > 4.0 && actual_horiz < 1.5 && car.speed < 2.0) ||
                           (car.off_road_recovery > 0.0 && actual_horiz < 2.0 && car.speed < 2.2);
       if (wedged) {
         car.stuck_timer += dt;
         if (car.stuck_timer >= 2.0) {
-          car.ghost_timer = kCollisionGhostDuration;
           car.stuck_timer = 0.0;
           car.knockback_vx = 0.0;
           car.knockback_vz = 0.0;
@@ -1120,8 +1187,6 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
       } else if (actual_horiz >= 3.0) {
         car.stuck_timer = std::max(0.0, car.stuck_timer - dt * 2.0);
       }
-    } else if (car.ghosted()) {
-      car.stuck_timer = 0.0;
     }
   }
 
@@ -1346,21 +1411,12 @@ FestivalCollisionImpulse FestivalManager::resolve_player_collision(const traffic
     }
     const double ai_dv_x = -(j_mag / ai_mass) * nx;
     const double ai_dv_z = -(j_mag / ai_mass) * nz;
-    // Apply lateral + damped longitudinal knockback strictly through knockback_vx/vz
-    // (never double-adding longitudinal dv to both knockback_v and car.speed).
     const double ai_dv_fwd = ai_dv_x * fx + ai_dv_z * fz;
     const double ai_dv_lat_x = ai_dv_x - ai_dv_fwd * fx;
     const double ai_dv_lat_z = ai_dv_z - ai_dv_fwd * fz;
-    car.knockback_vx += ai_dv_lat_x + ai_dv_fwd * 0.45 * fx;
-    car.knockback_vz += ai_dv_lat_z + ai_dv_fwd * 0.45 * fz;
-    const double kb_mag = std::hypot(car.knockback_vx, car.knockback_vz);
-    if (kb_mag > 12.0) {
-      car.knockback_vx *= 12.0 / kb_mag;
-      car.knockback_vz *= 12.0 / kb_mag;
-    }
     // Realistic lateral/longitudinal lever-arm angular spin & yaw-rate response,
-    // suspension roll/pitch reaction metadata, smooth off-road recovery steering,
-    // and 3.0 s post-crash ghosting on severe or wedged impacts.
+    // suspension roll/pitch reaction metadata, and smooth off-road recovery steering.
+    // Collision boxes remain active after crashes (never ghosted).
     const double ai_lat_imp = -(j_mag * (nx * rx + nz * rz));
     const double ai_long_imp = -(j_mag * (nx * fx + nz * fz));
     const double torque = std::clamp(loc_f, -kHalfL, kHalfL) * ai_lat_imp -
@@ -1372,22 +1428,40 @@ FestivalCollisionImpulse FestivalManager::resolve_player_collision(const traffic
     car.roll = std::clamp(car.roll + std::clamp((ai_lat_imp / ai_mass) * 0.025, -0.18, 0.18), -0.22, 0.22);
     car.pitch_impulse =
         std::clamp(car.pitch_impulse + std::clamp((-ai_long_imp / ai_mass) * 0.016, -0.14, 0.14), -0.18, 0.18);
-    // Impact scrubs forward speed on head-on hits and nudges gently on rear-ends (capped).
-    if (ai_dv_fwd < 0.0) {
-      car.speed = std::max(0.0, car.speed + ai_dv_fwd * 0.65);
-    } else {
-      car.speed = std::min(car.speed + std::min(ai_dv_fwd * 0.25, 5.0), 42.0);
-    }
 
     const double dv_ai = j_mag / ai_mass;
+    if (std::fabs(car.spin_yaw_rate) > 0.3 || dv_ai > 2.5) {
+      // Transfer forward velocity + impact impulse into world-space slide momentum so
+      // spinning cars skid along their momentum vector while braking instead of accelerating
+      // along the spinning nose direction.
+      car.knockback_vx = fx * car.speed + car.knockback_vx + ai_dv_x * 0.75;
+      car.knockback_vz = fz * car.speed + car.knockback_vz + ai_dv_z * 0.75;
+      const double kb_mag = std::hypot(car.knockback_vx, car.knockback_vz);
+      if (kb_mag > 22.0) {
+        car.knockback_vx *= 22.0 / kb_mag;
+        car.knockback_vz *= 22.0 / kb_mag;
+      }
+      car.speed = 0.0;
+    } else {
+      // Apply lateral + damped longitudinal knockback strictly through knockback_vx/vz
+      // (never double-adding longitudinal dv to both knockback_v and car.speed).
+      car.knockback_vx += ai_dv_lat_x + ai_dv_fwd * 0.45 * fx;
+      car.knockback_vz += ai_dv_lat_z + ai_dv_fwd * 0.45 * fz;
+      const double kb_mag = std::hypot(car.knockback_vx, car.knockback_vz);
+      if (kb_mag > 12.0) {
+        car.knockback_vx *= 12.0 / kb_mag;
+        car.knockback_vz *= 12.0 / kb_mag;
+      }
+      // Impact scrubs forward speed on head-on hits and nudges gently on rear-ends (capped).
+      if (ai_dv_fwd < 0.0) {
+        car.speed = std::max(0.0, car.speed + ai_dv_fwd * 0.65);
+      } else {
+        car.speed = std::min(car.speed + std::min(ai_dv_fwd * 0.25, 5.0), 42.0);
+      }
+    }
+
     if (dv_ai > 1.8 || std::fabs(car.lateral - kLane) > 1.8) {
       car.off_road_recovery = std::max(car.off_road_recovery, std::clamp(0.8 + dv_ai * 0.18, 0.8, 3.5));
-    }
-    const bool severe_crash = dv_ai >= 8.0 || std::fabs(car.spin_yaw_rate) >= 2.6 ||
-                              (pen >= 0.55 && car.stuck_timer > 0.5);
-    if (severe_crash) {
-      car.ghost_timer = kCollisionGhostDuration;
-      car.stuck_timer = 0.0;
     }
     if (j_mag > out.impulse_magnitude) {
       out.hit = true;

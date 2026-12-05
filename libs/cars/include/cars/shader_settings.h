@@ -80,6 +80,8 @@ struct CarShaderOverrides {
   BrakeShaderParams brake;
   bool has_gauge_emissive_override = false;
   float gauge_emissive_scale = 3.0f;
+  bool has_interior_final_scale = false;
+  float interior_final_scale = 1.0f;
   bool loaded_any = false;
 
   // Resolves a color override across sparse ColorShaderSettings<N>.xml sequences:
@@ -131,14 +133,21 @@ bool parse_shader_settings_xml_technique(std::string_view xml, std::string_view 
 // Parses RimShaderSettings.xml (<rim_V2>, <rim>, <outer_rim>, or root).
 bool parse_rim_shader_settings_xml(std::string_view xml, RimShaderParams& out);
 
+// Parses optional <interior><FinalScale value="..."/> from per-car ShaderSettings.xml.
+bool parse_interior_final_scale_xml(std::string_view xml, float& out);
+
 // Loads Normal.xml, Metallic.xml, and Matte.xml from media/cars/Shared.zip (or unpacked dir).
 bool load_shader_settings(const std::filesystem::path& shared_zip, ShaderSettingsSet& out,
                           std::string* error = nullptr);
 
 // Loads per-car ColorShaderSettings1..17.xml, RimShaderSettings.xml, BrakeShaderSettings.xml,
-// and ShaderSettings.xml (GaugeEmissiveScale) from a car archive (.zip) or unpacked directory.
+// and ShaderSettings.xml (GaugeEmissiveScale, <interior><FinalScale>) from a car archive (.zip)
+// or unpacked directory. When `metallic_finish` and `metallic_by_seq` are provided, each
+// ColorShaderSettings<N>.xml overlays Metallic.xml if Combo_Colors.Metallic != 0, else `base_finish`.
 bool load_car_shader_overrides(const std::filesystem::path& car_archive_or_dir, CarShaderOverrides& out,
-                               const ShaderFinishParams* base_finish = nullptr, std::string* error = nullptr);
+                               const ShaderFinishParams* base_finish = nullptr, std::string* error = nullptr,
+                               const ShaderFinishParams* metallic_finish = nullptr,
+                               const std::map<int, bool>* metallic_by_seq = nullptr);
 
 // Queries all 102 List_SpecialColors rows from PartsDb.
 bool query_special_colors(const PartsDb& db, std::vector<SpecialColorRow>& out, std::string* error = nullptr);

@@ -374,8 +374,8 @@ BlurRimKind classify_blur_rim(std::string_view technique) {
   const std::string t = lower(std::string(technique));
   if (t == "blur_rim" || t == "blur_rim_v2") return BlurRimKind::kBlurRim;
   if (t == "chrome_blur_rim" || t == "chrome_blur_rim_v2") return BlurRimKind::kChromeBlurRim;
-  if (t == "blur_lip") return BlurRimKind::kBlurLip;
-  if (t == "chrome_blur_lip") return BlurRimKind::kChromeBlurLip;
+  if (t == "blur_lip" || t == "blur_lip_v2") return BlurRimKind::kBlurLip;
+  if (t == "chrome_blur_lip" || t == "chrome_blur_lip_v2") return BlurRimKind::kChromeBlurLip;
   return BlurRimKind::kNone;
 }
 
@@ -501,19 +501,25 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
   (void)role;
   const std::string t = lower(technique);
   // Spinning-rim blur cards (cross-faded with wheel0..3.xds at speed): never kHidden or kGlass.
-  if (t == "blur_rim" || t == "blur_rim_v2" || t == "blur_lip") return MaterialClass::kRim;
-  if (t == "chrome_blur_rim" || t == "chrome_blur_rim_v2" || t == "chrome_blur_lip") return MaterialClass::kChrome;
+  if (t == "blur_rim" || t == "blur_rim_v2" || t == "blur_lip" || t == "blur_lip_v2") return MaterialClass::kRim;
+  if (t == "chrome_blur_rim" || t == "chrome_blur_rim_v2" || t == "chrome_blur_lip" || t == "chrome_blur_lip_v2")
+    return MaterialClass::kChrome;
   // Rear-window heater lines (69 base cars): translucent glass overlay, never opaque @atlas.
   if (t == "defrost_lines") return MaterialClass::kGlass;
   if (transparent) return MaterialClass::kGlass;
   if (t == "black_glass_breakable") return MaterialClass::kGlass;
   // Classify wheel/brake techniques regardless of model role so embedded rims/rotors
   // inside _lod0.carbin or kRotor never fall through to kOpaque.
-  if (t == "rim" || t == "inner_rim" || t == "outer_rim" || t == "wheel_black" ||
-      t == "hub" || t == "rotor" || t == "brake" || t == "drum")
+  if (t == "chrome_rim" || t == "chrome_rim_v2") return MaterialClass::kChrome;
+  if (t == "rim" || t == "rim_v2" || t == "rim_simple" ||
+      t == "inner_rim" || t == "inner_rim_v2" || t == "outer_rim" || t == "outer_rim_v2" ||
+      t == "wheel_black" || t == "hub" || t == "rotor" || t == "brake" || t == "drum" ||
+      starts_with(t, "wheel_emblem") || starts_with(t, "rim_bump_metal"))
     return MaterialClass::kRim;
   if (t == "tire" || t == "sidewall" || t == "tread") return MaterialClass::kTyre;
-  if (t == "body" || t == "body_2" || t == "body_3" || t == "body_simple" || t == "headlight_paint")
+  if (t == "body" || t == "body_2" || t == "body_3" || t == "body_simple" || t == "headlight_paint" ||
+      t == "cockpit_body" || t == "lights_body" || t == "engine_body" ||
+      t == "body_sh" || t == "body_traffic" || t == "sagaris_paint")
     return MaterialClass::kPaint;
   if (t == "caliper") return MaterialClass::kCaliper;
   static const std::set<std::string> kLampExact = {
@@ -531,6 +537,12 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
       starts_with(t, "reverse_light") || starts_with(t, "lights_gls_") ||
       starts_with(t, "drl") || starts_with(t, "slin"))
     return MaterialClass::kLamp;
+  // Carbon fiber & chrome techniques checked before kInterior so cockpit_carbon_fiber / cockpit_chrome*
+  // never fall into generic kInterior.
+  if (t.find("carbon_fiber") != std::string::npos) return MaterialClass::kCarbon;
+  if (starts_with(t, "chrome") || starts_with(t, "cockpit_chrome") ||
+      t == "badge_chrome" || t == "lights_chrome" || t == "brake_chrome")
+    return MaterialClass::kChrome;
   // plastic2 is an exterior body-atlas opaque trim technique (front grilles, chin spoilers,
   // headlight bezels, pillars; 992 exterior subsections across base cars, 0 interior subsections).
   // Keep bump_plastic2 as kInterior while excluding bare plastic2 from digit-stripped kInterior.
@@ -539,17 +551,20 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
       "leather", "cloth", "plastic", "solid", "mottled", "headliner",
       "bump_leather", "bump_plastic", "bump_stitching",
       "seatl_lod0", "seatr_lod0",
-      "metal", "rubber", "stitching", "wood", "cockpit_wood", "interior", "suede"};
+      "metal", "rubber", "stitching", "wood", "cockpit_wood", "interior", "suede",
+      "cockpit_leather", "cockpit_plastic", "cockpit_metal", "cockpit_cloth",
+      "cockpit_suede", "cockpit_rubber", "cockpit_solid", "cockpit_mottled",
+      "cockpit_headliner", "cockpit_stitching",
+      "cockpit_bump_leather", "cockpit_bump_plastic", "cockpit_bump_stitching",
+      "smooth_metal", "brushed_metal"};
   std::string base = t;
   while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back()))) base.pop_back();
-  if (kInterior.count(t) || (!base.empty() && kInterior.count(base))) return MaterialClass::kInterior;
+  if (kInterior.count(t) || (!base.empty() && kInterior.count(base)) || starts_with(t, "cockpit_bump_"))
+    return MaterialClass::kInterior;
   if (t == "gauge_emissive" || t == "z_gauge_emissive_alpha" || t == "gauge_emissive_alpha" ||
       t == "gauge_needle" || t == "cockpit_gauge_needle" || t == "digital_gauge" ||
       t == "cockpit_digital_gauge" || starts_with(t, "cockpit_gauge_emissive"))
     return MaterialClass::kGauge;
-  if (starts_with(t, "chrome")) return MaterialClass::kChrome;
-  if (t == "carbon_fiber" || t == "unicolor_carbon_fiber" || t == "carbon_fiber2" || t == "carbon_fiber_no_env")
-    return MaterialClass::kCarbon;
   return MaterialClass::kOpaque;
 }
 

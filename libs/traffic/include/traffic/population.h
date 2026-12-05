@@ -27,7 +27,16 @@
 #include "traffic/config.h"
 #include "traffic/roads.h"
 
+namespace drive {
+class Ground;
+}
+
 namespace traffic {
+
+// Scoped active collision ground used by kinematic AI (Festival AI & ScriptedCars)
+// to clamp/bounce post-impact spin & knockback against .fiz walls/barriers.
+void set_active_wall_ground(const drive::Ground* ground);
+const drive::Ground* active_wall_ground();
 
 struct Car {
   uint32_t id = 0;          // unique per population
@@ -72,6 +81,11 @@ struct Car {
   double dead_timer = 0;
   double stopped_dead_timer = 0;
   double up_y = 1.0;
+  bool recovering = false;
+  bool recovery_reset_contact = false;
+  double flipped_timer = 0.0;
+  double recovery_stuck_timer = 0.0;
+  double recovery_reverse_timer = 0.0;
 };
 
 struct ExternalVehicle {
@@ -125,7 +139,8 @@ class Population {
   std::vector<Car>& cars() { return cars_; }
   // Moves a car in full physics to its body's pose: finds its place on its
   // road (or the road it has reached) and whether it is back on its line.
-  void follow(size_t index, const P3& body, double heading, double speed, double up_y = 1.0);
+  void follow(size_t index, const P3& body, double heading, double speed, double up_y = 1.0,
+              bool newly_struck = false);
   // A full-physics car's wanted heading change and speed (the host turns
   // them into inputs): the point `ahead` m along its lane.
   P3 lane_point(const Car& car, double ahead) const;

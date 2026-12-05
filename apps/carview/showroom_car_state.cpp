@@ -109,8 +109,11 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       // surface a livery's badges go on. Without a livery the game shows
       // nothing there, while its atlas texels are opaque white, which
       // drew a light patch on the Challenger SRT8 392's door and quarter
-      // (ours, SPEC_QUESTIONS Q31). Drawn only with --livery.
-      if (!options_.livery_overlay && lower(s.technique) == "liverybadge") continue;
+      // (ours, SPEC_QUESTIONS Q31). Draw on HasRaceLivery=1 cars or when
+      // a livery overlay / custom livery is active.
+      const bool show_livery_badge =
+          (stock_ && stock_->race_livery) || options_.livery_overlay || custom_livery_active_;
+      if (!show_livery_badge && lower(s.technique) == "liverybadge") continue;
       // Car models carry a tyre in their rim ("tire"); tyres are drawn from
       // the tyre model.
       if (s.material == MaterialClass::kTyre && model.role != Role::kTyre) continue;
@@ -263,14 +266,32 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         d.is_blur_rim = true;
         flags |= kFlagBlurRim;
       }
-      const bool is_cockpit_chrome =
-          klass == MaterialClass::kChrome &&
-          (model.role == Role::kCockpit || technique == "cockpit_chrome" ||
-           part_name_l == "interior" || part_name_l.rfind("interior", 0) == 0 ||
+      const bool is_exterior_part =
+          part_name_l.rfind("headlight", 0) == 0 || part_name_l.rfind("taillight", 0) == 0 ||
+          part_name_l.rfind("mirror", 0) == 0 || part_name_l.rfind("a_pillar", 0) == 0 ||
+          part_name_l.rfind("hood", 0) == 0 || part_name_l.rfind("body", 0) == 0 ||
+          part_name_l.rfind("bumper", 0) == 0;
+      const bool is_cabin_part =
+          !is_exterior_part &&
+          (part_name_l == "interior" || part_name_l.rfind("interior", 0) == 0 ||
            part_name_l.rfind("seat", 0) == 0 || part_name_l.rfind("cockpit", 0) == 0 ||
-           part_name_l.rfind("dash", 0) == 0 || part_name_l == "steering_wheel");
+           part_name_l.rfind("dash", 0) == 0 || part_name_l == "steering_wheel" ||
+           part_name_l.rfind("cage", 0) == 0 || part_name_l.rfind("console", 0) == 0);
+      const bool is_cockpit_chrome =
+          klass == MaterialClass::kChrome && !is_exterior_part &&
+          (technique == "cockpit_chrome" || technique == "cockpit_chrome2" ||
+           technique.rfind("cockpit_chrome", 0) == 0 || is_cabin_part);
+      // Cabin `badge` and `reflector` subsections inside _cockpit.carbin sample interior_lod0.xds
+      // rather than exterior nodamage / lights atlases.
+      const bool is_cockpit_badge_or_refl =
+          model.role == Role::kCockpit && is_cabin_part && (technique == "badge" || technique == "reflector");
+      if (is_cockpit_badge_or_refl) {
+        klass = MaterialClass::kInterior;
+        d.lamp_channel = drive::LampChannel::kNone;
+        d.brake_lamp = false;
+      }
       // Resolve slot 1 (with fallback for existing v3 .shiftbake packs whose slots[1] was empty).
-      std::string slot1 = s.slots[1];
+      std::string slot1 = is_cockpit_badge_or_refl ? std::string("car:interior_lod0.xds") : s.slots[1];
       if (slot1.empty()) {
         const std::string pname_l = lower(part.name);
         if (d.is_blur_rim) {
@@ -460,10 +481,12 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         const std::string pname_l = lower(part.name);
         const bool is_lamp_glass_part =
             (pname_l == "glasslhl" || pname_l == "glassrhl" || pname_l == "glassltl" || pname_l == "glassrtl" ||
+             pname_l == "lexanlhl" || pname_l == "lexanrhl" || pname_l == "lexanltl" || pname_l == "lexanrtl" ||
              pname_l.rfind("headlight", 0) == 0 || pname_l.rfind("taillight", 0) == 0 ||
              pname_l.rfind("lens", 0) == 0 || pname_l.rfind("foglight", 0) == 0 ||
              pname_l.rfind("indicator", 0) == 0 || pname_l.rfind("sidemarker", 0) == 0 ||
-             technique == "lights_glass" || technique == "light_glass" || technique == "red_glass");
+             technique == "lights_glass" || technique == "light_glass" || technique == "red_glass" ||
+             technique == "lights_gls_noemit");
         if (is_detail_glass || is_lamp_glass_part) {
           float c[3] = {0.55f, 0.58f, 0.6f};
           if (is_detail_glass) {
@@ -496,7 +519,11 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       bool nrm_uv1 = false;
       if (klass == MaterialClass::kCarbon) {
         t_nrm = try_tex({"shared:carbonfibernormal.xds"}, true);
-        nrm_uv1 = true;
+        const float uv0_scale = std::max(std::fabs(s.uv_transform[1]), std::fabs(s.uv_transform[3]));
+        const float uv1_scale = std::max(std::fabs(s.uv_transform[5]), std::fabs(s.uv_transform[7]));
+        // Most retail carbon fiber meshes (Zonda R, Agera, Sesto Elemento) tile UV0 and leave UV1
+        // at (0,0); use UV1 only on rare exceptions (e.g. Veyron SS a_pillar) where UV0 is untiled.
+        nrm_uv1 = (uv0_scale <= 2.0f && uv1_scale > 2.0f);
       } else if (klass == MaterialClass::kTyre) {
         if (technique == "sidewall") t_nrm = try_tex({"tyre:sidewall_nrm"});
         else if (technique == "tread") t_nrm = try_tex({"tyre:tread_nrm"});
@@ -507,26 +534,30 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         // down seatbacks and headrests.
         const float max_uv1_scale = std::max(std::fabs(s.uv_transform[5]), std::fabs(s.uv_transform[7]));
         const bool tiled_uv1 = max_uv1_scale > 2.0f;
+        const std::string itech =
+            (technique.rfind("cockpit_", 0) == 0) ? technique.substr(8) : technique;
         nrm_uv1 = true;
-        if (technique == "bump_leather2" && tiled_uv1) {
+        if (itech == "bump_leather2" && tiled_uv1) {
           t_nrm = try_tex({"car:leather2_nrm.xds", "shared:leather2_nrm.xds", "shared:leather_nrm.xds"}, true);
-        } else if (technique == "bump_leather3" && tiled_uv1) {
+        } else if (itech == "bump_leather3" && tiled_uv1) {
           t_nrm = try_tex({"car:leather3_nrm.xds", "shared:leather3_nrm.xds", "shared:leather_nrm.xds"}, true);
-        } else if (technique == "bump_leather" && tiled_uv1) {
+        } else if (itech == "bump_leather" && tiled_uv1) {
           t_nrm = try_tex({"car:leather_nrm.xds", "shared:leather_nrm.xds"}, true);
-        } else if (technique == "bump_plastic2" && tiled_uv1) {
+        } else if (itech == "bump_plastic2" && tiled_uv1) {
           t_nrm = try_tex({"car:plastic2_nrm.xds", "shared:plastic2_nrm.xds", "shared:plastic_nrm.xds"}, true);
-        } else if (technique == "bump_plastic3" && tiled_uv1) {
+        } else if (itech == "bump_plastic3" && tiled_uv1) {
           t_nrm = try_tex({"car:plastic3_nrm.xds", "shared:plastic3_nrm.xds", "shared:plastic_nrm.xds"}, true);
-        } else if (technique == "bump_plastic" && tiled_uv1) {
+        } else if (itech == "bump_plastic" && tiled_uv1) {
           t_nrm = try_tex({"car:plastic_nrm.xds", "shared:plastic_nrm.xds"}, true);
-        } else if (technique == "bump_stitching") {
+        } else if (itech == "bump_stitching") {
           t_nrm = try_tex({"car:stitches_nrm.xds", "shared:stitches_nrm.xds"}, true);
         }
       }
       if (t_nrm != UINT32_MAX) {
         flags |= kFlagNormalMap;
         if (nrm_uv1) flags |= kFlagNormalUv1;
+      } else if (nrm_uv1 && klass == MaterialClass::kCarbon) {
+        flags |= kFlagNormalUv1;
       }
       // On player kPaint draws, bind Shared/carbonfiber.xds (slot1) + Shared/carbonfibernormal.xds (normal_map)
       // under kFlagCarbonTex so Paint Shop Carbon Fiber finish samples real retail weave textures
@@ -559,13 +590,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       if (klass == MaterialClass::kPaint) {
         const cars::ShaderFinishParams* sp = nullptr;
         if (colour) {
-          if (auto it = car_shader_overrides_.color_overrides.find(int(colour->sequence));
-              it != car_shader_overrides_.color_overrides.end()) {
-            sp = &it->second;
-          } else if (auto it2 = car_shader_overrides_.color_overrides.find(int(options_.colour + 1));
-                     it2 != car_shader_overrides_.color_overrides.end()) {
-            sp = &it2->second;
-          }
+          sp = car_shader_overrides_.find_color_override(int(colour->sequence), int(options_.colour + 1));
         }
         if (!sp && shader_settings_.loaded_from_xml) {
           sp = (flags & kFlagMetallic) ? &shader_settings_.metallic : &shader_settings_.normal;
@@ -575,14 +600,16 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         d.push.tint[3] = std::clamp(car_shader_overrides_.brake.params.paint_scale, 0.15f, 1.85f);
       }
       // Sub-material variant ID encoded in params[2] for showroom.frag:
-      // 1=outer_rim (chrome lip), 2=inner_rim/wheel_black (dark barrel),
+      // 1=outer_rim (chrome lip), 2=inner_rim/wheel_black (barrel),
       // 3=front disc rotor, 13=rear disc rotor, 14=drum brake (non-glowing cast iron),
-      // 4=hub, 5=cockpit metal/metal2, 6=defrost_lines, 9=non-window glass (interior/lamp lenses),
+      // 4=hub, 5=cockpit metal/metal2, 6=defrost_lines, 9=non-window glass (interior/gauge/lamp lenses),
       // 10=mirrorLeft, 11=mirrorMiddle, 12=mirrorRight, 15=cockpit gauge needle,
       // 16=cockpit digital MFD gauge, 17=backlit cluster dial, 18=dark underbody/trim,
       // 20=front windshield (laminated), 21=rear window (tempered),
       // 22=left side window (tempered), 23=right side window (tempered),
-      // 24=cockpit_chrome (dim interior trim chrome).
+      // 24=cockpit_chrome (dim interior trim chrome), 25=cockpit/unicolor carbon fiber,
+      // 26=opaque emblem (polished aluminum), 27=opaque misc (dark satin anodized metal),
+      // 28=opaque matte_colors/matte/dullplastic, 29=opaque race_kit_red.
       float submat_id = 0.0f;
       if (is_defrost) {
         submat_id = 6.0f;
@@ -597,24 +624,36 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         else if (pname_l.find("mirror") != std::string::npos) submat_id = 3.0f;
       } else if (klass == MaterialClass::kGlass && (flags & kFlagCover) == 0u) {
         const std::string pname_l = lower(part.name);
-        if (pname_l == "interior" || pname_l.rfind("headlight", 0) == 0 ||
-            pname_l.rfind("taillight", 0) == 0 || pname_l == "glasslhl" || pname_l == "glassrhl" ||
-            pname_l == "glassltl" || pname_l == "glassrtl" || pname_l.rfind("lens", 0) == 0 ||
+        if (pname_l == "interior" || pname_l == "steering_wheel" ||
+            pname_l.rfind("dash", 0) == 0 || pname_l.rfind("gauge", 0) == 0 ||
+            pname_l.rfind("headlight", 0) == 0 || pname_l.rfind("taillight", 0) == 0 ||
+            pname_l == "glasslhl" || pname_l == "glassrhl" || pname_l == "glassltl" || pname_l == "glassrtl" ||
+            pname_l == "lexanlhl" || pname_l == "lexanrhl" || pname_l == "lexanltl" || pname_l == "lexanrtl" ||
+            pname_l.rfind("lens", 0) == 0 ||
             pname_l.rfind("foglight", 0) == 0 || pname_l.rfind("indicator", 0) == 0 ||
             pname_l.rfind("sidemarker", 0) == 0 ||
             technique == "lights_glass" || technique == "light_glass" || technique == "red_glass") {
           submat_id = 9.0f;
         } else if (pname_l == "glassf" ||
                    (pname_l.rfind("glassf", 0) == 0 && pname_l != "glassfl" && pname_l != "glassfr") ||
+                   pname_l == "lexanf" ||
+                   (pname_l.rfind("lexanf", 0) == 0 && pname_l != "lexanfl" && pname_l != "lexanfr") ||
                    pname_l.find("windshield") != std::string::npos ||
                    pname_l.find("windscreen") != std::string::npos || technique == "frontwindow") {
           submat_id = 20.0f;
-        } else if (pname_l == "glassr" || pname_l.rfind("trunk", 0) == 0 ||
+        } else if (pname_l == "glassr" || pname_l == "lexanr" || pname_l == "lexanrb" ||
+                   pname_l.rfind("lexanr_", 0) == 0 || pname_l.rfind("trunk", 0) == 0 ||
                    pname_l.rfind("hatch", 0) == 0 || pname_l == "rearwindow") {
           submat_id = 21.0f;
-        } else if (pname_l == "glasslf" || pname_l == "glasslr" || pname_l.rfind("doorl", 0) == 0) {
+        } else if (pname_l == "glasslf" || pname_l == "glasslr" ||
+                   pname_l == "lexanlf" || pname_l == "lexanlr" ||
+                   pname_l.rfind("lexanlf", 0) == 0 || pname_l.rfind("lexanlr", 0) == 0 ||
+                   pname_l.rfind("doorl", 0) == 0) {
           submat_id = guest_ ? 21.0f : 22.0f;
-        } else if (pname_l == "glassrf" || pname_l == "glassrr" || pname_l.rfind("doorr", 0) == 0) {
+        } else if (pname_l == "glassrf" || pname_l == "glassrr" ||
+                   pname_l == "lexanrf" || pname_l == "lexanrr" ||
+                   pname_l.rfind("lexanrf", 0) == 0 || pname_l.rfind("lexanrr", 0) == 0 ||
+                   pname_l.rfind("doorr", 0) == 0) {
           submat_id = guest_ ? 21.0f : 23.0f;
         }
       } else if (d.cockpit_role >= 1 || technique == "gauge_needle" || technique == "cockpit_gauge_needle") {
@@ -641,8 +680,8 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       } else if (klass == MaterialClass::kGauge && slot1 == "car:interior_emissive_lod0.xds" && t1 != UINT32_MAX) {
         submat_id = 17.0f;
       } else if (klass == MaterialClass::kRim) {
-        if (technique == "outer_rim") submat_id = 1.0f;
-        else if (technique == "inner_rim" || technique == "wheel_black") submat_id = 2.0f;
+        if (technique == "outer_rim" || technique == "outer_rim_v2") submat_id = 1.0f;
+        else if (technique == "inner_rim" || technique == "inner_rim_v2" || technique == "wheel_black") submat_id = 2.0f;
         else if (technique == "rotor" || technique == "brake" || technique == "drum") {
           // CAR-25: Separate cast-iron drum brakes (submat 14, non-glowing) from glowing disc
           // rotors (submat 3/13) and pass per-axle BrakeSize outer radius in params[3].
@@ -671,6 +710,25 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
             d.push.params[3] = rotor_r;
           }
         } else if (technique == "hub") submat_id = 4.0f;
+        const bool is_paintable_rim_sub =
+            (submat_id != 2.0f && submat_id != 3.0f && submat_id != 4.0f && submat_id != 13.0f && submat_id != 14.0f);
+        if (is_paintable_rim_sub && options_.visual.active && !options_.visual.wheel_is_chrome) {
+          uint32_t rim_rgb = 0;
+          bool apply_rim_tint = false;
+          if (options_.visual.has_rim_paint) {
+            rim_rgb = options_.visual.rim_paint_rgb;
+            apply_rim_tint = true;
+          } else if (!options_.visual.wheel_is_stock && options_.visual.wheel_rgb != 0u) {
+            rim_rgb = options_.visual.wheel_rgb;
+            apply_rim_tint = true;
+          }
+          if (apply_rim_tint) {
+            d.push.tint[0] = srgb_to_linear(float((rim_rgb >> 16) & 0xFF) / 255.0f);
+            d.push.tint[1] = srgb_to_linear(float((rim_rgb >> 8) & 0xFF) / 255.0f);
+            d.push.tint[2] = srgb_to_linear(float(rim_rgb & 0xFF) / 255.0f);
+            flags |= kFlagRimPaint;
+          }
+        }
       } else if (klass == MaterialClass::kChrome) {
         // CAR-27: Enable cutout alpha-test (A2C) on chrome badges with alpha surrounds, and extend
         // dimmed cockpit chrome (submat 24) to _lod0 interior parts as well as _cockpit.carbin.
@@ -680,41 +738,62 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         if (is_cockpit_chrome) {
           submat_id = 24.0f;
         }
+      } else if (klass == MaterialClass::kCarbon) {
+        if (technique.find("unicolor") != std::string::npos || technique.find("cockpit") != std::string::npos ||
+            technique == "carbon_fiber_no_env") {
+          submat_id = 25.0f;
+        }
       } else if (klass == MaterialClass::kInterior) {
         std::string base_name = technique;
+        if (base_name.rfind("cockpit_", 0) == 0) base_name = base_name.substr(8);
         while (!base_name.empty() && std::isdigit(static_cast<unsigned char>(base_name.back()))) base_name.pop_back();
-        if (base_name == "metal") submat_id = 5.0f;
-        else if (base_name == "wood" || technique == "cockpit_wood") submat_id = 19.0f;
-        else if (base_name == "cloth" || base_name == "suede" || base_name == "headliner" ||
-                 base_name == "solid" || base_name == "mottled" || base_name == "rubber") {
+        if (base_name == "metal" || base_name == "smooth_metal" || base_name == "brushed_metal" ||
+            technique == "reflector") {
+          submat_id = 5.0f;
+        } else if (base_name == "wood") {
+          submat_id = 19.0f;
+        } else if (base_name == "cloth" || base_name == "suede" || base_name == "headliner" ||
+                   base_name == "solid" || base_name == "mottled" || base_name == "rubber") {
           // Matte cabin fabrics/rubber (retail Normal.xml: zero specular & zero env reflection).
           submat_id = 23.0f;
         }
         // FORMAT-CARS interior technique albedo scales (ShaderSettings defaults):
         // mottled 0.35, bump_plastic 0.30, wood 0.62, metal 0.85, plastic/cloth/leather/solid 0.50.
-        const float k = base_name == "mottled" ? 0.35f :
-                        base_name == "bump_plastic" ? 0.30f :
-                        (base_name == "wood" || technique == "cockpit_wood") ? 0.62f :
-                        base_name == "metal" ? 0.85f : 0.50f;
+        float k = base_name == "mottled" ? 0.35f :
+                  base_name == "bump_plastic" ? 0.30f :
+                  base_name == "wood" ? 0.62f :
+                  (base_name == "metal" || base_name == "smooth_metal" || base_name == "brushed_metal") ? 0.85f :
+                  (technique == "badge" || technique == "reflector") ? 0.72f : 0.50f;
+        if (car_shader_overrides_.has_interior_final_scale) {
+          k *= std::clamp(car_shader_overrides_.interior_final_scale, 0.55f, 1.35f);
+        }
         d.push.tint[0] = d.push.tint[1] = d.push.tint[2] = k;
       } else if (klass == MaterialClass::kOpaque) {
-        // Retail `badge` technique (e.g. Audi/quattro/manufacturer emblems) stores
-        // transparent surround texels with alpha == 0 and white RGB on the body
-        // DXT5 atlas; alpha-test it cleanly via kFlagCutout.
-        if (technique == "badge" ||
+        // Retail `badge` and `liveryBadge` techniques store transparent surround texels with
+        // alpha == 0 on the body DXT5 atlas; alpha-test cleanly via kFlagCutout.
+        if (technique == "badge" || technique == "liverybadge" ||
             (technique.size() > 6 && technique.compare(technique.size() - 6, 6, "_alpha") == 0)) {
           flags |= kFlagCutout;
         }
-        // Underbody / chassis / frame / black trim / rubber trim techniques sample @atlas AO
-        // (often bright grey/white canvas) or have no slot0 texture; tag submat 18 so showroom.frag
-        // shades them as dark matte underbody charcoal instead of bright white.
         const std::string pname_l = lower(part.name);
-        if (technique == "undercarriage" || technique == "underbody" || technique == "chassis" ||
-            technique == "frame" || technique == "black" || technique == "black_noocclude" ||
-            technique == "black_no_env" || technique == "rubber_trim" || technique == "weatherstrip" ||
-            pname_l.find("undercarriage") != std::string::npos || pname_l.find("underbody") != std::string::npos ||
-            pname_l.find("bumper_frame") != std::string::npos || pname_l.find("radiator") != std::string::npos ||
-            pname_l.find("chassis") != std::string::npos || pname_l.find("engine_bay") != std::string::npos) {
+        if (technique == "race_kit_red" || technique == "racekit_red") {
+          submat_id = 29.0f;
+        } else if (technique == "emblem" || technique.rfind("emblem", 0) == 0) {
+          submat_id = 26.0f;
+        } else if (technique == "misc" || technique == "misc2" || technique == "misc_no_env") {
+          submat_id = 27.0f;
+        } else if (technique == "matte_colors" || technique == "matte" || technique == "dullplastic" ||
+                   technique == "dull_plastic" || technique == "matte_plastic") {
+          submat_id = 28.0f;
+        } else if (technique == "undercarriage" || technique == "underbody" || technique == "chassis" ||
+                   technique == "frame" || technique == "black" || technique == "black_noocclude" ||
+                   technique == "black_no_env" || technique == "rubber_trim" || technique == "weatherstrip" ||
+                   pname_l.find("undercarriage") != std::string::npos || pname_l.find("underbody") != std::string::npos ||
+                   pname_l.find("bumper_frame") != std::string::npos || pname_l.find("radiator") != std::string::npos ||
+                   pname_l.find("chassis") != std::string::npos || pname_l.find("engine_bay") != std::string::npos) {
+          // Underbody / chassis / frame / black trim / rubber trim techniques sample @atlas AO
+          // (often bright grey/white canvas) or have no slot0 texture; tag submat 18 so showroom.frag
+          // shades them as dark matte underbody charcoal instead of bright white.
           submat_id = 18.0f;
         }
       }
@@ -1345,12 +1424,9 @@ void Showroom::preview_colour(size_t index) {
   }
   // Resolve per-color ShaderFinishParams (ColorShaderSettings<seq>.xml -> Shared Metallic/Normal).
   active_paint_params_ = c.metallic ? shader_settings_.metallic : shader_settings_.normal;
-  if (auto it = car_shader_overrides_.color_overrides.find(int(c.sequence));
-      it != car_shader_overrides_.color_overrides.end()) {
-    active_paint_params_ = it->second;
-  } else if (auto it2 = car_shader_overrides_.color_overrides.find(int(index + 1));
-             it2 != car_shader_overrides_.color_overrides.end()) {
-    active_paint_params_ = it2->second;
+  if (const cars::ShaderFinishParams* ov =
+          car_shader_overrides_.find_color_override(int(c.sequence), int(index + 1))) {
+    active_paint_params_ = *ov;
   }
   paint_finish_[0] = c.metallic ? 1.0f : 0.0f;
   for (int r = 0; r < 3; ++r) region_finish_[r][3] = 0.0f;
@@ -1502,14 +1578,22 @@ void Showroom::set_paint_spec(const cars::CarPaintSpec& paint) {
         // Encode per-region or headlight_paint finish override in params[3] (+1 so 0 means body uniform).
         d.push.params[3] = (per_region || force_gloss_hl) ? float(int(eff_finish) + 1) : 0.0f;
       }
-    } else if (klass == MaterialClass::kRim && paint.rims.active &&
+    } else if (klass == MaterialClass::kRim &&
                !options_.visual.wheel_is_chrome && !options_.visual.wheel_is_stock &&
                !options_.visual.wheel_is_exception) {
       // CAR-27 / CAR-25: Never tint inner barrel (2), disc rotors (3/13), drum brakes (14), or hubs (4).
       const int sm = int(d.push.params[2] + 0.5f);
       if (sm != 2 && sm != 3 && sm != 4 && sm != 13 && sm != 14) {
-        const auto lin = to_lin(paint.rims.rgb);
-        for (int k = 0; k < 3; ++k) d.push.tint[k] = lin[k];
+        uint32_t fl = uint32_t(std::lround(d.push.params[1]));
+        if (paint.rims.active) {
+          const auto lin = to_lin(paint.rims.rgb);
+          for (int k = 0; k < 3; ++k) d.push.tint[k] = lin[k];
+          fl |= kFlagRimPaint;
+        } else {
+          for (int k = 0; k < 3; ++k) d.push.tint[k] = d.stock_tint[k];
+          fl = (d.stock_flags & kFlagRimPaint) ? (fl | kFlagRimPaint) : (fl & ~kFlagRimPaint);
+        }
+        d.push.params[1] = float(fl);
       }
     } else if (klass == MaterialClass::kCaliper && paint.calipers.active) {
       // CAR-27: Match stock caliper encoding (direct 0..1 linear channels without sRGB
@@ -1552,6 +1636,11 @@ void Showroom::reset_paint_spec() {
     const auto klass = MaterialClass(uint32_t(d.push.params[0] + 0.5f));
     if (klass == MaterialClass::kRim || klass == MaterialClass::kCaliper) {
       for (int k = 0; k < 4; ++k) d.push.tint[k] = d.stock_tint[k];
+      if (klass == MaterialClass::kRim) {
+        uint32_t fl = uint32_t(std::lround(d.push.params[1]));
+        fl = (d.stock_flags & kFlagRimPaint) ? (fl | kFlagRimPaint) : (fl & ~kFlagRimPaint);
+        d.push.params[1] = float(fl);
+      }
     } else if (klass == MaterialClass::kPaint) {
       for (int k = 0; k < 4; ++k) d.push.tint[k] = d.stock_tint[k];
       uint32_t flags = d.stock_flags;

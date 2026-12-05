@@ -1,4 +1,5 @@
 #include "world/world.h"
+#include "world/world_pvs.h"
 
 #include <algorithm>
 #include <atomic>
@@ -86,12 +87,14 @@ float box_max_extent(const std::array<float, 3>& bmin, const std::array<float, 3
 
 // Bumped whenever what the index records changes (3: the far flag leaves
 // out the CAGE, TERR_CUBE and occluder objects; 4: it also marks objects
-// drawn only with the UberLOD effect), so an older index is rebuilt rather
+// drawn only with the UberLOD effect; 6: TERRCUBE, shadow_caster and
+// shadow_lod excluded from far_level), so an older index is rebuilt rather
 // than reused.
-constexpr const char* kCacheMagic = "shift-world-index 5";
+constexpr const char* kCacheMagic = "shift-world-index 6";
 // WORLD-MATERIALS, Placeholder models: the art tools' missing-material and
 // occluder/shadow-proxy textures (0x2CA5..0x2CA7, 0x2CA9) are never drawn.
 constexpr uint32_t kPlaceholderTextureId = 0x00002CA9u;
+constexpr uint32_t kGrassTextureId = 0x00005007u;
 bool is_placeholder_texture_id(uint32_t id) {
   return id == kPlaceholderTextureId || id == 0x00002CA5u || id == 0x00002CA6u || id == 0x00002CA7u;
 }
@@ -350,7 +353,6 @@ ResolvedMaterialSlots resolve_effect_material(
                                : 20.0f;
     mm.tiling = {1.0f, 1.0f, mask_rep, 2.0f};
   }
-  constexpr uint32_t kGrassTextureId = 0x00005007u;
   if ((mm.albedo != kNoTexture && albedo_tex_id == kGrassTextureId) || has_tok("GRASS")) {
     mm.is_grass = 1;
   }
@@ -642,20 +644,22 @@ const char* surface_name(Surface s) {
 
 bool skipped_object(const std::string& object) {
   const std::string o = lower(object);
-  return has(o, "terr_cube") || has(o, "uberlod") || has(o, "middist") || has(o, "occluder") ||
-         has(o, "underground") || has(o, "_cage") || has(o, "shadowmountain") || has(o, "shadowproxy") ||
-         has(o, "shadowcaster") || has(o, "shdw_") || has(o, "terrainshadow") || has(o, "shadow_terrain") ||
-         has(o, "shadowbox") || has(o, "foothills_grass");
+  return has(o, "terr_cube") || has(o, "terrcube") || has(o, "uberlod") || has(o, "middist") ||
+         has(o, "occluder") || has(o, "underground") || has(o, "_cage") || has(o, "shadowmountain") ||
+         has(o, "shadowproxy") || has(o, "shadowcaster") || has(o, "shadow_caster") || has(o, "shadow_lod") ||
+         has(o, "shdw_") || has(o, "terrainshadow") || has(o, "shadow_terrain") || has(o, "shadowbox") ||
+         has(o, "foothills_grass");
 }
 
 // The far ring's level of an object: 1 MIDDIST, 2 UberLOD, 0 neither.
-// TERR_CUBE objects are not scenery (ours: road and diffuse effects over
-// the terrain's footprint, by their name the cube maps' stand-ins).
+// TERR_CUBE / TERRCUBE objects are not scenery (ours: road and diffuse effects
+// over the terrain's footprint, by their name the cube maps' stand-ins).
 uint8_t far_level(const std::string& object, const std::vector<std::string>& effects) {
   const std::string o = lower(object);
-  if (has(o, "terr_cube") || has(o, "occluder") || has(o, "cage") || has(o, "underground") ||
-      has(o, "shadowmountain") || has(o, "shadowproxy") || has(o, "shadowcaster") ||
-      has(o, "shdw_") || has(o, "terrainshadow") || has(o, "shadow_terrain") || has(o, "shadowbox"))
+  if (has(o, "terr_cube") || has(o, "terrcube") || has(o, "occluder") || has(o, "cage") ||
+      has(o, "underground") || has(o, "shadowmountain") || has(o, "shadowproxy") || has(o, "shadowcaster") ||
+      has(o, "shadow_caster") || has(o, "shadow_lod") || has(o, "shdw_") || has(o, "terrainshadow") ||
+      has(o, "shadow_terrain") || has(o, "shadowbox"))
     return 0;
   if (has(o, "uberlod")) return 2;
   if (!effects.empty()) {
@@ -842,6 +846,16 @@ bool ground_object(const std::string& object) {
   return true;
 }
 
+namespace {
+
+bool is_foliage_material_name(const std::string& material) {
+  const std::string m = lower(material);
+  return has(m, "grass_tuft") || has(m, "grasstuft") || has(m, "foliage") ||
+         has(m, "bush") || has(m, "shrub") || has(m, "weed");
+}
+
+}  // namespace
+
 Surface classify(const std::string& object, const std::string& material) {
   const std::string o = lower(object);
   if (has(o, "river") || has(o, "water") || has(o, "lake")) return Surface::kWater;
@@ -945,11 +959,29 @@ struct World::Impl {
   std::unique_ptr<fh1::PropModels> prop_models;
   TrackMaterialSettings track_settings;
   bool have_props = false;
-  // World-space models referenced by at least one .pvsz visibility zone. Excludes
-  // unreferenced authoring/duplicate terrain sheets (e.g. Foothills_Grass_Area*,
-  // Foothills_New_1, CrowdTERR, Object176..223) that sit 100% coplanar on hills.
+  // Per-model PVS main-view visibility state for world-space models:
+  //   0 = excluded (unreferenced by .pvsz or only shadow/cubemap-only)
+  //   1 = visible on all routes (unrestricted main-view .pvsz reference, or outside table)
+  //   2 = route-gated (visible only when route < 0 or matching pvsz_model_routes[idx])
+  // Excludes unreferenced authoring/duplicate terrain sheets (e.g. Foothills_Grass_Area*,
+  // Foothills_New_1, CrowdTERR, Object176..223), TERRCUBE/shadow-only objects, and
+  // route-gated stage barriers from unrelated routes.
   std::vector<uint8_t> pvsz_visible;
+  std::unordered_map<uint32_t, std::vector<uint32_t>> pvsz_model_routes;
   bool have_pvsz_visibility = false;
+
+  bool world_model_visible(uint32_t idx, int route) const {
+    if (!have_pvsz_visibility || idx >= pvsz_visible.size()) return true;
+    const uint8_t vis = pvsz_visible[idx];
+    if (vis == 0u) return false;
+    if (vis == 1u || route < 0) return true;
+    const auto it = pvsz_model_routes.find(idx);
+    if (it == pvsz_model_routes.end()) return false;
+    for (uint32_t rl : it->second) {
+      if (props.shown_on_route(rl, route)) return true;
+    }
+    return false;
+  }
   // Prebuilt lookup from model member number (e.g. coloradoout.01234.rmb.bin -> 1234)
   // to index in World::models_, eliminating per-gather std::map<string, uint32_t> rebuilds.
   std::unordered_map<uint32_t, uint32_t> model_index_by_member;
@@ -1119,7 +1151,7 @@ bool World::open(const fs::path& colorado, const fs::path& cache, std::string* e
     char magic[8]{};
     uint64_t csz = 0;
     uint32_t count = 0;
-    if (!rd(magic, 8) || std::memcmp(magic, "SHWI0004", 8) != 0) return false;
+    if (!rd(magic, 8) || std::memcmp(magic, "SHWI0005", 8) != 0) return false;
     if (!rd(&csz, 8) || csz != zip_size) return false;
     if (!rd(&count, 4) || count == 0 || count > 2000000u) return false;
     std::vector<ModelInfo> tmp;
@@ -1154,7 +1186,7 @@ bool World::open(const fs::path& colorado, const fs::path& cache, std::string* e
     };
     const uint64_t zsz = uint64_t(zip_size);
     const uint32_t count = uint32_t(models_.size());
-    wr("SHWI0004", 8);
+    wr("SHWI0005", 8);
     wr(&zsz, 8);
     wr(&count, 4);
     for (const auto& m : models_) {
@@ -1263,6 +1295,9 @@ bool World::open(const fs::path& colorado, const fs::path& cache, std::string* e
   }
   impl_->prop_grid.clear();
   impl_->tree_grid.clear();
+  impl_->have_pvsz_visibility = false;
+  impl_->pvsz_visible.clear();
+  impl_->pvsz_model_routes.clear();
   if (!pvs_bytes.empty()) {
     fh1::PropLoadOptions options;
     options.census_first_rule = false;
@@ -1280,26 +1315,48 @@ bool World::open(const fs::path& colorado, const fs::path& cache, std::string* e
       if (props_ok) {
         impl_->prop_models = std::make_unique<fh1::PropModels>(impl_->source, model_prefix(colorado));
         impl_->have_props = true;
-        std::unordered_set<uint32_t> pvsz_members;
+        struct MemberPvszVis {
+          bool unrestricted = false;
+          std::vector<uint32_t> route_lists;
+        };
+        std::unordered_map<uint32_t, MemberPvszVis> pvsz_members;
         pvsz_members.reserve(impl_->table.objects.size() / 4u + 1u);
         for (uint32_t pi = 0; pi < impl_->props.placements.size(); ++pi) {
           const auto& pl = impl_->props.placements[pi];
-          if (pl.store == fh1::PropStore::kPvsz && pl.object_id < impl_->table.objects.size()) {
-            pvsz_members.insert(impl_->table.objects[pl.object_id].member);
+          const bool valid_obj = pl.has_object && pl.object_id < impl_->table.objects.size();
+          const bool non_main =
+              valid_obj && (pvs_object_flags(impl_->table.objects[pl.object_id]) & pvs_flags::kNonMainMask) != 0u;
+          if (pl.store == fh1::PropStore::kPvsz && valid_obj && !non_main) {
+            const uint32_t mem = impl_->table.objects[pl.object_id].member;
+            auto& vis = pvsz_members[mem];
+            const bool is_unrestricted =
+                (pl.route_list == 0u || pl.route_list >= impl_->props.route_lists.size() ||
+                 impl_->props.route_lists[pl.route_list].empty());
+            if (is_unrestricted) {
+              vis.unrestricted = true;
+              vis.route_lists.clear();
+            } else if (!vis.unrestricted) {
+              if (std::find(vis.route_lists.begin(), vis.route_lists.end(), pl.route_list) == vis.route_lists.end()) {
+                vis.route_lists.push_back(pl.route_list);
+              }
+            }
           }
+          if (non_main) continue;
           const auto& t = pl.placement.offset;
           if (std::fabs(t[0]) < 1e-3 && std::fabs(t[1]) < 1e-3 && std::fabs(t[2]) < 1e-3) continue;
           impl_->prop_grid.insert(t[0], t[2], pi);
         }
-        impl_->have_pvsz_visibility = false;
-        impl_->pvsz_visible.clear();
         if (!pvsz_members.empty()) {
           impl_->have_pvsz_visibility = true;
           impl_->pvsz_visible.assign(models_.size(), 1u);
           for (const auto& [mem, idx] : impl_->model_index_by_member) {
-            if (idx < impl_->pvsz_visible.size() && mem <= impl_->table.model_textures.size() &&
-                !pvsz_members.count(mem)) {
+            if (idx >= impl_->pvsz_visible.size() || mem > impl_->table.model_textures.size()) continue;
+            const auto it = pvsz_members.find(mem);
+            if (it == pvsz_members.end()) {
               impl_->pvsz_visible[idx] = 0u;
+            } else if (!it->second.unrestricted) {
+              impl_->pvsz_visible[idx] = 2u;
+              impl_->pvsz_model_routes.emplace(idx, it->second.route_lists);
             }
           }
         }
@@ -1417,13 +1474,13 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
                            uint8_t target_far_level = 0) {
     // The model's texture list (WORLD-MATERIALS): list j for member j + 1.
     const std::vector<uint32_t>* texture_list = nullptr;
-    if (options.render_data && model_index < models_.size()) {
+    if (model_index < models_.size()) {
       const std::string& name = models_[model_index].name;
       const size_t dot = name.find('.');  // <prefix>.NNNNN.rmb.bin
       const unsigned long member = dot != std::string::npos ? std::strtoul(name.c_str() + dot + 1, nullptr, 10) : 0;
       if (member >= 1 && member - 1 < impl_->table.model_textures.size())
         texture_list = &impl_->table.model_textures[member - 1];
-      if (model.uv_offset_scale.empty()) st.default_uv_models.insert(name);
+      if (options.render_data && model.uv_offset_scale.empty()) st.default_uv_models.insert(name);
     }
     size_t submesh_number = 0;  // in file order, for uvOffsetScale
     // FH1 RMB command buffers emit uvOffsetScale (c0) draws grouped by render bucket:
@@ -1508,8 +1565,8 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
       for (size_t si = 0; si < o.submeshes.size(); ++si) {
         const auto& s = o.submeshes[si];
         if (skipped_material(s.material)) continue;
-        const uint8_t solid = !placement && !far && ground_object(o.name);
-        const Surface surface = placement ? Surface::kProp : far ? Surface::kTerrain : classify(o.name, s.material);
+        uint8_t solid = !placement && !far && ground_object(o.name) && !is_foliage_material_name(s.material);
+        Surface surface = placement ? Surface::kProp : far ? Surface::kTerrain : classify(o.name, s.material);
         const auto tri = fh1::rmb_triangle_list(s);
         // The render data: the material, the vertex layout and the UV scale.
         uint32_t mat = kNoTexture;
@@ -1561,6 +1618,13 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             MeshMaterial& mm = resolved.material;
             mm.far = far;
             mm.fade = fade;
+            if (!placement && !far && mm.is_road != 0u &&
+                (surface == Surface::kOther || surface == Surface::kTerrain)) {
+              surface = Surface::kRoad;
+            }
+            if (mm.is_grass != 0u || mm.blend != Blend::kOpaque) {
+              solid = 0u;
+            }
             for (size_t k = 0; k < 3; ++k) {
               const int32_t v = k < m.slots.size() ? m.slots[k] : -2;
               mm.slot_values[k] = v;
@@ -1594,6 +1658,30 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             auto [it, fresh] = material_index.emplace(none.key(), uint32_t(out.materials.size()));
             if (fresh) out.materials.push_back(none);
             mat = it->second;
+          }
+        } else if (s.material_index < model.materials.size()) {
+          const fh1::RmbMaterial& m = model.materials[s.material_index];
+          if (m.effect < model.effects.size()) {
+            const std::string& eff = model.effects[m.effect];
+            if (eff == "UNDERGROUND" || effect_blend(eff) != Blend::kOpaque ||
+                eff.find("GRASS") != std::string::npos) {
+              solid = 0u;
+            }
+            if (solid && texture_list && !m.slots.empty() && m.slots[0] >= 0 &&
+                size_t(m.slots[0]) < texture_list->size()) {
+              const uint32_t rec = (*texture_list)[size_t(m.slots[0])];
+              if (rec < impl_->table.textures.size() && impl_->table.textures[rec].id == kGrassTextureId) {
+                solid = 0u;
+              }
+            }
+            const bool eff_is_road =
+                eff.rfind("H_ROAD", 0) == 0 ||
+                (eff.rfind("H_VBLND", 0) == 0 && eff.rfind("H_VBLND_DECAL", 0) != 0 &&
+                 eff.find("_OPAC") == std::string::npos && eff.find("_OVLY") != std::string::npos);
+            if (!placement && !far && eff_is_road &&
+                (surface == Surface::kOther || surface == Surface::kTerrain)) {
+              surface = Surface::kRoad;
+            }
           }
         }
         auto corner = [&](uint32_t i) {
@@ -1778,7 +1866,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
   for (uint32_t i = 0; i < models_.size(); ++i) {
     const ModelInfo& m = models_[i];
     if (!m.ok || (!m.world_space && !options.local_models)) continue;
-    if (impl_->have_pvsz_visibility && m.world_space && !impl_->pvsz_visible[i]) continue;
+    if (m.world_space && !impl_->world_model_visible(i, options.route)) continue;
     const double dx = std::max({0.0, double(m.box_min[0]) - x, x - double(m.box_max[0])});
     const double dz = std::max({0.0, double(m.box_min[2]) - z, z - double(m.box_max[2])});
     if (dx * dx + dz * dz > r * r) continue;
@@ -1811,7 +1899,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
     for (uint32_t i = 0; i < models_.size(); ++i) {
       const ModelInfo& m = models_[i];
       if (!m.ok || !m.world_space || !m.far) continue;
-      if (impl_->have_pvsz_visibility && !impl_->pvsz_visible[i]) continue;
+      if (!impl_->world_model_visible(i, options.route)) continue;
       const double dx = std::max({0.0, double(m.box_min[0]) - x, x - double(m.box_max[0])});
       const double dz = std::max({0.0, double(m.box_min[2]) - z, z - double(m.box_max[2])});
       if (dx * dx + dz * dz > max_fr * max_fr) continue;
@@ -1849,9 +1937,13 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
     cover = std::make_unique<GroundCover>(x, -z, cover_half, 4.0);
     hole_fill.assign(cover->cell_count(), HoleFillEntry{});
     for (size_t t = 0; t < out.triangles(); ++t)
-      if (out.surface[t] != Surface::kWater)
-        cover->add(out.positions[3 * t], out.positions[3 * t + 1], out.positions[3 * t + 2],
-                   out.surface[t] == Surface::kRoad);
+      if (out.surface[t] != Surface::kWater) {
+        const bool is_road_tri =
+            out.surface[t] == Surface::kRoad ||
+            (options.render_data && t < out.material.size() && out.material[t] < out.materials.size() &&
+             out.materials[out.material[t]].is_road != 0u);
+        cover->add(out.positions[3 * t], out.positions[3 * t + 1], out.positions[3 * t + 2], is_road_tri);
+      }
     // A submesh the far pass draws nothing of: the placeholder texture
     // (WORLD-MATERIALS, Placeholder models) or the UNDERGROUND effect.
     auto drawn = [&](uint32_t model_index, const fh1::RenderModel& model, const fh1::RmbSubmesh& s) {
@@ -2020,6 +2112,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
       for (uint32_t pi : cand_placements) {
         const auto& p = impl_->props.placements[pi];
         if (!p.has_object || p.object_id >= impl_->table.objects.size()) continue;
+        if ((pvs_object_flags(impl_->table.objects[p.object_id]) & pvs_flags::kNonMainMask) != 0u) continue;
         if (options.route >= 0 && !impl_->props.shown_on_route(p.route_list, options.route)) continue;
         const auto& t = p.placement.offset;
         const double dx = t[0] - x, dz = t[2] - z;
@@ -2055,6 +2148,10 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
     const double proxy_overlap_r2 = proxy_overlap_r * proxy_overlap_r;
     for (uint32_t pi : cand_placements) {
       const auto& p = impl_->props.placements[pi];
+      if (p.has_object && p.object_id < impl_->table.objects.size() &&
+          (pvs_object_flags(impl_->table.objects[p.object_id]) & pvs_flags::kNonMainMask) != 0u) {
+        continue;
+      }
       const auto& t = p.placement.offset;
       const double dx = t[0] - x, dz = t[2] - z, d2 = dx * dx + dz * dz;
       const bool distant_tree_band = d2 > prop_r2;

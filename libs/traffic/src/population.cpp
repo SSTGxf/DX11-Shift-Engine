@@ -6,6 +6,8 @@
 namespace traffic {
 namespace {
 
+thread_local const drive::Ground* g_active_wall_ground = nullptr;
+
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kMph = 0.44704;
 constexpr double kLane = 2.2;           // m right of the centre line (SPEC-TRAFFIC, Driving a lane)
@@ -1086,29 +1088,62 @@ void Population::drive(Car& car, double dt, const P3& player, const P3& player_v
   }
 }
 
-void Population::follow(size_t index, const P3& body, double heading, double speed, double up_y) {
+void set_active_wall_ground(const drive::Ground* ground) { g_active_wall_ground = ground; }
+const drive::Ground* active_wall_ground() { return g_active_wall_ground; }
+
+void Population::follow(size_t index, const P3& body, double heading, double speed, double up_y, bool newly_struck) {
   Car& car = cars_[index];
   car.up_y = up_y;
   if (car.road < 0) return;
-  // Its place on its road near where it was (or the road it has reached).
-  const Road& r = roads_.roads()[size_t(car.road)];
-  double best = 1e30, best_s = car.s, best_lat = 0;
-  for (size_t k = 0; k + 1 < r.points.size(); ++k) {
-    if (std::fabs(r.s[k] - car.s) > 60 && std::fabs(r.s[k + 1] - car.s) > 60) continue;
-    const P3 &a = r.points[k], &b = r.points[k + 1];
-    const double dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz;
-    const double t = l2 > 0 ? std::clamp(((body.x - a.x) * dx + (body.z - a.z) * dz) / l2, 0.0, 1.0) : 0;
-    const double px = a.x + dx * t, pz = a.z + dz * t, d = std::hypot(body.x - px, body.z - pz);
-    if (d < best) {
-      best = d;
-      best_s = r.s[k] + t * (r.s[k + 1] - r.s[k]);
-      const double l = std::sqrt(l2);
-      const auto rt = right_of(l > 0 ? dx / l : 0, l > 0 ? dz / l : 1);
-      best_lat = ((body.x - px) * rt[0] + (body.z - pz) * rt[1]) * car.dir;
+  if (!std::isfinite(body.x) || !std::isfinite(body.y) || !std::isfinite(body.z) || !std::isfinite(heading)) {
+    car.road = -1;
+    return;
+  }
+  auto project_on_road = [&](int r_idx, double cur_s, int cur_dir, double& out_best, double& out_s, double& out_lat) {
+    const Road& r = roads_.roads()[size_t(r_idx)];
+    out_best = 1e30;
+    out_s = cur_s;
+    out_lat = 0.0;
+    for (size_t k = 0; k + 1 < r.points.size(); ++k) {
+      if (std::fabs(r.s[k] - cur_s) > 60 && std::fabs(r.s[k + 1] - cur_s) > 60) continue;
+      const P3 &a = r.points[k], &b = r.points[k + 1];
+      const double dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz;
+      const double t = l2 > 0 ? std::clamp(((body.x - a.x) * dx + (body.z - a.z) * dz) / l2, 0.0, 1.0) : 0;
+      const double px = a.x + dx * t, pz = a.z + dz * t, d = std::hypot(body.x - px, body.z - pz);
+      if (d < out_best) {
+        out_best = d;
+        out_s = r.s[k] + t * (r.s[k + 1] - r.s[k]);
+        const double l = std::sqrt(l2);
+        const auto rt = right_of(l > 0 ? dx / l : 0, l > 0 ? dz / l : 1);
+        out_lat = ((body.x - px) * rt[0] + (body.z - pz) * rt[1]) * cur_dir;
+      }
+    }
+  };
+  // Its place on its road near where it was (or re-attach to the nearest road if drifted >15 m).
+  double best = 1e30, best_s = car.s, best_lat = 0.0;
+  project_on_road(car.road, car.s, car.dir, best, best_s, best_lat);
+  if (best > 15.0) {
+    const auto hit = roads_.nearest(body.x, body.z, true, 60.0);
+    if (hit.road >= 0 && hit.distance + 1.0 < best) {
+      const Road& nr = roads_.roads()[size_t(hit.road)];
+      std::array<double, 2> td{};
+      roads_.point_at(hit.road, hit.s, nullptr, &td);
+      const int ndir = nr.oneway ? 1 : ((std::sin(heading) * td[0] + std::cos(heading) * td[1]) >= 0 ? 1 : -1);
+      car.road = hit.road;
+      car.s = hit.s;
+      car.dir = ndir;
+      car.lane_index = 0;
+      car.target_lateral = lane_center(nr, 0);
+      project_on_road(car.road, car.s, car.dir, best, best_s, best_lat);
     }
   }
   const double moved = (best_s - car.s) * car.dir;
-  if (moved > 0) advance(car, moved);
+  if (moved > 0) {
+    advance(car, moved);
+  } else if (moved < 0) {
+    const Road& r = roads_.roads()[size_t(car.road)];
+    car.s = std::clamp(best_s, 0.0, r.length);
+  }
   const double inst_accel = (speed - car.speed) * 120.0;
   car.accel += (inst_accel - car.accel) * 0.25;
   car.speed = speed;
@@ -1118,14 +1153,40 @@ void Population::follow(size_t index, const P3& body, double heading, double spe
   // Off its line: well away from the lane or across it; back once close
   // and pointing along it (ours).
   std::array<double, 2> t;
-  if (car.road >= 0) roads_.point_at(car.road, car.s, nullptr, &t);
-  else t = {std::sin(heading), std::cos(heading)};
+  double road_y = body.y;
+  if (car.road >= 0) {
+    const P3 rp = roads_.point_at(car.road, car.s, nullptr, &t);
+    road_y = rp.y;
+  } else {
+    t = {std::sin(heading), std::cos(heading)};
+  }
+  if (body.y < road_y - 12.0) {
+    car.road = -1;
+    return;
+  }
   const double lane_heading = std::atan2(t[0] * car.dir, t[1] * car.dir);
   const double herr = std::fabs(std::remainder(heading - lane_heading, 2 * kPi));
   const double lerr = std::fabs(best_lat - car.lateral);
-  if (best > 30) car.off_line = true;
-  else if (car.off_line) car.off_line = !(lerr < 0.75 && herr < 0.2);
-  else car.off_line = lerr > 2.8 || herr > 0.85;
+  const bool flipped = (up_y <= 0.5);
+  if (flipped) {
+    car.off_line = true;
+    car.recovering = false;
+  } else if (car.recovering) {
+    // Do not immediately re-trip off_line while smoothly steering back onto the road
+    // unless newly struck or far off the road network.
+    if (newly_struck || best > 35.0) {
+      car.off_line = true;
+      car.recovering = false;
+    } else if (lerr < 1.0 && herr < 0.25) {
+      car.recovering = false;
+    }
+  } else if (best > 30) {
+    car.off_line = true;
+  } else if (car.off_line) {
+    car.off_line = !(lerr < 0.75 && herr < 0.2);
+  } else {
+    car.off_line = lerr > 2.8 || herr > 0.85;
+  }
 }
 
 void Population::step(double dt, const P3& player, const P3& player_velocity, double player_heading,
@@ -1167,11 +1228,26 @@ void Population::step(double dt, const P3& player, const P3& player_velocity, do
     check_overspawn(player);
     next_overspawn_ += config_.overspawn_check_time;
   }
-  // Despawn past the spawn-out distance (and cars that left the network).
+  // Despawn past the spawn-out distance, cars that left the network, non-finite/fallen
+  // bodies, or flipped/rolled cars stuck > 6 s (or > 2 s when far/off-screen).
   for (size_t i = cars_.size(); i-- > 0;) {
-    const double d = hdist(cars_[i].position, player);
-    if (cars_[i].road < 0 || d > despawn_distance(cars_[i])) {
-      if (cars_[i].road >= 0) {
+    auto& c = cars_[i];
+    const bool finite_pos =
+        std::isfinite(c.position.x) && std::isfinite(c.position.y) && std::isfinite(c.position.z);
+    const double d = finite_pos ? hdist(c.position, player) : 1e9;
+    bool underground = false;
+    if (finite_pos && c.road >= 0 && size_t(c.road) < roads_.roads().size()) {
+      const P3 rp = roads_.point_at(c.road, c.s);
+      underground = c.position.y < rp.y - 12.0;
+    }
+    if (c.up_y <= 0.5) {
+      c.flipped_timer += dt;
+    } else {
+      c.flipped_timer = 0.0;
+    }
+    const bool recycle_flipped = (c.flipped_timer >= 6.0) || (c.flipped_timer >= 2.0 && d > 65.0);
+    if (!finite_pos || underground || recycle_flipped || c.road < 0 || d > despawn_distance(c)) {
+      if (c.road >= 0 && finite_pos) {
         stats_.despawned++;
         constexpr size_t kMaxDistanceSamples = 4096;
         if (stats_.despawn_distances.size() < kMaxDistanceSamples) stats_.despawn_distances.push_back(d);
@@ -1191,6 +1267,9 @@ void Population::step(double dt, const P3& player, const P3& player_velocity, do
     car.age += dt;
     // DeadBehavior: hazards after HazardLightDelay, reanimate after ReanimateDelay once stopped & upright.
     if (car.off_line) {
+      car.recovering = false;
+      car.recovery_stuck_timer = 0.0;
+      car.recovery_reverse_timer = 0.0;
       car.dead_timer += dt;
       if (car.dead_timer >= config_.dead_hazard_delay) car.hazard_on = true;
       if (car.speed <= config_.dead_reanimate_max_speed) car.stopped_dead_timer += dt;
@@ -1207,14 +1286,16 @@ void Population::step(double dt, const P3& player, const P3& player_velocity, do
           car.s = hit.s;
           car.dir = ndir;
           car.lane_index = 0;
-          car.target_lateral = kLane;
+          car.target_lateral = lane_center(nr, 0);
           car.avoid_offset = 0;
           car.off_line = false;
+          car.recovering = car.body;
+          car.recovery_reset_contact = car.body;
           car.hazard_on = false;
           car.dead_timer = 0;
           car.stopped_dead_timer = 0;
           if (!car.body) {
-            car.lateral = kLane;
+            car.lateral = car.target_lateral;
             pose(car);
           }
         }
@@ -1223,6 +1304,23 @@ void Population::step(double dt, const P3& player, const P3& player_velocity, do
       car.dead_timer = 0;
       car.stopped_dead_timer = 0;
       car.hazard_on = false;
+      if (car.recovering) {
+        if (car.recovery_reverse_timer > 0.0) {
+          car.recovery_reverse_timer = std::max(0.0, car.recovery_reverse_timer - dt);
+          car.recovery_stuck_timer = 0.0;
+        } else if (std::fabs(car.speed) < 0.6) {
+          car.recovery_stuck_timer += dt;
+          if (car.recovery_stuck_timer >= 1.5) {
+            car.recovery_reverse_timer = 1.6;
+            car.recovery_stuck_timer = 0.0;
+          }
+        } else {
+          car.recovery_stuck_timer = std::max(0.0, car.recovery_stuck_timer - dt * 2.0);
+        }
+      } else {
+        car.recovery_stuck_timer = 0.0;
+        car.recovery_reverse_timer = 0.0;
+      }
     }
     const double pdist = hdist(car.position, player);
     const double t_fade = config_.fade_in_time > 1e-3 ? std::clamp(car.age / config_.fade_in_time, 0.0, 1.0) : 1.0;
@@ -1231,16 +1329,18 @@ void Population::step(double dt, const P3& player, const P3& player_velocity, do
                               ? 1.0
                               : std::clamp((d_out - pdist) / (d_out - config_.max_full_alpha_distance), 0.0, 1.0);
     car.alpha = float(t_fade * d_fade);
-    bool near_actor = pdist < config_.high_lod_distance;
+    // Keep physics body alive with hysteresis (+12 m) until both !off_line && !recovering.
+    const double lod_radius = car.physics ? (config_.high_lod_distance + 12.0) : config_.high_lod_distance;
+    bool near_actor = pdist < lod_radius;
     if (!near_actor) {
       for (const auto& obs : obstacles) {
-        if (obs.race_ai && hdist(car.position, obs.position) < config_.high_lod_distance) {
+        if (obs.race_ai && hdist(car.position, obs.position) < lod_radius) {
           near_actor = true;
           break;
         }
       }
     }
-    car.physics = car.off_line || near_actor;
+    car.physics = car.off_line || car.recovering || near_actor;
   }
   update_junction_reservations();
   for (auto& car : cars_) {

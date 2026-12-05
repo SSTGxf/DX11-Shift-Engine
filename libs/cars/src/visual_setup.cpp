@@ -388,6 +388,7 @@ bool resolve_visual_setup(const PartsDb& db, int64_t car_id, const FittedParts& 
       out.wheel_is_stock = w.is_stock;
       out.wheel_is_exception = w.is_exception;
       out.wheel_is_paintable = w.is_paintable;
+      out.wheel_rgb = w.rgb;
     }
   }
   out.tire_compound_level = std::clamp(int(std::llround(phys.get("List_UpgradeTireCompound.Level", 0.0))), 0, 5);

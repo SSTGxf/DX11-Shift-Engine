@@ -4,6 +4,7 @@
 #include "world/world_anim.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 
@@ -26,8 +27,14 @@ namespace {
 // where the .fiz strip terminates (e.g. off-strip dirt yard east of Bugatti barn).
 class FallbackGround final : public drive::Ground {
  public:
-  FallbackGround(const drive::MeshGround* primary, std::unique_ptr<drive::MeshGround> fallback)
-      : primary_(primary), fallback_(std::move(fallback)) {}
+  FallbackGround(const drive::MeshGround* primary, std::unique_ptr<drive::MeshGround> fallback,
+                 std::vector<uint8_t> unsafe_surfaces = {})
+      : primary_(primary), fallback_(std::move(fallback)), unsafe_surfaces_(std::move(unsafe_surfaces)) {}
+
+  const drive::MeshGround* primary() const { return primary_; }
+  bool is_unsafe_surface(int surface) const {
+    return surface >= 0 && size_t(surface) < unsafe_surfaces_.size() && unsafe_surfaces_[size_t(surface)] != 0;
+  }
 
   bool raycast(const drive::Vec3& origin, const drive::Vec3& dir, double max_distance, drive::Hit& hit) const override {
     if (primary_ && primary_->raycast(origin, dir, max_distance, hit)) return true;
@@ -45,44 +52,53 @@ class FallbackGround final : public drive::Ground {
     } else {
       for (int i = 0; i < n; ++i) hits[i] = {};
     }
-    if (fallback_ && n > 0) {
-      constexpr int kStackCap = 32;
-      drive::SphereQuery stack_q[kStackCap];
-      int stack_idx[kStackCap];
-      drive::SphereHit stack_h[kStackCap];
-      std::vector<drive::SphereQuery> heap_q;
-      std::vector<int> heap_idx;
-      std::vector<drive::SphereHit> heap_h;
-      int missed = 0;
+    if (!fallback_ || n <= 0) return;
+    if (primary_) {
       for (int i = 0; i < n; ++i) {
-        if (hits[i].depth <= 0.0) ++missed;
+        if (hits[i].depth > 0.0) return;
       }
-      if (missed > 0) {
-        drive::SphereQuery* mq = stack_q;
-        int* mi = stack_idx;
-        drive::SphereHit* mh = stack_h;
-        if (missed > kStackCap) {
-          heap_q.resize(size_t(missed));
-          heap_idx.resize(size_t(missed));
-          heap_h.resize(size_t(missed));
-          mq = heap_q.data();
-          mi = heap_idx.data();
-          mh = heap_h.data();
+      drive::Hit gh;
+      if (primary_->raycast({inside.x, inside.y + 2.5, inside.z}, {0.0, -1.0, 0.0}, 12.0, gh)) {
+        return;
+      }
+    }
+    constexpr int kStackCap = 32;
+    drive::SphereQuery stack_q[kStackCap];
+    int stack_idx[kStackCap];
+    drive::SphereHit stack_h[kStackCap];
+    std::vector<drive::SphereQuery> heap_q;
+    std::vector<int> heap_idx;
+    std::vector<drive::SphereHit> heap_h;
+    int missed = 0;
+    for (int i = 0; i < n; ++i) {
+      if (hits[i].depth <= 0.0) ++missed;
+    }
+    if (missed > 0) {
+      drive::SphereQuery* mq = stack_q;
+      int* mi = stack_idx;
+      drive::SphereHit* mh = stack_h;
+      if (missed > kStackCap) {
+        heap_q.resize(size_t(missed));
+        heap_idx.resize(size_t(missed));
+        heap_h.resize(size_t(missed));
+        mq = heap_q.data();
+        mi = heap_idx.data();
+        mh = heap_h.data();
+      }
+      int k = 0;
+      for (int i = 0; i < n; ++i) {
+        if (hits[i].depth <= 0.0) {
+          mq[k] = spheres[i];
+          mi[k] = i;
+          ++k;
         }
-        int k = 0;
-        for (int i = 0; i < n; ++i) {
-          if (hits[i].depth <= 0.0) {
-            mq[k] = spheres[i];
-            mi[k] = i;
-            ++k;
-          }
-        }
-        fallback_->sphere_contacts(inside, mq, missed, mh);
-        for (int j = 0; j < missed; ++j) {
-          if (mh[j].depth > 0.0) {
-            if (mh[j].surface < 0) mh[j].surface = 1;  // Dirt
-            hits[mi[j]] = mh[j];
-          }
+      }
+      fallback_->sphere_contacts(inside, mq, missed, mh);
+      for (int j = 0; j < missed; ++j) {
+        // Off-strip fallback only provides floor-like ground support, never horizontal invisible walls.
+        if (mh[j].depth > 0.0 && mh[j].normal.y >= 0.5) {
+          if (mh[j].surface < 0) mh[j].surface = 1;  // Dirt
+          hits[mi[j]] = mh[j];
         }
       }
     }
@@ -91,18 +107,30 @@ class FallbackGround final : public drive::Ground {
  private:
   const drive::MeshGround* primary_ = nullptr;
   std::unique_ptr<drive::MeshGround> fallback_;
+  std::vector<uint8_t> unsafe_surfaces_;
 };
 
-void drop(const Streamer& streamer, Spawn& s) {
-  auto is_valid_surface = [](const drive::Hit& h, double hy) -> bool {
-    return h.normal.y >= 0.85 && !h.tyre.is_hand_of_god && hy > -45.5;
+bool is_unsafe_spawn_surface(const FallbackGround* fbg, const drive::Hit& h) {
+  if (h.tyre.is_hand_of_god) return true;
+  if (h.surface == kSurfaceInvisible || h.surface == kSurfaceCameraCollision) return true;
+  if (fbg && fbg->is_unsafe_surface(h.surface)) return true;
+  return false;
+}
+
+bool drop(const Streamer& streamer, Spawn& s) {
+  const auto* fbg = dynamic_cast<const FallbackGround*>(&streamer.ground());
+  const drive::Ground& query_ground =
+      (streamer.uses_collision() && fbg && fbg->primary()) ? static_cast<const drive::Ground&>(*fbg->primary())
+                                                           : streamer.ground();
+  auto is_valid_surface = [&](const drive::Hit& h, double hy) -> bool {
+    return h.normal.y >= 0.85 && hy > -45.5 && !is_unsafe_spawn_surface(fbg, h);
   };
   double probe_y = s.position[1] + 2.0;
   double best_y = 0.0;
   bool found = false;
   for (int step = 0; step < 5; ++step) {
     drive::Hit h;
-    if (!streamer.ground().raycast({s.position[0], probe_y, s.position[2]}, {0, -1, 0}, 30.0, h)) break;
+    if (!query_ground.raycast({s.position[0], probe_y, s.position[2]}, {0, -1, 0}, 30.0, h)) break;
     const double hy = probe_y - h.distance;
     if (is_valid_surface(h, hy)) {
       best_y = hy;
@@ -112,13 +140,49 @@ void drop(const Streamer& streamer, Spawn& s) {
   }
   if (found) {
     s.position[1] = best_y + 0.02;
-    return;
+    return true;
   }
-  double y = 0;
-  if (ground_height(streamer.ground(), s.position[0], s.position[2], s.position[1] + 2, y)) s.position[1] = y + 0.02;
+  // High-to-low fallback (y + 60.0 down 120.0 m) so saved coordinates from
+  // ColoradoDirt (up to ~14 m below base Colorado) snap UP onto Colorado ground.
+  const double floor_y = s.position[1] - 60.0;
+  probe_y = s.position[1] + 60.0;
+  double best_diff = 1e30;
+  for (int step = 0; step < 6; ++step) {
+    const double rem = probe_y - floor_y;
+    if (rem <= 0.25) break;
+    drive::Hit h;
+    if (!query_ground.raycast({s.position[0], probe_y, s.position[2]}, {0, -1, 0}, rem, h)) break;
+    const double hy = probe_y - h.distance;
+    if (is_valid_surface(h, hy)) {
+      const double diff = std::fabs(hy - s.position[1]);
+      if (!found || diff < best_diff) {
+        best_y = hy;
+        best_diff = diff;
+        found = true;
+      }
+    }
+    probe_y = hy - 1.5;
+  }
+  if (found) {
+    s.position[1] = best_y + 0.02;
+    return true;
+  }
+  if (!streamer.uses_collision()) {
+    double y = 0;
+    if (ground_height(query_ground, s.position[0], s.position[2], s.position[1] + 2, y)) {
+      s.position[1] = y + 0.02;
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace
+
+std::unique_ptr<drive::Ground> make_fallback_ground_for_test(const drive::MeshGround* primary,
+                                                             std::unique_ptr<drive::MeshGround> fallback) {
+  return std::make_unique<FallbackGround>(primary, std::move(fallback));
+}
 
 bool choose_spawn(const Streamer& streamer, const double* given, const double* near, const double* prefer_heading,
                   Spawn& out, const char** how) {
@@ -127,6 +191,20 @@ bool choose_spawn(const Streamer& streamer, const double* given, const double* n
     out.position = {given[0], given[1], given[2]};
     out.heading = given[3];
     if (how) *how = "given";
+    if (drop(streamer, out) || !streamer.uses_collision()) return true;
+    // Given coordinate has no valid walkable .fiz ground (e.g. Rally-saved or
+    // out-of-bounds coordinate): fall back to nearest road triangle, else kSpawn.
+    Spawn fallback{};
+    if (find_spawn(streamer.mesh(), given[0], given[2], fallback, prefer_heading) && drop(streamer, fallback)) {
+      out = fallback;
+      if (how) *how = "given fallback (nearest road)";
+      return true;
+    }
+    out.position = {kSpawnX, kSpawnY, kSpawnZ};
+    out.heading = spawn_heading();
+    drop(streamer, out);
+    if (how) *how = "given fallback (measured)";
+    return true;
   } else if (near || !streamer.uses_collision()) {
     const double x = near ? near[0] : kDumpCameraX, z = near ? near[1] : kDumpCameraZ;
     if (!find_spawn(streamer.mesh(), x, z, out, prefer_heading)) return false;
@@ -158,13 +236,18 @@ bool recover(const Streamer& streamer, drive::Vehicle& vehicle, Spawn* where) {
 
 bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, double& x, double& y, double& z,
                                bool has_hint_y, double hint_y) {
-  auto is_valid_surface = [](const drive::Hit& h, double hy) -> bool {
-    return h.normal.y >= 0.90 && !h.tyre.is_hand_of_god && hy > -45.5;
+  // When .fiz primary collision is active, query primary_ directly so non-.fiz
+  // visual fallback surfaces (out-of-bounds mountain ledges, roofs) never pass.
+  const auto* fbg = dynamic_cast<const FallbackGround*>(&ground);
+  const drive::Ground& query_ground =
+      (fbg && fbg->primary()) ? static_cast<const drive::Ground&>(*fbg->primary()) : ground;
+  auto is_valid_surface = [&](const drive::Hit& h, double hy) -> bool {
+    return h.normal.y >= 0.90 && hy > -45.5 && !is_unsafe_spawn_surface(fbg, h);
   };
   auto find_ground_y = [&](double px, double pz, bool& open_sky, double& out_y) -> bool {
     open_sky = false;
     drive::Hit top_hit;
-    const bool got_top = ground.raycast({px, 2000.0, pz}, {0, -1, 0}, 4000.0, top_hit);
+    const bool got_top = query_ground.raycast({px, 2000.0, pz}, {0, -1, 0}, 4000.0, top_hit);
     const double y_top = got_top ? (2000.0 - top_hit.distance) : 0.0;
 
     if (has_hint_y) {
@@ -174,7 +257,7 @@ bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, do
       for (int step = 0; step < 4; ++step) {
         drive::Hit h;
         const double rem = probe_y - (hint_y - 17.0);
-        if (rem <= 0.25 || !ground.raycast({px, probe_y, pz}, {0, -1, 0}, rem, h)) break;
+        if (rem <= 0.25 || !query_ground.raycast({px, probe_y, pz}, {0, -1, 0}, rem, h)) break;
         const double hy = probe_y - h.distance;
         if (is_valid_surface(h, hy)) {
           best_y = hy;
@@ -196,7 +279,7 @@ bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, do
     double probe_y = y_top - 1.5;
     for (int step = 0; step < 6; ++step) {
       drive::Hit below;
-      if (!ground.raycast({px, probe_y, pz}, {0, -1, 0}, 60.0, below)) break;
+      if (!query_ground.raycast({px, probe_y, pz}, {0, -1, 0}, 60.0, below)) break;
       const double by = probe_y - below.distance;
       if (is_valid_surface(below, by)) {
         best_y = by;
@@ -213,14 +296,14 @@ bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, do
   auto has_clearance = [&](double px, double py, double pz) -> bool {
     // Reject low ceilings / arch bases (< 2.8 m vertical headroom).
     drive::Hit up;
-    if (ground.raycast({px, py + 0.35, pz}, {0, 1, 0}, 2.8, up)) return false;
+    if (query_ground.raycast({px, py + 0.35, pz}, {0, 1, 0}, 2.8, up)) return false;
     // Reject enclosing walls/pillars/barriers within 3.0 m horizontally at bumper & cabin heights.
     constexpr double kPi = 3.14159265358979323846;
     for (double hy : {0.65, 1.35}) {
       for (int i = 0; i < 8; ++i) {
         const double a = i * (kPi * 0.25);
         drive::Hit side;
-        if (ground.raycast({px, py + hy, pz}, {std::sin(a), 0, std::cos(a)}, 3.0, side) &&
+        if (query_ground.raycast({px, py + hy, pz}, {std::sin(a), 0, std::cos(a)}, 3.0, side) &&
             std::fabs(side.normal.y) < 0.70) {
           return false;
         }
@@ -272,16 +355,13 @@ bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, do
     return true;
   }
 
-  // Fallback: keep the ground elevation below any overhang, or nearest road triangle from mesh.
-  if (find_ground_y(x, z, sky0, y0)) {
-    y = y0;
-    return true;
-  }
+  // Fallback: nearest road triangle from mesh, verified against valid .fiz ground and clearance.
   if (mesh) {
     Spawn fsp;
-    if (find_spawn(*mesh, x, z, fsp)) {
+    if (find_spawn(*mesh, x, z, fsp) && find_ground_y(fsp.position[0], fsp.position[2], sky0, y0) &&
+        has_clearance(fsp.position[0], y0, fsp.position[2])) {
       x = fsp.position[0];
-      y = fsp.position[1];
+      y = y0;
       z = fsp.position[2];
       return true;
     }
@@ -388,8 +468,21 @@ std::unique_ptr<Streamer::Gathered> Streamer::gather_now(double x, double z) con
     std::vector<drive::SurfaceTyre> tyres;
     const size_t n_surf = std::max(collision_->surfaces().size(), collision_->surface_extras().surfaces.size());
     tyres.reserve(n_surf);
+    std::vector<uint8_t> unsafe_surfaces(n_surf, 0);
     for (size_t i = 0; i < n_surf; ++i) {
       tyres.push_back(collision_->surface_tyre(int(i)));
+      if (i == kSurfaceInvisible || i == kSurfaceCameraCollision) {
+        unsafe_surfaces[i] = 1;
+        continue;
+      }
+      std::string nm = collision_->surface_name(int(i));
+      std::transform(nm.begin(), nm.end(), nm.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+      if (nm.empty() || nm == "none" || nm.find("water") != std::string::npos ||
+          nm.find("river") != std::string::npos || nm.find("lake") != std::string::npos ||
+          nm.find("puddle") != std::string::npos || nm.find("handofgod") != std::string::npos ||
+          nm.find("invisible") != std::string::npos || nm.find("camera") != std::string::npos) {
+        unsafe_surfaces[i] = 1;
+      }
     }
     g->ground->set_surface_tyres(tyres);
     // Build a visual terrain fallback for off-strip .fiz edge aprons (e.g. Bugatti barn east).
@@ -442,7 +535,8 @@ std::unique_ptr<Streamer::Gathered> Streamer::gather_now(double x, double z) con
       }
       if (fallback) fallback->set_surface_tyres(std::move(tyres));
     }
-    g->composite_ground = std::make_unique<FallbackGround>(g->ground.get(), std::move(fallback));
+    g->composite_ground =
+        std::make_unique<FallbackGround>(g->ground.get(), std::move(fallback), std::move(unsafe_surfaces));
   } else {
     g->ground = std::make_unique<drive::MeshGround>(std::move(positions), std::move(grip), std::move(surface));
   }

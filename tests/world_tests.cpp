@@ -31,6 +31,11 @@
 #include "world/world.h"
 #include "world/world_pvs.h"
 
+namespace world {
+std::unique_ptr<drive::Ground> make_fallback_ground_for_test(const drive::MeshGround* primary,
+                                                             std::unique_ptr<drive::MeshGround> fallback);
+}  // namespace world
+
 namespace {
 
 int failures = 0;
@@ -228,11 +233,134 @@ void test_pvs_finley_dam_synthetic() {
   CHECK(race_res.contains_local_model(7));
 }
 
+void test_rally_terrcube_and_pvs_non_main() {
+  // Rally names cubemap stand-ins TERRCUBE_* (no underscore) and shadow meshes
+  // shadow_caster / shadow_lod; all must be skipped and excluded from far_level.
+  CHECK(world::skipped_object("TERRCUBE_Zone3_Area02_27"));
+  CHECK(world::skipped_object("TERR_CUBE_Area_01"));
+  CHECK(world::skipped_object("Rally_Shadow_Caster_01"));
+  CHECK(world::skipped_object("Track01_Shadow_LOD_02"));
+  CHECK(!world::skipped_object("Redstone_A02_LOD00"));
+
+  CHECK(world::far_level("TERRCUBE_Zone3_Area02_27") == 0);
+  CHECK(world::far_level("TERRCUBE_Zone3_Area02_27", {"H_BLND1_SPEC"}) == 0);
+  CHECK(world::far_level("Rally_Shadow_Caster_01", {"H_BLND1_SPEC"}) == 0);
+  CHECK(world::far_level("Track01_Shadow_LOD_02", {"H_BLND1_SPEC"}) == 0);
+  CHECK(world::far_level("TERR_Zone_MIDDIST_01_LOD00") == 1);
+  CHECK(world::far_level("UberLOD_01_LOD00") == 2);
+
+  // PVS bit 23 (kShadowOnly) and bit 24 (kCubemapOnly) exclusion via kNonMainMask.
+  auto make_pvs_obj = [](uint16_t member, uint32_t flags) {
+    fh1::PvsObject o;
+    o.member = member;
+    o.field_4 = uint16_t(flags >> 16);
+    o.field_6 = uint16_t(flags & 0xFFFFu);
+    return o;
+  };
+  const fh1::PvsObject terrcube_obj = make_pvs_obj(101, world::pvs_flags::kCubemapOnly | world::pvs_flags::kLodMask);
+  const fh1::PvsObject shadow_obj = make_pvs_obj(102, world::pvs_flags::kShadowOnly | world::pvs_flags::kLodMask);
+  const fh1::PvsObject road_obj = make_pvs_obj(103, world::pvs_flags::kLod0 | world::pvs_flags::kCullPastD2);
+
+  CHECK((world::pvs_object_flags(terrcube_obj) & world::pvs_flags::kNonMainMask) != 0u);
+  CHECK((world::pvs_object_flags(shadow_obj) & world::pvs_flags::kNonMainMask) != 0u);
+  CHECK((world::pvs_object_flags(road_obj) & world::pvs_flags::kNonMainMask) == 0u);
+  CHECK(!world::PvsEvaluator::view_allows_flags(world::pvs_object_flags(terrcube_obj), world::PvsViewKind::kMain));
+  CHECK(!world::PvsEvaluator::view_allows_flags(world::pvs_object_flags(shadow_obj), world::PvsViewKind::kMain));
+  CHECK(world::PvsEvaluator::view_allows_flags(world::pvs_object_flags(road_obj), world::PvsViewKind::kMain));
+
+  // H_ROAD* resolves with is_road != 0 (used to promote Rally dirt roads to Surface::kRoad
+  // for GroundCover), while grass cards (0x5007 / GRASS / non-opaque) are flagged non-solid.
+  const std::array<uint32_t, 8> slots = {1u, world::kNoTexture, world::kNoTexture, world::kNoTexture,
+                                         world::kNoTexture, world::kNoTexture, world::kNoTexture, world::kNoTexture};
+  const auto road_mat = world::resolve_effect_material("H_ROAD_DIFF2_NORM1_AO_LM", slots, slots, {});
+  CHECK(road_mat.material.is_road != 0u);
+  CHECK(road_mat.material.blend == world::Blend::kOpaque);
+  CHECK(road_mat.material.is_grass == 0u);
+
+  const auto grass_card = world::resolve_effect_material("H_DIFF_NORM_OPAC", slots, slots, {}, {}, 0x00005007u);
+  CHECK(grass_card.material.is_grass != 0u);
+  CHECK(grass_card.material.blend != world::Blend::kOpaque);
+}
+
+void test_fallback_ground_sphere_contacts() {
+  // Primary .fiz road: clean flat floor at y = 0 covering x in [-20, 20], z in [-20, 20].
+  std::vector<std::array<float, 3>> primary_tris = {
+      {-20.0f, 0.0f, -20.0f}, {-20.0f, 0.0f, 20.0f}, {20.0f, 0.0f, 20.0f},
+      {-20.0f, 0.0f, -20.0f}, {20.0f, 0.0f, 20.0f},  {20.0f, 0.0f, -20.0f},
+  };
+  drive::MeshGround primary(std::move(primary_tris));
+
+  // Fallback visual mesh containing:
+  //  1. A vertical blocking triangle sitting right across the open .fiz road at z = 1.0
+  //  2. A horizontal floating slab at y = 1.0 over the open .fiz road
+  //  3. An off-strip vertical wall at x = 50, z = 1.0 (outside primary .fiz coverage)
+  //  4. An off-strip flat dirt floor at y = 0.5 around x = 60, z = 0 (outside primary .fiz)
+  std::vector<std::array<float, 3>> fallback_tris = {
+      // 1. Vertical blocking wall on the road at z = 1.0
+      {-5.0f, 0.0f, 1.0f}, {5.0f, 0.0f, 1.0f}, {5.0f, 4.0f, 1.0f},
+      {-5.0f, 0.0f, 1.0f}, {5.0f, 4.0f, 1.0f}, {-5.0f, 4.0f, 1.0f},
+      // 2. Floating horizontal slab over the road at y = 1.0
+      {-5.0f, 1.0f, -5.0f}, {-5.0f, 1.0f, 5.0f}, {5.0f, 1.0f, 5.0f},
+      {-5.0f, 1.0f, -5.0f}, {5.0f, 1.0f, 5.0f},  {5.0f, 1.0f, -5.0f},
+      // 3. Off-strip vertical wall at x = 50, z = 1.0
+      {45.0f, 0.0f, 1.0f}, {55.0f, 0.0f, 1.0f}, {55.0f, 4.0f, 1.0f},
+      {45.0f, 0.0f, 1.0f}, {55.0f, 4.0f, 1.0f}, {45.0f, 4.0f, 1.0f},
+      // 4. Off-strip flat dirt floor at y = 0.5 around (60, 0)
+      {55.0f, 0.5f, -5.0f}, {55.0f, 0.5f, 5.0f}, {65.0f, 0.5f, 5.0f},
+      {55.0f, 0.5f, -5.0f}, {65.0f, 0.5f, 5.0f}, {65.0f, 0.5f, -5.0f},
+  };
+  auto fallback = std::make_unique<drive::MeshGround>(std::move(fallback_tris));
+
+  // Sanity check: querying fallback directly DOES hit the blocking wall on the road.
+  {
+    const drive::Vec3 inside{0.0, 0.8, 0.0};
+    const drive::SphereQuery q{{0.0, 0.8, 0.8}, 0.5};
+    drive::SphereHit raw_hit{};
+    fallback->sphere_contacts(inside, &q, 1, &raw_hit);
+    CHECK(raw_hit.depth > 0.0);
+  }
+
+  auto composite = world::make_fallback_ground_for_test(&primary, std::move(fallback));
+
+  // On open .fiz road: primary has clean ground underneath inside -> ZERO sphere hits
+  // even though fallback has both a vertical wall and a raised slab intersecting the sphere.
+  {
+    const drive::Vec3 inside{0.0, 0.8, 0.0};
+    const drive::SphereQuery q{{0.0, 0.8, 0.8}, 0.5};
+    drive::SphereHit hit{};
+    composite->sphere_contacts(inside, &q, 1, &hit);
+    CHECK(hit.depth == 0.0);
+  }
+
+  // Off-strip (no primary .fiz ground under x = 50): vertical fallback wall (normal.y < 0.5)
+  // must STILL return zero hits so visual scenery never acts as an invisible wall.
+  {
+    const drive::Vec3 inside{50.0, 0.8, 0.0};
+    const drive::SphereQuery q{{50.0, 0.8, 0.8}, 0.5};
+    drive::SphereHit hit{};
+    composite->sphere_contacts(inside, &q, 1, &hit);
+    CHECK(hit.depth == 0.0);
+  }
+
+  // Off-strip (no primary .fiz ground under x = 60): floor-like fallback surface
+  // (normal.y >= 0.5) IS accepted so off-strip yards still support the car.
+  {
+    const drive::Vec3 inside{60.0, 1.0, 0.0};
+    const drive::SphereQuery q{{60.0, 0.8, 0.0}, 0.5};
+    drive::SphereHit hit{};
+    composite->sphere_contacts(inside, &q, 1, &hit);
+    CHECK(hit.depth > 0.0);
+    CHECK(hit.normal.y >= 0.5);
+  }
+}
+
 }  // namespace
 
 int main() {
   test_pvs_obb_and_lod_selector();
   test_pvs_finley_dam_synthetic();
+  test_rally_terrcube_and_pvs_non_main();
+  test_fallback_ground_sphere_contacts();
   if (failures) {
     std::printf("%d synthetic world_tests failure(s)\n", failures);
     return 1;
@@ -607,7 +735,7 @@ int main() {
     CHECK(bg.mesh_ground().triangle_count() > 1000);
 
     // With the lead (carview's live drive), the same move centres the gather
-    // min(150 m, 0.2 x the 750 m collision radius) further along it.
+    // min(regather * 0.5, 75 m, 0.2 x the 750 m collision radius) further along it.
     world::Streamer led(w, world::GatherOptions{}, 200, &collision);
     led.set_async(true);
     led.set_lead(true);
@@ -620,7 +748,7 @@ int main() {
       CHECK(led.update(fx, fz, &changed, &error));
     }
     std::printf("led background gather: centre %.1f %.1f\n", led.centre_x(), led.centre_z());
-    CHECK(changed && std::fabs(led.centre_x() - (fx + 150)) < 1e-6 && std::fabs(led.centre_z() - fz) < 1e-6);
+    CHECK(changed && std::fabs(led.centre_x() - (fx + 75)) < 1e-6 && std::fabs(led.centre_z() - fz) < 1e-6);
   }
 
   // Horizon Festival gather: physics-only .fiz PVS entries are classified separately

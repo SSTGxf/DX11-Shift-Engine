@@ -55,13 +55,28 @@ drive::Input Bodies::drive_input(const Car& car, const drive::Vehicle& v, double
     in.steer = prev_steer;
     return in;
   }
-  const double look_d = std::clamp(speed * 0.75, 7.5, 24.0);
+  const double look_d =
+      car.recovering ? std::clamp(std::fabs(speed) * 0.75, 10.0, 22.0) : std::clamp(speed * 0.75, 7.5, 24.0);
   const P3 aim = pop_.lane_point(car, look_d);
   const Vec3 pos = v.position();
   const Vec3 local = drive::rotate_inverse(v.orientation(), Vec3{aim.x - pos.x, 0, aim.z - pos.z});
   const double d2 = local.x * local.x + local.z * local.z;
   const auto& p = v.params();
   const double wheelbase = std::max(1.5, std::fabs(p.wheel_centres[0].z - p.wheel_centres[2].z));
+  constexpr double kSteerRate = 2.6;  // full-lock units per second
+  const double max_step = kSteerRate * drive::Vehicle::kStep;
+
+  // Post-crash recovery 3-point turn: gently reverse & counter-steer when facing >90 deg away
+  // from the lane aim point or wedged against an obstacle.
+  if (car.recovering && (car.recovery_reverse_timer > 0.0 || (local.z < -0.5 && speed < 2.5))) {
+    const double want_steer = (local.x >= 0.0) ? -0.95 : 0.95;
+    prev_steer += std::clamp(want_steer - prev_steer, -max_step, max_step);
+    in.steer = prev_steer;
+    in.throttle = 0.0;
+    in.brake = (speed > -3.5) ? 0.65 : 0.15;
+    return in;
+  }
+
   // Pure pursuit with speed-safe lateral acceleration cap and smooth steer rate clamping.
   double delta = d2 > 1e-6 ? std::atan(2.0 * wheelbase * local.x / d2) : 0.0;
   const double v_eff = std::max(speed, 2.5);
@@ -69,11 +84,10 @@ drive::Input Bodies::drive_input(const Car& car, const drive::Vehicle& v, double
   delta = std::clamp(delta, -grip_lock, grip_lock);
   const double want_steer =
       std::clamp((delta * std::clamp(o_.steering_multiplier, 0.4, 2.0)) / std::max(0.05, p.max_steer), -1.0, 1.0);
-  constexpr double kSteerRate = 2.6;  // full-lock units per second
-  const double max_step = kSteerRate * drive::Vehicle::kStep;
   prev_steer += std::clamp(want_steer - prev_steer, -max_step, max_step);
   in.steer = prev_steer;
   double target = car.target;
+  if (car.recovering) target = std::min(target, 10.0);
   if (o_.gear_max_speed[3] > 0.0) target = std::min(target, o_.gear_max_speed[3]);
   speed_input(target, speed, o_, in);
   return in;
@@ -196,19 +210,44 @@ void Bodies::step(const drive::Ground& ground, drive::Vehicle* player) {
                                                                                        : bodies_.erase(it);
   // Make the new ones on the move, from the lane pose (verify ground exists first so
   // Race AI promotions near streamed collision edges never drop a car through a hole).
-  for (const auto& c : cars) {
+  for (auto& c : cars) {
     if (!c.physics || bodies_.count(c.id)) continue;
     const drive::CarParams* p = params_(c.model);
     if (!p) continue;
     drive::Hit hit;
-    if (!ground.raycast({c.position.x, c.position.y + 4.0, c.position.z}, {0, -1, 0}, 12.0, hit)) continue;
+    double hit_y = c.position.y;
+    bool got_ground = false;
+    if (ground.raycast({c.position.x, c.position.y + 4.0, c.position.z}, {0, -1, 0}, 12.0, hit)) {
+      hit_y = (c.position.y + 4.0) - hit.distance;
+      got_ground = true;
+    } else if (ground.raycast({c.position.x, c.position.y + 12.0, c.position.z}, {0, -1, 0}, 30.0, hit)) {
+      hit_y = (c.position.y + 12.0) - hit.distance;
+      // Step beneath an overpass/canopy roof if the first high hit is well above road height.
+      if (hit_y > c.position.y + 3.5) {
+        drive::Hit below;
+        if (ground.raycast({c.position.x, hit_y - 1.5, c.position.z}, {0, -1, 0}, 20.0, below)) {
+          const double by = (hit_y - 1.5) - below.distance;
+          if (std::fabs(by - c.position.y) < std::fabs(hit_y - c.position.y)) hit_y = by;
+        }
+      }
+      got_ground = true;
+    }
+    if (!got_ground) continue;
+    c.position.y = hit_y;
     Body b;
     b.v = std::make_unique<drive::Vehicle>(*p);
     b.v->set_ai_controls(true);
     b.v->launch({c.position.x, c.position.y, c.position.z}, c.heading, c.speed, c.pitch);
     bodies_.emplace(c.id, std::move(b));
   }
-  for (auto& c : cars) c.body = bodies_.count(c.id) > 0;
+  for (auto& c : cars) {
+    const auto it = bodies_.find(c.id);
+    c.body = it != bodies_.end();
+    if (c.recovery_reset_contact) {
+      if (it != bodies_.end()) it->second.since_contact = 0.0;
+      c.recovery_reset_contact = false;
+    }
+  }
   // Drive and step promoted traffic vehicles in parallel on the frame-critical job lane.
   active_bodies_scratch_.clear();
   active_bodies_scratch_.reserve(bodies_.size());
@@ -232,20 +271,29 @@ void Bodies::step(const drive::Ground& ground, drive::Vehicle* player) {
         const Vec3 at = b.v->position();
         const Vec3 fw = drive::rotate(b.v->orientation(), {0, 0, 1});
         const double lateral = (at.x - p0.x) * rt[0] + (at.z - p0.z) * rt[1];
-        const double aim_dx = p1.x - at.x, aim_dz = p1.z - at.z;
-        const double aim_h = std::hypot(aim_dx, aim_dz) > 0.5 ? std::atan2(aim_dx, aim_dz) : std::atan2(lane[0], lane[1]);
-        const double herr = std::remainder(aim_h - std::atan2(fw.x, fw.z), 2 * 3.14159265358979323846);
-        const double sp = b.v->speed(), dt = drive::Vehicle::kStep;
-        const double decel_rate = c.target < 1.0 ? o_.decel_max * 1.45 : o_.decel_max;
-        const double speed = sp + std::clamp(c.target - sp, -decel_rate * dt, o_.accel_max * dt);
-        const double hold_blend = std::clamp((b.since_contact - o_.hold_after_contact) / 1.0, 0.0, 1.0);
-        hold_lane(*b.v, speed, lane, lateral, herr, o_, hold_blend);
+        const double lane_h = std::atan2(lane[0], lane[1]);
+        const double lane_herr =
+            std::fabs(std::remainder(lane_h - std::atan2(fw.x, fw.z), 2 * 3.14159265358979323846));
+        if (c.recovering && !(lane_herr < 0.45 && std::fabs(lateral) < 2.0)) {
+          // Do not run hold_lane while recovering off-angle; pin since_contact so
+          // hold_blend ramps smoothly 0 -> 1 once wheels steer back onto the lane.
+          b.since_contact = o_.hold_after_contact;
+        } else {
+          const double aim_dx = p1.x - at.x, aim_dz = p1.z - at.z;
+          const double aim_h = std::hypot(aim_dx, aim_dz) > 0.5 ? std::atan2(aim_dx, aim_dz) : lane_h;
+          const double herr = std::remainder(aim_h - std::atan2(fw.x, fw.z), 2 * 3.14159265358979323846);
+          const double sp = b.v->speed(), dt = drive::Vehicle::kStep;
+          const double decel_rate = c.target < 1.0 ? o_.decel_max * 1.45 : o_.decel_max;
+          const double speed = sp + std::clamp(c.target - sp, -decel_rate * dt, o_.accel_max * dt);
+          const double hold_blend = std::clamp((b.since_contact - o_.hold_after_contact) / 1.0, 0.0, 1.0);
+          hold_lane(*b.v, speed, lane, lateral, herr, o_, hold_blend);
+        }
       }
     }
     b.v->step(drive_input(c, *b.v, b.prev_steer), ground);
     // Struck off-line traffic cars scrub speed through locked tyres / road drag
     // so they spin/skid to a grounded stop within ~10-25 m instead of sliding forever.
-    if (c.off_line || b.since_contact < 1.5) {
+    if (c.off_line || (!c.recovering && b.since_contact < 1.5)) {
       constexpr double dt = drive::Vehicle::kStep;
       Vec3 v = b.v->velocity();
       Vec3 w = b.v->angular_velocity();
@@ -271,6 +319,8 @@ void Bodies::step(const drive::Ground& ground, drive::Vehicle* player) {
   // 3 passes) so multi-car pileups propagate momentum cleanly through secondary impacts.
   body_list_scratch_.clear();
   body_list_scratch_.reserve(bodies_.size());
+  static thread_local std::vector<Body*> hit_bodies_this_step;
+  hit_bodies_this_step.clear();
   for (auto& [id, b] : bodies_) body_list_scratch_.push_back(&b);
   step_player_ = 0;
   step_player_closing_ = 0;
@@ -283,6 +333,7 @@ void Bodies::step(const drive::Ground& ground, drive::Vehicle* player) {
         step_player_ = std::max(step_player_, j);
         step_player_closing_ = std::max(step_player_closing_, vn);
         b->since_contact = 0;
+        hit_bodies_this_step.push_back(b);
       }
     }
   }
@@ -302,6 +353,8 @@ void Bodies::step(const drive::Ground& ground, drive::Vehicle* player) {
           }
           body_list_scratch_[i]->since_contact = 0.0;
           body_list_scratch_[k]->since_contact = 0.0;
+          hit_bodies_this_step.push_back(body_list_scratch_[i]);
+          hit_bodies_this_step.push_back(body_list_scratch_[k]);
         }
       }
     }
@@ -313,9 +366,22 @@ void Bodies::step(const drive::Ground& ground, drive::Vehicle* player) {
     if (it == bodies_.end()) continue;
     const drive::Vehicle& v = *it->second.v;
     const Vec3 at = v.position();
+    if (!std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z)) {
+      cars[i].road = -1;
+      cars[i].body = false;
+      bodies_.erase(it);
+      continue;
+    }
     const Vec3 f = drive::rotate(v.orientation(), {0, 0, 1});
     const Vec3 u = drive::rotate(v.orientation(), {0, 1, 0});
-    pop_.follow(i, {at.x, at.y, at.z}, std::atan2(f.x, f.z), v.speed(), u.y);
+    const bool newly_struck =
+        std::find(hit_bodies_this_step.begin(), hit_bodies_this_step.end(), &it->second) != hit_bodies_this_step.end();
+    pop_.follow(i, {at.x, at.y, at.z}, std::atan2(f.x, f.z), v.speed(), u.y, newly_struck);
+    if (cars[i].road < 0) {
+      cars[i].body = false;
+      bodies_.erase(it);
+      continue;
+    }
     cars[i].pitch = std::asin(std::clamp(f.y, -1.0, 1.0));
     if (v.gear() > 0) cars[i].gear = v.gear();
     if (v.rpm() > 100.0) cars[i].rpm = v.rpm();

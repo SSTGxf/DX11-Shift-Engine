@@ -211,6 +211,18 @@ bool parse_rim_shader_settings_xml(std::string_view xml, RimShaderParams& out) {
   return any;
 }
 
+bool parse_interior_final_scale_xml(std::string_view xml, float& out) {
+  const std::string xml_low = lower_copy(xml);
+  const std::string_view blk = find_technique_block(xml, xml_low, "interior");
+  if (blk.empty()) return false;
+  const std::string blk_low = lower_copy(blk);
+  float val = out;
+  if (!find_tag_value(blk, blk_low, "FinalScale", val)) return false;
+  if (!std::isfinite(val) || val <= 0.0f) return false;
+  out = val;
+  return true;
+}
+
 bool load_shader_settings(const std::filesystem::path& shared_zip, ShaderSettingsSet& out, std::string* error) {
   out = ShaderSettingsSet{};
   // Sensible defaults matching FH1 Normal/Metallic/Matte profiles when XMLs are absent.
@@ -321,7 +333,9 @@ const ShaderFinishParams* CarShaderOverrides::find_color_override(int sequence, 
 }
 
 bool load_car_shader_overrides(const std::filesystem::path& car_archive_or_dir, CarShaderOverrides& out,
-                               const ShaderFinishParams* base_finish, std::string* error) {
+                               const ShaderFinishParams* base_finish, std::string* error,
+                               const ShaderFinishParams* metallic_finish,
+                               const std::map<int, bool>* metallic_by_seq) {
   out = CarShaderOverrides{};
   const ShaderFinishParams base = base_finish ? *base_finish : ShaderFinishParams{};
   out.gauge_emissive_scale = base.gauge_emissive_scale;
@@ -341,6 +355,12 @@ bool load_car_shader_overrides(const std::filesystem::path& car_archive_or_dir, 
       if (parse_gauge_emissive_scale(xml, ge)) {
         out.gauge_emissive_scale = ge;
         out.has_gauge_emissive_override = true;
+        out.loaded_any = true;
+      }
+      float ifs = out.interior_final_scale;
+      if (parse_interior_final_scale_xml(xml, ifs)) {
+        out.interior_final_scale = ifs;
+        out.has_interior_final_scale = true;
         out.loaded_any = true;
       }
       return;
@@ -379,7 +399,13 @@ bool load_car_shader_overrides(const std::filesystem::path& car_archive_or_dir, 
       char* stop = nullptr;
       const long idx = std::strtol(num_str.c_str(), &stop, 10);
       if (stop == num_str.c_str() + num_str.size() && idx >= 0 && idx <= 256) {
-        ShaderFinishParams fp = base;
+        bool use_metallic = false;
+        if (metallic_finish && metallic_by_seq) {
+          if (auto mit = metallic_by_seq->find(int(idx)); mit != metallic_by_seq->end()) {
+            use_metallic = mit->second;
+          }
+        }
+        ShaderFinishParams fp = use_metallic ? *metallic_finish : base;
         if (parse_shader_settings_xml(xml, fp)) {
           out.color_overrides[int(idx)] = fp;
           out.loaded_any = true;

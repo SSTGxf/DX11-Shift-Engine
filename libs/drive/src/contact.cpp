@@ -33,8 +33,14 @@ Box box_of(const Vehicle& v) {
   b.e[2] = 0.5 * p.size.z;
   b.half_h = std::fabs(b.u[0].y) * b.e[0] + std::fabs(b.u[1].y) * b.e[1] + std::fabs(b.u[2].y) * b.e[2];
   const Vec3& f = b.u[2];
-  const double l = std::max(1e-6, std::hypot(f.x, f.z));
-  b.fx = f.x / l, b.fz = f.z / l;
+  const double fl = std::hypot(f.x, f.z);
+  if (fl > 1e-4) {
+    b.fx = f.x / fl, b.fz = f.z / fl;
+  } else {
+    const double ul = std::hypot(b.u[1].x, b.u[1].z);
+    if (ul > 1e-4) b.fx = b.u[1].x / ul, b.fz = b.u[1].z / ul;
+    else b.fx = 0.0, b.fz = 1.0;
+  }
   b.rx = b.fz, b.rz = -b.fx;  // the right of a direction (x, z) is (z, -x)
   b.hl = b.e[2], b.hw = b.e[0];
   b.y0 = b.c.y - b.half_h, b.y1 = b.c.y + b.half_h;
@@ -95,21 +101,25 @@ bool car_contact(Vehicle& a, double scale_a, Vehicle& b, double scale_b, const C
   // mid-air collisions when one car jumps over another).
   if (std::fabs(A.c.y - B.c.y) >= A.half_h + B.half_h) return false;
   const double sep_dist = std::hypot(A.c.x - B.c.x, A.c.z - B.c.z);
-  if (!std::isfinite(sep_dist) || sep_dist > A.hl + A.hw + B.hl + B.hw) return false;
+  const double max_reach = A.e[0] + A.e[1] + A.e[2] + B.e[0] + B.e[1] + B.e[2];
+  if (!std::isfinite(sep_dist) || sep_dist > max_reach) return false;
   if (!obb_overlap_3d(A, B)) return false;
   // Where B stood from A one step before (the relative travel undone).
   const Vec3 va = a.velocity(), vb = b.velocity();
   const double px = (B.c.x - A.c.x) - (vb.x - va.x) * Vehicle::kStep;
   const double py = (B.c.y - A.c.y) - (vb.y - va.y) * Vehicle::kStep;
   const double pz = (B.c.z - A.c.z) - (vb.z - va.z) * Vehicle::kStep;
-  // Separating axes: both boxes' forward and right. Overlapping on all of
-  // them is a contact; the normal is the axis of least overlap a step ago,
-  // signed by the side B was on then.
+  // Separating axes: both boxes' forward and right, projecting all 3 rotated
+  // 3D OBB axes so rolled/pitched crashed cars preserve accurate footprints.
+  // Normal sign is derived from the current relative center (B.c - A.c) so
+  // deep/spinning hits never invert the normal into zero-impulse pass-through.
   const double axes[4][2] = {{A.fx, A.fz}, {A.rx, A.rz}, {B.fx, B.fz}, {B.rx, B.rz}};
   double best_prev = 1e30, depth = 0, nx = 0, ny = 0, nz = 0;
   for (const auto& ax : axes) {
     auto extent = [&](const Box& q) {
-      return q.hl * std::fabs(q.fx * ax[0] + q.fz * ax[1]) + q.hw * std::fabs(q.rx * ax[0] + q.rz * ax[1]);
+      return q.e[0] * std::fabs(q.u[0].x * ax[0] + q.u[0].z * ax[1]) +
+             q.e[1] * std::fabs(q.u[1].x * ax[0] + q.u[1].z * ax[1]) +
+             q.e[2] * std::fabs(q.u[2].x * ax[0] + q.u[2].z * ax[1]);
     };
     const double reach = extent(A) + extent(B);
     const double dist = (B.c.x - A.c.x) * ax[0] + (B.c.z - A.c.z) * ax[1];
@@ -118,9 +128,9 @@ bool car_contact(Vehicle& a, double scale_a, Vehicle& b, double scale_b, const C
     const double overlap_prev = reach - std::fabs(prev);
     if (overlap_prev < best_prev) {
       best_prev = overlap_prev;
-      const double s = prev < 0 ? -1 : 1;
+      const double s = (std::fabs(dist) > 1e-6) ? (dist < 0.0 ? -1.0 : 1.0) : (prev < 0.0 ? -1.0 : 1.0);
       nx = ax[0] * s, nz = ax[1] * s;  // from A towards B
-      depth = reach - dist * s;         // how far B must go along the normal to clear A
+      depth = reach - std::fabs(dist);  // how far B must go along the normal to clear A
     }
   }
   // Vertical roof-landing check: if the two boxes were separated along Y a step
@@ -128,11 +138,12 @@ bool car_contact(Vehicle& a, double scale_a, Vehicle& b, double scale_b, const C
   const double reach_y = A.half_h + B.half_h;
   const double overlap_prev_y = reach_y - std::fabs(py);
   if (overlap_prev_y < best_prev && overlap_prev_y <= 0.05) {
-    const double sy = py < 0 ? -1.0 : 1.0;
+    const double dist_y = B.c.y - A.c.y;
+    const double sy = (std::fabs(dist_y) > 1e-6) ? (dist_y < 0.0 ? -1.0 : 1.0) : (py < 0.0 ? -1.0 : 1.0);
     nx = 0.0;
     ny = sy;
     nz = 0.0;
-    depth = reach_y - (B.c.y - A.c.y) * sy;
+    depth = reach_y - std::fabs(dist_y);
   }
   // The contact point: the corners of each box inside the other.
   double cx = 0, cz = 0;
@@ -146,11 +157,21 @@ bool car_contact(Vehicle& a, double scale_a, Vehicle& b, double scale_b, const C
   const Vec3 normal{nx, ny, nz};
   const double ia = a.inverse_mass_along(point, normal, scale_a), ib = b.inverse_mass_along(point, normal, scale_b);
   if (!std::isfinite(depth) || !std::isfinite(ia) || !std::isfinite(ib) || ia + ib <= 1e-12) return false;
-  // Separation, shared by inverse mass.
+  // Separation, shared by inverse mass. Never push a grounded car downward
+  // during vertical separation (push only the upper car upward so crashed
+  // traffic is never shoved underground through .fiz terrain).
   const double ma = 1 / a.params().mass, mb = 1 / b.params().mass;
   const double push = std::clamp(depth - 0.01, 0.0, 2.0);
-  a.translate(normal * (-push * ma / (ma + mb)));
-  b.translate(normal * (push * mb / (ma + mb)));
+  if (ny != 0.0) {
+    if (ny > 0.0) {
+      b.translate({0.0, push, 0.0});
+    } else {
+      a.translate({0.0, push, 0.0});
+    }
+  } else {
+    a.translate(normal * (-push * ma / (ma + mb)));
+    b.translate(normal * (push * mb / (ma + mb)));
+  }
   const Vec3 rel = b.point_velocity(point) - a.point_velocity(point);
   const double vn = dot(rel, normal);
   if (!std::isfinite(vn) || vn >= 0) return true;

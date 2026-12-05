@@ -547,6 +547,9 @@ static_assert(sizeof(ShowroomFrame) == 1264);
 
 // Additional per-draw flags in ShowroomPush::params.y (exact float32 bits 0..23).
 inline constexpr uint32_t kFlagBlurRim = 4u;
+// On kRim draws, aliases paint-only kFlagStripe (bit 5) to indicate custom rim paint or
+// aftermarket List_Wheels.RGB tinting (unset = preserve OEM baked wheel texture color directly).
+inline constexpr uint32_t kFlagRimPaint = 32u;
 inline constexpr uint32_t kFlagCarbonTex = 4194304u;
 inline constexpr uint32_t kFlagHasBlurMesh = 8388608u;
 
@@ -2253,6 +2256,8 @@ class Showroom {
   float region_finish_[3][4] = {{0, 0.25f, 0, 0}, {0, 0.25f, 0, 0}, {0, 0.25f, 0, 0}};
   float rim_shader_[4] = {1.55f, 0.90f, 1.0f, 0.0f};
   float rim_tint_dirt_[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+  float stock_rim_rgb_[3] = {0.68f, 0.70f, 0.74f};
+  bool has_stock_rim_rgb_ = false;
   bool dmg_front_bumper_detached_ = false;
   bool dmg_rear_bumper_detached_ = false;
   bool dmg_left_mirror_detached_ = false;

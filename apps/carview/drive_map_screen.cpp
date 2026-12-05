@@ -500,8 +500,13 @@ void DriveSession::map_screen_fill() {
   // icon's action, LB the filter.
   ms.prompts.push_back({"A", text_of(route ? map_text::kClearRoute : map_text::kSetRoute)});
   ms.prompts.push_back({"B", text_of(map_text::kExitMap)});
-  if (x_label.empty() && map_selected_marker < 0 && !app.race && slice12.trainer.effective_fast_travel_anywhere())
-    x_label = format1(text_of(map_text::kFastTravelButton), format1(text_of(map_text::kCredits), thousands(0)));
+  if (x_label.empty() && map_selected_marker < 0 && !app.race && slice12.trainer.effective_fast_travel_anywhere()) {
+    double sx = map_px, sz = map_pz, sh = 0.0;
+    double sy = std::numeric_limits<double>::quiet_NaN();
+    if (snap_fast_travel_target(sx, sz, sh, sy, 120.0)) {
+      x_label = format1(text_of(map_text::kFastTravelButton), format1(text_of(map_text::kCredits), thousands(0)));
+    }
+  }
   if (!x_label.empty()) ms.prompts.push_back({"X", x_label});
   ms.prompts.push_back({"LB", text_of(map_text::kFilter)});
   if (const int pending = app.have_career_catalog
@@ -512,6 +517,54 @@ void DriveSession::map_screen_fill() {
     for (char& ch : colour) ch = char(std::toupper(static_cast<unsigned char>(ch)));
     ms.band_texture = "WRISTBANDS/" + colour;
   }
+}
+
+bool DriveSession::snap_fast_travel_target(double& x, double& z, double& heading, double& known_y,
+                                           double max_road_dist) {
+  const traffic::Roads* roads =
+      app.gps_solver.ready() ? &app.gps_solver.roads()
+                             : (!festival_roads.roads().empty() ? &festival_roads : nullptr);
+  if (!roads || roads->roads().empty()) return false;
+  const auto& all_roads = roads->roads();
+  auto is_valid_road = [](const traffic::Road& r) -> bool {
+    return !r.disabled && !r.type.empty() && r.type != "none" && r.points.size() >= 2 && r.length > 0.5;
+  };
+  int best_road = -1;
+  double best_s = 0.0;
+  const traffic::RoadHit rhit = roads->nearest(x, z, /*traffic_only=*/false, max_road_dist);
+  if (rhit.road >= 0 && size_t(rhit.road) < all_roads.size() && is_valid_road(all_roads[size_t(rhit.road)])) {
+    best_road = rhit.road;
+    best_s = rhit.s;
+  } else {
+    double best_d = max_road_dist;
+    const auto segs = roads->segments_within(x, z, max_road_dist);
+    for (const auto& [ri, si] : segs) {
+      if (ri < 0 || size_t(ri) >= all_roads.size()) continue;
+      const traffic::Road& r = all_roads[size_t(ri)];
+      if (!is_valid_road(r)) continue;
+      if (si < 0 || size_t(si + 1) >= r.points.size() || size_t(si + 1) >= r.s.size()) continue;
+      const auto& a = r.points[size_t(si)];
+      const auto& b = r.points[size_t(si) + 1];
+      const double dx = b.x - a.x, dz = b.z - a.z, len2 = dx * dx + dz * dz;
+      const double t = len2 > 1e-9 ? std::clamp(((x - a.x) * dx + (z - a.z) * dz) / len2, 0.0, 1.0) : 0.0;
+      const double px = a.x + dx * t, pz = a.z + dz * t;
+      const double d = std::hypot(x - px, z - pz);
+      if (d <= best_d) {
+        best_d = d;
+        best_road = ri;
+        best_s = r.s[size_t(si)] + t * (r.s[size_t(si) + 1] - r.s[size_t(si)]);
+      }
+    }
+  }
+  if (best_road < 0 || size_t(best_road) >= all_roads.size()) return false;
+  std::array<double, 2> dir{0.0, 1.0};
+  const traffic::P3 p = roads->point_at(best_road, best_s, nullptr, &dir);
+  if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) return false;
+  x = p.x;
+  z = p.z;
+  known_y = p.y;
+  if (std::hypot(dir[0], dir[1]) > 1e-4) heading = std::atan2(dir[0], dir[1]);
+  return true;
 }
 
 void DriveSession::map_travel_to(double x, double z, double heading, double known_y) {
@@ -532,15 +585,16 @@ void DriveSession::map_travel_to(double x, double z, double heading, double know
 }
 
 bool DriveSession::map_travel_quote(const MapMarker& m, int64_t& cost) {
+  if (app.race) return false;
   // The engine's trainer "fast travel anywhere" makes every destination,
   // found or not, free.
   const bool anywhere = slice12.trainer.effective_fast_travel_anywhere();
-  const std::string tag = travel_tag(m);
-  if (tag.empty() || app.race || (m.kind == MapMarker::kOutpost && !m.discovered && !anywhere)) return false;
   if (anywhere) {
     cost = 0;
     return true;
   }
+  const std::string tag = travel_tag(m);
+  if (tag.empty() || (m.kind == MapMarker::kOutpost && !m.discovered)) return false;
   freeroam::OutpostMissions om;
   if (m.kind == MapMarker::kOutpost && app.have_outposts)
     om = freeroam::outpost_missions(app.outposts, app.outpost_progress, m.id);
@@ -562,16 +616,26 @@ int64_t DriveSession::outpost_travel_fee(const std::string& outpost_id) {
 }
 
 void DriveSession::map_fast_travel_request() {
+  map_cursor_world();
   int64_t cost = 0;
+  double dest_x = map_px, dest_z = map_pz;
   if (map_selected_marker < 0 || size_t(map_selected_marker) >= cached_map_markers.size()) {
-    // The trainer also travels to the bare cursor.
+    // The trainer also travels to the bare cursor, snapped onto a valid road.
     if (app.race || !slice12.trainer.effective_fast_travel_anywhere()) return;
+    double heading = 0.0;
+    double known_y = std::numeric_limits<double>::quiet_NaN();
+    if (!snap_fast_travel_target(dest_x, dest_z, heading, known_y, 120.0)) {
+      notice = "MOVE CURSOR NEAR A ROAD TO FAST TRAVEL";
+      notice_until = vehicle.time() + 3.0;
+      app.audio_host.trigger_ui(audio::UiCue::kError);
+      return;
+    }
   } else if (!map_travel_quote(cached_map_markers[size_t(map_selected_marker)], cost)) {
     return;
   }
   const bool affordable = cost <= 0 || app.career.credits >= cost;
   map_dialog_marker = map_selected_marker;
-  map_dialog_px = map_px, map_dialog_pz = map_pz;
+  map_dialog_px = dest_x, map_dialog_pz = dest_z;
   map_dialog_cost = cost;
   map_dialog = affordable ? MapDialog::kConfirm : MapDialog::kNoCredits;
   app.audio_host.trigger_ui(affordable ? audio::UiCue::kAccept : audio::UiCue::kError);
@@ -579,23 +643,24 @@ void DriveSession::map_fast_travel_request() {
 
 void DriveSession::map_fast_travel_confirm() {
   map_dialog = MapDialog::kNone;
-  auto road_heading_near = [&](double x, double z) -> double {
-    const traffic::Roads* roads =
-        app.gps_solver.ready() ? &app.gps_solver.roads()
-                               : (!festival_roads.roads().empty() ? &festival_roads : nullptr);
-    if (!roads) return 0.0;
-    const traffic::RoadHit rhit = roads->nearest(x, z, false, 150.0);
-    if (rhit.road >= 0 && size_t(rhit.road) < roads->roads().size()) {
-      std::array<double, 2> dir{0.0, 1.0};
-      roads->point_at(rhit.road, rhit.s, nullptr, &dir);
-      if (std::hypot(dir[0], dir[1]) > 1e-4) return std::atan2(dir[0], dir[1]);
-    }
-    return 0.0;
+  auto travel_snapped = [&](double x, double z, double fallback_y = std::numeric_limits<double>::quiet_NaN()) {
+    double heading = 0.0;
+    double known_y = fallback_y;
+    snap_fast_travel_target(x, z, heading, known_y, 500.0);
+    map_travel_to(x, z, heading, known_y);
   };
   if (map_dialog_marker < 0) {
     if (!slice12.trainer.effective_fast_travel_anywhere()) return;
+    double tx = map_dialog_px, tz = map_dialog_pz, heading = 0.0;
+    double known_y = std::numeric_limits<double>::quiet_NaN();
+    if (!snap_fast_travel_target(tx, tz, heading, known_y, 500.0)) {
+      notice = "MOVE CURSOR NEAR A ROAD TO FAST TRAVEL";
+      notice_until = vehicle.time() + 3.0;
+      app.audio_host.trigger_ui(audio::UiCue::kError);
+      return;
+    }
     app.audio_host.trigger_ui(audio::UiCue::kAccept);
-    map_travel_to(map_dialog_px, map_dialog_pz, road_heading_near(map_dialog_px, map_dialog_pz));
+    map_travel_to(tx, tz, heading, known_y);
     return;
   }
   if (size_t(map_dialog_marker) >= cached_map_markers.size()) return;
@@ -615,27 +680,25 @@ void DriveSession::map_fast_travel_confirm() {
   }
   if (m.kind == MapMarker::kFestivalSite && app.have_career_catalog) {
     if (const auto* site = app.career_catalog.find_site(race::FestivalSite::Kind(m.site_or_hub))) {
-      map_travel_to(site->pos[0], site->pos[2], road_heading_near(site->pos[0], site->pos[2]), site->pos[1]);
+      travel_snapped(site->pos[0], site->pos[2], site->pos[1]);
       return;
     }
   }
   if (m.kind == MapMarker::kEvent && app.have_career_catalog) {
     if (const auto* ev = app.career_catalog.find_event(m.id); ev && ev->has_trigger) {
-      map_travel_to(ev->trigger_pos[0], ev->trigger_pos[2], road_heading_near(ev->trigger_pos[0], ev->trigger_pos[2]),
-                    ev->trigger_pos[1]);
+      travel_snapped(ev->trigger_pos[0], ev->trigger_pos[2], ev->trigger_pos[1]);
       return;
     }
   }
   if (m.kind == MapMarker::kStreetHub && app.have_career_catalog) {
     for (const auto& hub : app.career_catalog.hubs) {
       if (hub.id == m.site_or_hub && hub.has_trigger) {
-        map_travel_to(hub.trigger_pos[0], hub.trigger_pos[2], road_heading_near(hub.trigger_pos[0], hub.trigger_pos[2]),
-                      hub.trigger_pos[1]);
+        travel_snapped(hub.trigger_pos[0], hub.trigger_pos[2], hub.trigger_pos[1]);
         return;
       }
     }
   }
-  map_travel_to(m.x, m.z, road_heading_near(m.x, m.z));
+  travel_snapped(m.x, m.z);
 }
 
 bool DriveSession::map_open_details() {
