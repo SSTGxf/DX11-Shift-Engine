@@ -255,6 +255,9 @@ bool UpgradeShop::open(const cars::PartsDb& db, garage::Garage& g, int64_t garag
   }
   selected_in_cat_ = 0;
   slider_index_ = 0;
+  confirm_open_ = false;
+  rally_kit_confirm_open_ = false;
+  rally_kit_include_aero_ = true;
   invalidate_pi_cache();
   refresh_current_and_preview();
   open_ = true;
@@ -964,6 +967,51 @@ void UpgradeShop::reset_tuning() {
   visual_dirty_ = true;
 }
 
+garage::RallyKitStatus UpgradeShop::rally_kit_status() const {
+  if (!open_ || !garage_ || !db_ || !db_->is_open()) return {};
+  const garage::Car* car = garage_->find(garage_id_);
+  if (!car) return {};
+  return garage::inspect_rally_kit(*car, *db_);
+}
+
+bool UpgradeShop::rally_kit_available() const {
+  if (!open_ || !rally_installed_ || auto_upgrade_only_) return false;
+  const auto st = rally_kit_status();
+  return st.can_convert && !st.is_rally_upgraded;
+}
+
+std::string UpgradeShop::rally_kit_confirm_title() const { return "HORIZON RALLY CONVERSION"; }
+
+std::string UpgradeShop::rally_kit_confirm_body(int discount_percent, int64_t credits) const {
+  const auto plan = rally_kit_plan(discount_percent, rally_kit_include_aero_);
+  if (!plan.ok) {
+    return plan.message.empty() ? "Full Horizon Rally Kit is not available for this car." : plan.message;
+  }
+  if (plan.already_complete) return "Horizon Rally Kit is already fitted on this car.";
+
+  std::string body = "Fit Horizon Rally Tires, Rally Suspension, and Rally Transmission";
+  if (plan.optional_aero_count > 0) {
+    body += rally_kit_include_aero_
+                ? (" + " + std::to_string(plan.optional_aero_count) + " Optional Rally Aero parts")
+                : " (Optional Rally Aero: OFF)";
+  }
+  body += ".";
+
+  auto cls_name = [&](int cid) -> std::string {
+    if (bands_ && cid >= 0 && size_t(cid) < bands_->size()) return (*bands_)[size_t(cid)].name;
+    return "?";
+  };
+  if (plan.pi_before > 0 && plan.pi_after > 0) {
+    body += "\nPI: " + cls_name(plan.class_before) + " " + std::to_string(plan.pi_before) + " -> " +
+            cls_name(plan.class_after) + " " + std::to_string(plan.pi_after);
+  }
+  body += "\nCost: " + credits_text(plan.total_cost) + " Cr   (Balance: " + credits_text(credits) + " Cr)";
+  if (credits < plan.total_cost) {
+    body += "\nInsufficient credits!";
+  }
+  return body;
+}
+
 garage::RallyKitPlan UpgradeShop::rally_kit_plan(int discount_percent, bool include_optional_aero) const {
   if (!open_ || !garage_ || !db_) return {};
   const int eff_disc = effective_discount_percent(discount_percent);
@@ -974,14 +1022,22 @@ garage::RallyKitPlan UpgradeShop::rally_kit_plan(int discount_percent, bool incl
     pacing.enabled = true;
     pacing.price_multiplier = price_multiplier_;
     int64_t total = 0;
+    int64_t core = 0;
+    int64_t aero = 0;
     for (auto& step : plan.steps) {
       if (!step.part.is_stock && step.part.id > 0 && step.part.price > 0) {
         step.part.price = pacing.scale_price(step.part.price, false);
         step.cost = (step.already_fitted || step.already_owned) ? 0 : garage::discounted_price(step.part.price, eff_disc);
       }
-      total += step.cost;
+      if (!step.already_fitted) {
+        total += step.cost;
+        if (step.optional_aero) aero += step.cost;
+        else core += step.cost;
+      }
     }
     plan.total_cost = total;
+    plan.core_cost = core;
+    if (include_optional_aero) plan.optional_aero_cost = aero;
   }
   return plan;
 }
@@ -999,6 +1055,7 @@ bool UpgradeShop::fit_rally_kit(int discount_percent, int64_t& credits, std::str
     credits = snap_cr;
     return false;
   }
+  rally_kit_confirm_open_ = false;
   changed_ = true;
   visual_dirty_ = true;
   invalidate_pi_cache();

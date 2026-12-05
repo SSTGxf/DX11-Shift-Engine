@@ -89,21 +89,36 @@ void fit_pill(SceneScreen& sc, int pill, int text, const std::string& s) {
 
 }  // namespace
 
-void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& band_texture) {
+void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& band_texture, bool rally_mode,
+                     bool rally_champion) {
   const SceneDraw& sd = sc.scene();
   // Every node under the PlayerBar: a screen sharing the bar has its own
   // Points, Wristband, TEXT_PI, Pill01 ... (H_EVENT_SUMMARY, the car lists).
   const int bar = sc.node("PlayerBar");
   if (bar < 0) return;
+  if (rally_mode && scene_timelines_enabled() && sd.scene() && sd.scene()->has_bgf && sd.scene()->bgf.has_timeline) {
+    static SceneTimeline s_pb_tl;
+    s_pb_tl.bind(sd.scene(), /*init_all_components=*/false);
+    if (s_pb_tl.ok()) {
+      const int comp = s_pb_tl.item_of_node(bar);
+      if (comp >= 0 && sd.scene()->bgf.find_slide(uint32_t(comp), "RALLY") >= 0) {
+        if (s_pb_tl.slide(uint32_t(comp)) != "RALLY") s_pb_tl.go_to(uint32_t(comp), "RALLY");
+        s_pb_tl.set_time(uint32_t(comp), 0.0f);
+        s_pb_tl.apply_subtree(sc.bindings(), sd, bar);
+      }
+    }
+  }
   const int car = sc.node("MiddleRow/TEXT_CAR", bar);
   // Left-aligned PlayerBar (108_C_BUY_CARSELECT, 115_C_BUY_MFRSELECT,
   // 527_C_UPG_UPGRADES) sits top-left with left-aligned texts and pills that
   // crop on the right; right-aligned PlayerBar (925_PAUSE_MENU, H_MAP,
   // H_EVENT_SUMMARY) sits top-right with right-aligned texts.
   const bool left_bar = (car >= 0) && (sd.at(car)[0] < 640.0f);
-  // Top row: the wristband objective and the wristband.
+  // Top row: the wristband objective and the wristband (or RallyFinalEvent / DirtSplat in Rally mode).
   const int next = sc.node("TopRow/SP/Next_Level", bar), points = sc.node("TopRow/SP/Points", bar);
   const int band = sc.node("TopRow/SP/Wristband", bar);
+  const int rally_final = sc.node("TopRow/SP/RallyFinalEvent", bar);
+  const int dirt_splat = sc.node("TopRow/SP/DirtSplat", bar);
   const int top_pill = sc.node("TopRow/SP/Pill01", bar);
   // A band waiting to be collected shows that band, its objective in its
   // colour with no tape behind on the right-aligned pause bar, or on its dark
@@ -157,7 +172,16 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
   const std::string band_tex = !band_texture.empty() ? band_texture
                                : shown_band.empty()      ? std::string()
                                                          : "WRISTBANDS/" + upper(shown_band.substr(0, shown_band.find(' ')));
-  if (band >= 0 && !band_tex.empty() && !no_top) sc.at(band).texture = band_tex;
+  if (rally_mode && !no_top && rally_final >= 0) {
+    sc.hide(band);
+    if (dirt_splat >= 0) sc.show(dirt_splat);
+    sc.show(rally_final);
+    sc.at(rally_final).texture = rally_champion ? "WRISTBANDS/RALLYCHAMPIONICON" : "WRISTBANDS/RALLYFINALEVENT";
+  } else {
+    sc.hide(dirt_splat);
+    sc.hide(rally_final);
+    if (band >= 0 && !band_tex.empty() && !no_top) sc.at(band).texture = band_tex;
+  }
   // Middle row: the car and its class / PI.
   const int pi = sc.node("MiddleRow/CLASS_SM/Group/TEXT_PI", bar);
   const int cls = sc.node("MiddleRow/CLASS_SM/Group/CLASS_A", bar);
@@ -318,7 +342,7 @@ void draw_list(ui::List& l, const DriveHud& st, const PauseScreenHud& ps, float 
     const float y0 = c[1] + list_dy + row_dy - 24.0f * k, y1 = c[1] + list_dy + row_dy + 24.0f * k;
     l.add_hit(f.x(x0), f.y(y0), f.x(x1), f.y(y1), ui::kHitRow, i);
   }
-  bind_player_bar(sc, st, ps.band_texture);
+  bind_player_bar(sc, st, ps.band_texture, ps.in_rally_world, ps.rally_champion);
   sc.draw(l, f);
 
   if (help) {
@@ -498,6 +522,7 @@ StringRef pause_row_text(PauseMenu::Action a, bool in_race) {
     case Action::kCareer: return {"PauseMenu", "IDS_MyProfile", 0, "MY PROFILE"};
     case Action::kQuitToTitle: return {"PauseMenu", "IDS_Quit", 0, "QUIT"};
     case Action::kRestartRace: return {"PauseMenu", "IDS_Restart", 0, "RESTART"};
+    case Action::kRestartChampionship: return {{}, {}, 0, "RESTART CHAMPIONSHIP", true};
     case Action::kQuitRace: return {"PauseMenu", "IDS_QuitRace", 0, "QUIT RACE"};
     case Action::kResume: return pause_text::kResume;
     // The extras: the engine's own screens.
@@ -525,6 +550,9 @@ std::string PauseMenu::label(Action a) const {
   // The extras whose text changes with the game's state.
   if (a == kEvents && !events_label.empty()) return events_label;
   if (a == kRally && in_rally_world) return "RALLY HUB";
+  if (a == kRestartRace && in_rally_world) return "RESTART STAGE";
+  if (a == kRestartChampionship) return "RESTART CHAMPIONSHIP";
+  if (a == kQuitRace && in_rally_world) return "QUIT TO RALLY HUB";
   if (a == kDifficulty && !difficulty_label.empty()) return difficulty_label;
   return text_of(pause_row_text(a, in_race));
 }
@@ -548,6 +576,7 @@ void fill_pause_screen(const PauseMenu& menu, double now, PauseScreenHud& out) {
   if (out.fade >= 1.0) out.from = -1;
   out.sponsor_selected = menu.sponsor_selected;
   out.confirm_race = menu.confirm_action == Action::kQuitRace;
+  out.in_rally_world = menu.in_rally_world;
 }
 
 bool pause_popup_text(const PauseScreenHud& ps, std::string& title, std::string& message,
@@ -562,7 +591,7 @@ bool pause_popup_text(const PauseScreenHud& ps, std::string& title, std::string&
   if (ps.screen == Screen::kConfirm) {
     if (ps.confirm_race) {
       title = text_of(pause_text::kQuitRaceTitle);
-      message = text_of(pause_text::kQuitRaceDesc);
+      message = text_of(ps.in_rally_world ? pause_text::kQuitRaceRallyDesc : pause_text::kQuitRaceDesc);
       // interim (SPEC_QUESTIONS Q167): QUIT RACE's popup is not captured;
       // its prompts follow QUIT's.
       prompts = {{"A", text_of(pause_text::kQuitButton)}, {"B", text_of(pause_text::kCancel)}};

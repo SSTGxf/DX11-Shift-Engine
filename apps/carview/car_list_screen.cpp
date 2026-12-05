@@ -540,22 +540,31 @@ bool draw_make_list(ui::List& l, const DriveHud& st, const MakeListHud& m, float
   sc.hide(sc.node("ButtonBar"));
   sc.hide(sc.node("Timer"));
   // Keep disc Back_Pane / BigPane01 backdrop nodes whenever BigPaneQuadCrop
-  // supplies valid cropped bounds; hide only when uncropped.
+  // (or valid strip bounds on Back_Pane's child models) supplies clean bounds.
   const int back_pane = sc.node("Back_Pane");
   const int hi_pane = sc.node("MANUFACTURER_LIST/HIGHLIGHT/BigPane01");
   std::array<float, 4> bp_rect{};
   bool bp_cropped = false;
-  if (back_pane >= 0 &&
-      !(scene_node_cropped_rect(sd, back_pane, bp_rect, &bp_cropped) && bp_cropped &&
-        (bp_rect[2] - bp_rect[0]) >= 400.0f && (bp_rect[3] - bp_rect[1]) >= 80.0f)) {
+  const bool has_bp = back_pane >= 0 && scene_node_cropped_rect(sd, back_pane, bp_rect, &bp_cropped) &&
+                      (bp_rect[2] - bp_rect[0]) >= 400.0f && (bp_rect[3] - bp_rect[1]) >= 80.0f &&
+                      (bp_cropped || (bp_rect[3] - bp_rect[1]) <= 420.0f);
+  if (back_pane >= 0 && !has_bp) {
     sc.hide(back_pane);
   }
   std::array<float, 4> hp_rect{};
   bool hp_cropped = false;
-  if (hi_pane >= 0 &&
-      !(scene_node_cropped_rect(sd, hi_pane, hp_rect, &hp_cropped) && hp_cropped &&
-        (hp_rect[2] - hp_rect[0]) >= 100.0f && (hp_rect[3] - hp_rect[1]) >= 60.0f)) {
+  const bool has_hp = hi_pane >= 0 && scene_node_cropped_rect(sd, hi_pane, hp_rect, &hp_cropped) &&
+                      (hp_rect[2] - hp_rect[0]) >= 100.0f && (hp_rect[3] - hp_rect[1]) >= 60.0f &&
+                      (hp_cropped || (hp_rect[3] - hp_rect[1]) <= 360.0f);
+  if (hi_pane >= 0 && !has_hp) {
     sc.hide(hi_pane);
+  }
+  if (!has_bp) {
+    const float band_y0 = 424.0f;
+    const float band_y1 = 596.0f;
+    l.turn(f.x(640.0f), f.y(0.5f * (band_y0 + band_y1)), -0.052f);
+    l.rect(-0.25f * w, f.y(band_y0), 1.25f * w, f.y(band_y1), ui::rgba(10, 12, 16, 130));
+    l.unturn();
   }
   const int mtitle = sc.node("TitleTape/Group/TitleTapeText");
   sc.text(mtitle, m.title);

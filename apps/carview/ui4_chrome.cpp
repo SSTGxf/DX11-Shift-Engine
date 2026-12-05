@@ -1574,6 +1574,14 @@ bool upgrade_part_icon(ui::List& l, float x0, float y0, float x1, float y1, int 
   };
   (void)tier;
 
+  // TU4 Horizon Rally conversion parts (matches garage::is_rally_part(part_enum, level)):
+  // tire compound level 5 (enum 8), springs/dampers level 4 (enum 5), transmission level 4 (enum 31).
+  if (!is_stock) {
+    if (part_enum == 5 && level == 4 && try_draw("T:UI4/Upgrades/Platform_Handling/springs_dampers_rally")) return true;
+    if (part_enum == 8 && level == 5 && try_draw("T:UI4/Upgrades/Tires_Rims/tire_compound_rally")) return true;
+    if (part_enum == 31 && level == 4 && try_draw("T:UI4/Upgrades/Drivetrain/transmission_rally")) return true;
+  }
+
   switch (part_enum) {
     case 0: return try_tiered("Conversion", "conversion_engine", 1);
     case 1: return try_tiered("Conversion", "conversion_drivetrain", 1);

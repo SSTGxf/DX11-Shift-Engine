@@ -1272,6 +1272,10 @@ bool LoadingScreen::load_definitions(const std::filesystem::path& game_root, con
   if (pool.empty() && group_ != "freeroam") pool = gather("freeroam");
   if (pool.empty()) return false;
   pool_ = std::move(pool);
+  if (group_ == "rallyevent") {
+    static constexpr int kRallyBgs[7] = {12, 13, 15, 17, 18, 19, 20};
+    bg_idx_ = kRallyBgs[next_random() % 7u];
+  }
   pick_tips();
   fresh_pick_ = true;
   return true;
@@ -1343,7 +1347,33 @@ void LoadingScreen::draw(ui::List& l, float screen_w, float screen_h) const {
   hud.tip_title = current_tip_title();
   hud.tip_body = current_tip();
   hud.event_title = title_;
-  hud.backdrop = "LOADING/BGLOADINGIMAGES/IMAGE" + std::to_string(std::clamp(bg_idx_, 1, 10));
+  auto resolve_backdrop = [&]() -> std::string {
+    auto try_idx = [](int idx, std::string& out) -> bool {
+      std::string k = "LOADING/BGLOADINGIMAGES/IMAGE" + std::to_string(idx);
+      std::array<float, 4> uv{};
+      if (ui_texture(k, uv)) {
+        out = std::move(k);
+        return true;
+      }
+      return false;
+    };
+    if (group_ == "rallyevent") {
+      static constexpr int kRallyBgs[7] = {12, 13, 15, 17, 18, 19, 20};
+      static constexpr int kTu4Bgs[3] = {11, 14, 16};
+      const int start = (std::max(1, bg_idx_) - 1) % 7;
+      std::string found;
+      if (bg_idx_ >= 11 && bg_idx_ <= 20 && try_idx(bg_idx_, found)) return found;
+      for (int i = 0; i < 7; ++i)
+        if (try_idx(kRallyBgs[(start + i) % 7], found)) return found;
+      for (int i = 0; i < 3; ++i)
+        if (try_idx(kTu4Bgs[i], found)) return found;
+      for (int i = 1; i <= 10; ++i)
+        if (try_idx(i, found)) return found;
+      return "LOADING/BGLOADINGIMAGES/IMAGE" + std::to_string(kRallyBgs[start]);
+    }
+    return "LOADING/BGLOADINGIMAGES/IMAGE" + std::to_string(std::clamp(bg_idx_, 1, 20));
+  };
+  hud.backdrop = resolve_backdrop();
   hud.t = elapsed_;
   if (draw_loading_scene(l, hud, screen_w, screen_h)) {
     if (entry_veil > 0.004f)

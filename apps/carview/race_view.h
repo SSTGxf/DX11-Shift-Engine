@@ -285,6 +285,12 @@ class RaceView {
   const std::vector<double>& split_times() const { return split_times_; }
   double last_split_delta() const { return last_split_delta_; }
   double last_split_at() const { return last_split_at_; }
+  void set_stage_leader_time(double leader_total_s);
+  void set_last_split_delta(double delta_s) { last_split_delta_ = delta_s; }
+  void set_stage_tod(double start_s, double end_s = -1.0);
+  double stage_tod_start_s() const { return event_.has_tod_start ? event_.tod_start_sec : -1.0; }
+  double stage_tod_end_s() const { return event_.has_tod_start ? event_.tod_end_sec : -1.0; }
+  double stage_progress_fraction() const;
   int stage_place() const { return stage_place_; }
   double stage_finish_time() const { return session_ && session_->finished(player_index()) ? session_->car(player_index()).finish : -1.0; }
   race::RallyPaceNoteTracker& codriver() { return codriver_; }
@@ -425,6 +431,7 @@ class RaceView {
   bool have_stage_track_ = false;
   race::StageTrack stage_track_;
   std::vector<double> stage_field_, split_times_;
+  double stage_leader_scale_ = 1.0;
   double last_split_delta_ = 0.0, last_split_at_ = -1e9;
   int stage_place_ = 0;
   race::RallyPaceNoteTracker codriver_;

@@ -7,10 +7,13 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 
+#include "car_list_screen.h"
 #include "club_menu.h"
 #include "game_hud.h"
 #include "pause_screen.h"
+#include "scene_timeline.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -52,6 +55,23 @@ void fill_bar(SceneScreen& sc, int node, double frac) {
   sc.at(node).dx = -(1.0f - s) * 0.5f * (r[2] - r[0]);
 }
 
+// Slides a SCROLL_BAR / NAV_POSITION_INDICATOR pointer thumb along its WINDOW_SIZE track
+// proportionally to `sel / max(1, count - 1)`.
+void animate_nav_indicator(SceneScreen& sc, int nav, int sel, int count) {
+  if (nav < 0) return;
+  sc.show(nav);
+  const int track = sc.node("Group/WINDOW_SIZE", nav);
+  const int ptr = sc.node("Group/POINTER", nav);
+  if (track < 0 || ptr < 0) return;
+  const auto tr = sc.scene().rect(track);
+  const auto pr = sc.scene().rect(ptr);
+  const float track_h = tr[3] - tr[1];
+  const float ptr_h = pr[3] - pr[1];
+  const float travel = std::max(0.0f, track_h - ptr_h);
+  const float frac = (count > 1) ? float(std::clamp(sel, 0, count - 1)) / float(count - 1) : 0.0f;
+  sc.at(ptr).dy = (tr[1] + travel * frac) - pr[1];
+}
+
 std::vector<std::string> split_lines(const std::string& s) {
   std::vector<std::string> out;
   size_t from = 0;
@@ -74,6 +94,32 @@ void player_bar(SceneScreen& sc, const DriveHud* hud) {
     sc.hide(bar);
 }
 
+void draw_club_backdrop(ui::List& l, float w, float h) {
+  // Clean dark frosted scrim over the blurred 3D world so white text and cards
+  // never float naked over bright Colorado roads.
+  l.fullscreen_backdrop(0.0f, 0.0f, w, h, ui::rgba(14, 15, 19, 200));
+  std::array<float, 4> wp_uv{};
+  if (ui4::texture("CarChallenges/MedalWallpaper", wp_uv) || ui4::texture("CARCHALLENGES/MEDALWALLPAPER", wp_uv)) {
+    l.fullscreen_cover_image(0.0f, 0.0f, w, h, wp_uv, wp_uv, 16.0f / 9.0f, ui::rgba(255, 255, 255, 42));
+  }
+  l.fullscreen_band(0.0f, 0.0f, w, h * 0.18f, ui::rgba(8, 9, 12, 110), ui::rgba(8, 9, 12, 0));
+  l.fullscreen_band(0.0f, h * 0.84f, w, h, ui::rgba(8, 9, 12, 0), ui::rgba(8, 9, 12, 130));
+}
+
+std::array<float, 2> anim_offset(const SceneBindings& b, const SceneDraw& sd, int node, int stop_at) {
+  float ax = 0.0f, ay = 0.0f;
+  const fh1::UiScene* raw = sd.scene();
+  if (!raw) return {0.0f, 0.0f};
+  for (int cur = node; cur >= 0 && size_t(cur) < raw->nodes.size(); cur = raw->nodes[size_t(cur)].parent) {
+    if (auto it = b.anim.find(cur); it != b.anim.end()) {
+      ax += it->second.dx;
+      ay += it->second.dy;
+    }
+    if (cur == stop_at) break;
+  }
+  return {ax, ay};
+}
+
 // --- H_MESSAGE_POPUP: the tutorial and the unavailable notice ---------------
 
 // club_tutorial.png: TUTORIAL's middle at y 268 over six lines (one blank),
@@ -88,7 +134,8 @@ constexpr float kMsgTitleMidAbove = 11.4f;  // a title's middle sits this far un
 constexpr float kMsgFirstLineBelowTitle = 31.0f, kMsgLinePitch = 26.0f;
 constexpr float kMsgLineMidBelowAnchor = 1.0f;
 constexpr float kMsgPanelBelowTitle = 12.0f, kMsgPanelUnderLast = 40.0f;
-constexpr float kMsgPanelShown = 332.0f;
+// The panel's mask shows the top 35% of its 512 px quad at rest (matches race_screens.cpp).
+constexpr float kMsgPanelShownFrac = 0.35f;
 // The popups' titles sit lower on their pills than the scenes' text anchors
 // draw them (club_select_action.png, rally_confirm.png).
 constexpr float kPopupTitleDy = 12.0f;
@@ -119,12 +166,12 @@ bool draw_message(ui::List& l, const std::string& title, const std::string& mess
   const float msg_dy = first_mid - kMsgLineMidBelowAnchor - kMsgMessageRest;
   if (const int panel = sc.node("DescriptionBox/Panel"); panel >= 0) {
     const auto rc = sd.rect(panel);
-    const float tall = rc[3] - rc[1], shown = tall - kMsgPanelShown;
+    const float tall = rc[3] - rc[1], shown = tall * kMsgPanelShownFrac;
     const float top = title_mid + kMsgPanelBelowTitle;
     const float want = first_mid + kMsgLinePitch * (n - 1.0f) + kMsgPanelUnderLast - top;
     const float s = shown > 1.0f ? std::clamp(want / shown, 0.1f, 1.0f) : 1.0f;
     sc.at(panel).stretch_y = s;
-    sc.at(panel).dy = top - (0.5f * (rc[1] + rc[3]) - 0.5f * s * tall + s * kMsgPanelShown);
+    sc.at(panel).dy = top - (0.5f * (rc[1] + rc[3]) - 0.5f * s * tall);
   }
   if (mn >= 0) sc.at(mn).visible = false;
   const SceneFrame f = SceneScreen::frame(w, h);
@@ -144,13 +191,13 @@ bool draw_message(ui::List& l, const std::string& title, const std::string& mess
 constexpr std::string_view kPopupMenuScene = "H_POPUP_MENU";
 struct PopupPanel {
   const char* path;
-  float shown_from;  // canvas px under the model's top where it shows
+  float shown_frac;  // fraction of the model's height shown from its top
   float top, bottom;
 };
-constexpr PopupPanel kPopupPanels[] = {{"ContentBox/Panel", 240.0f, 230.0f, 486.0f},
-                                       {"PanelGrey", 282.0f, 238.0f, 498.0f}};
+constexpr PopupPanel kPopupPanels[] = {{"ContentBox/Panel", 0.53f, 230.0f, 486.0f},
+                                       {"PanelGrey", 0.45f, 238.0f, 498.0f}};
 
-bool draw_select_action(ui::List& l, float w, float h) {
+bool draw_select_action(ui::List& l, int cursor, float w, float h) {
   SceneScreen sc(kPopupMenuScene);
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
@@ -161,11 +208,11 @@ bool draw_select_action(ui::List& l, float w, float h) {
     const int panel = sc.node(p.path);
     if (panel < 0) continue;
     const auto rc = sd.rect(panel);
-    const float tall = rc[3] - rc[1], shown = tall - p.shown_from;
+    const float tall = rc[3] - rc[1], shown = tall * p.shown_frac;
     const float bot = (b1_bot > 0.0f) ? std::max(p.bottom, b1_bot + (p.bottom - 486.0f) + 28.0f) : p.bottom;
     const float s = shown > 1.0f ? std::clamp((bot - p.top) / shown, 0.1f, 1.0f) : 1.0f;
     sc.at(panel).stretch_y = s;
-    sc.at(panel).dy = p.top - (0.5f * (rc[1] + rc[3]) - 0.5f * s * tall + s * p.shown_from);
+    sc.at(panel).dy = p.top - (0.5f * (rc[1] + rc[3]) - 0.5f * s * tall);
   }
   sc.bindings().fit_text = false;
   hide_scene_button_bar(sc);
@@ -176,12 +223,13 @@ bool draw_select_action(ui::List& l, float w, float h) {
   }
   for (int i = 2; i <= 5; ++i) sc.hide(sc.node("Button" + std::to_string(i)));
   sc.hide(sc.node("ScrollBar"));
+  const int sel = std::clamp(cursor, 0, 1);
   sc.text(sc.node("TEXT_BUTTON", b0), text_of(club_text::kBegin));
-  if (const int pill = sc.node("Pill", b0); pill >= 0) sc.at(pill).tint = ui4::kPink;
+  if (const int pill = sc.node("Pill", b0); pill >= 0) sc.at(pill).tint = (sel == 0) ? ui4::kPink : kTapeDark;
   if (b1 >= 0) {
     sc.show(b1);
     sc.text(sc.node("TEXT_BUTTON", b1), text_of(club_text::kViewChallenges));
-    if (const int pill1 = sc.node("Pill", b1); pill1 >= 0) sc.at(pill1).tint = kTapeDark;
+    if (const int pill1 = sc.node("Pill", b1); pill1 >= 0) sc.at(pill1).tint = (sel == 1) ? ui4::kPink : kTapeDark;
   }
   const SceneFrame f = SceneScreen::frame(w, h);
   l.fullscreen_backdrop(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, uint8_t(255 * kMsgDim)));
@@ -204,6 +252,45 @@ bool draw_select_action(ui::List& l, float w, float h) {
 // screen's middle, club_home.png's card), Ticket1..3 and 5..7 its
 // neighbours at 0.7.
 constexpr int kTicketSlots = 7, kFocusSlot = 3;
+constexpr float kTicketDescWidth = 310.0f;
+
+std::string club_achievement_icon_key(int desc) {
+  return "CarChallenges/Achievements Icons/" + std::to_string(std::clamp(desc, 60, 69));
+}
+
+std::string club_recommendation_key(int64_t car_id) {
+  return car_id > 0 ? ("CarChallenges/Recommendations/" + std::to_string(car_id)) : std::string{};
+}
+
+// Picks a representative car ID for an achievement recommendation card, preferring
+// one that ships a retail 2700_pri_65 recommendation photo.
+int64_t achievement_recommend_car_id(const ClubMenuData& d, uint16_t ach_id) {
+  int ai = -1;
+  const auto& defs = freeroam::club::club_achievements();
+  for (size_t i = 0; i < defs.size(); ++i)
+    if (defs[i].id == ach_id) ai = int(i);
+  int64_t fallback = 0;
+  std::array<float, 4> uv{};
+  auto check_list = [&](const std::vector<ClubCarEntry>& cars) -> int64_t {
+    for (const auto& c : cars) {
+      if (ai >= 0 && !c.counts[size_t(ai)]) continue;
+      if (fallback <= 0) fallback = c.car_id;
+      if (ui4::texture(club_recommendation_key(c.car_id), uv)) return c.car_id;
+    }
+    return 0;
+  };
+  // Prefer the driven car when it counts toward this achievement.
+  if (d.current >= 0 && size_t(d.current) < d.garage.size()) {
+    const auto& cur = d.garage[size_t(d.current)];
+    if (ai < 0 || cur.counts[size_t(ai)]) {
+      fallback = cur.car_id;
+      if (ui4::texture(club_recommendation_key(cur.car_id), uv)) return cur.car_id;
+    }
+  }
+  if (const int64_t id = check_list(d.garage); id > 0) return id;
+  if (const int64_t id = check_list(d.all_cars); id > 0) return id;
+  return fallback;
+}
 
 // The ticket's medal icon in its achievement window, the progress text's
 // colours (club_home.png: the count gold, "/1" white).
@@ -216,22 +303,29 @@ void bind_achievement_ticket(SceneScreen& sc, int ticket, const ClubAchievementL
   const int prog = sc.node("AchievementProgress", ach);
   const int tape = child(sd, prog, "Tape");
   sc.text(child(sd, tape, "AchievementProgress"), upper(text_of(club_text::kAchievementProgress)));
-  sc.text(child(sd, tape, "MedalProgress"), std::to_string(a.have) + "/" + std::to_string(a.target));
+  sc.text(child(sd, tape, "MedalProgress"),
+          "{colour='255 210 0 255'}" + std::to_string(a.have) + "{colour='255 255 255 255'}/" +
+              std::to_string(a.target));
   if (const int bar = child(sd, tape, "ProgressBar"); bar >= 0) {
-    // The bar's own `middle` is its fill; Group/middle is the track under
-    // it (club_home.png: 0/1 shows the track alone).
     const double frac = a.target > 0 ? double(a.have) / double(a.target) : 0.0;
-    fill_bar(sc, child(sd, bar, "middle"), frac);
+    const int fill = sc.node("Group/middle", bar);
+    fill_bar(sc, fill >= 0 ? fill : child(sd, bar, "middle"), frac);
   }
-  // The tape under it is the scene's cyan at rest; club_home.png's is near black.
-  for (const char* part : {"LeftEdge", "Centre", "RightEdge"}) {
-    if (const int n = child(sd, tape, part); n >= 0) sc.at(n).tint = kTapeDark;
+  sc.text(sc.node("Gamerscore", ticket), std::to_string(a.gamerscore > 0 ? a.gamerscore : 0));
+  if (const int icon = sc.node("AchievementIcon", ticket); icon >= 0) {
+    sc.show(icon);
+    const std::string key = club_achievement_icon_key(a.desc);
+    std::array<float, 4> uv{};
+    if (ui4::texture(key, uv)) sc.at(icon).texture = key;
   }
-  sc.text(sc.node("Gamerscore", ticket), std::to_string(a.unlocked ? a.gamerscore : 0));
-  // interim (SPEC_QUESTIONS Q143): club_home.png shows no name over the
-  // first medal's picture; the name stays hidden until a capture shows it.
-  sc.hide(sc.node("AchievementName", ticket));
-  sc.hide(sc.node("Description", ticket));
+  if (const int name = sc.node("AchievementName", ticket); name >= 0) {
+    sc.show(name);
+    sc.text(name, a.name.empty() ? upper(text_of(club_text::kTitle)) : upper(a.name));
+  }
+  if (const int desc = sc.node("Description", ticket); desc >= 0) {
+    sc.show(desc);
+    sc.text(desc, sc.wrap(desc, club_achievement_desc(a), kTicketDescWidth));
+  }
   sc.hide(sc.node("SocialChallengeInfo", ticket));
   sc.hide(sc.node("ViewAll", ticket));
 }
@@ -266,6 +360,7 @@ void bind_current_car_ticket(SceneScreen& sc, int ticket, const ClubMenuData& d)
   const ClubCarEntry* car =
       d.current >= 0 && size_t(d.current) < d.garage.size() ? &d.garage[size_t(d.current)] : nullptr;
   if (const int name = sc.node("AchievementName", ticket); name >= 0) {
+    sc.show(name);
     sc.text(name, upper(text_of(club_text::kCurrentChallenges)));
   }
   sc.text(sc.node("Gamerscore", ticket),
@@ -291,6 +386,42 @@ void bind_view_all_ticket(SceneScreen& sc, int ticket, const ClubMenuData& d) {
   if (const int name = sc.node("AchievementName", ticket); name >= 0) sc.hide(name);
 }
 
+void bind_leaderboard_ticket(SceneScreen& sc, int ticket, const ClubMenuData& d) {
+  sc.hide(sc.node("Achievement", ticket));
+  sc.hide(sc.node("ViewAll", ticket));
+  sc.hide(sc.node("Gamerscore", ticket));
+  sc.hide(sc.node("Gicon", ticket));
+  sc.hide(sc.node("AchievementIcon", ticket));
+  sc.hide(sc.node("Description", ticket));
+  const int social = sc.node("SocialChallengeInfo", ticket);
+  if (social >= 0) {
+    show_tree(sc, social);
+    // Find player rank and top rival from leaderboard snapshot.
+    std::vector<const ClubLeaderboardRow*> sorted;
+    sorted.reserve(d.leaderboard.size());
+    for (const auto& r : d.leaderboard) sorted.push_back(&r);
+    std::stable_sort(sorted.begin(), sorted.end(), [](const ClubLeaderboardRow* a, const ClubLeaderboardRow* b) {
+      if (a->medals != b->medals) return a->medals > b->medals;
+      return a->is_player && !b->is_player;
+    });
+    int player_rank = 1;
+    std::string rival_line = "FESTIVAL STARS";
+    for (size_t i = 0; i < sorted.size(); ++i) {
+      if (sorted[i]->is_player) player_rank = int(i) + 1;
+      else if (rival_line == "FESTIVAL STARS")
+        rival_line = upper(sorted[i]->player) + "  " + std::to_string(sorted[i]->medals);
+    }
+    sc.text(sc.node("RivalGamertag", social), rival_line);
+    sc.text(sc.node("YourGamertag", social),
+            "YOU  #" + std::to_string(player_rank) + "  (" + std::to_string(d.stats.total_medals) + ")");
+    sc.text(sc.node("MedalsRequired/Tape/medalsavailable", social), "1000 CLUB LEADERBOARD");
+  }
+  if (const int name = sc.node("AchievementName", ticket); name >= 0) {
+    sc.show(name);
+    sc.text(name, "1000 CLUB LEADERBOARD");
+  }
+}
+
 // The ticket picture's window in its CarImage model (club_home.png: the
 // render runs from under the card's top band down to the gold edge, inside
 // the card's sides).
@@ -309,15 +440,20 @@ bool draw_home(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, f
   hide_scene_button_bar(sc);
   player_bar(sc, hud);
   sc.text(sc.node("TitleTape/Group/TitleTapeText"), upper(text_of(club_text::kTitle)));
-  const auto tickets = ClubMenu::tickets(d);
-  const int sel = std::clamp(m.home, 0, int(tickets.size()) - 1);
+  const auto tickets = ClubMenu::hub_tickets(d);
+  const int sel = std::clamp(m.home, 0, std::max(0, int(tickets.size()) - 1));
   const SceneFrame f = SceneScreen::frame(w, h);
   struct Picture {
     int img = -1;
     int64_t id = 0;
     std::vector<int> over;  // the ticket's nodes drawn again over it
   };
+  struct TicketHit {
+    int img = -1;
+    int idx = 0;
+  };
   std::vector<Picture> pictures;
+  std::vector<TicketHit> ticket_hits;
   for (int s = 0; s < kTicketSlots; ++s) {
     const int slot = sc.node("Ticket" + std::to_string(s + 1));
     if (slot < 0) continue;
@@ -327,27 +463,44 @@ bool draw_home(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, f
       continue;
     }
     const int ticket = sc.node("VisibilityGroup/Ticket", slot);
+    if (s != kFocusSlot) sc.at(slot).alpha = 0.58f;
     sc.hide(sc.node("TicketLoading", ticket));
     sc.hide(sc.node("WAIT_SPINNER", ticket));
-    switch (tickets[size_t(i)]) {
+    int64_t card_car_id = 0;
+    const auto& ht = tickets[size_t(i)];
+    switch (ht.kind) {
       case ClubMenu::Ticket::kAchievement: {
-        const int a = ClubMenu::next_achievement(d);
-        if (a >= 0 && size_t(a) < d.achievements.size()) bind_achievement_ticket(sc, ticket, d.achievements[size_t(a)]);
+        const int a = ht.achievement_index >= 0 ? ht.achievement_index : ClubMenu::next_achievement(d);
+        if (a >= 0 && size_t(a) < d.achievements.size()) {
+          bind_achievement_ticket(sc, ticket, d.achievements[size_t(a)]);
+          card_car_id = achievement_recommend_car_id(d, d.achievements[size_t(a)].id);
+        }
         break;
       }
       case ClubMenu::Ticket::kCurrentCar:
         bind_current_car_ticket(sc, ticket, d);
+        card_car_id = ticket_car_id(d);
         break;
       case ClubMenu::Ticket::kViewAll:
         bind_view_all_ticket(sc, ticket, d);
         break;
+      case ClubMenu::Ticket::kLeaderboard:
+        bind_leaderboard_ticket(sc, ticket, d);
+        break;
     }
-    // The ticket's picture: the driven car's thumbnail belongs strictly to the
-    // kCurrentCar ticket (never stamped onto kAchievement or kViewAll cards).
-    if (const int img = sc.node("CarImage", ticket); img >= 0) {
-      if (tickets[size_t(i)] == ClubMenu::Ticket::kCurrentCar) {
-        if (const int64_t id = ticket_car_id(d); id > 0) {
-          Picture p{img, id, {}};
+    const int img = sc.node("CarImage", ticket);
+    if (img >= 0) {
+      ticket_hits.push_back({img, i});
+      if (ht.kind == ClubMenu::Ticket::kCurrentCar || ht.kind == ClubMenu::Ticket::kAchievement) {
+        const std::string rec_key = club_recommendation_key(card_car_id);
+        std::array<float, 4> rec_uv{};
+        if (!rec_key.empty() && ui4::texture(rec_key, rec_uv)) {
+          // Retail 2700_pri_65 recommendation photo bound directly onto CarImage.
+          sc.show(img);
+          sc.at(img).texture = rec_key;
+          if (ht.kind == ClubMenu::Ticket::kCurrentCar) sc.hide(child(sd, ticket, "bg"));
+        } else if (card_car_id > 0 && ht.kind == ClubMenu::Ticket::kCurrentCar) {
+          Picture p{img, card_car_id, {}};
           for (const char* over : {"AchievementName", "Gamerscore", "Gicon"}) {
             const int n = sc.node(over, ticket);
             if (n < 0) continue;
@@ -357,8 +510,6 @@ bool draw_home(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, f
           }
           pictures.push_back(std::move(p));
           sc.hide(img);
-          // Its black backing (the loading card's) would fill the current
-          // car's see-through card.
           sc.hide(child(sd, ticket, "bg"));
         } else {
           sc.hide(img);
@@ -368,6 +519,7 @@ bool draw_home(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, f
       }
     }
   }
+  draw_club_backdrop(l, w, h);
   sc.draw(l, f);
   for (const auto& p : pictures) {
     const auto r = sd.rect(p.img);
@@ -385,15 +537,20 @@ bool draw_home(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, f
     ui4::car_thumbnail(l, mx - 0.5f * tw, my - 0.5f * th, mx + 0.5f * tw, my + 0.5f * th, p.id);
     for (int n : p.over) sc.draw(l, f, n);
   }
-  if (m.popup == ClubMenu::Popup::kNone)
+  if (m.popup == ClubMenu::Popup::kNone) {
+    for (const auto& th : ticket_hits) {
+      const auto r = sd.rect(th.img);
+      l.add_hit(f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3]), ui::kHitRow, th.idx);
+    }
     ui4::button_bar(l, {{"A", text_of(club_text::kSelect)}, {"B", text_of(club_text::kBack)}}, w, h);
+  }
   return true;
 }
 
 // --- H_CAR_CHALLENGE_ACHIEVEMENTS ----------------------------------------------
 
 constexpr int kAchievementRows = 6;
-constexpr float kRowFocused = 1.0f, kRowIdle = 0.51f;
+constexpr float kRowFocused = 1.0f, kRowIdle = 0.78f;
 constexpr float kDescriptionWidth = 360.0f;
 
 bool draw_achievements(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, float h, const DriveHud* hud) {
@@ -408,6 +565,17 @@ bool draw_achievements(ui::List& l, const ClubMenu& m, const ClubMenuData& d, fl
   const int sel = std::clamp(m.achievement, 0, std::max(0, n - 1));
   const int first = window_first(sel, n, kAchievementRows);
   const int bars = sc.node("MenuBars");
+  const SceneFrame f = SceneScreen::frame(w, h);
+  struct RowHit {
+    std::array<float, 4> rect{};
+    int idx = 0;
+  };
+  struct FallbackRowCard {
+    float y0 = 0.0f, y1 = 0.0f;
+    bool focused = false;
+  };
+  std::vector<RowHit> row_hits;
+  std::vector<FallbackRowCard> fallback_cards;
   for (int r = 0; r < kAchievementRows; ++r) {
     const int bar = sc.node(r == 0 ? std::string("AchievementBar") : "AchievementBar" + std::to_string(r + 1), bars);
     if (bar < 0) continue;
@@ -417,38 +585,311 @@ bool draw_achievements(ui::List& l, const ClubMenu& m, const ClubMenuData& d, fl
       continue;
     }
     const auto& a = d.achievements[size_t(i)];
+    const bool focused = (i == sel);
+    const float row_alpha = focused ? kRowFocused : kRowIdle;
     const int det = child(sd, bar, "AchievementDetail");
-    show_tree(sc, det, i == sel ? kRowFocused : kRowIdle);
-    // interim (SPEC_QUESTIONS Q143): the row's Sponsor_Back pane rests far
-    // up and right of the row (canvas 629..1653 x -286..226), a dark block
-    // over the player bar; its place in a focused row is not known.
-    sc.hide(child(sd, bar, "Sponsor_Back"));
-    // The row names the achievement; its description is the box's
-    // (DescriptionBox: TEXT_ACH_TITLE over TEXT_ACH_DESCRIPTION). The full
-    // description here ran under TEXT_REQUIRED and the next row.
+    show_tree(sc, det, row_alpha);
+    const int icon = child(sd, bar, "AchievementIcon");
+    const auto ir = (icon >= 0) ? sd.rect(icon) : sd.rect(bar);
+    const float row_cy = 0.5f * (ir[1] + ir[3]);
+    const float row_h = std::max(44.0f, ir[3] - ir[1]);
+    // Align Sponsor_Back/BigPane01 cleanly behind each row (x = 152..786, centered
+    // vertically on the row), tinting focused rows Horizon pink and unfocused rows
+    // dark charcoal; fall back to FH1 tilted brush cards if Sponsor_Back lacks row bounds.
+    const int sb = child(sd, bar, "Sponsor_Back");
+    const int sb_pane = (sb >= 0) ? child(sd, sb, "BigPane01") : -1;
+    const int sb_target = (sb_pane >= 0) ? sb_pane : sb;
+    std::array<float, 4> sbr{};
+    bool sb_cropped = false;
+    const bool has_sb = sb_target >= 0 && scene_node_cropped_rect(sd, sb_target, sbr, &sb_cropped) &&
+                        (sbr[2] - sbr[0]) >= 300.0f && (sbr[2] - sbr[0]) <= 760.0f &&
+                        (sbr[3] - sbr[1]) >= 36.0f && (sbr[3] - sbr[1]) <= 120.0f;
+    const uint32_t row_bg_col = focused ? ui4::kPink : ui::rgba(28, 30, 34, 225);
+    if (has_sb) {
+      sc.show(sb, 1.0f);
+      sc.at(sb).dx = 0.5f * (152.0f + 786.0f) - 0.5f * (sbr[0] + sbr[2]);
+      sc.at(sb).dy = row_cy - 0.5f * (sbr[1] + sbr[3]);
+      sc.show(sb_target, 1.0f);
+      sc.at(sb_target).tint = row_bg_col;
+    } else {
+      if (sb >= 0) sc.hide(sb);
+      const float card_h = std::max(58.0f, row_h + 14.0f);
+      fallback_cards.push_back({row_cy - 0.5f * card_h, row_cy + 0.5f * card_h, focused});
+    }
+    if (icon >= 0) {
+      sc.show(icon, row_alpha);
+      const std::string key = club_achievement_icon_key(a.desc);
+      std::array<float, 4> uv{};
+      if (ui4::texture(key, uv)) sc.at(icon).texture = key;
+    }
     sc.text(child(sd, det, "TEXT_ACH_TITLE"), a.name.empty() ? club_achievement_desc(a) : upper(a.name));
     sc.text(child(sd, det, "TEXT_REQUIRED"), a.unlocked ? std::string() : club_required_text(a));
     sc.text(child(sd, det, "TEXT_GAMERPOINTS"), std::to_string(a.gamerscore));
-    if (const int pb = child(sd, det, "ProgressBar"); pb >= 0)
-      fill_bar(sc, child(sd, pb, "ProgressBar"), a.target > 0 ? double(a.have) / double(a.target) : 0.0);
+    const int pb = child(sd, det, "ProgressBar");
+    if (pb >= 0) {
+      const int fill = child(sd, pb, "ProgressBar");
+      const double frac = a.target > 0 ? std::clamp(double(a.have) / double(a.target), 0.0, 1.0) : 0.0;
+      if (fill >= 0) {
+        if (frac <= 1e-4) {
+          sc.hide(fill);
+        } else {
+          // Drive ProgressBar via UV shift (tex0_u from 0.638 at 0% to 0.0 at 100%
+          // per BGF PROGRESS slide) instead of X-stretching a m[12]=1.0 quad.
+          sc.show(fill, row_alpha);
+          sc.bindings().anim[fill].tex0_u = 0.638f * (1.0f - float(frac));
+        }
+      }
+    }
+    // Row hitbox spanning from the achievement icon to the right edge of the progress bar.
+    if (icon >= 0) {
+      float x1 = std::max(786.0f, ir[2] + 570.0f);
+      if (const int pbg = child(sd, pb, "ProgressBarBG"); pbg >= 0) x1 = std::max(x1, sd.rect(pbg)[2]);
+      row_hits.push_back({{std::min(152.0f, ir[0]), ir[1], x1, ir[3]}, i});
+    }
   }
   if (n > 0) {
     const auto& a = d.achievements[size_t(sel)];
     const int box = sc.node("DescriptionBox");
     sc.text(sc.node("TEXT_ACH_TITLE", box), a.name.empty() ? upper(text_of(club_text::kTitle)) : upper(a.name));
     const int desc = sc.node("TEXT_ACH_DESCRIPTION", box);
-    // Wrapped to the box's panel (HUDPanel01, 400 px), not the rest text's
-    // 143 px.
     sc.text(desc, sc.wrap(desc, club_achievement_desc(a), kDescriptionWidth));
   }
-  sc.hide(sc.node("NAV_POSITION_INDICATOR"));
-  sc.draw(l, SceneScreen::frame(w, h));
-  if (m.popup == ClubMenu::Popup::kNone)
+  animate_nav_indicator(sc, sc.node("NAV_POSITION_INDICATOR"), sel, n);
+  draw_club_backdrop(l, w, h);
+  for (const auto& card : fallback_cards) {
+    const float cx = f.x(0.5f * (152.0f + 786.0f));
+    const float cy = f.y(0.5f * (card.y0 + card.y1));
+    l.turn(cx, cy, ui4::kTiltRad);
+    ui4::brush(l, f.x(152.0f), f.y(card.y0), f.x(786.0f), f.y(card.y1),
+               card.focused ? ui4::kPink : ui::rgba(28, 30, 34, 225), true);
+    l.unturn();
+  }
+  sc.draw(l, f);
+  if (m.popup == ClubMenu::Popup::kNone) {
+    for (const auto& rh : row_hits) {
+      l.add_hit(f.x(rh.rect[0]), f.y(rh.rect[1]), f.x(rh.rect[2]), f.y(rh.rect[3]), ui::kHitRow, rh.idx);
+    }
     ui4::button_bar(l, {{"A", text_of(club_text::kSelect)}, {"B", text_of(club_text::kBack)}}, w, h);
+  }
   return true;
 }
 
-// --- H_CAR_CHALLENGE_BUY_CARSELECT: an achievement's cars -----------------------
+// --- H_CAR_CHALLENGE_BUY_MFRSELECT: VIEW ALL manufacturers ---------------------
+
+constexpr float kMfrStatBarLen = 220.0f;
+constexpr uint32_t kTileDim = ui::rgba(206, 206, 206);
+
+bool draw_mfr_select(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, float h, const DriveHud* hud) {
+  SceneScreen sc(kClubMfrSelectScene);
+  if (!sc.ok()) return false;
+  const SceneDraw& sd = sc.scene();
+  const SceneFrame f = SceneScreen::frame(w, h);
+  sc.bindings().fit_text = false;
+  hide_scene_button_bar(sc);
+  player_bar(sc, hud);
+
+  const int back_pane = sc.node("Back_Pane");
+  const int hi_pane = sc.node("H_CAR_CHALLENGE_MANUFACTURER_LIST/HIGHLIGHT/BigPane01");
+  std::array<float, 4> bp_rect{};
+  bool bp_cropped = false;
+  const bool has_bp = back_pane >= 0 && scene_node_cropped_rect(sd, back_pane, bp_rect, &bp_cropped) &&
+                      (bp_rect[2] - bp_rect[0]) >= 400.0f && (bp_rect[3] - bp_rect[1]) >= 80.0f &&
+                      (bp_cropped || (bp_rect[3] - bp_rect[1]) <= 420.0f);
+  if (back_pane >= 0 && !has_bp) sc.hide(back_pane);
+  std::array<float, 4> hp_rect{};
+  bool hp_cropped = false;
+  const bool has_hp = hi_pane >= 0 && scene_node_cropped_rect(sd, hi_pane, hp_rect, &hp_cropped) &&
+                      (hp_rect[2] - hp_rect[0]) >= 100.0f && (hp_rect[3] - hp_rect[1]) >= 60.0f &&
+                      (hp_cropped || (hp_rect[3] - hp_rect[1]) <= 360.0f);
+  if (hi_pane >= 0 && !has_hp) sc.hide(hi_pane);
+
+  sc.text(sc.node("TitleTape/Group/TitleTapeText"), upper(text_of(club_text::kMfrSelect)));
+
+  const int n = int(d.makes.size());
+  const int sel = std::clamp(m.mfr, 0, std::max(0, n - 1));
+  const int strip = sc.node("H_CAR_CHALLENGE_MANUFACTURER_LIST");
+  struct MfrLabel {
+    float cx = 0.0f, cy = 0.0f;
+    std::string text;
+    bool selected = false;
+  };
+  struct MfrHit {
+    std::array<float, 4> rect{};
+    int idx = 0;
+  };
+  struct MfrCardFallback {
+    std::array<float, 4> rect{};
+    bool selected = false;
+    bool draw_bg = false;
+    bool draw_hi = false;
+  };
+  std::vector<MfrLabel> labels;
+  std::vector<MfrHit> hits;
+  std::vector<MfrCardFallback> card_fallbacks;
+
+  for (int k = 0; k < kCarListSlots; ++k) {
+    const int item = sc.node("Group/CAR_LIST_ITEM_" + std::to_string(k), strip);
+    if (item < 0) continue;
+    const int ti = sel + k - kCarListCursorSlot;
+    if (ti < 0 || ti >= n) {
+      sc.hide(item);
+      continue;
+    }
+    const ClubMakeEntry& mk = d.makes[size_t(ti)];
+    const bool selected = (ti == sel);
+    const int icons = child(sd, item, "Icons");
+    if (icons >= 0) {
+      sc.show(icons);
+      for (const char* hide_ic : {"DLC_ICON", "NEW_ICON", "Car_Lock_LG", "COMMON_LOADING_ICON_B"}) {
+        sc.hide(child(sd, icons, hide_ic));
+      }
+      const int mc = child(sd, icons, "MedalCount");
+      if (mc >= 0) {
+        sc.show(mc);
+        const int ctr = child(sd, mc, "MedalCounter");
+        show_tree(sc, ctr);
+        sc.text(child(sd, ctr, "TEXT_CURSOR2"),
+                std::to_string(mk.medals_earned) + "/" + std::to_string(mk.medals_total));
+        const int done_ic = child(sd, mc, "MedalComplete");
+        if (mk.medals_total > 0 && mk.medals_earned >= mk.medals_total)
+          sc.show(done_ic);
+        else
+          sc.hide(done_ic);
+      }
+    }
+    const int bg = child(sd, item, "BG");
+    const int tile_bp = child(sd, bg, "BigPane01");
+    std::array<float, 4> tbp_rect{};
+    bool tbp_cropped = false;
+    const bool has_tile_bp = tile_bp >= 0 && scene_node_cropped_rect(sd, tile_bp, tbp_rect, &tbp_cropped) &&
+                             (tbp_rect[2] - tbp_rect[0]) >= 60.0f && (tbp_rect[2] - tbp_rect[0]) <= 360.0f &&
+                             (tbp_rect[3] - tbp_rect[1]) >= 50.0f && (tbp_rect[3] - tbp_rect[1]) <= 320.0f &&
+                             (tbp_cropped || (tbp_rect[3] - tbp_rect[1]) <= 280.0f);
+    if (tile_bp >= 0 && !has_tile_bp) sc.hide(tile_bp);
+    const int image = child(sd, item, "IMAGE");
+    const int logo = child(sd, image, "MANU_LOGO");
+    const int pic = child(sd, logo, "MANU_IMAGE");
+    std::array<float, 4> logo_uv{};
+    const bool has_logo = !mk.logo.empty() && pic >= 0 && ui4::texture(mk.logo, logo_uv);
+    if (has_logo) {
+      sc.at(image).alpha = 1.0f;
+      sc.at(logo).alpha = 1.0f;
+      NodeOverride& o = sc.at(pic);
+      o.alpha = 1.0f;
+      o.texture = mk.logo;
+      if (!selected) o.tint = kTileDim;
+    } else {
+      sc.hide(image);
+    }
+    if (const int filler = child(sd, bg, "Filler"); filler >= 0) {
+      const auto r = sd.rect(filler);
+      const float cx = 0.5f * (r[0] + r[2]), cy = 0.5f * (r[1] + r[3]);
+      if (!has_logo) labels.push_back({cx, cy, mk.name, selected});
+      hits.push_back({r, ti});
+      if (!has_tile_bp || (selected && !has_hp)) {
+        card_fallbacks.push_back({r, selected, !has_tile_bp, selected && !has_hp});
+      }
+    }
+  }
+
+  const int hl = sc.node("H_CAR_CHALLENGE_MANUFACTURER_LIST/HIGHLIGHT");
+  bool need_panel_fallback = false;
+  std::array<float, 4> panel_fb_rect{};
+  if (n > 0) {
+    const ClubMakeEntry& mk = d.makes[size_t(sel)];
+    sc.text(child(sd, hl, "TEXT_CURSOR"), upper(mk.name));
+    const int panel = sc.node("MedalProgressPanel/MedalProgressPanel");
+    if (panel >= 0) {
+      sc.show(panel);
+      const int panel_bp = sc.node("BG/BigPane01", panel);
+      std::array<float, 4> pbp_rect{};
+      bool pbp_cropped = false;
+      const bool has_panel_bp = panel_bp >= 0 && scene_node_cropped_rect(sd, panel_bp, pbp_rect, &pbp_cropped) &&
+                                (pbp_rect[2] - pbp_rect[0]) >= 120.0f && (pbp_rect[2] - pbp_rect[0]) <= 760.0f &&
+                                (pbp_rect[3] - pbp_rect[1]) >= 60.0f && (pbp_rect[3] - pbp_rect[1]) <= 420.0f &&
+                                (pbp_cropped || (pbp_rect[3] - pbp_rect[1]) <= 360.0f);
+      if (panel_bp >= 0 && !has_panel_bp) {
+        sc.hide(panel_bp);
+        need_panel_fallback = true;
+        const int ttl_n = sc.node("TitleBar", panel);
+        const auto tr = (ttl_n >= 0) ? sd.rect(ttl_n) : sd.rect(panel);
+        panel_fb_rect = {tr[0] - 12.0f, tr[1] - 8.0f, std::max(tr[2] + 12.0f, tr[0] + 340.0f), tr[1] + 146.0f};
+      }
+      const int ttl = sc.node("TitleBar/TEXT_TITLE", panel);
+      sc.text(ttl, upper(mk.name));
+      if (ttl >= 0) sc.at(ttl).tint = kInk;
+      const double frac = mk.medals_total > 0 ? std::clamp(double(mk.medals_earned) / double(mk.medals_total), 0.0, 1.0)
+                                              : 0.0;
+      sc.text(child(sd, panel, "Progress"),
+              std::to_string(mk.cars_owned) + "/" + std::to_string(mk.cars_total) + " OWNED");
+      sc.text(child(sd, panel, "MedalTotal"),
+              std::to_string(mk.medals_earned) + "/" + std::to_string(mk.medals_total) + " " +
+                  upper(text_of(club_text::kMedals)));
+      const int pb = child(sd, panel, "ProgressBar");
+      if (pb >= 0) {
+        const int fill = sc.node("C_BUY_PROGRESS_BAR/FILL/PROGRESS_BAR_STATIC_BKG/StatBarFill", pb);
+        const int empty = sc.node("PROGRESS_BAR_STATIC_BKG/StatBarEmpty", pb);
+        if (empty >= 0) sc.at(empty).visible_width = kMfrStatBarLen;
+        if (fill >= 0) sc.at(fill).visible_width = float(kMfrStatBarLen * frac);
+      }
+      const int ribbon = child(sd, panel, "CompleteRibbon");
+      if (mk.medals_total > 0 && mk.medals_earned >= mk.medals_total)
+        show_tree(sc, ribbon);
+      else
+        sc.hide(ribbon);
+    }
+  } else {
+    sc.hide(hl);
+    sc.hide(sc.node("MedalProgressPanel"));
+  }
+
+  draw_club_backdrop(l, w, h);
+  if (!has_bp) {
+    l.turn(f.x(640.0f), f.y(510.0f), ui4::kTiltRad);
+    l.rect(-0.25f * w, f.y(424.0f), 1.25f * w, f.y(596.0f), ui::rgba(10, 12, 16, 150));
+    l.unturn();
+  }
+  for (const auto& cf : card_fallbacks) {
+    const float cx = f.x(0.5f * (cf.rect[0] + cf.rect[2]));
+    const float cy = f.y(0.5f * (cf.rect[1] + cf.rect[3]));
+    l.turn(cx, cy, ui4::kTiltRad);
+    if (cf.draw_bg) {
+      l.rect(f.x(cf.rect[0]), f.y(cf.rect[1]), f.x(cf.rect[2]), f.y(cf.rect[3]),
+             cf.selected ? ui::rgba(36, 38, 44, 232) : ui::rgba(22, 24, 28, 215));
+    }
+    if (cf.draw_hi) {
+      l.frame(f.x(cf.rect[0] - 2.0f), f.y(cf.rect[1] - 2.0f), f.x(cf.rect[2] + 2.0f), f.y(cf.rect[3] + 2.0f),
+              ui4::kPink, 2.5f * f.s);
+    }
+    l.unturn();
+  }
+  if (need_panel_fallback) {
+    const float cx = f.x(0.5f * (panel_fb_rect[0] + panel_fb_rect[2]));
+    const float cy = f.y(0.5f * (panel_fb_rect[1] + panel_fb_rect[3]));
+    l.turn(cx, cy, ui4::kTiltRad);
+    ui4::panel(l, f.x(panel_fb_rect[0]), f.y(panel_fb_rect[1]), f.x(panel_fb_rect[2]), f.y(panel_fb_rect[3]), f.s,
+               ui::rgba(22, 24, 28, 230), ui4::kPink);
+    l.unturn();
+  }
+  sc.draw(l, f);
+  for (const MfrLabel& lb : labels) {
+    l.turn(f.x(lb.cx), f.y(lb.cy), -0.052f);
+    ui::TextStyle ts = ui4::style(ui::Font::kD, 18.0f * f.s, lb.selected ? kWhite : kTileDim, ui::Align::kCenter);
+    std::string text = upper(lb.text);
+    ui4::fit_text(text, ts, 210.0f * f.s, 11.0f * f.s);
+    l.text(f.x(lb.cx), f.y(lb.cy) - 9.0f * f.s, text, ts);
+    l.unturn();
+  }
+  if (m.popup == ClubMenu::Popup::kNone) {
+    for (const auto& h_it : hits) {
+      l.add_hit(f.x(h_it.rect[0]), f.y(h_it.rect[1]), f.x(h_it.rect[2]), f.y(h_it.rect[3]), ui::kHitRow, h_it.idx);
+    }
+    ui4::button_bar(l, {{"A", text_of(club_text::kSelect)}, {"B", text_of(club_text::kBack)}}, w, h);
+  }
+  return true;
+}
+
+// --- H_CAR_CHALLENGE_BUY_CARSELECT: an achievement's or make's cars -------------
 
 // club_carlist.png: the list's focused tile is CAR_LIST_ITEM_3 (its pink
 // cursor and OWNED pill at rest), the cars after it to the right; the
@@ -462,6 +903,9 @@ constexpr int kCarSlots = 7, kCarFocus = 3;
 constexpr float kRowExtraPitch = 5.2f;
 constexpr float kRowPanelTop = 20.0f, kRowPanelUnder = 24.0f;
 constexpr float kHudPanelShown = 184.0f;
+constexpr float kCarStatBarLen = 144.0f;
+constexpr float kClubDrivetrainAt[2] = {1097.0f, 75.0f};
+constexpr float kClubDrivetrainHalf[2] = {12.5f, 25.0f};
 
 bool draw_car_list(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, float h, const DriveHud* hud) {
   SceneScreen sc(kClubCarListScene);
@@ -470,72 +914,201 @@ bool draw_car_list(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float 
   sc.bindings().fit_text = false;
   hide_scene_button_bar(sc);
   player_bar(sc, hud);
-  const auto cars = ClubMenu::cars_for(d, m.filter);
+  const auto cars = m.listed_cars(d);
   const int n = int(cars.size());
   const int sel = std::clamp(m.car, 0, std::max(0, n - 1));
-  // The title tape: the achievement still to earn.
+  const ClubCarEntry* sel_car = (n > 0) ? cars[size_t(sel)] : nullptr;
+
+  // Title tape & subtitle tape.
   const ClubAchievementLine* ach = nullptr;
-  for (const auto& a : d.achievements)
-    if (a.id == m.filter) ach = &a;
+  if (!m.from_mfr_select && m.filter != 0) {
+    for (const auto& a : d.achievements)
+      if (a.id == m.filter) ach = &a;
+  }
+  std::string mfr_title;
+  if (m.from_mfr_select) {
+    for (const auto& mk : d.makes)
+      if (mk.make_id == m.mfr_filter) mfr_title = mk.name;
+  }
+  const std::string filter_tag =
+      (m.car_filter != ClubMenu::CarFilter::kAll) ? std::string(ClubMenu::car_filter_label(m.car_filter)) : std::string();
+  const int title_root = sc.node("TitleTape");
   const int title = sc.node("TitleTape/TitleTape");
-  sc.text(sc.node("TitleTapeText", title),
-          ach ? club_achievement_desc(*ach) : upper(text_of(club_text::kAllChallenges)));
-  sc.hide(sc.node("SubTitle/SubTitleTapeText", title));
-  if (!ach) sc.hide(sc.node("SubTitle/AchievementIcon", title));
-  sc.hide(sc.node("STATS"));
-  sc.hide(sc.node("PURCHASED"));
-  sc.hide(sc.node("PACK_NAME"));
+  if (ach) {
+    sc.text(sc.node("TitleTapeText", title), club_achievement_desc(*ach));
+    const int sub_txt = sc.node("SubTitle/Group/SubTitleTapeText", title_root);
+    std::string sub = !ach->name.empty() ? upper(ach->name) : std::string();
+    if (!filter_tag.empty()) sub = sub.empty() ? ("FILTER: " + filter_tag) : (sub + "  [" + filter_tag + "]");
+    if (!sub.empty() && sub_txt >= 0) {
+      sc.show(sc.node("SubTitle", title_root));
+      sc.text(sub_txt, sub);
+    } else {
+      sc.hide(sub_txt);
+    }
+    if (const int sub_ic = sc.node("SubTitle/AchievementIcon", title_root); sub_ic >= 0) {
+      const std::string key = club_achievement_icon_key(ach->desc);
+      std::array<float, 4> uv{};
+      if (ui4::texture(key, uv)) {
+        sc.show(sub_ic);
+        sc.at(sub_ic).texture = key;
+      }
+    }
+  } else if (m.from_mfr_select && !mfr_title.empty()) {
+    sc.text(sc.node("TitleTapeText", title), upper(mfr_title));
+    const int sub_txt = sc.node("SubTitle/Group/SubTitleTapeText", title_root);
+    if (sub_txt >= 0) {
+      sc.show(sc.node("SubTitle", title_root));
+      std::string sub = std::to_string(n) + (n == 1 ? " CAR" : " CARS");
+      if (!filter_tag.empty()) sub = filter_tag + "  -  " + sub;
+      sc.text(sub_txt, sub);
+    }
+    sc.hide(sc.node("SubTitle/AchievementIcon", title_root));
+  } else {
+    sc.text(sc.node("TitleTapeText", title), upper(text_of(club_text::kAllChallenges)));
+    const int sub_txt = sc.node("SubTitle/Group/SubTitleTapeText", title_root);
+    if (!filter_tag.empty() && sub_txt >= 0) {
+      sc.show(sc.node("SubTitle", title_root));
+      sc.text(sub_txt, "FILTER: " + filter_tag + " (" + std::to_string(n) + ")");
+    } else {
+      sc.hide(sub_txt);
+    }
+    sc.hide(sc.node("SubTitle/AchievementIcon", title_root));
+  }
+
+  // PURCHASED badge & PACK_NAME badge.
+  const int purchased = sc.node("PURCHASED");
+  if (sel_car && sel_car->owned && purchased >= 0) {
+    show_tree(sc, purchased);
+    sc.text(child(sd, purchased, "TEXT_PACKNAME"), upper(text_of(club_text::kOwned)));
+  } else {
+    sc.hide(purchased);
+  }
+  const int pack_node = sc.node("PACK_NAME");
+  if (sel_car && !sel_car->pack_name.empty() && pack_node >= 0) {
+    show_tree(sc, pack_node);
+    sc.text(child(sd, pack_node, "TEXT_PACKNAME"), upper(sel_car->pack_name));
+    sc.hide(child(sd, pack_node, "TEXT_PACK"));
+  } else {
+    sc.hide(pack_node);
+  }
+
   const SceneFrame f = SceneScreen::frame(w, h);
+  const int back_pane = sc.node("Back_Pane");
+  std::array<float, 4> bp_rect{};
+  bool bp_cropped = false;
+  const bool has_bp = back_pane >= 0 && scene_node_cropped_rect(sd, back_pane, bp_rect, &bp_cropped) &&
+                      (bp_rect[2] - bp_rect[0]) >= 400.0f && (bp_rect[3] - bp_rect[1]) >= 80.0f &&
+                      (bp_cropped || (bp_rect[3] - bp_rect[1]) <= 420.0f);
+  if (back_pane >= 0 && !has_bp) sc.hide(back_pane);
+
+  const int hl = sc.node("HIGHLIGHT");
+  const int hi_pane = child(sd, hl, "BigPane01");
+  std::array<float, 4> hp_rect{};
+  bool hp_cropped = false;
+  const bool has_hp = hi_pane >= 0 && scene_node_cropped_rect(sd, hi_pane, hp_rect, &hp_cropped) &&
+                      (hp_rect[2] - hp_rect[0]) >= 100.0f && (hp_rect[2] - hp_rect[0]) <= 380.0f &&
+                      (hp_rect[3] - hp_rect[1]) >= 60.0f && (hp_rect[3] - hp_rect[1]) <= 360.0f &&
+                      (hp_cropped || (hp_rect[3] - hp_rect[1]) <= 340.0f);
+  if (hi_pane >= 0 && !has_hp) sc.hide(hi_pane);
+
   const int group = sc.node("H_CAR_CHALLENGE_CAR_LIST/Group");
   struct ClubTileDraw {
     int img = -1;
     int icons = -1;
     int64_t id = 0;
+    int list_index = 0;
+    bool owned = true;
+  };
+  struct ClubTileFallback {
+    std::array<float, 4> rect{};
+    bool focused = false;
+    bool draw_bg = false;
+    bool draw_hi = false;
   };
   std::vector<ClubTileDraw> tiles;
+  std::vector<ClubTileFallback> tile_fallbacks;
   for (int s = 0; s < kCarSlots; ++s) {
     const int item = child(sd, group, "CAR_LIST_ITEM_" + std::to_string(s));
     if (item < 0) continue;
     const int i = sel + (s - kCarFocus);
+    const int bg = child(sd, item, "BG");
+    const int tile_bp = child(sd, bg, "BigPane01");
+    std::array<float, 4> tbp_rect{};
+    bool tbp_cropped = false;
+    const bool has_tile_bp = tile_bp >= 0 && scene_node_cropped_rect(sd, tile_bp, tbp_rect, &tbp_cropped) &&
+                             (tbp_rect[2] - tbp_rect[0]) >= 60.0f && (tbp_rect[2] - tbp_rect[0]) <= 360.0f &&
+                             (tbp_rect[3] - tbp_rect[1]) >= 50.0f && (tbp_rect[3] - tbp_rect[1]) <= 320.0f &&
+                             (tbp_cropped || (tbp_rect[3] - tbp_rect[1]) <= 280.0f);
+    if (tile_bp >= 0 && !has_tile_bp) sc.hide(tile_bp);
     const int icons = child(sd, item, "Icons"), image = child(sd, item, "IMAGE");
     if (i < 0 || i >= n) {
       sc.hide(icons);
       continue;  // an empty tile (club_carlist.png's left panes)
     }
-    const ClubCarEntry& c = d.garage[size_t(cars[size_t(i)])];
+    const bool focused = (s == kCarFocus);
+    const int img_new = child(sd, image, "CAR_IMAGE_NEW");
+    if ((!has_tile_bp || (focused && !has_hp)) && img_new >= 0) {
+      tile_fallbacks.push_back({sd.rect(img_new), focused, !has_tile_bp, focused && !has_hp});
+    }
+    const ClubCarEntry& c = *cars[size_t(i)];
     sc.show(icons);
     for (int ic : sd.children_of(icons)) sc.hide(ic);
-    // The tile's corner icon: the driven car's wheel, else the garage's.
-    sc.show(child(sd, icons, c.current ? "Ready_Icon" : "Not_Ready_Icon"));
+    if (c.current) {
+      sc.show(child(sd, icons, "Ready_Icon"));
+    } else if (c.owned) {
+      sc.show(child(sd, icons, "Not_Ready_Icon"));
+    } else {
+      const int lock_ic = child(sd, icons, "Car_Lock_LG");
+      sc.show(lock_ic >= 0 ? lock_ic : child(sd, icons, "Undiscovered_Icon"));
+    }
     const int small = child(sd, icons, "SmallMedal");
     show_tree(sc, small);
     sc.text(child(sd, small, "TEXT_MEDAL_COUNT"), std::to_string(c.medals.earned));
     sc.text(child(sd, small, "TEXT_MEDAL_TOTAL"), "/" + std::to_string(c.medals.available));
     if (c.medals.available > 0 && c.medals.earned >= c.medals.available) sc.show(child(sd, icons, "MedalComplete"));
     sc.show(image);
-    sc.hide(child(sd, image, "CAR_IMAGE_NEW"));
+    sc.hide(img_new);
     sc.hide(child(sd, image, "CLUB_IMAGE"));
-    tiles.push_back({child(sd, image, "CAR_IMAGE_NEW"), icons, c.car_id});
+    tiles.push_back({img_new, icons, c.car_id, i, c.owned});
   }
-  // The cursor's pill: OWNED (every listed car is a garage car).
-  const int hl = sc.node("HIGHLIGHT");
-  // Its BigPane01 is the cursor's pane at rest, not in the capture (a black
-  // block over the world above the tiles).
-  sc.hide(child(sd, hl, "BigPane01"));
-  if (n > 0)
-    sc.text(child(sd, hl, "TEXT_CURSOR"), upper(text_of(club_text::kOwned)));
-  else
+
+  // The cursor's pill: OWNED for garage cars, BARN FIND for uncollected barn finds, else price / FREE.
+  if (sel_car) {
+    std::string cursor_txt;
+    if (sel_car->owned) {
+      cursor_txt = upper(text_of(club_text::kOwned));
+    } else if (sel_car->is_barn_find) {
+      cursor_txt = "BARN FIND";
+    } else if (sel_car->base_cost <= 0) {
+      cursor_txt = "FREE";
+    } else {
+      cursor_txt = car_list_credits(sel_car->base_cost);
+    }
+    sc.text(child(sd, hl, "TEXT_CURSOR"), cursor_txt);
+  } else {
     sc.hide(hl);
-  // The details panel.
+  }
+
+  // The details panel (toggles between CHALLENGE_LIST and 5-bar STATS on Y).
   const int stat = sc.node("CarStatsGroup/H_CAR_CHALLENGE_STAT");
   const int clist = sc.node("CHALLENGE_LIST/Group");
+  const int stats_node = sc.node("STATS", stat);
   int64_t photo_id = 0;
-  if (n > 0) {
-    const ClubCarEntry& c = d.garage[size_t(cars[size_t(sel)])];
+  if (sel_car) {
+    const ClubCarEntry& c = *sel_car;
     photo_id = c.car_id;
     sc.text(sc.node("TitleBar/TEXT_CAR_NAME", stat), c.name);
     const int info = sc.node("INFO", stat);
     sc.text(sc.node("TEXT_MANUFACTURER", info), c.year_make);
+    if (const int flag = sc.node("FLAG", info); flag >= 0) {
+      std::array<float, 4> fuv{};
+      if (!c.flag.empty() && ui4::texture(c.flag, fuv)) {
+        sc.show(flag);
+        sc.at(flag).texture = c.flag;
+      } else {
+        sc.hide(flag);
+      }
+    }
     if (!c.class_letter.empty()) {
       const int pi = sc.node("CLASS_SM/Group/TEXT_PI", info);
       sc.text(pi, std::to_string(c.pi));
@@ -545,31 +1118,66 @@ bool draw_car_list(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float 
     } else {
       sc.hide(sc.node("CLASS_SM", info));
     }
-    sc.hide(sc.node("FLAG", info));
+    // Scene's DRIVETRAIN rests rotated/flipped in the bars; drawn cleanly below beside CLASS_SM.
     sc.hide(sc.node("DRIVETRAIN", info));
-    float last_row_y = 0.0f;
-    for (int r = 0; r < 6; ++r) {
-      const int row = child(sd, clist, "H_CAR_CHALLENGE_STAT_BARS_" + std::to_string(r + 1));
-      if (row < 0) continue;
-      if (size_t(r) >= c.challenge_titles.size()) {
-        sc.hide(row);
-        continue;
+
+    if (m.car_list_show_stats) {
+      sc.hide(sc.node("CHALLENGE_LIST"));
+      if (stats_node >= 0) {
+        show_tree(sc, stats_node);
+        static constexpr const StringRef* kStatNames[5] = {
+            &car_list_text::kSpeed, &car_list_text::kHandling, &car_list_text::kAcceleration,
+            &car_list_text::kLaunch, &car_list_text::kBraking};
+        for (int i = 0; i < 5; ++i) {
+          const std::string bars =
+              i == 0 ? "CAR_STATS_PERFORMANCE_BARS" : "CAR_STATS_PERFORMANCE_BARS" + std::to_string(i + 1);
+          const int grp = sc.node(bars + "/Group", stats_node);
+          if (grp < 0) continue;
+          const double v = std::clamp(c.stats[size_t(i)], 0.0, 10.0);
+          sc.text(child(sd, grp, "TEXT_NAME"), text_of(*kStatNames[i]));
+          char buf[16];
+          std::snprintf(buf, sizeof buf, "%.1f", v);
+          sc.text(child(sd, grp, "TEXT_VALUE"), buf);
+          const int bar = child(sd, grp, "Bar");
+          const int fill = child(sd, child(sd, child(sd, child(sd, bar, "C_BUY_PROGRESS_BAR"), "FILL"),
+                                           "PROGRESS_BAR_STATIC_BKG"),
+                                 "StatBarFill");
+          const int compare = child(sd, bar, "C_BUY_PROGRESS_BAR_BKG");
+          const int empty = child(sd, child(sd, bar, "PROGRESS_BAR_STATIC_BKG"), "StatBarEmpty");
+          sc.hide(compare);
+          if (empty >= 0) sc.at(empty).visible_width = kCarStatBarLen;
+          if (fill >= 0) sc.at(fill).visible_width = float(kCarStatBarLen * v / 10.0);
+        }
       }
-      sc.at(row).dy = kRowExtraPitch * float(r);
-      last_row_y = sd.at(row)[1] + kRowExtraPitch * float(r);
-      const bool done = size_t(r) < c.completed.size() && c.completed[size_t(r)];
-      sc.text(child(sd, row, "TEXT_NAME"), upper(c.challenge_titles[size_t(r)]));
-      sc.text(child(sd, row, "TEXT_NAME2"), std::to_string(r + 1));
-      if (done) {
-        sc.show(child(sd, row, "MedalSmall"));
-        sc.hide(child(sd, row, "MedalMenuInactive"));
+    } else {
+      sc.hide(stats_node);
+      float last_row_y = 0.0f;
+      for (int r = 0; r < 6; ++r) {
+        const int row = child(sd, clist, "H_CAR_CHALLENGE_STAT_BARS_" + std::to_string(r + 1));
+        if (row < 0) continue;
+        if (size_t(r) >= c.challenge_titles.size()) {
+          sc.hide(row);
+          continue;
+        }
+        sc.at(row).dy = kRowExtraPitch * float(r);
+        last_row_y = sd.at(row)[1] + kRowExtraPitch * float(r);
+        const bool done = size_t(r) < c.completed.size() && c.completed[size_t(r)];
+        sc.text(child(sd, row, "TEXT_NAME"), upper(c.challenge_titles[size_t(r)]));
+        sc.text(child(sd, row, "TEXT_NAME2"), std::to_string(r + 1));
+        if (done) {
+          sc.show(child(sd, row, "MedalSmall"));
+          sc.hide(child(sd, row, "MedalMenuInactive"));
+        } else {
+          sc.hide(child(sd, row, "MedalSmall"));
+          sc.show(child(sd, row, "MedalMenuInactive"));
+        }
       }
-    }
-    if (const int panel = sc.node("BG/HUDPanel01", stat); panel >= 0 && last_row_y > 0.0f) {
-      const auto rc = sd.rect(panel);
-      const float s = std::max(0.1f, (last_row_y + kRowPanelUnder - kRowPanelTop) / kHudPanelShown);
-      sc.at(panel).stretch_y = s;
-      sc.at(panel).dy = kRowPanelTop - (0.5f * (rc[1] + rc[3]) - 0.5f * s * (rc[3] - rc[1]));
+      if (const int panel = sc.node("BG/HUDPanel01", stat); panel >= 0 && last_row_y > 0.0f) {
+        const auto rc = sd.rect(panel);
+        const float s = std::max(0.1f, (last_row_y + kRowPanelUnder - kRowPanelTop) / kHudPanelShown);
+        sc.at(panel).stretch_y = s;
+        sc.at(panel).dy = kRowPanelTop - (0.5f * (rc[1] + rc[3]) - 0.5f * s * (rc[3] - rc[1]));
+      }
     }
   } else {
     sc.hide(sc.node("CarStatsGroup"));
@@ -577,6 +1185,26 @@ bool draw_car_list(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float 
     sc.hide(sc.node("CAR"));
   }
   if (const int thumb = sc.node("CAR/Car_Thumb_"); thumb >= 0 && photo_id > 0) sc.hide(thumb);
+  draw_club_backdrop(l, w, h);
+  if (!has_bp) {
+    l.turn(f.x(640.0f), f.y(510.0f), ui4::kTiltRad);
+    l.rect(-0.25f * w, f.y(424.0f), 1.25f * w, f.y(596.0f), ui::rgba(10, 12, 16, 150));
+    l.unturn();
+  }
+  for (const auto& tf : tile_fallbacks) {
+    const float cx = f.x(0.5f * (tf.rect[0] + tf.rect[2]));
+    const float cy = f.y(0.5f * (tf.rect[1] + tf.rect[3]));
+    l.turn(cx, cy, ui4::kTiltRad);
+    if (tf.draw_bg) {
+      l.rect(f.x(tf.rect[0]), f.y(tf.rect[1]), f.x(tf.rect[2]), f.y(tf.rect[3]),
+             tf.focused ? ui::rgba(36, 38, 44, 232) : ui::rgba(22, 24, 28, 215));
+    }
+    if (tf.draw_hi) {
+      l.frame(f.x(tf.rect[0] - 2.0f), f.y(tf.rect[1] - 2.0f), f.x(tf.rect[2] + 2.0f), f.y(tf.rect[3] + 2.0f),
+              ui4::kPink, 2.5f * f.s);
+    }
+    l.unturn();
+  }
   sc.draw(l, f);
   for (const auto& t : tiles) {
     const auto r = sd.rect(t.img);
@@ -591,9 +1219,10 @@ bool draw_car_list(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float 
     }
     const float mx = 0.5f * (x0 + x1), by = y0 + bh * 0.96f;
     l.turn(f.x(cx), f.y(cy), -0.052f);
-    ui4::car_thumbnail(l, mx - 0.5f * tw, by - th, mx + 0.5f * tw, by, t.id);
+    ui4::car_thumbnail(l, mx - 0.5f * tw, by - th, mx + 0.5f * tw, by, t.id, t.owned ? kWhite : kTileDim);
     l.unturn();
     if (t.icons >= 0) sc.draw(l, f, t.icons);
+    if (m.popup == ClubMenu::Popup::kNone) l.add_hit(x0, y0, x1, y1, ui::kHitRow, t.list_index);
   }
   if (photo_id > 0) {
     if (const int thumb = sc.node("CAR/Car_Thumb_"); thumb >= 0) {
@@ -612,13 +1241,46 @@ bool draw_car_list(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float 
       ui4::car_hero_thumbnail(l, mx - 0.5f * tw, y1 - th, mx + 0.5f * tw, y1, photo_id);
       l.unturn();
     }
+    if (sel_car && sel_car->drive_type > 0) {
+      const char* dt_code = drivetrain_code(sel_car->drive_type, sel_car->engine_placement);
+      std::array<float, 4> uv{};
+      const std::string dt_tex = drivetrain_texture(sel_car->drive_type, sel_car->engine_placement);
+      const bool has_dt_icon = !dt_tex.empty() && ui4::texture(dt_tex, uv);
+      if (dt_code && *dt_code) {
+        const float bx = kClubDrivetrainAt[0], by = kClubDrivetrainAt[1];
+        if (has_dt_icon) {
+          l.image_rotated(f.x(bx - 36.0f), f.y(by + 2.0f), kClubDrivetrainHalf[0] * 0.85f * f.s,
+                          kClubDrivetrainHalf[1] * 0.85f * f.s, -1.5708f - 0.052f, uv);
+        }
+        l.turn(f.x(bx), f.y(by), -0.052f);
+        const float hw = 18.0f * f.s, hh = 10.0f * f.s;
+        l.rect(f.x(bx) - hw, f.y(by) - hh, f.x(bx) + hw, f.y(by) + hh, ui::rgba(22, 24, 28, 238));
+        l.frame(f.x(bx) - hw, f.y(by) - hh, f.x(bx) + hw, f.y(by) + hh, ui::rgba(255, 255, 255, 110), 1.0f * f.s);
+        l.text(f.x(bx), f.y(by) - 6.0f * f.s, dt_code,
+               ui4::style(ui::Font::kE, 11.5f * f.s, kWhite, ui::Align::kCenter));
+        l.unturn();
+      } else if (has_dt_icon) {
+        l.image_rotated(f.x(kClubDrivetrainAt[0]), f.y(kClubDrivetrainAt[1]), kClubDrivetrainHalf[0] * f.s,
+                        kClubDrivetrainHalf[1] * f.s, -1.5708f - 0.052f, uv);
+      }
+    }
   }
-  if (m.popup == ClubMenu::Popup::kNone)
-    ui4::button_bar(l, {{"A", text_of(club_text::kSelectCar)}, {"B", text_of(club_text::kBack)}}, w, h);
+  if (m.popup == ClubMenu::Popup::kNone) {
+    const std::string a_label = (sel_car && !sel_car->owned)
+                                    ? (sel_car->is_barn_find ? std::string("BARN FIND") : std::string("BUY CAR"))
+                                    : text_of(club_text::kSelectCar);
+    const std::string f_label = std::string("FILTER: ") + ClubMenu::car_filter_label(m.car_filter);
+    ui4::button_bar(l,
+                    {{"A", a_label},
+                     {"Y", text_of(club_text::kToggle)},
+                     {"X", f_label},
+                     {"B", text_of(club_text::kBack)}},
+                    w, h);
+  }
   return true;
 }
 
-// --- H_CAR_CHALLENGE_DETAILS: the current car's challenges ----------------------
+// --- H_CAR_CHALLENGE_DETAILS: a car's challenges --------------------------------
 
 constexpr int kDetailRows = 6;
 constexpr float kDetailWidth = 420.0f;
@@ -628,21 +1290,25 @@ bool draw_details(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w
   SceneScreen sc(kClubDetailsScene);
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
+  const SceneFrame f = SceneScreen::frame(w, h);
   sc.bindings().fit_text = false;
   hide_scene_button_bar(sc);
   player_bar(sc, hud);
-  const ClubCarEntry* car =
-      d.current >= 0 && size_t(d.current) < d.garage.size() ? &d.garage[size_t(d.current)] : nullptr;
+  const ClubCarEntry* car = m.details_car_entry(d);
+  const auto& challenges = m.details_challenges(d);
   sc.text(sc.node("TitleTapeSmall/Group/TitleTapeText"), upper(text_of(club_text::kCurrentChallenges)));
-  // interim (SPEC_QUESTIONS Q143): at rest the small tape (y 135..170) lies
-  // across the car's name tape (144..214); it is lifted clear of it.
   if (const int small = sc.node("TitleTapeSmall"); small >= 0) sc.at(small).dy = kSmallTapeLift;
   sc.text(sc.node("TitleTape/Group/TitleTapeText"), car ? upper(car->name) : std::string());
   const int list = sc.node("Challenge_List/ChallengeList");
   sc.text(sc.node("TEXT_CHALLENGE_TITLE"), upper(text_of(club_text::kChallenges)));
   sc.hide(sc.node("TEXT_CHALLENGE_DIFFICULTY"));
-  const int n = int(d.challenges.size());
+  const int n = int(challenges.size());
   const int sel = std::clamp(m.detail, 0, std::max(0, n - 1));
+  struct DetailHit {
+    std::array<float, 4> rect{};
+    int idx = 0;
+  };
+  std::vector<DetailHit> hits;
   for (int r = 0; r < kDetailRows; ++r) {
     const int bar = child(sd, list, r == 0 ? std::string("ChallengeBar") : "ChallengeBar" + std::to_string(r + 1));
     if (bar < 0) continue;
@@ -650,31 +1316,169 @@ bool draw_details(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w
       sc.hide(bar);
       continue;
     }
-    const auto& c = d.challenges[size_t(r)];
+    const auto& c = challenges[size_t(r)];
     sc.text(child(sd, bar, "TEXT_CHALLENGE"), upper(c.title));
     sc.hide(child(sd, bar, "TEXT_DIFFICULTY"));
     const int medal = child(sd, bar, "Medal");
     sc.text(child(sd, medal, "TEXT_CHALLENGE_NUMBER"), std::to_string(r + 1));
     sc.hide(child(sd, medal, c.completed ? "MedalGrey" : "Medal"));
-    // interim (SPEC_QUESTIONS Q143): the scene's rows are all pink at rest;
-    // the focused row keeps it and the others are dark, as the game's other
-    // pill lists.
-    if (const int hb = child(sd, bar, "HeaderBar"); hb >= 0 && r != sel) sc.at(hb).tint = kTapeDark;
+    const int hb = child(sd, bar, "HeaderBar");
+    if (hb >= 0) {
+      sc.show(hb, 1.0f);
+      sc.at(hb).tint = (r == sel) ? ui4::kPink : ui::rgba(28, 30, 34, 232);
+      hits.push_back({sd.rect(hb), r});
+    }
   }
   const int box = sc.node("DetailsBox");
+  bool has_loc = false;
   if (n > 0) {
-    const auto& c = d.challenges[size_t(sel)];
-    sc.text(sc.node("TEXT_INFO_TITLE", box), upper(c.title));
+    const auto& c = challenges[size_t(sel)];
+    has_loc = c.has_location;
+    const int title_n = sc.node("TEXT_INFO_TITLE", box);
+    sc.text(title_n, upper(c.title));
     std::string info = c.description;
+    if (c.has_location && !c.location_name.empty()) info += "\n\nLOCATION: " + upper(c.location_name);
     if (!c.hint.empty()) info += "\n\n" + c.hint;
     if (!c.status.empty()) info += "\n\n" + c.status;
     const int tn = sc.node("TEXT_INFO", box);
-    sc.text(tn, sc.wrap(tn, info, kDetailWidth));
+    const std::string wrapped = (tn >= 0) ? sc.wrap(tn, info, kDetailWidth) : info;
+    sc.text(tn, wrapped);
+    // Fit DetailsBox/HUDPanel01 cleanly behind the wrapped challenge details.
+    if (const int panel = sc.node("HUDPanel01", box); panel >= 0) {
+      const auto rc = sd.rect(panel);
+      const float tall = rc[3] - rc[1];
+      std::array<float, 4> pr{};
+      bool cropped = false;
+      const float shown = (scene_node_cropped_rect(sd, panel, pr, &cropped) && cropped && (pr[3] - pr[1]) > 10.0f)
+                              ? (pr[3] - pr[1])
+                              : (tall * 0.36f);
+      const float top = (title_n >= 0) ? (sd.at(title_n)[1] - 26.0f) : rc[1];
+      const size_t nlines = std::max<size_t>(1, split_lines(wrapped).size());
+      const float info_top = (tn >= 0) ? sd.at(tn)[1] : (top + 48.0f);
+      const float want_h = std::clamp((info_top + float(nlines) * 24.0f + 32.0f) - top, 156.0f, 420.0f);
+      const float s = (shown > 1.0f) ? std::clamp(want_h / shown, 0.25f, 2.2f) : 1.0f;
+      sc.at(panel).stretch_y = s;
+      sc.at(panel).dy = top - (0.5f * (rc[1] + rc[3]) - 0.5f * s * tall);
+    }
   } else {
     sc.hide(box);
   }
-  sc.draw(l, SceneScreen::frame(w, h));
-  if (m.popup == ClubMenu::Popup::kNone) ui4::button_bar(l, {{"B", text_of(club_text::kBack)}}, w, h);
+  draw_club_backdrop(l, w, h);
+  sc.draw(l, f);
+  if (m.popup == ClubMenu::Popup::kNone) {
+    for (const auto& dh : hits) {
+      l.add_hit(f.x(dh.rect[0]), f.y(dh.rect[1]), f.x(dh.rect[2]), f.y(dh.rect[3]), ui::kHitRow, dh.idx);
+    }
+    std::vector<ui4::Prompt> prompts;
+    if (has_loc) {
+      prompts.push_back({"A", text_of(club_text::kSetDestination)});
+      prompts.push_back({"Y", text_of(club_text::kFastTravel)});
+    }
+    prompts.push_back({"B", text_of(club_text::kBack)});
+    ui4::button_bar(l, prompts, w, h);
+  }
+  return true;
+}
+
+// --- H_CAR_CHALLENGE_LEADERBOARD: medal rankings vs Horizon Festival Stars ----
+
+constexpr int kLeaderboardRows = 8;
+
+bool draw_leaderboard(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, float h, const DriveHud* hud) {
+  SceneScreen sc(kClubLeaderboardScene);
+  if (!sc.ok()) return false;
+  const SceneDraw& sd = sc.scene();
+  const SceneFrame f = SceneScreen::frame(w, h);
+  sc.bindings().fit_text = false;
+  hide_scene_button_bar(sc);
+  player_bar(sc, hud);
+
+  sc.hide(sc.node("Group_DATA_LOADING"));
+  sc.text(sc.node("TitleTapeBig/Group/TitleTapeText"), "1000 CLUB LEADERBOARD");
+  const std::string flt_name = ClubMenu::leaderboard_filter_label(m.leaderboard_filter);
+  sc.text(sc.node("TitleTape/Group/TitleTapeText"), flt_name);
+
+  const auto rows = m.leaderboard_rows(d);
+  const int n = int(rows.size());
+  const int sel = std::clamp(m.leaderboard_row, 0, std::max(0, n - 1));
+  const int first = window_first(sel, n, kLeaderboardRows);
+
+  // Result summary bar (player's current rank & active filter).
+  int player_rank = 0;
+  for (int i = 0; i < n; ++i) {
+    if (rows[size_t(i)]->is_player) {
+      player_rank = i + 1;
+      break;
+    }
+  }
+  if (const int stats = sc.node("Group_RESULT_BAR/I_LIST_ITEM_STATS"); stats >= 0) {
+    sc.show(stats);
+    sc.text(sc.node("TEXT/TEXT_FILTER", stats), "FILTER: " + flt_name);
+    const std::string rank_msg = player_rank > 0
+                                     ? ("YOUR RANK: #" + std::to_string(player_rank) + " OF " + std::to_string(n) +
+                                        "  -  " + std::to_string(d.stats.total_medals) + " MEDALS")
+                                     : (std::to_string(d.stats.total_medals) + " MEDALS");
+    sc.text(sc.node("TEXT/TEXT_MESSAGE_TITLE", stats), rank_msg);
+  }
+
+  static constexpr uint32_t kBandCol[7] = {
+      ui::rgba(255, 222, 0),    // Yellow
+      ui::rgba(90, 210, 40),    // Green
+      ui::rgba(30, 150, 255),   // Blue
+      ui::rgba(255, 40, 170),   // Pink
+      ui::rgba(255, 110, 20),   // Orange
+      ui::rgba(160, 82, 240),   // Purple
+      ui::rgba(244, 194, 68),   // Gold
+  };
+
+  struct LbHit {
+    std::array<float, 4> rect{};
+    int idx = 0;
+  };
+  std::vector<LbHit> hits;
+  const int list = sc.node("Group_HEADER_BAR/SCOREBOARDS_LIST");
+  for (int r = 0; r < kLeaderboardRows; ++r) {
+    const std::string slot_name =
+        (r == 0) ? std::string("I_LIST_ITEM_CHALLENGE") : ("I_LIST_ITEM_CHALLENGE" + std::to_string(r + 1));
+    int item = sc.node(slot_name, list);
+    if (item < 0) item = sc.node(slot_name);
+    if (item < 0) continue;
+    const int i = first + r;
+    if (i >= n) {
+      sc.hide(item);
+      continue;
+    }
+    const ClubLeaderboardRow& row = *rows[size_t(i)];
+    const bool focused = (i == sel);
+    show_tree(sc, item, focused ? 1.0f : 0.86f);
+    const int pill = sc.node("Pill", item);
+    if (pill >= 0) {
+      sc.at(pill).tint = focused ? ui4::kPink : (row.is_player ? ui::rgba(58, 50, 22, 236) : ui::rgba(28, 30, 34, 228));
+      hits.push_back({sd.rect(pill), i});
+    }
+    const int pos_n = sc.node("TEXT_POSITION", item);
+    const int player_n = sc.node("TEXT_PLAYER", item);
+    const int date_n = sc.node("TEXT_DATE", item);
+    const int medals_n = sc.node("Medal/TEXT_MEDALS", item);
+    sc.text(pos_n, std::to_string(i + 1));
+    sc.text(player_n, upper(row.player));
+    sc.text(date_n, upper(row.date));
+    sc.text(medals_n, std::to_string(row.medals));
+    if (row.is_player && !focused && player_n >= 0) sc.at(player_n).tint = kGold;
+    if (const int wb = sc.node("Wristband/Group/Rectangle", item); wb >= 0) {
+      sc.at(wb).tint = kBandCol[size_t(std::clamp(row.wristband, 0, 6))];
+    }
+  }
+
+  animate_nav_indicator(sc, sc.node("Group_SCROLL_BAR/NAV_POSITION_INDICATOR"), sel, n);
+  draw_club_backdrop(l, w, h);
+  sc.draw(l, f);
+  if (m.popup == ClubMenu::Popup::kNone) {
+    for (const auto& h_it : hits) {
+      l.add_hit(f.x(h_it.rect[0]), f.y(h_it.rect[1]), f.x(h_it.rect[2]), f.y(h_it.rect[3]), ui::kHitRow, h_it.idx);
+    }
+    ui4::button_bar(l, {{"Y", "FILTER: " + flt_name}, {"B", text_of(club_text::kBack)}}, w, h);
+  }
   return true;
 }
 
@@ -718,11 +1522,17 @@ bool draw_club_menu(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float
     case ClubMenu::Screen::kAchievements:
       ok = draw_achievements(l, m, d, w, h, hud);
       break;
+    case ClubMenu::Screen::kMfrSelect:
+      ok = draw_mfr_select(l, m, d, w, h, hud);
+      break;
     case ClubMenu::Screen::kCarList:
       ok = draw_car_list(l, m, d, w, h, hud);
       break;
     case ClubMenu::Screen::kDetails:
       ok = draw_details(l, m, d, w, h, hud);
+      break;
+    case ClubMenu::Screen::kLeaderboard:
+      ok = draw_leaderboard(l, m, d, w, h, hud);
       break;
   }
   if (!ok) return false;
@@ -737,7 +1547,7 @@ bool draw_club_menu(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float
       ok = draw_message(l, text_of(d.gate_title), text_of(d.gate_message), {{"A", text_of(club_text::kOk)}}, w, h);
       break;
     case ClubMenu::Popup::kSelectAction:
-      ok = draw_select_action(l, w, h);
+      ok = draw_select_action(l, m.popup_cursor, w, h);
       break;
   }
   return ok;
@@ -746,13 +1556,34 @@ bool draw_club_menu(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float
 // --- 947_HUD: the challenge items, the details prompt, the tutorial's line ----
 
 // club_begin.png: the tutorial's instruction at the top left (its text from
-// x 95 at y 45, the info icon left of it), the details prompt at the bottom
-// middle (its text's middle at y 674).
+// x 95 at y 45, the info icon left of it); retail TU4 PromptPosition/Prompt
+// sits left-aligned at x 72 directly under the last visible challenge row
+// (y = 267 + 26 * count).
 constexpr float kInstructionX = 95.0f, kInstructionY = 45.0f;
 constexpr float kInstructionBarPad = 24.0f;
-constexpr float kPromptY = 674.0f;
+constexpr float kClubPromptX = 72.0f;
+constexpr float kClubPromptBaseY = 267.0f, kClubPromptRowPitch = 26.0f;
 // The medal flash after a pass (Large_Medal): its first second.
 constexpr double kLargeMedalSeconds = 1.0;
+
+bool play_club_slide(SceneScreen& sc, SceneTimeline& tl, int node, std::string_view slide, double ms,
+                     bool clamp_to_end = false) {
+  const SceneDraw& sd = sc.scene();
+  tl.bind(sd.scene(), /*init_all_components=*/false);
+  if (!tl.ok() || !scene_timelines_enabled() || node < 0 || slide.empty()) return false;
+  const int comp = tl.item_of_node(node);
+  const int si = comp >= 0 ? sd.scene()->bgf.find_slide(uint32_t(comp), slide) : -1;
+  if (si < 0) return false;
+  if (tl.slide(uint32_t(comp)) != slide) tl.go_to(uint32_t(comp), slide);
+  double t_ms = ms;
+  if (clamp_to_end && size_t(si) < sd.scene()->bgf.slides.size()) {
+    const double dur = double(sd.scene()->bgf.slides[size_t(si)].end_ms);
+    if (dur > 0.0) t_ms = std::min(t_ms, dur);
+  }
+  tl.set_time(uint32_t(comp), float(t_ms));
+  tl.apply_subtree(sc.bindings(), sd, node);
+  return true;
+}
 
 bool draw_club_hud(ui::List& l, const ClubHud& hud, float w, float h) {
   if (hud.items.empty() && hud.instruction.empty() && !hud.details_hint) return false;
@@ -763,6 +1594,11 @@ bool draw_club_hud(ui::List& l, const ClubHud& hud, float w, float h) {
   const SceneFrame f = SceneScreen::frame(w, h);
   const int root = sc.node("HUDCarChallengePrompt");
   if (root < 0) return false;
+  static SceneTimeline s_club_hud_tl;
+  struct HudBacking {
+    float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+  };
+  std::vector<HudBacking> backings;
   const int items = sc.node("Items", root);
   for (int i = 0; i < 6; ++i) {
     const int item = child(sd, items, "HUDCarChallengeItem" + std::to_string(i + 1));
@@ -772,66 +1608,145 @@ bool draw_club_hud(ui::List& l, const ClubHud& hud, float w, float h) {
       continue;
     }
     const ClubHudItem& it = hud.items[size_t(i)];
-    const int vis = child(sd, item, "visibilityHelper");
-    show_tree(sc, vis);
-    const int scale = sc.node("Medal/Scale_Helper", vis);
-    sc.text(child(sd, scale, "NumberText"), std::to_string(it.number));
-    for (const char* fx : {"Circle_Glow", "MedalFlash", "Medal_Shine"}) sc.hide(child(sd, scale, fx));
     const bool passed = it.result == ClubHudItem::Result::kPassed;
     const bool failed = it.result == ClubHudItem::Result::kFailed;
-    sc.hide(child(sd, scale, passed ? "MedalActive" : "MedalComplete"));
+    const int vis = child(sd, item, "visibilityHelper");
+    const int medal = child(sd, vis, "Medal");
+    const int scale = sc.node("Medal/Scale_Helper", vis);
     const int large = child(sd, vis, "Large_Medal");
-    if (!passed || it.result_age > kLargeMedalSeconds) sc.hide(large);
-    // Its glow and shine are the COMPLETE animation's flashes (a 200 px wash
-    // at rest); the medal alone stays.
-    for (const char* fx : {"Medal_Shine", "Circle_Glow"}) sc.hide(child(sd, large, fx));
+
+    // Drive real 947_HUD BGF timelines (COMPLETING / FAIL / ACTIVATING clamped to end,
+    // and Medal ACTIVATING -> ACTIVE / DEACTIVATE / COMPLETE) so glow/shine FX animate authentically.
+    const double item_ms = (passed || failed) ? (it.result_age * 1000.0) : (it.active_age * 1000.0);
+    const std::string_view item_slide = passed ? "COMPLETING" : (failed ? "FAIL" : "ACTIVATING");
+    bool bgf_item = play_club_slide(sc, s_club_hud_tl, item, item_slide, item_ms, !passed && !failed);
+    if (!bgf_item && !passed && !failed) {
+      bgf_item = play_club_slide(sc, s_club_hud_tl, item, "SHOWN", item_ms, true);
+    }
+    const std::string_view medal_slide = passed ? "COMPLETE" : (failed ? "DEACTIVATE" : "ACTIVATING");
+    bool bgf_medal = play_club_slide(sc, s_club_hud_tl, medal, medal_slide, item_ms, !passed && !failed);
+    if (!bgf_medal && !passed && !failed) {
+      bgf_medal = play_club_slide(sc, s_club_hud_tl, medal, "ACTIVE", item_ms, true);
+    }
+
+    if (!bgf_item) show_tree(sc, vis);
+    const int num_txt = child(sd, scale, "NumberText");
+    sc.show(num_txt, 1.0f);
+    sc.text(num_txt, std::to_string(it.number));
+
+    if (passed || failed) {
+      if (!bgf_medal) {
+        sc.hide(child(sd, scale, passed ? "MedalActive" : "MedalComplete"));
+        if (!passed) {
+          for (const char* fx : {"Circle_Glow", "MedalFlash", "Medal_Shine"}) sc.hide(child(sd, scale, fx));
+        } else {
+          const float fx_a = float(std::clamp(1.0 - it.result_age / 1.2, 0.0, 1.0));
+          for (const char* fx : {"Circle_Glow", "MedalFlash", "Medal_Shine"}) {
+            if (const int fn = child(sd, scale, fx); fn >= 0) {
+              if (fx_a > 0.01f) sc.show(fn, fx_a);
+              else sc.hide(fn);
+            }
+          }
+        }
+      }
+      if (!bgf_item) {
+        if (!passed || it.result_age > kLargeMedalSeconds) {
+          sc.hide(large);
+        } else {
+          const float lm_a = float(std::clamp(1.0 - it.result_age / kLargeMedalSeconds, 0.0, 1.0));
+          show_tree(sc, large, lm_a);
+        }
+      }
+    } else {
+      // Ensure MedalActive renders at full 100% visibility when active.
+      if (const int ma = child(sd, scale, "MedalActive"); ma >= 0) sc.show(ma, 1.0f);
+      if (const int mc = child(sd, scale, "MedalComplete"); mc >= 0) sc.hide(mc);
+      if (!bgf_medal) {
+        for (const char* fx : {"Circle_Glow", "MedalFlash", "Medal_Shine"}) sc.hide(child(sd, scale, fx));
+      }
+      if (!bgf_item) sc.hide(large);
+    }
+
     const int mode = child(sd, vis, "DisplayMode");
     const int result = child(sd, vis, "ResultText");
     if (passed || failed) {
       sc.hide(mode);
+      sc.show(result);
       sc.text(result, upper(text_of(passed ? club_text::kMedalEarned : club_text::kFailed)));
       if (result >= 0) sc.at(result).tint = passed ? kGold : kWhite;
     } else {
       sc.hide(result);
-      sc.text(child(sd, mode, "DescriptionText"), it.text);
-      sc.hide(child(sd, mode, "TimerText"));
+      sc.show(mode);
+      const bool has_timer = !it.timer_text.empty();
+      // Play DisplayMode's BGF slide (NOTIMER vs TIMER) so DescriptionText
+      // slides right next to the medal when no timer is active.
+      play_club_slide(sc, s_club_hud_tl, mode, has_timer ? "TIMER" : "NOTIMER", 0.0);
+      const int desc = child(sd, mode, "DescriptionText");
+      sc.show(desc, 1.0f);
+      sc.text(desc, it.text);
+      if (desc >= 0 && !it.text.empty()) {
+        const auto base = sd.at(desc);
+        const auto off = anim_offset(sc.bindings(), sd, desc, root);
+        const float dx = base[0] + off[0];
+        const float dy = base[1] + off[1];
+        const float tw = sd.measure(desc, it.text);
+        backings.push_back({dx - 8.0f, dy - 11.0f, dx + tw + 12.0f, dy + 11.0f});
+      }
+      const int timer = child(sd, mode, "TimerText");
+      if (has_timer && timer >= 0) {
+        show_tree(sc, timer);
+        const int timer_txt = child(sd, timer, "Text");
+        sc.text(timer_txt >= 0 ? timer_txt : timer, it.timer_text);
+      } else {
+        sc.hide(timer);
+      }
     }
   }
+  const int prompt_pos = child(sd, root, "PromptPosition");
   const int prompt = sc.node("PromptPosition/Prompt", root);
-  int prompt_text = -1;
-  std::string hint;
   if (hud.details_hint && prompt >= 0) {
+    // Retail TU4 left-aligned prompt (x = 72, y = 267 + 26 * count) directly below
+    // the last visible challenge row with D_PAD_UP icon + localized "1000 CLUB INFO".
+    if (prompt_pos >= 0) {
+      const std::string slide_n = "Slide" + std::to_string(std::clamp(int(hud.items.size()), 1, 6));
+      if (!play_club_slide(sc, s_club_hud_tl, prompt_pos, slide_n, 0.0)) {
+        play_club_slide(sc, s_club_hud_tl, prompt_pos, "Slide1", 0.0);
+      }
+    }
     const int vis = child(sd, prompt, "visibilityHelper");
     show_tree(sc, vis);
     sc.hide(sc.node("ButtonFlash", vis));
-    prompt_text = child(sd, vis, "PromptText");
-    // "PRESS <dpad> TO VIEW CAR CHALLENGE DETAILS": the glyph between the
-    // two halves.
-    hint = upper(text_of(club_text::kDetailsHintR));
-    const float left_w = sd.measure(prompt_text, upper(text_of(club_text::kDetailsHintL)));
-    // The glyph's room: the D-pad (30 px, club_begin.png) or the keyboard set's
-    // wider key cap, with a 4 px gap each side.
-    const float glyph = std::max(34.0f, 2.0f * ui4::button_glyph_half_width("DPAD", 15.0f) + 8.0f);
-    const float total = left_w + glyph + sd.measure(prompt_text, hint);
-    const auto at = sd.at(prompt);
-    const float x0 = 640.0f - 0.5f * total;
-    sc.at(prompt).dy = kPromptY - at[1];
+    const int prompt_text = child(sd, vis, "PromptText");
+    const std::string label = upper(text_of(club_text::kHudMoreInfo));
+    const float prompt_y = kClubPromptBaseY + kClubPromptRowPitch * float(std::min<size_t>(hud.items.size(), 6));
+    const auto p_base = sd.at(prompt);
+    const auto p_off = anim_offset(sc.bindings(), sd, prompt, root);
+    const float p_dy = prompt_y - (p_base[1] + p_off[1]);
+    sc.at(prompt).dy = p_dy;
     if (const int icon = child(sd, vis, "ButtonIcon"); icon >= 0) {
-      sc.at(icon).texture = "CONTROLLER/D_PAD";
-      sc.at(icon).dx = x0 + left_w + 0.5f * glyph - sd.at(icon)[0];
+      std::array<float, 4> uv{};
+      sc.at(icon).texture = ui4::texture("CONTROLLER/D_PAD_UP", uv) ? "CONTROLLER/D_PAD_UP" : "CONTROLLER/D_PAD";
+      const auto i_base = sd.at(icon);
+      const auto i_off = anim_offset(sc.bindings(), sd, icon, root);
+      sc.at(icon).dx = (kClubPromptX + 12.0f) - (i_base[0] + i_off[0]);
+      sc.at(icon).dy = prompt_y - (i_base[1] + i_off[1]) - p_dy;
     }
     if (prompt_text >= 0) {
-      sc.at(prompt_text).dx = x0 + left_w + glyph - sd.at(prompt_text)[0];
-      sc.text(prompt_text, hint);
+      const auto t_base = sd.at(prompt_text);
+      const auto t_off = anim_offset(sc.bindings(), sd, prompt_text, root);
+      sc.at(prompt_text).dx = (kClubPromptX + 30.0f) - (t_base[0] + t_off[0]);
+      sc.at(prompt_text).dy = prompt_y - (t_base[1] + t_off[1]) - p_dy;
+      sc.text(prompt_text, label);
+      const float tw = sd.measure(prompt_text, label);
+      backings.push_back({kClubPromptX - 8.0f, prompt_y - 12.0f, kClubPromptX + 30.0f + tw + 12.0f, prompt_y + 12.0f});
     }
-    sc.draw(l, f, root);
-    if (prompt_text >= 0)
-      sd.text(l, f, prompt_text, upper(text_of(club_text::kDetailsHintL)), kWhite, x0 - sd.at(prompt_text)[0],
-              kPromptY - at[1], false);
-  } else {
-    if (prompt >= 0) sc.hide(prompt);
-    sc.draw(l, f, root);
+  } else if (prompt >= 0) {
+    sc.hide(prompt);
   }
+  for (const auto& bk : backings) {
+    l.rect(f.x(bk.x0), f.y(bk.y0), f.x(bk.x1), f.y(bk.y1), ui::rgba(10, 12, 16, 150));
+  }
+  sc.draw(l, f, root);
   // The tutorial's line (HUDInstruction), drawn from its own copy of the
   // scene (its root is outside HUDCarChallengePrompt).
   if (!hud.instruction.empty()) {
@@ -880,8 +1795,22 @@ const std::vector<std::pair<std::string_view, std::vector<const char*>>>& club_s
         "ButtonBar"}},
       {kClubAchievementsScene,
        {"TitleTape/Group/TitleTapeText", "MenuBars", "AchievementBar", "AchievementBar6", "AchievementDetail",
-        "TEXT_ACH_TITLE", "TEXT_REQUIRED", "TEXT_GAMERPOINTS", "DescriptionBox", "TEXT_ACH_DESCRIPTION",
-        "NAV_POSITION_INDICATOR", "PlayerBar", "ButtonBar"}},
+        "AchievementIcon", "TEXT_ACH_TITLE", "TEXT_REQUIRED", "TEXT_GAMERPOINTS", "DescriptionBox",
+        "TEXT_ACH_DESCRIPTION", "NAV_POSITION_INDICATOR", "PlayerBar", "ButtonBar"}},
+      {kClubMfrSelectScene,
+       {"TitleTape/Group/TitleTapeText",
+        "H_CAR_CHALLENGE_MANUFACTURER_LIST/Group",
+        "CAR_LIST_ITEM_0",
+        "CAR_LIST_ITEM_3",
+        "CAR_LIST_ITEM_6",
+        "MANU_IMAGE",
+        "MedalCount",
+        "TEXT_CURSOR2",
+        "HIGHLIGHT",
+        "TEXT_CURSOR",
+        "MedalProgressPanel",
+        "PlayerBar",
+        "ButtonBar"}},
       {kClubCarListScene,
        {"H_CAR_CHALLENGE_CAR_LIST/Group",
         "CAR_LIST_ITEM_0",
@@ -907,7 +1836,7 @@ const std::vector<std::pair<std::string_view, std::vector<const char*>>>& club_s
         "CAR/Car_Thumb_",
         "TitleTape/TitleTape",
         "TitleTapeText",
-        "SubTitle/SubTitleTapeText",
+        "SubTitle/Group/SubTitleTapeText",
         "SubTitle/AchievementIcon",
         "STATS",
         "PlayerBar",
@@ -916,6 +1845,11 @@ const std::vector<std::pair<std::string_view, std::vector<const char*>>>& club_s
        {"TitleTapeSmall/Group/TitleTapeText", "TitleTape/Group/TitleTapeText", "Challenge_List/ChallengeList",
         "ChallengeBar", "ChallengeBar6", "TEXT_CHALLENGE", "TEXT_CHALLENGE_NUMBER", "HeaderBar", "TEXT_CHALLENGE_TITLE",
         "DetailsBox", "TEXT_INFO_TITLE", "TEXT_INFO", "PlayerBar", "ButtonBar"}},
+      {kClubLeaderboardScene,
+       {"TitleTapeBig/Group/TitleTapeText", "TitleTape/Group/TitleTapeText", "Group_HEADER_BAR/SCOREBOARDS_LIST",
+        "I_LIST_ITEM_CHALLENGE", "I_LIST_ITEM_CHALLENGE8", "TEXT_POSITION", "TEXT_PLAYER", "TEXT_DATE",
+        "Medal/TEXT_MEDALS", "Group_RESULT_BAR/I_LIST_ITEM_STATS", "Group_SCROLL_BAR/NAV_POSITION_INDICATOR",
+        "PlayerBar", "ButtonBar"}},
       {kClubPopupScene, {"SpinnerBox", "Background", "Title", "TitleBox", "Message", "DescriptionBox/Panel"}},
       {kPopupMenuScene,
        {"Title", "Button0", "Button5", "TEXT_BUTTON", "Pill", "ScrollBar", "ContentBox/Panel", "PanelGrey"}},

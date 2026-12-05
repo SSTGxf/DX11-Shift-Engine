@@ -53,6 +53,7 @@ struct PauseMenu {
     kCheats,
     kReset,
     kRestartRace,
+    kRestartChampionship,
     kDifficulty,
     kQuitRace,
     kQuitToTitle,
@@ -70,6 +71,7 @@ struct PauseMenu {
   bool open = false;
   bool in_race = false;
   bool in_rally_world = false;
+  bool can_restart_championship = false;
   // The 1000 Club and Horizon Rally packages are installed and on.
   bool has_club = false, has_rally = false;
   Screen screen = Screen::kList;
@@ -91,6 +93,12 @@ struct PauseMenu {
   // RALLY HUB stays reachable.
   std::vector<Action> items() const {
     if (in_race) {
+      if (in_rally_world) {
+        std::vector<Action> v = {kRestartRace};
+        if (can_restart_championship) v.push_back(kRestartChampionship);
+        for (Action a : {kSettings, kDifficulty, kCheats, kPhotoMode, kCareer, kQuitRace}) v.push_back(a);
+        return v;
+      }
       return {kRestartRace, kMap,    kSettings,          kDifficulty, kCheats,
               kPhotoMode,   kReplay, kSponsorChallenges, kCareer,     kQuitRace};
     }

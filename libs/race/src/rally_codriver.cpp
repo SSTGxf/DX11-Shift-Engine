@@ -38,8 +38,10 @@ std::string humanize_sample(std::string_view id) {
 
 bool is_modifier_sample(std::string_view id, std::string& chip_out) {
   const std::string l = lower_str(id);
-  if (l == "30" || l == "40" || l == "50" || l == "60" || l == "70" || l == "80" || l == "100" || l == "150" ||
-      l == "200" || l == "250" || l == "300") {
+  if (l == "10" || l == "20" || l == "30" || l == "40" || l == "50" || l == "60" || l == "70" || l == "80" ||
+      l == "90" || l == "100" || l == "110" || l == "120" || l == "130" || l == "140" || l == "150" || l == "200" ||
+      l == "250" || l == "300" || l == "350" || l == "400" || l == "450" || l == "500" || l == "600" || l == "700" ||
+      l == "800") {
     chip_out = std::string(id) + "M";
     return true;
   }
@@ -67,6 +69,50 @@ bool is_modifier_sample(std::string_view id, std::string& chip_out) {
     chip_out = "CAUTION";
     return true;
   }
+  if (l.find("caredrop") != std::string::npos) {
+    chip_out = "DROP";
+    return true;
+  }
+  if (l.find("carebumps") != std::string::npos || l.find("carebump") != std::string::npos) {
+    chip_out = "BUMPS";
+    return true;
+  }
+  if (l.find("caredip") != std::string::npos) {
+    chip_out = "DIP";
+    return true;
+  }
+  if (l.find("careheavycamber") != std::string::npos) {
+    chip_out = "HEAVY CAMBER";
+    return true;
+  }
+  if (l.find("careoffcamber") != std::string::npos) {
+    chip_out = "OFF CAMBER";
+    return true;
+  }
+  if (l.find("careblind") != std::string::npos) {
+    chip_out = "BLIND";
+    return true;
+  }
+  if (l.find("careslippy") != std::string::npos) {
+    chip_out = "SLIPPY";
+    return true;
+  }
+  if (l.find("throughgate") != std::string::npos) {
+    chip_out = "THROUGH GATE";
+    return true;
+  }
+  if (l.find("toflyingfinish") != std::string::npos) {
+    chip_out = "FLYING FINISH";
+    return true;
+  }
+  if (l.find("overfinish") != std::string::npos) {
+    chip_out = "OVER FINISH";
+    return true;
+  }
+  if (l.find("tofinish") != std::string::npos) {
+    chip_out = "TO FINISH";
+    return true;
+  }
   if (l.find("bridge") != std::string::npos) {
     chip_out = "BRIDGE";
     return true;
@@ -75,8 +121,16 @@ bool is_modifier_sample(std::string_view id, std::string& chip_out) {
     chip_out = "TUNNEL";
     return true;
   }
+  if (l.find("heavygravel") != std::string::npos) {
+    chip_out = "HEAVY GRAVEL";
+    return true;
+  }
   if (l.find("gravel") != std::string::npos || l.find("dirt") != std::string::npos) {
     chip_out = "GRAVEL";
+    return true;
+  }
+  if (l.find("concrete") != std::string::npos) {
+    chip_out = "ONTO CONCRETE";
     return true;
   }
   if (l.find("tarmac") != std::string::npos || l.find("asphalt") != std::string::npos) {
@@ -402,9 +456,12 @@ int RallyPaceNoteTracker::observe(double time_s, double x, double z, double spee
         active_sample_idx_ = 0;
         ++triggered;
 
+        bool first_in_gate = true;
         for (const auto& sid : gates_[idx].sample_ids) {
           CoDriverAudioCue q;
           q.sample_id = sid;
+          q.supersede = first_in_gate;
+          first_in_gate = false;
           if (const auto* e = audio_.find(sid)) {
             q.group = e->group;
             q.cue = e->cue;

@@ -189,7 +189,44 @@ std::string camera_display_name(std::string_view raw) {
   std::string s(raw);
   const size_t pos = s.rfind('_');
   if (pos != std::string::npos && parse_trailing_camera_id(s) > 0) s.resize(pos);
-  return title_case_words(s);
+  std::string out = title_case_words(s);
+  auto replace_prefix = [&](std::string_view from, std::string_view to) {
+    if (out.rfind(from, 0) == 0) out.replace(0, from.size(), to);
+  };
+  replace_prefix("Sth ", "South ");
+  replace_prefix("Nth ", "North ");
+  return out;
+}
+
+bool is_continuous_graded_skill(std::string_view t) {
+  return t == "drift" || t == "edrift" || t == "burnout" || t == "air" || t == "draft" || t == "cleanspeed";
+}
+
+bool skill_matches(const Condition& c, const SkillAward& a) {
+  if (lower(a.type) != c.name) return false;
+  if (a.grade <= c.min_grade && a.grade >= c.max_grade) return true;
+  // Continuous graded maneuvers (drift, edrift, burnout, air, draft, cleanspeed)
+  // pass through every intermediate tier on the way up to a higher peak grade
+  // (lower numeric club grade: 0=Ultimate, 1=Awesome, 2=Great, 3=Standard).
+  if (a.grade < c.max_grade && is_continuous_graded_skill(c.name)) return true;
+  return false;
+}
+
+std::string format_time_duration(double secs) {
+  const long long whole = std::llround(secs);
+  if (std::fabs(secs - double(whole)) < 1e-6) {
+    if (whole == 1) return "1 second";
+    if (whole >= 60) {
+      const long long mins = whole / 60;
+      const long long rem = whole % 60;
+      if (rem == 0) return mins == 1 ? "1 minute" : (std::to_string(mins) + " minutes");
+      char buf[32];
+      std::snprintf(buf, sizeof buf, "%lld:%02lld", mins, rem);
+      return buf;
+    }
+    return std::to_string(whole) + " seconds";
+  }
+  return format_number(secs) + " seconds";
 }
 
 std::optional<std::string> lookup_str(const fh1::StringTables* tables, std::string_view table, std::string_view id) {
@@ -277,6 +314,14 @@ struct Parser {
         p.kind = DescParam::Kind::kNumber;
         p.number = e.number(attr);
         p.raw = format_number(p.number);
+        if ((tag == "speed" && attr == "value") ||
+            (tag == "speed_camera" && (attr == "min_speed" || attr == "max_speed"))) {
+          p.unit = DescParam::Unit::kSpeedMph;
+        } else if (tag == "distance" && attr == "value") {
+          p.unit = DescParam::Unit::kDistanceM;
+        } else if ((tag == "timer" && attr == "value") || attr == "pass_interval") {
+          p.unit = DescParam::Unit::kTimeSec;
+        }
       } else {
         p.kind = DescParam::Kind::kLocation;
         p.raw = e.attr(attr);
@@ -672,7 +717,7 @@ std::string classify_smashable_type(std::string_view prop_stem, int8_t object_ty
       has_substr(s, "shrub") || has_substr(s, "cactus") || has_substr(s, "planter"))
     return "flower";
   if (has_substr(s, "bin") || has_substr(s, "trash") || has_substr(s, "dumpster") || has_substr(s, "garbage") ||
-      has_substr(s, "barrel") || has_substr(s, "crate") || has_substr(s, "can"))
+      has_substr(s, "rubbish") || has_substr(s, "trashcan") || has_substr(s, "barrel") || has_substr(s, "crate"))
     return "bin";
   if (has_substr(s, "pole") || has_substr(s, "lamp") || has_substr(s, "light") || has_substr(s, "post") ||
       has_substr(s, "hydrant") || has_substr(s, "mailbox") || has_substr(s, "bollard") || has_substr(s, "pylon"))
@@ -699,6 +744,7 @@ std::string Challenge::label() const {
 std::string Challenge::summary(bool metric_units) const { return describe(root, metric_units); }
 
 std::string Challenge::format_title(const fh1::StringTables* strings) const {
+  if (auto s = lookup_str(strings, "carchallengetitlesid", title); s && !s->empty()) return *s;
   if (auto s = lookup_str(strings, "carchallengetitles", title); s && !s->empty()) return *s;
   if (auto s = lookup_str(strings, "carchallenges", title); s && !s->empty()) return *s;
   return title_case_words(label());
@@ -735,7 +781,15 @@ std::string Challenge::format_description(const fh1::StringTables* strings,
       }
       case DescParam::Kind::kSpeedCamera: {
         if (auto s = lookup_str(strings, "carchallengetransforms", p.raw); s && !s->empty()) return *s;
+        if (auto s = lookup_str(strings, "list_speedcameras", p.raw); s && !s->empty()) return *s;
         if (auto s = lookup_str(strings, "carchallenges", p.raw); s && !s->empty()) return *s;
+        std::string stripped = p.raw;
+        const size_t u = stripped.rfind('_');
+        if (u != std::string::npos && parse_trailing_camera_id(stripped) > 0) {
+          stripped.resize(u);
+          if (auto s = lookup_str(strings, "carchallengetransforms", stripped); s && !s->empty()) return *s;
+          if (auto s = lookup_str(strings, "list_speedcameras", stripped); s && !s->empty()) return *s;
+        }
         return camera_display_name(p.raw);
       }
       case DescParam::Kind::kEventId: {
@@ -765,10 +819,18 @@ std::string Challenge::format_description(const fh1::StringTables* strings,
       const std::string spec = lower(inner);
       const auto& dp = desc_params[size_t(idx)];
       if (dp.kind == DescParam::Kind::kNumber) {
-        if (has_substr(spec, "speed")) {
-          val = metric_units ? format_speed(dp.number, true) : (val + " mph");
-        } else if (has_substr(spec, "dist")) {
+        const std::string tail = lower(tmpl.substr(close + 1, std::min<size_t>(24, tmpl.size() - close - 1)));
+        const bool tail_has_speed = has_substr(tail, " mph") || has_substr(tail, " km/h");
+        const bool tail_has_dist = tail.rfind(" m ", 0) == 0 || tail.rfind(" m.", 0) == 0 || has_substr(tail, " ft") ||
+                                   has_substr(tail, " feet") || has_substr(tail, " meter") ||
+                                   has_substr(tail, " metre");
+        const bool tail_has_time = tail.rfind(" sec", 0) == 0 || tail.rfind(" min", 0) == 0;
+        if ((dp.unit == DescParam::Unit::kSpeedMph || has_substr(spec, "speed")) && !tail_has_speed) {
+          val = format_speed(dp.number, metric_units);
+        } else if ((dp.unit == DescParam::Unit::kDistanceM || has_substr(spec, "dist")) && !tail_has_dist) {
           val = format_distance(dp.number, metric_units);
+        } else if ((dp.unit == DescParam::Unit::kTimeSec || has_substr(spec, "time")) && !tail_has_time) {
+          val = format_time_duration(dp.number);
         }
       }
       tmpl.replace(pos, close - pos + 1, val);
@@ -896,18 +958,18 @@ bool load_club(const std::string& state_root, ClubData& out, std::string* error)
 namespace {
 
 bool british(const CarMeta& m) {
+  if (m.country_id > 0) return m.country_id == 9;  // List_Country.CountryID 9 = United Kingdom
   const std::string mk = lower(m.make);
   const std::string co = lower(m.country);
-  const bool british_make =
-      has_substr(mk, "aston") || has_substr(mk, "bentley") || has_substr(mk, "jaguar") ||
-      has_substr(mk, "land rover") || has_substr(mk, "lotus") || has_substr(mk, "mclaren") ||
-      has_substr(mk, "mini") || has_substr(mk, "noble") || has_substr(mk, "tvr") ||
-      has_substr(mk, "vauxhall") || has_substr(mk, "radical") || has_substr(mk, "ultima") ||
-      has_substr(mk, "austin") || has_substr(mk, "ascari") || has_substr(mk, "bowler") ||
-      has_substr(mk, "caterham") || has_substr(mk, "eagle") || has_substr(mk, "joss");
   const bool british_country = (co == "uk" || has_substr(co, "brit") || has_substr(co, "united kingdom") ||
                                 has_substr(co, "unitedkingdom") || has_substr(co, "england"));
-  return british_make || british_country;
+  if (!co.empty()) return british_country;
+  return has_substr(mk, "aston") || has_substr(mk, "bentley") || has_substr(mk, "jaguar") ||
+         has_substr(mk, "land rover") || has_substr(mk, "lotus") || has_substr(mk, "mclaren") ||
+         has_substr(mk, "mini") || has_substr(mk, "noble") || has_substr(mk, "tvr") ||
+         has_substr(mk, "vauxhall") || has_substr(mk, "radical") || has_substr(mk, "ultima") ||
+         has_substr(mk, "ascari") || has_substr(mk, "bowler") || has_substr(mk, "caterham") ||
+         has_substr(mk, "eagle");
 }
 
 }  // namespace
@@ -939,14 +1001,14 @@ bool counts_for(uint16_t id, const CarMeta& m) {
   const std::string mk = lower(m.make);
   switch (id) {
     case 216: case 225: return true;
-    case 217: return has_substr(mk, "ferrari");
+    case 217: return m.make_id > 0 ? (m.make_id == 13) : has_substr(mk, "ferrari");
     case 218: return m.base_cost >= 1000000;
-    case 219: return has_substr(mk, "shelby");
-    case 220: return has_substr(mk, "lamborghini");
-    case 221: return has_substr(mk, "nissan");
-    case 222: return has_substr(mk, "bmw");
+    case 219: return m.make_id > 0 ? (m.make_id == 47) : has_substr(mk, "shelby");
+    case 220: return m.make_id > 0 ? (m.make_id == 21) : has_substr(mk, "lamborghini");
+    case 221: return m.make_id > 0 ? (m.make_id == 31) : has_substr(mk, "nissan");
+    case 222: return m.make_id > 0 ? (m.make_id == 6) : has_substr(mk, "bmw");
     case 223: return british(m);
-    case 224: return has_substr(mk, "ford");
+    case 224: return m.make_id > 0 ? (m.make_id == 14) : has_substr(mk, "ford");
     default: return false;
   }
 }
@@ -1027,13 +1089,14 @@ Run::Run(const Challenge& challenge, const Locations& locations) : c_(&challenge
   build(c_->root, root_);
 }
 
-bool Run::is_cumulative_skill_points(const Node& n) const {
+bool Run::is_cumulative_skill_points(const Node& n, bool parent_saved) const {
   if (!find_skill_points_cond(n)) return false;
-  return n.save_progress || !single_chain_skill_points_;
+  return n.save_progress || parent_saved || !single_chain_skill_points_;
 }
 
-bool Run::node_saves_progress(const Node& n) {
-  if (n.save_progress) return true;
+bool Run::node_saves_progress(const Node& n, bool parent_saved) {
+  if (is_fail(n)) return false;
+  if (n.save_progress || parent_saved) return true;
   if (n.kind == Kind::kOr && n.pass_count > 1) {
     for (const auto& ch : n.children)
       if (!is_fail(ch) && has_saved_rec(ch)) return true;
@@ -1046,8 +1109,9 @@ void Run::build(const Node& n, State& st) {
   for (size_t i = 0; i < n.children.size(); ++i) build(n.children[i], st.children[i]);
 }
 
-void Run::activate(const Node& n, State& st, double t, bool keep_saved) {
-  const bool preserve = keep_saved && node_saves_progress(n);
+void Run::activate(const Node& n, State& st, double t, bool keep_saved, bool parent_saved) {
+  const bool saves = node_saves_progress(n, parent_saved);
+  const bool preserve = keep_saved && saves;
   st.active = true, st.start = t, st.current = 0, st.chains = 0, st.was_true = false, st.started = false;
   st.times.clear();
   if (!preserve) {
@@ -1058,10 +1122,13 @@ void Run::activate(const Node& n, State& st, double t, bool keep_saved) {
     st.camera_hits.clear();
   }
   if (n.kind == Kind::kAToB) return;  // its children start with the trip
-  for (size_t i = 0; i < n.children.size(); ++i) activate(n.children[i], st.children[i], t, keep_saved);
+  const bool child_saved = (n.save_progress || parent_saved) && !is_fail(n);
+  for (size_t i = 0; i < n.children.size(); ++i)
+    activate(n.children[i], st.children[i], t, keep_saved, child_saved);
 }
 
-bool Run::holds(const Condition& c, const Node& owner_node, const State& owner, const Signal& s) const {
+bool Run::holds(const Condition& c, const Node& owner_node, const State& owner, const Signal& s,
+                bool parent_saved) const {
   switch (c.kind) {
     case Cond::kSpeed: return compare(s.speed_mph, c.cmp, c.value);
     case Cond::kTimer: return compare(s.time - owner.start, c.cmp, c.value);
@@ -1076,12 +1143,12 @@ bool Run::holds(const Condition& c, const Node& owner_node, const State& owner, 
     }
     case Cond::kSkills: {
       for (const auto& a : s.skills_awarded) {
-        if (lower(a.type) == c.name && a.grade <= c.min_grade && a.grade >= c.max_grade) return true;
+        if (skill_matches(c, a)) return true;
       }
       return false;
     }
     case Cond::kSkillPoints: {
-      const double pts = is_cumulative_skill_points(owner_node) ? owner.accum_value : s.skill_points;
+      const double pts = is_cumulative_skill_points(owner_node, parent_saved) ? owner.accum_value : s.skill_points;
       return compare(pts, c.cmp, c.value);
     }
     case Cond::kNumSkillChains: return compare(double(owner.chains), c.cmp, c.value);
@@ -1126,23 +1193,24 @@ bool Run::progressed(const Node& n, const State& st) const {
   return false;
 }
 
-Run::Result Run::advance(const Node& n, State& st, const Signal& s) {
+Run::Result Run::advance(const Node& n, State& st, const Signal& s, bool parent_saved) {
   if (st.done) return Result::kPassed;
   if (s.skill_chain_completed) ++st.chains;
+  const bool child_saved = (n.save_progress || parent_saved) && !is_fail(n);
 
   auto all = [&] {
     for (const auto& c : n.conditions)
-      if (!holds(c, n, st, s)) return false;
+      if (!holds(c, n, st, s, parent_saved)) return false;
     return !n.conditions.empty();
   };
   auto all_state_conds = [&] {
     for (const auto& c : n.conditions)
-      if (!is_event_cond(c.kind) && !holds(c, n, st, s)) return false;
+      if (!is_event_cond(c.kind) && !holds(c, n, st, s, parent_saved)) return false;
     return true;
   };
   auto all_non_skill_points_conds = [&] {
     for (const auto& c : n.conditions)
-      if (c.kind != Cond::kSkillPoints && !holds(c, n, st, s)) return false;
+      if (c.kind != Cond::kSkillPoints && !holds(c, n, st, s, parent_saved)) return false;
     return true;
   };
   // A group's pass: once, or again until its pass_count.
@@ -1151,7 +1219,8 @@ Run::Result Run::advance(const Node& n, State& st, const Signal& s) {
       st.done = true;
       return Result::kPassed;
     }
-    for (size_t i = 0; i < n.children.size(); ++i) activate(n.children[i], st.children[i], s.time, false);
+    for (size_t i = 0; i < n.children.size(); ++i)
+      activate(n.children[i], st.children[i], s.time, false, child_saved);
     st.current = 0;
     return Result::kRunning;
   };
@@ -1247,11 +1316,11 @@ Run::Result Run::advance(const Node& n, State& st, const Signal& s) {
           int matches = 0;
           if (c.kind == Cond::kSkills) {
             for (const auto& a : s.skills_awarded)
-              if (lower(a.type) == c.name && a.grade <= c.min_grade && a.grade >= c.max_grade) ++matches;
+              if (skill_matches(c, a)) ++matches;
           } else if (c.kind == Cond::kSmashables) {
             for (const auto& sm : s.smashables_broken)
               if (c.name.empty() || lower(sm) == c.name) ++matches;
-          } else if (holds(c, n, st, s)) {
+          } else if (holds(c, n, st, s, parent_saved)) {
             matches = 1;
           }
           if (matches == 0) {
@@ -1285,7 +1354,8 @@ Run::Result Run::advance(const Node& n, State& st, const Signal& s) {
       }
 
       // Cumulative banked skill_points accumulation (no num_skill_chains fail / save_progress).
-      if (is_cumulative_skill_points(n) && s.banked_skill_points_delta > 0.0 && all_non_skill_points_conds()) {
+      if (is_cumulative_skill_points(n, parent_saved) && s.banked_skill_points_delta > 0.0 &&
+          all_non_skill_points_conds()) {
         st.accum_value += s.banked_skill_points_delta;
       }
 
@@ -1310,7 +1380,7 @@ Run::Result Run::advance(const Node& n, State& st, const Signal& s) {
     case Kind::kOr: {
       bool every = true, any = false;
       for (size_t i = 0; i < n.children.size(); ++i) {
-        const Result r = advance(n.children[i], st.children[i], s);
+        const Result r = advance(n.children[i], st.children[i], s, child_saved);
         if (r == Result::kFailed) return Result::kFailed;
         if (is_fail(n.children[i])) continue;
         every = every && r == Result::kPassed;
@@ -1320,20 +1390,20 @@ Run::Result Run::advance(const Node& n, State& st, const Signal& s) {
     }
     case Kind::kThen: {
       for (size_t i = 0; i < n.children.size(); ++i)
-        if (is_fail(n.children[i]) && advance(n.children[i], st.children[i], s) == Result::kFailed)
+        if (is_fail(n.children[i]) && advance(n.children[i], st.children[i], s, child_saved) == Result::kFailed)
           return Result::kFailed;
       for (;;) {
         size_t step = 0, k = 0;
         for (; k < n.children.size(); ++k)
           if (!is_fail(n.children[k]) && int(step++) == st.current) break;
         if (k == n.children.size()) return group_passed();
-        const Result r = advance(n.children[k], st.children[k], s);
+        const Result r = advance(n.children[k], st.children[k], s, child_saved);
         if (r == Result::kFailed) return Result::kFailed;
         if (r != Result::kPassed) return Result::kRunning;
         ++st.current;
         for (size_t j = k + 1; j < n.children.size(); ++j)
           if (!is_fail(n.children[j])) {
-            activate(n.children[j], st.children[j], s.time, true);
+            activate(n.children[j], st.children[j], s.time, true, child_saved);
             break;
           }
       }
@@ -1349,11 +1419,12 @@ Run::Result Run::advance(const Node& n, State& st, const Signal& s) {
         }
         st.started = true;
         st.start = s.time;
-        for (size_t i = 0; i < n.children.size(); ++i) activate(n.children[i], st.children[i], s.time, true);
+        for (size_t i = 0; i < n.children.size(); ++i)
+          activate(n.children[i], st.children[i], s.time, true, child_saved);
       }
       bool every = true;
       for (size_t i = 0; i < n.children.size(); ++i) {
-        const Result r = advance(n.children[i], st.children[i], s);
+        const Result r = advance(n.children[i], st.children[i], s, child_saved);
         if (r == Result::kFailed) return Result::kFailed;
         if (!is_fail(n.children[i])) every = every && r == Result::kPassed;
       }
@@ -1403,9 +1474,16 @@ double Run::progress(const Signal& s) const {
   if (passed_) return 1.0;
   if (unsupported_ || !root_.active) return 0.0;
   // Check for counted pass_when / group progress first.
-  std::vector<std::pair<const Node*, const State*>> stack{{&c_->root, &root_}};
+  struct Frame {
+    const Node* n = nullptr;
+    const State* st = nullptr;
+    bool parent_saved = false;
+  };
+  std::vector<Frame> stack{{&c_->root, &root_, false}};
+  double best_skill_pts_target = 0.0;
+  double best_skill_pts_frac = -1.0;
   while (!stack.empty()) {
-    auto [n, st] = stack.back();
+    const auto [n, st, parent_saved] = stack.back();
     stack.pop_back();
     if (n->pass_count > 1 && st->count > 0) {
       return std::clamp(double(st->count) / double(n->pass_count), 0.0, 1.0);
@@ -1413,16 +1491,21 @@ double Run::progress(const Signal& s) const {
     if (n->kind == Kind::kPass) {
       for (const auto& c : n->conditions) {
         if (c.kind == Cond::kSkillPoints && c.value > 0) {
-          const double pts = is_cumulative_skill_points(*n) ? st->accum_value : s.skill_points;
-          if (pts > 0.0) return std::clamp(pts / c.value, 0.0, 1.0);
+          const double pts = is_cumulative_skill_points(*n, parent_saved) ? st->accum_value : s.skill_points;
+          if (pts > 0.0 && c.value >= best_skill_pts_target) {
+            best_skill_pts_target = c.value;
+            best_skill_pts_frac = std::clamp(pts / c.value, 0.0, 1.0);
+          }
         }
         if (c.kind == Cond::kTimer && c.value > 0 && st->active)
           return std::clamp((s.time - st->start) / c.value, 0.0, 1.0);
       }
     }
+    const bool child_saved = (n->save_progress || parent_saved) && !is_fail(*n);
     for (size_t i = 0; i < n->children.size(); ++i)
-      if (!is_fail(n->children[i])) stack.push_back({&n->children[i], &st->children[i]});
+      if (!is_fail(n->children[i])) stack.push_back({&n->children[i], &st->children[i], child_saved});
   }
+  if (best_skill_pts_frac >= 0.0) return best_skill_pts_frac;
   if (c_->root.kind == Kind::kThen) {
     int steps = 0;
     for (const auto& k : c_->root.children) steps += !is_fail(k);
@@ -1478,9 +1561,98 @@ std::string Run::status(const Signal& s, bool metric_units) const {
   return b;
 }
 
-void Run::export_saved_rec(const Node& n, const State& st, std::vector<int>& out) const {
-  if (node_saves_progress(n)) {
-    if (is_cumulative_skill_points(n)) {
+std::string Run::active_target_location() const {
+  if (unsupported_) return {};
+  std::vector<std::pair<const Node*, const State*>> stack{{&c_->root, &root_}};
+  while (!stack.empty()) {
+    auto [n, st] = stack.back();
+    stack.pop_back();
+    if (n->kind == Kind::kAToB) {
+      return (st->started && !st->done) ? n->end_loc : n->start_loc;
+    }
+    for (size_t i = 0; i < n->children.size() && i < st->children.size(); ++i)
+      if (!is_fail(n->children[i])) stack.push_back({&n->children[i], &st->children[i]});
+  }
+  return {};
+}
+
+bool Run::a_to_b_started() const {
+  if (passed_ || unsupported_ || !root_.active) return false;
+  std::vector<std::pair<const Node*, const State*>> stack{{&c_->root, &root_}};
+  while (!stack.empty()) {
+    auto [n, st] = stack.back();
+    stack.pop_back();
+    if (n->kind == Kind::kAToB && st->started && !st->done) return true;
+    for (size_t i = 0; i < n->children.size() && i < st->children.size(); ++i)
+      if (!is_fail(n->children[i])) stack.push_back({&n->children[i], &st->children[i]});
+  }
+  return false;
+}
+
+bool Run::in_a_to_b_start() const {
+  if (passed_ || unsupported_ || !root_.active) return false;
+  std::vector<std::pair<const Node*, const State*>> stack{{&c_->root, &root_}};
+  while (!stack.empty()) {
+    auto [n, st] = stack.back();
+    stack.pop_back();
+    if (n->kind == Kind::kAToB && st->was_true && !st->started && !st->done) return true;
+    for (size_t i = 0; i < n->children.size() && i < st->children.size(); ++i)
+      if (!is_fail(n->children[i])) stack.push_back({&n->children[i], &st->children[i]});
+  }
+  return false;
+}
+
+double Run::time_remaining_s(double now_s) const {
+  if (passed_ || unsupported_ || !root_.active) return -1.0;
+  std::vector<std::pair<const Node*, const State*>> stack{{&c_->root, &root_}};
+  while (!stack.empty()) {
+    auto [n, st] = stack.back();
+    stack.pop_back();
+    if (n->kind == Kind::kAToB) {
+      if (st->started && !st->done) {
+        for (size_t i = 0; i < n->children.size() && i < st->children.size(); ++i) {
+          if (is_fail(n->children[i])) {
+            for (const auto& c : n->children[i].conditions) {
+              if (c.kind == Cond::kTimer && c.value > 0.0) {
+                return std::max(0.0, (st->start + c.value) - now_s);
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
+    if (n->kind == Kind::kPass && st->active && !st->done) {
+      if (n->pass_interval > 0.0) {
+        if (!st->times.empty()) return std::max(0.0, (st->times.front() + n->pass_interval) - now_s);
+        if (!st->camera_hits.empty()) return std::max(0.0, (st->camera_hits.front().time + n->pass_interval) - now_s);
+      }
+      for (const auto& c : n->conditions) {
+        if (c.kind == Cond::kTimer && c.value > 0.0) {
+          return std::max(0.0, (st->start + c.value) - now_s);
+        }
+      }
+    }
+    if ((n->kind == Kind::kAnd || n->kind == Kind::kThen) && st->active && !st->done) {
+      for (size_t i = 0; i < n->children.size() && i < st->children.size(); ++i) {
+        if (is_fail(n->children[i]) && st->children[i].active) {
+          for (const auto& c : n->children[i].conditions) {
+            if (c.kind == Cond::kTimer && c.value > 0.0) {
+              return std::max(0.0, (st->children[i].start + c.value) - now_s);
+            }
+          }
+        }
+      }
+    }
+    for (size_t i = 0; i < n->children.size() && i < st->children.size(); ++i)
+      if (!is_fail(n->children[i])) stack.push_back({&n->children[i], &st->children[i]});
+  }
+  return -1.0;
+}
+
+void Run::export_saved_rec(const Node& n, const State& st, std::vector<int>& out, bool parent_saved) const {
+  if (node_saves_progress(n, parent_saved)) {
+    if (is_cumulative_skill_points(n, parent_saved)) {
       out.push_back(std::max(0, int(std::llround(st.accum_value))));
     } else if (const Condition* cam = find_speed_camera_cond(n)) {
       const bool combined_mode = (n.pass_count > 1 && n.pass_interval <= 0 && cam->min_speed > 0);
@@ -1499,13 +1671,14 @@ void Run::export_saved_rec(const Node& n, const State& st, std::vector<int>& out
       out.push_back(std::clamp(st.count, 0, n.pass_count));
     }
   }
+  const bool child_saved = (n.save_progress || parent_saved) && !is_fail(n);
   for (size_t i = 0; i < n.children.size() && i < st.children.size(); ++i)
-    export_saved_rec(n.children[i], st.children[i], out);
+    export_saved_rec(n.children[i], st.children[i], out, child_saved);
 }
 
-void Run::import_saved_rec(const Node& n, State& st, const std::vector<int>& in, size_t& idx) {
-  if (node_saves_progress(n)) {
-    if (is_cumulative_skill_points(n)) {
+void Run::import_saved_rec(const Node& n, State& st, const std::vector<int>& in, size_t& idx, bool parent_saved) {
+  if (node_saves_progress(n, parent_saved)) {
+    if (is_cumulative_skill_points(n, parent_saved)) {
       if (idx < in.size()) {
         st.accum_value = double(std::max(0, in[idx]));
         if (const Condition* sp = find_skill_points_cond(n)) {
@@ -1562,8 +1735,9 @@ void Run::import_saved_rec(const Node& n, State& st, const std::vector<int>& in,
       ++idx;
     }
   }
+  const bool child_saved = (n.save_progress || parent_saved) && !is_fail(n);
   for (size_t i = 0; i < n.children.size() && i < st.children.size(); ++i)
-    import_saved_rec(n.children[i], st.children[i], in, idx);
+    import_saved_rec(n.children[i], st.children[i], in, idx, child_saved);
 }
 
 bool Run::has_saved_rec(const Node& n) {

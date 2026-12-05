@@ -501,6 +501,7 @@ struct DriveSession {
   size_t garage_pick = 0;
   bool grid_menu_open = false;
   double pre_race_blend_t = -1.0;
+  double pre_race_flash_t = -1.0;
   int grid_menu_selected = 0;
   // The original's screens around a race (race_flow.h): the marker's event
   // summary and car select (entry_screens), the grid and the rewards
@@ -927,6 +928,7 @@ struct DriveSession {
   void map_fast_travel_confirm();
   bool map_open_details();
   void map_route_to_selected();
+  bool snap_fast_travel_target(double& x, double& z, double& heading, double& known_y, double max_road_dist = 150.0);
   void map_travel_to(double x, double z, double heading, double known_y = std::numeric_limits<double>::quiet_NaN());
   void sync_pause_labels();
   void cycle_difficulty(int by);
@@ -1017,5 +1019,8 @@ bool cutscene_eye_ground(const drive::Ground* g, double x, double eye_y, double 
 void step_ftc_scripted_cars(DriveSession& s, double dt);
 void resolve_ftc_scripted_player_collision(DriveSession& s, double dt, bool reset_ghost_active);
 void publish_ftc_scripted_camera_obbs(const DriveSession& s);
+
+// Enables or suppresses player-vs-traffic physics body contact (e.g. during post-reset ghosting).
+void set_traffic_player_collision_enabled(const TrafficView* tv, bool enabled);
 
 }  // namespace carview

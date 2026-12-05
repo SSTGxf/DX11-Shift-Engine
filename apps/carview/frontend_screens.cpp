@@ -738,6 +738,7 @@ std::string loading_group_for_event(int style, int level) {
       return "festivalevent";
     case 2: return "streetrace";
     case 3: return "showcase";
+    case 4: return "rallyevent";
     default: return "festivalevent";
   }
 }

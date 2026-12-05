@@ -35,8 +35,14 @@ bool event_has_intro_cinematic(const race::CareerEvent& ev) {
 void retire_active_rally_to_hub(DriveApp& app) {
   if (app.race && app.race->is_stage() && app.rally_session.active()) {
     app.rally_session.retire();
+    app.active_loaner_car_id = 0;
     app.rally_service_open = false;
     app.rally_results_open = false;
+    app.rally_hub_open = true;
+  }
+  if (app.active_rivals.return_to_rally_hub) {
+    app.active_rivals.return_to_rally_hub = false;
+    app.active_loaner_car_id = 0;
     app.rally_hub_open = true;
   }
 }
@@ -391,6 +397,7 @@ void DriveSession::update_race_screens(double dt) {
   if (grid_menu_open && race_screens.screen() == S::kCountdown) {
     grid_menu_open = false;
     pre_race_blend_t = 0.0;
+    pre_race_flash_t = 0.0;
     race_screens.stop();
     const double go_delay = app.race ? std::max(0.0, -app.race->session().clock()) : 0.0;
     rewind_buf.start_session(vehicle.time() + go_delay);
@@ -508,6 +515,19 @@ void DriveSession::sync_race_cutscene() {
     case S::kRewardCar: want = "postrace_rewardcar_transition_01"; break;
     default: break;
   }
+  if (!want && app.race && app.race->is_stage() && app.race->player_finished()) {
+    bool rally_banner_open = (app.rally_service_open && !app.rally_service_table);
+    if (!rally_banner_open && app.rally_results_open && !app.rally_results_state.show_table) {
+      const auto steps = carview::rally_post_steps(app.rally_results_state);
+      if (app.rally_results_state.step >= 0 && size_t(app.rally_results_state.step) < steps.size() &&
+          steps[size_t(app.rally_results_state.step)] == carview::RallyPostStep::kBanner) {
+        rally_banner_open = true;
+      }
+    }
+    if (rally_banner_open || (!app.rally_service_open && !app.rally_results_open)) {
+      want = "postrace_finishline";
+    }
+  }
   // START RACE: the count runs over prerace_countdown (its Follow cut hands
   // the view back to the driving camera).
   const bool pre = race_cut_name == "prerace_intro" || race_cut_name == "prerace_looping_01" ||
@@ -538,7 +558,11 @@ void DriveSession::sync_race_cutscene() {
   race_cuts.set_scene_nodes(std::move(nodes));
   race_cuts.set_car_parts(car_parts(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max(),
                                     &info.part_positions[9], info.lift));
-  if (!race_cuts.play_race(want)) race_cuts.stop();
+  if (!race_cuts.play_race(want)) {
+    race_cuts.stop();
+  } else if (race_cut_name == "prerace_countdown") {
+    pre_race_blend_t = -1.0;
+  }
 }
 
 bool DriveSession::race_cutscene_camera(drive::CameraView& out) const {
@@ -597,6 +621,7 @@ void DriveSession::grid_menu_accept() {
       if (race_screens.screen() == S::kCountdown || !race_screens.active()) {
         grid_menu_open = false;
         pre_race_blend_t = 0.0;
+        pre_race_flash_t = 0.0;
         race_screens.stop();
         const double go_delay = app.race ? std::max(0.0, -app.race->session().clock()) : 0.0;
         rewind_buf.start_session(vehicle.time() + go_delay);
@@ -712,7 +737,8 @@ bool DriveSession::wristband_to_collect() const {
 }
 
 bool DriveSession::popup_backdrop() const {
-  return menu.popup_open() || summary_buy_car_popup || race_screens.screen() == S::kStayInCar;
+  return menu.popup_open() || summary_buy_car_popup || race_screens.screen() == S::kStayInCar ||
+         rally_entry != carview::RallyEntryPopup::kNone || autoshow.buy_confirm_open();
 }
 
 void DriveSession::race_back() {
@@ -747,6 +773,11 @@ void DriveSession::finish_race_screens() {
   // results page.
   results_page = 0;
   app.event_car_name.clear();
+  if (app.active_rivals.return_to_rally_hub) {
+    app.active_rivals.return_to_rally_hub = false;
+    app.active_loaner_car_id = 0;
+    app.rally_hub_open = true;
+  }
   // Defer victory cinematic/VO handoff until the free-roam session finishes
   // initializing so dispatch_action_media() runs cleanly without session teardown.
   app.campaign.defer_post_race_done();

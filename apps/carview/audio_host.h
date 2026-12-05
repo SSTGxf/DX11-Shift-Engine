@@ -188,6 +188,7 @@ class AudioHost {
   }
   void set_rally_world(bool on);
   void set_radio_rally_mode(bool on);
+  void set_rally_hub_audio(bool active);
   // Plays a cue as the game does: through ui4audio.xml's play name for it,
   // with the current UI scene's overrides (falls back to the engine's own cue
   // sounds when the disc's ui4audio.xml / UIInGame.fev are missing).
@@ -406,6 +407,11 @@ class AudioHost {
   bool rally_acoustics_tried_ = false;
   bool rally_world_ = false;
   bool last_radio_rally_mode_ = false;
+  bool rally_hub_audio_active_ = false;
+  std::string rally_hub_saved_station_;
+  int rally_hub_saved_unified_pos_ = -1;
+  bool rally_hub_saved_flow_dj_off_ = false;
+  bool rally_hub_saved_silent_idents_ = false;
   std::string acoustics_world_key_;
   mutable std::mutex acoustics_mu_;
   std::thread acoustics_loader_;

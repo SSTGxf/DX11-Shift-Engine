@@ -166,7 +166,7 @@ class LoadingScreen {
   std::string title_;
   std::string subtitle_;
   std::string group_ = "freeroam";
-  int bg_idx_ = 1;  // 1..10 -> LOADING/BGLOADINGIMAGES/IMAGE<N>
+  int bg_idx_ = 1;  // 1..20 -> LOADING/BGLOADINGIMAGES/IMAGE<N> (12,13,15,17..20 are Rally)
   // The group's tips and its tipcount / order.
   std::vector<PoolTip> pool_;
   int pool_tip_count_ = 1;

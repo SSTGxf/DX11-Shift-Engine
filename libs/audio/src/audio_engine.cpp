@@ -1814,16 +1814,16 @@ void AudioEngine::render_block(float* out, int frames) {
         }
       }
     }
-    // Radio Rally Mode: smoothly attenuate and high-pass filter Bus::kMusic
-    // during Rally stages (and duck further while Co-Driver speaks), keeping
-    // Bus::kRallyCoDriver clear while preserving custom radio / User Music.
+    // Radio Rally Mode: in matrix mode, retail RaceRally + RallyCoDriverPlaying
+    // snapshots handle GameMusic ducking directly (avoid duplicate 0.50x ducking
+    // and permanent 260 Hz HPF). Keep gentle attenuation only in non-matrix mode.
     {
       const bool cd_speaking = codriver_ && codriver_->playing();
-      const float target_g = !radio_rally_mode_ ? 1.0f
-                             : use_matrix_      ? (cd_speaking ? 0.50f : 1.0f)
-                                                : (cd_speaking ? 0.15f : 0.30f);
-      const float target_hp = radio_rally_mode_ ? 1.0f : 0.0f;
-      if (radio_rally_mode_ || std::fabs(rally_radio_gain_ - 1.0f) > 1e-4f || rally_hp_mix_ > 1e-4f) {
+      const float target_g =
+          (!radio_rally_mode_ || use_matrix_) ? 1.0f : (cd_speaking ? 0.45f : 0.75f);
+      const float target_hp = 0.0f;
+      if (std::fabs(rally_radio_gain_ - target_g) > 1e-4f || std::fabs(rally_radio_gain_ - 1.0f) > 1e-4f ||
+          rally_hp_mix_ > 1e-4f) {
         const float sm = 1.0f - std::exp(-1.0f / (0.04f * float(rate_)));
         const float fc = 260.0f;
         const float rc = 1.0f / (2.0f * 3.14159265f * fc);
@@ -1870,6 +1870,7 @@ void AudioEngine::render_block(float* out, int frames) {
 
   bool satnav_now = false;
   bool vo_now = false;
+  bool codriver_now = false;
   if ((satnav_ || vo_ || codriver_) && !on_title) {
     if (satnav_) {
       auto& sbuf = bus_bufs_[int(Bus::kSatNav)];
@@ -1886,9 +1887,8 @@ void AudioEngine::render_block(float* out, int frames) {
     if (codriver_) {
       auto& cbuf = bus_bufs_[int(Bus::kRallyCoDriver)];
       std::fill(cbuf.begin(), cbuf.begin() + ptrdiff_t(samples), 0.0f);
-      if (codriver_->render(cbuf.data(), frames)) {
-        // Only fall back to VOPlaying when the v4 22nd RallyCoDriver category is absent.
-        if (!use_matrix_ || matrix_.category_count() < 22) vo_now = true;
+      codriver_now = codriver_->render(cbuf.data(), frames);
+      if (codriver_now) {
         buses[int(Bus::kRallyCoDriver)] = cbuf.data();
       }
     }
@@ -2073,6 +2073,9 @@ void AudioEngine::render_block(float* out, int frames) {
     if (vo_duck_now != last_vo_playing_) {
       last_vo_playing_ = vo_duck_now;
       matrix_.activate(vo_duck_now ? "VOPlaying" : "VONotPlaying");
+    }
+    if (codriver_now != matrix_.codriver_playing()) {
+      matrix_.set_codriver_playing(codriver_now);
     }
     if (have_acoustics_) {
       if (last_acoustics_.in_tunnel != last_in_tunnel_) {

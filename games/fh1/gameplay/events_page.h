@@ -16,6 +16,10 @@ namespace freeroam {
 struct Outpost;
 }
 
+namespace race {
+struct RallyCatalog;
+}
+
 namespace carview {
 
 class EventsPage {
@@ -34,6 +38,10 @@ class EventsPage {
     std::string reason;
     // Rivals / Time Trials metadata (populated when `is_rivals == true`).
     bool is_rivals = false;
+    bool is_rally_rivals = false;
+    int rally_route_id = 0;
+    std::string rally_stage_name;
+    std::string rally_championship_name;
     double pb_time_s = 0.0;
     bool pb_clean = false;
     int rival_tier_index = 1;  // 0 = Personal Best, 1 = Bronze, 2 = Silver, 3 = Gold
@@ -53,6 +61,7 @@ class EventsPage {
   void set_ghosts_dir(const std::filesystem::path& ghosts_dir) { ghosts_dir_ = ghosts_dir; }
   // The wristband points a win pays (the ticket's POINTS AVAILABLE).
   void set_wristband_tables(const race::WristbandTables* t) { wristbands_ = t; }
+  void set_rally_catalog(const race::RallyCatalog* rc) { rally_catalog_ = rc; }
   void set_any_car_override(bool v) { any_car_override_ = v; }
   void cycle_rival_tier(int by);
   void close() { open_ = false; }
@@ -84,6 +93,7 @@ class EventsPage {
   const race::CareerCatalog* catalog_ = nullptr;
   const race::CareerRecord* career_ = nullptr;
   const race::WristbandTables* wristbands_ = nullptr;
+  const race::RallyCatalog* rally_catalog_ = nullptr;
   int collected_wristband_ = 0;
   int popularity_rank_ = 250;
   int64_t car_id_ = 0;

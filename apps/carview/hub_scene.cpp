@@ -1886,9 +1886,51 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
   if (!sel_car) return false;
   SceneScreen sc("114_C_BUY_BUYCAR_COLOR");
   if (!sc.ok() || sc.node("BG_Blade/C_BUY_CAR_PAINT_CHIP_BAR/GROUP_PAINT_CHIPS/CAR_PAINT_CHIP1") < 0) return false;
-  step_hub_scene_timeline(sc);
 
+  const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(w, h);
+  const int chips_root = sc.node("BG_Blade/C_BUY_CAR_PAINT_CHIP_BAR/GROUP_PAINT_CHIPS");
+  size_t first_sw = 0, nsw = 0;
+  autoshow.swatch_window(31, first_sw, nsw);
+
+  // Drive 114_C_BUY_BUYCAR_COLOR's real BGF slides:
+  // Scene -> ON / INTRO_FAST, BG_Blade -> BUYCAR, CAR_PAINT_CHIP1..31 -> FOCUSED / BLURRED.
+  if (const fh1::UiScene* raw = sd.scene(); raw && raw->has_bgf && raw->bgf.has_timeline && scene_timelines_enabled()) {
+    static SceneTimeline s_color_tl;
+    static const fh1::UiScene* s_last_color_sc = nullptr;
+    if (raw != s_last_color_sc) {
+      s_color_tl.bind(raw, /*init_all_components=*/false);
+      s_last_color_sc = raw;
+    }
+    if (s_color_tl.ok()) {
+      auto enter_slide = [&](int comp, std::string_view primary, std::string_view fallback = {}) {
+        if (comp < 0) return;
+        std::string_view want;
+        if (!primary.empty() && raw->bgf.find_slide(uint32_t(comp), primary) >= 0) {
+          want = primary;
+        } else if (!fallback.empty() && raw->bgf.find_slide(uint32_t(comp), fallback) >= 0) {
+          want = fallback;
+        }
+        if (!want.empty() && s_color_tl.slide(uint32_t(comp)) != want) {
+          s_color_tl.go_to(uint32_t(comp), want);
+        }
+      };
+      enter_slide(0, "ON", "INTRO_FAST");
+      if (const int blade = sc.node("BG_Blade"); blade >= 0) {
+        enter_slide(s_color_tl.item_of_node(blade), "BUYCAR");
+      }
+      for (int slot = 1; slot <= 31; ++slot) {
+        const int chip = sc.node("CAR_PAINT_CHIP" + std::to_string(slot), chips_root);
+        if (chip < 0) continue;
+        const size_t k = size_t(slot - 1);
+        const bool active = (k < nsw) && ((first_sw + k) == autoshow.selected_colour_index());
+        enter_slide(s_color_tl.item_of_node(chip), active ? "FOCUSED" : "BLURRED");
+      }
+      s_color_tl.advance(1.0f / 60.0f);
+      s_color_tl.apply(sc.bindings());
+    }
+  }
+
   sc.hide(sc.node("ButtonBar"));
   sc.hide(sc.node("PlayerBar"));
   sc.hide(sc.node("Timer"));
@@ -1902,16 +1944,13 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
   // Draw BG_Blade backdrop pills first so paint chips, Cursor, and price tape always layer cleanly on top.
   const int pill_left = sc.node("BG_Blade/Big_PILL_left");
   const int pill_right = sc.node("BG_Blade/Big_PILL_right");
-  if (pill_left >= 0) sc.scene().draw_subtree(list, f, pill_left);
-  if (pill_right >= 0) sc.scene().draw_subtree(list, f, pill_right);
+  if (pill_left >= 0) sd.draw_subtree(list, f, pill_left, sc.bindings());
+  if (pill_right >= 0) sd.draw_subtree(list, f, pill_right, sc.bindings());
   if (pill_left >= 0) sc.hide(pill_left);
   if (pill_right >= 0) sc.hide(pill_right);
 
   // Bind all 31 manufacturer paint chips (CAR_PAINT_CHIP1..31) with exact Anark pivot.y = -50 compensation:
   // Quad_Back & Quad_Primary dy = +34.5 px (y=602..633 flush inside Cursor 593..641), Quad_Stripe dy = +41.5 px.
-  const int chips_root = sc.node("BG_Blade/C_BUY_CAR_PAINT_CHIP_BAR/GROUP_PAINT_CHIPS");
-  size_t first_sw = 0, nsw = 0;
-  autoshow.swatch_window(31, first_sw, nsw);
   for (int slot = 1; slot <= 31; ++slot) {
     const int chip = sc.node("CAR_PAINT_CHIP" + std::to_string(slot), chips_root);
     if (chip < 0) continue;
@@ -1922,21 +1961,31 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
       const uint32_t sw_col =
           ui::rgba(uint8_t((sw.rgb >> 16) & 0xFF), uint8_t((sw.rgb >> 8) & 0xFF), uint8_t(sw.rgb & 0xFF), 255);
       const bool active = (sw_idx == autoshow.selected_colour_index());
+      sc.show(chip);
       const int grp = sc.node("Group", chip);
+      if (grp >= 0) sc.show(grp);
       const int back = sc.node("Quad_Back", grp);
       const int pri = sc.node("Quad_Primary", grp);
       const int sec = sc.node("Quad_Secondary", grp);
       const int stp = sc.node("Quad_Stripe", grp);
       const int cur = sc.node("Cursor", grp);
-      if (back >= 0) sc.at(back).dy = 34.5f;
+      if (back >= 0) {
+        sc.show(back);
+        sc.at(back).dy = 34.5f;
+      }
       if (pri >= 0) {
+        sc.show(pri);
         sc.at(pri).tint = sw_col;
         sc.at(pri).dy = 34.5f;
       }
       if (sec >= 0) {
-        if (sw.metallic) {
+        if (sw.has_secondary) {
+          const uint32_t sec_col = ui::rgba(uint8_t((sw.secondary_rgb >> 16) & 0xFF),
+                                            uint8_t((sw.secondary_rgb >> 8) & 0xFF),
+                                            uint8_t(sw.secondary_rgb & 0xFF), 255);
+          sc.show(sec);
           sc.at(sec).dy = 34.5f;
-          sc.at(sec).tint = ui::rgba(255, 255, 255, 130);
+          sc.at(sec).tint = sec_col;
         } else {
           sc.hide(sec);
         }
@@ -1948,15 +1997,21 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
                                             uint8_t((sw.stripe_rgb >> 8) & 0xFF),
                                             uint8_t(sw.stripe_rgb & 0xFF), 255)
                                  : ui4::kWhite;
+          sc.show(stp);
           sc.at(stp).tint = st_col;
           sc.at(stp).dy = 41.5f;
         } else {
           sc.hide(stp);
         }
       }
-      if (cur >= 0 && !active) sc.hide(cur);
+      if (cur >= 0) {
+        if (active)
+          sc.show(cur);
+        else
+          sc.hide(cur);
+      }
       if (back >= 0) {
-        const auto r = sc.scene().rect(back);
+        const auto r = sd.rect(back);
         list.add_hit(f.x(r[0] - 3.0f), f.y(r[1] + 34.5f - 6.0f), f.x(r[2] + 3.0f), f.y(r[3] + 34.5f + 6.0f),
                      ui4::kHitSwatch, int(sw_idx));
       }
@@ -1969,14 +2024,14 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
   sc.bindings().fit_text = false;
   const int64_t price = sel_car->dealer.base_cost;
   const bool affordable = credits >= price;
-  const std::string price_txt = ui4::format_credits(price);
+  const std::string price_txt = (price <= 0) ? std::string("FREE") : ui4::format_credits(price);
   const int n_price = sc.node("BG_Blade/BUY_CAR_INFO/price/TEXT_CAR_PRICE");
   const int n_price_pill = sc.node("BG_Blade/BUY_CAR_INFO/price/pill");
   if (n_price >= 0) {
     sc.text(n_price, price_txt);
     sc.at(n_price).tint = affordable ? ui4::kInk : ui4::kRed;
     if (n_price_pill >= 0) {
-      const float pw = sc.scene().measure(n_price, price_txt);
+      const float pw = sd.measure(n_price, price_txt);
       sc.at(n_price_pill).visible_width = std::clamp(pw + 34.0f, 112.0f, 240.0f);
     }
   }
@@ -1992,57 +2047,21 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
     sc.text(n_avail_val, avail_val);
     sc.at(n_avail_val).tint = ui4::kWhite;
     if (n_avail_lbl >= 0) {
-      const auto r_lbl = sc.scene().rect(n_avail_lbl);
-      const auto r_val = sc.scene().rect(n_avail_val);
-      const float lbl_end = r_lbl[0] + sc.scene().measure(n_avail_lbl, avail_lbl) + 8.0f;
+      const auto r_lbl = sd.rect(n_avail_lbl);
+      const auto r_val = sd.rect(n_avail_val);
+      const float lbl_end = r_lbl[0] + sd.measure(n_avail_lbl, avail_lbl) + 8.0f;
       if (lbl_end > r_val[0]) sc.at(n_avail_val).dx = lbl_end - r_val[0];
     }
   }
   sc.draw(list, f);
 
-  // Car title + paint chip info bar cleanly above BG_Blade, plus scroll indicators when > 31 swatches.
-  {
+  // Scroll arrows when a car ships more than 31 manufacturer swatches (positioned
+  // cleanly outside the 31-chip rail and to the left of BUY_CAR_INFO at x=832).
+  const size_t total_sw = sel_car->swatches.size();
+  if (total_sw > 31) {
     const float s = f.s;
-    std::string cname = car_name(sel_car->dealer.media_name);
-    if (cname.empty()) cname = sel_car->display_name;
-    const std::string title_line = std::to_string(sel_car->dealer.year) + " " + cname;
-    const size_t total_sw = sel_car->swatches.size();
-    const AutoshowSwatch* sel_sw = autoshow.selected_swatch();
-    const char* fin_lbl = autoshow_paint_finish_name(autoshow.paint_finish());
-    char info_buf[160];
-    if (total_sw > 0) {
-      std::snprintf(info_buf, sizeof info_buf, "MANUFACTURER COLOR %zu / %zu%s%s%s",
-                    autoshow.selected_colour_index() + 1, total_sw,
-                    (autoshow.paint_finish() != AutoshowPaintFinish::kFactory)
-                        ? (std::string("  •  ") + fin_lbl).c_str()
-                        : ((sel_sw && sel_sw->metallic) ? "  •  METALLIC" : ""),
-                    (sel_sw && sel_sw->has_stripe) ? "  •  STRIPE" : "",
-                    (total_sw > 31) ? "  (◀ / ▶ MORE)" : "");
-    } else {
-      std::snprintf(info_buf, sizeof info_buf, "FACTORY PAINT  •  %s", fin_lbl);
-    }
-    const float hdr_y = f.y(552.0f);
-    const float hdr_x0 = f.x(74.0f);
-    ui::TextStyle ts_car = ui4::style(ui::Font::kE, 14.0f * s, ui4::kWhite);
-    const float car_w = std::min(440.0f * s, ui::List::measure(title_line, ts_car) + 22.0f * s);
-    ui4::fit_text(title_line, ts_car, car_w - 18.0f * s, 9.5f * s);
-    list.rect(hdr_x0, hdr_y, hdr_x0 + car_w, hdr_y + 24.0f * s, ui::rgba(16, 18, 24, 224));
-    list.rect(hdr_x0, hdr_y, hdr_x0 + 3.0f * s, hdr_y + 24.0f * s, ui4::kPink);
-    list.text(hdr_x0 + 11.0f * s, hdr_y + 5.0f * s, title_line, ts_car);
-
-    ui::TextStyle ts_sw = ui4::style(ui::Font::kB, 12.0f * s,
-                                     (sel_sw && sel_sw->has_stripe) ? ui4::kYellow : ui4::kOffWhite);
-    const float sw_x0 = hdr_x0 + car_w + 8.0f * s;
-    const float sw_w = std::min(w - sw_x0 - 74.0f * s, ui::List::measure(info_buf, ts_sw) + 20.0f * s);
-    if (sw_w > 60.0f * s) {
-      ui4::fit_text(info_buf, ts_sw, sw_w - 16.0f * s, 8.5f * s);
-      list.rect(sw_x0, hdr_y, sw_x0 + sw_w, hdr_y + 24.0f * s, ui::rgba(16, 18, 24, 210));
-      list.text(sw_x0 + 10.0f * s, hdr_y + 5.5f * s, info_buf, ts_sw);
-    }
-    if (total_sw > 31) {
-      if (first_sw > 0) ui4::opt_arrow(list, f.x(62.0f), f.y(617.0f), 14.0f * s, -1, ui4::kPinkHi);
-      if (first_sw + nsw < total_sw) ui4::opt_arrow(list, f.x(928.0f), f.y(617.0f), 14.0f * s, +1, ui4::kPinkHi);
-    }
+    if (first_sw > 0) ui4::opt_arrow(list, f.x(62.0f), f.y(617.0f), 14.0f * s, -1, ui4::kPinkHi);
+    if (first_sw + nsw < total_sw) ui4::opt_arrow(list, f.x(824.0f), f.y(617.0f), 14.0f * s, +1, ui4::kPinkHi);
   }
 
   bool modal_drew_bar = false;
@@ -2051,11 +2070,13 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
     modal_drew_bar = draw_autoshow_confirm_modal(list, w, h, lo, autoshow, bands, credits);
   }
   if (!modal_drew_bar) {
+    const std::string finish_prompt =
+        std::string("FINISH: ") + autoshow_paint_finish_name(autoshow.paint_finish());
     ui4::button_bar(list,
                     {{"A", loc_str("HelpButtons", "IDS_Buy", "BUY")},
                      {"B", loc_str("HelpButtons", "IDS_Back", "BACK")},
                      {"X", loc_str("HelpButtons", "IDS_ToggleView", "TOGGLE VIEW")},
-                     {"Y", "FINISH"}},
+                     {"Y", finish_prompt}},
                     w, h);
   }
   if (!notice.empty() && !autoshow.buy_confirm_open()) {
@@ -2850,6 +2871,40 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
       }
     }
 
+    // 1b. Horizon Rally Conversion Kit Banner (visible when Rally Expansion is installed
+    //     and current car is convertible & not yet Rally-upgraded). Clickable via kHitButton 102.
+    const bool show_rally_kit = !auto_mode && shop.rally_kit_available();
+    if (show_rally_kit && !shop.confirm_open() && !shop.rally_kit_confirm_open()) {
+      const auto rk_plan = shop.rally_kit_plan(eff_disc, shop.rally_kit_include_aero());
+      if (rk_plan.ok && !rk_plan.already_complete) {
+        const float rbx0 = 68.0f * s, rbx1 = 516.0f * s;
+        const float rby0 = 368.0f * s, rby1 = 416.0f * s;
+        list.add_hit(rbx0, rby0, rbx1, rby1, ui4::kHitButton, 102);
+        ui4::pill(list, rbx0, rby0, rbx1, rby1, ui4::kCharcoalDark, ui4::PillKind::kHud01);
+        list.rect(rbx0, rby0, rbx0 + 5.0f * s, rby1, ui4::kAmber);
+        list.text(rbx0 + 14.0f * s, rby0 + 6.0f * s, "[BACK] FIT RALLY KIT  •  RALLY CONVERSION",
+                  ui4::style(ui::Font::kE, 13.0f * s, ui4::kAmber));
+        std::string parts_line = "TIRES • SUSPENSION • GEARBOX";
+        if (rk_plan.optional_aero_count > 0) {
+          parts_line += shop.rally_kit_include_aero()
+                            ? ("  +" + std::to_string(rk_plan.optional_aero_count) + " AERO")
+                            : "  (AERO OFF)";
+        }
+        if (rk_plan.pi_before > 0 && rk_plan.pi_after > 0) {
+          parts_line += "  |  PI " + std::to_string(rk_plan.pi_before) + "->" + std::to_string(rk_plan.pi_after);
+        }
+        ui::TextStyle rps = ui4::style(ui::Font::kB, 11.0f * s, ui4::kOffWhite);
+        ui4::fit_text(parts_line, rps, (rbx1 - rbx0) - 122.0f * s, 8.5f * s);
+        list.text(rbx0 + 14.0f * s, rby0 + 25.0f * s, parts_line, rps);
+        const bool afford_kit = credits >= rk_plan.total_cost;
+        const std::string kit_cr = ui4::thousands_str(rk_plan.total_cost) + " Cr";
+        ui::TextStyle rcs = ui4::style(ui::Font::kE, 14.0f * s, afford_kit ? ui4::kYellow : ui4::kRed,
+                                       ui::Align::kRight, true);
+        ui4::fit_text(kit_cr, rcs, 102.0f * s, 9.5f * s);
+        list.text(rbx1 - 12.0f * s, rby0 + 16.0f * s, kit_cr, rcs);
+      }
+    }
+
     if (n > 0) {
       char cur_s[32];
       std::snprintf(cur_s, sizeof cur_s, "%d / %d", sel + 1, n);
@@ -2860,9 +2915,60 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
     }
   }
 
-  // Purchase / Auto-Upgrade installation confirmation popup (retail H_MESSAGE_POPUP)
+  const bool show_rally_kit_bar = !auto_mode && shop.rally_kit_available();
+
+  // Purchase / Auto-Upgrade / Rally Kit installation confirmation popup (retail H_MESSAGE_POPUP)
   bool modal_drew_bar = false;
-  if (shop.confirm_open()) {
+  if (shop.rally_kit_confirm_open()) {
+    const auto rk_plan = shop.rally_kit_plan(eff_disc, shop.rally_kit_include_aero());
+    const std::string m_title = shop.rally_kit_confirm_title();
+    const std::string m_body = shop.rally_kit_confirm_body(eff_disc, credits);
+    const std::string cancel_lbl = loc_str("HelpButtons", "IDS_Cancel", "CANCEL");
+    std::vector<ui4::Prompt> prompts = {{"A", "FIT RALLY KIT"}};
+    if (rk_plan.optional_aero_count > 0) {
+      prompts.push_back({"X", shop.rally_kit_include_aero() ? "AERO: ON" : "AERO: OFF"});
+    }
+    prompts.push_back({"B", cancel_lbl});
+    const size_t hit_start = list.hits().size();
+    if (draw_message_popup(list, m_title, m_body, prompts, w, h)) {
+      mirror_popup_button_hits(list, hit_start, true);
+      modal_drew_bar = true;
+    } else {
+      list.fullscreen_backdrop(0.0f, 0.0f, w, h, ui::rgba(8, 10, 14, 165));
+      const float mw = std::min(560.0f * s, w - 80.0f * s);
+      const float mh = 232.0f * s;
+      const float mx0 = 0.5f * (w - mw), my0 = 0.5f * (h - mh);
+      const float mx1 = mx0 + mw, my1 = my0 + mh;
+      ui4::panel(list, mx0, my0, mx1, my1, s, ui::rgba(18, 20, 26, 248), ui4::kAmber, 0, true);
+      ui4::title_tape(list, s, mx0 + 16.0f * s, my0 - 16.0f * s, m_title, ui4::kPink, 28.0f,
+                      std::max(280.0f, mw / s - 32.0f));
+      ui::TextStyle bs = ui4::style(ui::Font::kB, 14.0f * s, ui4::kWhite);
+      float ty = my0 + 46.0f * s;
+      size_t start = 0;
+      while (start <= m_body.size()) {
+        const size_t nl = m_body.find('\n', start);
+        std::string line = nl == std::string::npos ? m_body.substr(start) : m_body.substr(start, nl - start);
+        ui::TextStyle ls = bs;
+        ui4::fit_text(line, ls, mw - 40.0f * s, 10.0f * s);
+        list.text(mx0 + 20.0f * s, ty, line, ls);
+        ty += 24.0f * s;
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+      }
+      const float by0 = my1 - 52.0f * s, by1 = my1 - 16.0f * s;
+      const float bw = 0.5f * (mw - 48.0f * s);
+      const float bx0 = mx0 + 18.0f * s, bx1 = bx0 + bw + 12.0f * s;
+      list.add_hit(bx0, by0, bx0 + bw, by1, ui::kHitConfirm, 0);
+      list.rect(bx0, by0, bx0 + bw, by1, ui4::kPink);
+      list.text(bx0 + 0.5f * bw, by0 + 10.0f * s, "FIT RALLY KIT",
+                ui4::style(ui::Font::kE, 14.5f * s, ui4::kWhite, ui::Align::kCenter));
+      list.add_hit(bx1, by0, bx1 + bw, by1, ui::kHitCancel, 0);
+      list.rect(bx1, by0, bx1 + bw, by1, ui::rgba(36, 40, 48, 230));
+      list.frame(bx1, by0, bx1 + bw, by1, ui::rgba(255, 255, 255, 65), 1.2f * s);
+      list.text(bx1 + 0.5f * bw, by0 + 10.0f * s, cancel_lbl,
+                ui4::style(ui::Font::kE, 14.5f * s, ui4::kWhite, ui::Align::kCenter));
+    }
+  } else if (shop.confirm_open()) {
     const std::string m_title = shop.confirm_title();
     const std::string m_body = shop.confirm_body(eff_disc, credits);
     const std::string inst_lbl = loc_str("Workshop", "IDS_Install", "INSTALL");
@@ -2899,7 +3005,7 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
     }
   }
 
-  if (!notice.empty() && !shop.confirm_open()) {
+  if (!notice.empty() && !shop.confirm_open() && !shop.rally_kit_confirm_open()) {
     ui4::brush(list, w - 420.0f * s, h - 68.0f * s, w - 56.0f * s, h - 38.0f * s, ui4::kPink);
     ui::TextStyle ns = ui4::style(ui::Font::kB, 13.0f * s, ui4::kWhite, ui::Align::kRight);
     ui4::fit_text(notice, ns, 340.0f * s, 9.0f * s);
@@ -2916,14 +3022,14 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
                        {"B", back_lbl}},
                       w, h, 56.0f);
     } else {
-      ui4::button_bar(list,
-                      {{"A", inst_lbl},
-                       {"LB", "CATEGORY"},
-                       {"DPAD_UD", "TIER"},
-                       {"Y", "STATS"},
-                       {"X", "SELL PART"},
-                       {"B", back_lbl}},
-                      w, h, 56.0f);
+      std::vector<ui4::Prompt> bar = {{"A", inst_lbl},
+                                      {"LB", "CATEGORY"},
+                                      {"DPAD_UD", "TIER"},
+                                      {"Y", "STATS"},
+                                      {"X", "SELL PART"},
+                                      {"B", back_lbl}};
+      if (show_rally_kit_bar) bar.push_back({"BACK", "FIT RALLY KIT"});
+      ui4::button_bar(list, bar, w, h, 56.0f);
     }
   }
 }

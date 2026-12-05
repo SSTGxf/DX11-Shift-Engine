@@ -36,6 +36,9 @@ struct RallyStageInfo {
   std::string dev_name;      // Tracks.DevName ("RALLY_013": its cutscenes_<DevName>.xml)
   std::string name;          // localized track/stage name
   StageTrack track;          // length, start/finish lines, 4 splits, 5 best split times
+  double time_of_day_start_s = -1.0;  // Events.TimeOfDayStart (<0 = unset)
+  double time_of_day_end_s = -1.0;    // Events.TimeOfDayEnd (<0 = unset)
+  std::string logo_texture;           // Tracks.LogoSmall (e.g. "TRK_S_1114")
 };
 
 struct RallyChampionshipDef {
@@ -49,6 +52,9 @@ struct RallyChampionshipDef {
   int64_t unlocks_event_id = 0;  // Rewards_EventUnlock target (0 for final)
   std::string event_ticket;  // Events.EventTicket ("001".. "007": EventTickets/RallyTickets/<n>)
   std::string restriction;   // Events.RestrictionDescription, resolved
+  std::string event_logo;             // Events.EventLogo (e.g. "RLY_S_001")
+  std::array<uint32_t, 7> ui_colors{};// EventUIColors Color1..7 (0xRRGGBB)
+  bool has_ui_colors = false;
   double trigger_x = 0.0;    // rally_event_activations.xml
   double trigger_z = 0.0;
   std::vector<RallyStageInfo> stages;  // 4 stages in StageIndex order
@@ -64,6 +70,8 @@ struct RallyHeatsDef {
   int64_t cash_prize = 45000;
   std::string name = "Horizon Rally Heats";
   StageTrack track;
+  double time_of_day_start_s = 63000.0;
+  double time_of_day_end_s = -1.0;
 };
 
 struct RallyWristbandDef {
@@ -185,6 +193,18 @@ struct RallyCarValidation {
   std::string reason;
 };
 
+struct RallySplitComparison {
+  int prev_place = 1;
+  int cur_place = 1;
+  int rival_place = 1;
+  std::string rival_name;
+  double rival_split_s = 0.0;
+  double leader_split_s = 0.0;
+  double delta_to_leader_s = 0.0;
+  double delta_to_rival_s = 0.0;
+  bool valid = false;
+};
+
 // Runs a full 4-stage championship (or single-stage RALLY_HEATS) with
 // cumulative time standings, service-area state, and final reward commit.
 class RallyChampionshipSession {
@@ -233,6 +253,15 @@ class RallyChampionshipSession {
   // Revalidates car class & rally kit before leaving Service Area.
   bool advance_from_service_area(int car_class_id, bool has_rally_kit, std::string* reason = nullptr);
 
+  // Rolls back the most recently recorded stage when restarting from between-stage Service Area.
+  bool rollback_last_stage();
+
+  // Difficulty-scaled fastest AI time for `stage_idx` (deterministic).
+  double stage_leader_time_s(int stage_idx) const;
+
+  // Evaluates player's virtual stage standing and immediate rival at `split_idx` (0-based).
+  RallySplitComparison evaluate_split(int split_idx, double player_split_s, int prev_place = 0) const;
+
   // Retires early from the championship.
   void retire();
 
@@ -266,6 +295,7 @@ class RallyChampionshipSession {
 
   std::vector<RallyStageInfo> stages_;
   int current_stage_ = 0;
+  RallyField field_;
 
   std::vector<RallyStandingRow> drivers_;  // index 0 = player, 1..49 = AI
   std::vector<RallyStandingRow> overall_;  // sorted ascending by total_time

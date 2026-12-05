@@ -738,7 +738,7 @@ int main() {
     const double dt = 1.0 / 60.0;
     fm.step(dt, dt, {40.0, 0.0, 70.0}, 0.0, 0.0);
 
-    // High-speed off-center corner impact imparts realistic spin, roll, off-road recovery, and 3.0 s ghosting.
+    // High-speed off-center corner impact imparts realistic spin, roll, off-road recovery, and keeps collision active.
     const auto p0 = fm.cars()[0].position;
     const auto col1 = fm.resolve_player_collision({p0.x + 1.0, p0.y, p0.z + 1.1}, {-22.0, 0.0, 15.0}, 1500.0, dt);
     CHECK(col1.hit && col1.impulse_magnitude > 5000.0);
@@ -746,12 +746,12 @@ int main() {
     CHECK(std::fabs(fm.cars()[0].yaw_rate) > 1.0);
     CHECK(std::fabs(fm.cars()[0].roll) > 0.05);
     CHECK(fm.cars()[0].off_road_recovery > 0.5);
-    CHECK(fm.cars()[0].ghosted() && near(fm.cars()[0].ghost_timer, FestivalManager::kCollisionGhostDuration, 0.05));
+    CHECK(!fm.cars()[0].ghosted());
 
-    // While ghosted, overlapping player contact is suppressed so wedged cars cleanly un-clip.
+    // After a crash, the collision box remains solid (never silently ghosted).
     const auto p1 = fm.cars()[0].position;
-    const auto col_ghost = fm.resolve_player_collision({p1.x + 0.4, p1.y, p1.z}, {-10.0, 0.0, 15.0}, 1500.0, dt);
-    CHECK(!col_ghost.hit);
+    const auto col_after = fm.resolve_player_collision({p1.x + 0.4, p1.y, p1.z}, {-10.0, 0.0, 15.0}, 1500.0, dt);
+    CHECK(col_after.hit);
 
     // Step for 3.5 s: ghosting expires, spin damps out, car steers smoothly back to lane and resumes cruising.
     for (int k = 2; k <= 212; ++k) {

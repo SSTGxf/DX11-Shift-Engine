@@ -7,6 +7,7 @@
 
 #include "cars/livery.h"
 #include "cars/sources.h"
+#include "drive_club.h"
 #include "garage/rally_kit.h"
 #include "settings.h"
 
@@ -616,6 +617,37 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 notice_until = vehicle.time() + 3;
                 sync_shop_preview();
               };
+              shop.set_rally_installed(app.rally_catalog.loaded || app.saved.has_rally);
+              auto do_fit_rally_kit = [&]() {
+                const int64_t cr_before = app.career.credits;
+                std::string message;
+                const bool ok = shop.fit_rally_kit(signs_disc, app.career.credits, message,
+                                                   shop.rally_kit_include_aero());
+                shop.close_rally_kit_confirm();
+                if (!ok) {
+                  app.audio_host.trigger_ui(audio::UiCue::kError);
+                } else {
+                  const bool paid = (app.career.credits < cr_before);
+                  app.audio_host.trigger_ui(paid ? audio::UiCue::kPurchase : audio::UiCue::kAccept);
+                  app.saved.credits = app.career.credits;
+                  app.write_career_garage();
+                  save_now("rally kit");
+                }
+                notice = message;
+                notice_until = vehicle.time() + 3.5;
+                sync_shop_preview();
+              };
+              auto open_rally_kit_prompt = [&]() {
+                if (!shop.rally_kit_available()) {
+                  const auto st = shop.rally_kit_status();
+                  notice = st.is_rally_upgraded ? "RALLY KIT ALREADY FITTED" : "RALLY KIT NOT AVAILABLE FOR THIS CAR";
+                  notice_until = vehicle.time() + 2.5;
+                  app.audio_host.trigger_ui(audio::UiCue::kError);
+                  return;
+                }
+                shop.open_rally_kit_confirm();
+                app.audio_host.trigger_ui(audio::UiCue::kMenuOpen);
+              };
               auto fit = [&]() {
                 if (shop.confirm_open()) {
                   do_fit_now();
@@ -704,7 +736,19 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
               };
               if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
-                if (shop.confirm_open()) {
+                if (shop.rally_kit_confirm_open()) {
+                  if (!e.key.repeat && (k == SDLK_ESCAPE || k == SDLK_BACKSPACE)) {
+                    shop.close_rally_kit_confirm();
+                    app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  } else if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE)) {
+                    do_fit_rally_kit();
+                  } else if (!e.key.repeat && k == SDLK_X) {
+                    if (shop.rally_kit_plan(signs_disc, shop.rally_kit_include_aero()).optional_aero_count > 0) {
+                      shop.toggle_rally_kit_aero();
+                      app.audio_host.trigger_ui(audio::UiCue::kMove);
+                    }
+                  }
+                } else if (shop.confirm_open()) {
                   if (!e.key.repeat && (k == SDLK_ESCAPE || k == SDLK_BACKSPACE)) {
                     shop.close_confirm();
                     app.audio_host.trigger_ui(audio::UiCue::kCancel);
@@ -721,14 +765,34 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                   if (!e.key.repeat && k == SDLK_Q && !shop.is_auto_upgrade_mode()) { shop.move_category(-1); sync_shop_preview(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                   if (!e.key.repeat && k == SDLK_E && !shop.is_auto_upgrade_mode()) { shop.move_category(1); sync_shop_preview(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                   if (!e.key.repeat && k == SDLK_Y) { toggle_shop_stats(); }
-                  if (!e.key.repeat && k == SDLK_R) { revert_na_action(); }
+                  if (!e.key.repeat && k == SDLK_K && shop.rally_kit_available()) { open_rally_kit_prompt(); }
+                  if (!e.key.repeat && k == SDLK_R) {
+                    if (shop.category() == carview::ShopCategory::kConversions &&
+                        shop.has_forced_induction_conversion_fitted()) {
+                      revert_na_action();
+                    } else if (shop.rally_kit_available()) {
+                      open_rally_kit_prompt();
+                    }
+                  }
                   if (!e.key.repeat && k == SDLK_X) { x_action(); }
                   if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE)) { fit(); }
                 }
               }
               if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 const auto b = e.gbutton.button;
-                if (shop.confirm_open()) {
+                if (shop.rally_kit_confirm_open()) {
+                  if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) {
+                    shop.close_rally_kit_confirm();
+                    app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  } else if (b == SDL_GAMEPAD_BUTTON_SOUTH) {
+                    do_fit_rally_kit();
+                  } else if (b == SDL_GAMEPAD_BUTTON_WEST) {
+                    if (shop.rally_kit_plan(signs_disc, shop.rally_kit_include_aero()).optional_aero_count > 0) {
+                      shop.toggle_rally_kit_aero();
+                      app.audio_host.trigger_ui(audio::UiCue::kMove);
+                    }
+                  }
+                } else if (shop.confirm_open()) {
                   if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) {
                     shop.close_confirm();
                     app.audio_host.trigger_ui(audio::UiCue::kCancel);
@@ -747,7 +811,14 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                   if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER && !shop.is_auto_upgrade_mode()) { shop.move_category(-1); sync_shop_preview(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                   if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER && !shop.is_auto_upgrade_mode()) { shop.move_category(1); sync_shop_preview(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                   if (b == SDL_GAMEPAD_BUTTON_NORTH) { toggle_shop_stats(); }
-                  if (b == SDL_GAMEPAD_BUTTON_BACK) { revert_na_action(); }
+                  if (b == SDL_GAMEPAD_BUTTON_BACK) {
+                    if (shop.category() == carview::ShopCategory::kConversions &&
+                        shop.has_forced_induction_conversion_fitted()) {
+                      revert_na_action();
+                    } else if (shop.rally_kit_available()) {
+                      open_rally_kit_prompt();
+                    }
+                  }
                   if (b == SDL_GAMEPAD_BUTTON_WEST) { x_action(); }
                   if (b == SDL_GAMEPAD_BUTTON_SOUTH) { fit(); }
                 }
@@ -758,7 +829,8 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                                    ui_mouse_hit(e.button.x, e.button.y, orb_hz);
                 handle_hub_orbit_input(app, hub_cam, e, on_ui, true);
               }
-              if (e.type == SDL_EVENT_MOUSE_MOTION && !app.hub_orbit_dragging && !shop.confirm_open()) {
+              if (e.type == SDL_EVENT_MOUSE_MOTION && !app.hub_orbit_dragging && !shop.confirm_open() &&
+                  !shop.rally_kit_confirm_open()) {
                 carview::ui::HitZone hz{};
                 if (ui_mouse_hit(e.motion.x, e.motion.y, hz) && hz.group == carview::ui::kHitRow && hz.index >= 0) {
                   const size_t cur_sel = shop.category() == carview::ShopCategory::kTuning
@@ -774,12 +846,27 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
               if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 if (e.button.button == SDL_BUTTON_RIGHT) {
                   app.audio_host.trigger_ui(audio::UiCue::kCancel);
-                  if (shop.confirm_open()) shop.close_confirm();
+                  if (shop.rally_kit_confirm_open()) shop.close_rally_kit_confirm();
+                  else if (shop.confirm_open()) shop.close_confirm();
                   else leave_shop();
                 } else if (e.button.button == SDL_BUTTON_LEFT) {
                   carview::ui::HitZone hz{};
                   if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
-                    if (shop.confirm_open()) {
+                    if (shop.rally_kit_confirm_open()) {
+                      const bool has_aero =
+                          shop.rally_kit_plan(signs_disc, shop.rally_kit_include_aero()).optional_aero_count > 0;
+                      if (hz.group == carview::ui::kHitConfirm ||
+                          (hz.group == carview::ui4::kHitButton && hz.index == 0)) {
+                        do_fit_rally_kit();
+                      } else if (has_aero && hz.group == carview::ui4::kHitButton && hz.index == 1) {
+                        shop.toggle_rally_kit_aero();
+                        app.audio_host.trigger_ui(audio::UiCue::kMove);
+                      } else if (hz.group == carview::ui::kHitCancel ||
+                                 (hz.group == carview::ui4::kHitButton && hz.index == (has_aero ? 2 : 1))) {
+                        shop.close_rally_kit_confirm();
+                        app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                      }
+                    } else if (shop.confirm_open()) {
                       if (hz.group == carview::ui::kHitConfirm ||
                           (hz.group == carview::ui4::kHitButton && hz.index == 0)) {
                         do_fit_now();
@@ -798,6 +885,8 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                         step_shop_part(-1);
                       } else if (hz.index == 101) {
                         step_shop_part(1);
+                      } else if (hz.index == 102) {
+                        open_rally_kit_prompt();
                       } else if (shop.is_auto_upgrade_mode()) {
                         if (hz.index == 0) fit();
                         else if (hz.index == 1) toggle_shop_stats();
@@ -809,6 +898,7 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                         else if (hz.index == 3) toggle_shop_stats();
                         else if (hz.index == 4) x_action();
                         else if (hz.index == 5) { app.audio_host.trigger_ui(audio::UiCue::kCancel); leave_shop(); }
+                        else if (hz.index == 6) open_rally_kit_prompt();
                       }
                     } else if (hz.group == carview::ui::kHitRow && hz.index >= 0) {
                       const size_t cur_sel = shop.category() == carview::ShopCategory::kTuning
@@ -826,7 +916,7 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                   }
                 }
               }
-              if (e.type == SDL_EVENT_MOUSE_WHEEL && !shop.confirm_open()) {
+              if (e.type == SDL_EVENT_MOUSE_WHEEL && !shop.confirm_open() && !shop.rally_kit_confirm_open()) {
                 if (shop.is_auto_upgrade_mode()) {
                   if (e.wheel.y > 0) shop.move_slot(-1);
                   else if (e.wheel.y < 0) shop.move_slot(1);
@@ -987,6 +1077,14 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 ++app.saved.ach.autoshow_purchases;  // achievement 156
                 if (!app.career_garage.cars.empty())  // 208 and 215: the car just bought
                   app.note_car_obtained(app.career_garage.cars.back().car_id, true);
+                if (app.rally_first_autoshow_open) {
+                  app.rally_first_autoshow_open = false;
+                  if (app.saved.rally_flow < 3) app.saved.rally_flow = 3;
+                  app.rally_hub_open = true;
+                }
+                if (club_autoshow_return_to_club()) {
+                  set_club_autoshow_return(false);
+                }
                 save_now("purchase");
                 if (const race::CareerEvent* target_ev = event_purchase_target) {
                   event_purchase_target = nullptr;
@@ -1020,6 +1118,7 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                   if (!ready_direct) {
                     app.audio_host.trigger_ui(audio::UiCue::kAccept);
                     sync_autoshow_camera(true);
+                    if (autoshow.step() == carview::AutoshowStep::kColorSelect) apply_autoshow_paint();
                     return;
                   }
                 }
@@ -1051,10 +1150,10 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                   return;
                 }
                 if (!autoshow.back_step()) {
-                  if (autoshow.tutorial_mode() ||
+                  if (autoshow.tutorial_mode() || app.rally_first_autoshow_open ||
                       (app.campaign.ftc_active() && app.campaign.ftc().stage() == race::FtcStage::kFirstAutoshow)) {
-                    // Retail CSetRestrictionsForFirstAutoshow disables Back at the
-                    // top level so the player must purchase a starter car before leaving.
+                    // Retail CSetRestrictionsForFirstAutoshow / CSetRestrictionsForFirstRallyAutoshow
+                    // disables Back at the top level so the player must purchase a car before leaving.
                     app.audio_host.trigger_ui(audio::UiCue::kError);
                     return;
                   }
@@ -1066,6 +1165,8 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                     event_purchase_target = nullptr;
                     // Retail quitToEventEntry: backing out returns directly to the event ticket.
                     open_event_summary(*return_ev);
+                  } else if (club_handle_autoshow_exit(*this)) {
+                    // Retail car_challenge_menus: backing out of Autoshow returns to 1000 Club.
                   } else if (!hub_menu.open() && hub_menu_from_pause) {
                     menu.open = true;
                     menu.screen = garage_pause_screen;
@@ -1198,15 +1299,25 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 }
                 if (!autoshow.buy_confirm_open()) {
                   carview::ui::HitZone hz{};
-                  if (ui_mouse_hit(e.motion.x, e.motion.y, hz) && hz.group == carview::ui::kHitRow && hz.index >= 0) {
-                    if (autoshow.step() == carview::AutoshowStep::kMakeSelect) {
-                      if (autoshow.selected_make_index() != size_t(hz.index)) {
-                        autoshow.select_make(size_t(hz.index), app.career.credits);
-                        app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  if (ui_mouse_hit(e.motion.x, e.motion.y, hz)) {
+                    if (hz.group == carview::ui::kHitRow && hz.index >= 0) {
+                      if (autoshow.step() == carview::AutoshowStep::kMakeSelect) {
+                        if (autoshow.selected_make_index() != size_t(hz.index)) {
+                          autoshow.select_make(size_t(hz.index), app.career.credits);
+                          app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        }
+                      } else if (autoshow.step() == carview::AutoshowStep::kCarSelect) {
+                        if (autoshow.selected_index() != size_t(hz.index)) {
+                          autoshow.select_index(size_t(hz.index));
+                          app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        }
                       }
-                    } else if (autoshow.step() == carview::AutoshowStep::kCarSelect) {
-                      if (autoshow.selected_index() != size_t(hz.index)) {
-                        autoshow.select_index(size_t(hz.index));
+                    } else if (hz.group == carview::ui4::kHitSwatch && hz.index >= 0 &&
+                               autoshow.step() == carview::AutoshowStep::kColorSelect) {
+                      const int delta = hz.index - int(autoshow.selected_colour_index());
+                      if (delta != 0) {
+                        autoshow.move_colour(delta);
+                        apply_autoshow_paint();
                         app.audio_host.trigger_ui(audio::UiCue::kMove);
                       }
                     }
@@ -1371,10 +1482,27 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 }
               };
               app.rally_service_selected = 0;
-              // The stage's banner: A CONTINUE, X RACE RESULTS (the engine's
+              auto restart_stage = [&]() {
+                (void)app.rally_session.rollback_last_stage();
+                if (const auto* stg = app.rally_session.current_stage()) {
+                  app.audio_host.trigger_ui(audio::UiCue::kAccept);
+                  car_damage.reset();
+                  app.rally_service_table = false;
+                  app.rally_service_open = false;
+                  app.rally_service_return = false;
+                  app.rally_notice.clear();
+                  app.race_options.stage_title = stg->name;
+                  app.next_event = "stage:" + std::to_string(stg->route_id);
+                  app.race_restart = true;
+                  running = false;
+                }
+              };
+              // The stage's banner: A CONTINUE, Y RESTART, X STAGE RESULTS (the engine's
               // page, which A or B closes).
               const bool svc_x = (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_X) ||
                                  (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_WEST);
+              const bool svc_y = (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_Y) ||
+                                 (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH);
               const bool svc_back = (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_ESCAPE) ||
                                     (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST);
               auto act = [&]() {
@@ -1388,6 +1516,8 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
               if (svc_x) {
                 app.rally_service_table = !app.rally_service_table;
                 app.audio_host.trigger_ui(app.rally_service_table ? audio::UiCue::kMenuOpen : audio::UiCue::kCancel);
+              } else if (svc_y && !app.rally_service_table) {
+                restart_stage();
               } else if (svc_back && app.rally_service_table) {
                 app.rally_service_table = false;
                 app.audio_host.trigger_ui(audio::UiCue::kCancel);
@@ -1399,7 +1529,8 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 carview::ui::HitZone hz{};
                 if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton) {
                   if (hz.index == 0) act();
-                  else if (hz.index == 1) {
+                  else if (hz.index == 1 && !app.rally_service_table) restart_stage();
+                  else if (hz.index == 2 || (hz.index == 1 && app.rally_service_table)) {
                     app.rally_service_table = !app.rally_service_table;
                     app.audio_host.trigger_ui(app.rally_service_table ? audio::UiCue::kMenuOpen : audio::UiCue::kCancel);
                   }
@@ -1411,9 +1542,9 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
 }
 
 bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
-            // The Rally hub (H_RALLY_HUB): left/right the tickets, A enters, Y the
-            // track layout, B the QUIT HORIZON RALLY popup, BACK the engine's
-            // EXTRAS (Q211). The popup takes the input while it is up.
+            // The Rally hub (H_RALLY_HUB): left/right the tickets, A enters (or opens Rally
+            // Kit confirmation), X rivals, Y switch car, LB track layout, RB workshop,
+            // BACK extras, B quit popup.
             if (app.rally_hub_open && app.rally_catalog.loaded && rally_entry == carview::RallyEntryPopup::kNone) {
               const bool consumed = (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED &&
                                      e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);
@@ -1422,25 +1553,452 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
               int64_t cid = 0;
               int clid = 4;
               current_car_info(cid, clid);
-              const int disc = host.free_roam ? freeroam::upgrade_discount(host.free_roam->signs_found()) : 0;
+              const int disc = discount();
               const auto db_ptr = app.parts_db.valid() ? app.parts_db.get() : std::shared_ptr<cars::PartsDb>{};
-              const auto hst = carview::make_rally_hub_state(app.rally_catalog, app.saved, app.have_garage ? &app.career_garage : nullptr,
-                                                             db_ptr.get(), app.class_bands, app.car, clid, 0, disc,
-                                                             app.rally_hub_selected, app.rally_notice);
+              const auto rally_ghosts_dir =
+                  app.save_path.empty() ? std::filesystem::path{} : (app.save_path.parent_path() / "ghosts");
+              const bool any_car_bypass = slice12.trainer.effective_any_car();
+              auto hst = carview::make_rally_hub_state(app.rally_catalog, app.saved, app.have_garage ? &app.career_garage : nullptr,
+                                                       db_ptr.get(), app.class_bands, app.car, clid, 0, disc,
+                                                       app.rally_hub_selected, app.rally_notice, rally_ghosts_dir,
+                                                       &hub_phys_settings, &hub_pi_cfg, any_car_bypass);
               const int tickets = hst.tickets;
               const int extras = int(hst.items.size()) - tickets;
+              // Close looping Rally Hub background video immediately when leaving the hub.
+              auto close_rally_bg = [&]() {
+                if (app.rally_bg_video.active()) app.rally_bg_video.close();
+                app.rally_bg_tried = false;
+              };
+              // Rally Conversion confirmation modal takes priority while open.
+              if (app.rally_hub_kit_confirm) {
+                const garage::Car* sc = app.have_garage ? app.career_garage.selected_car() : nullptr;
+                if (!sc || !db_ptr || !db_ptr->is_open()) {
+                  app.rally_hub_kit_confirm = false;
+                  return consumed;
+                }
+                carview::populate_rally_kit_confirm(
+                    hst, app.career_garage, *db_ptr, sc->id, disc, app.rally_hub_kit_aero,
+                    app.rally_hub_kit_event, app.rally_hub_kit_max_class,
+                    &hub_phys_settings, &hub_pi_cfg, !app.class_bands.empty() ? &app.class_bands : nullptr);
+                hst.kit_confirm_cursor = app.rally_hub_kit_cursor;
+                auto run_confirm_action = [&](carview::RallyKitConfirmAction act) {
+                  switch (act) {
+                    case carview::RallyKitConfirmAction::kConfirmInstall: {
+                      std::string msg;
+                      if (garage::apply_rally_kit(app.career_garage, *db_ptr, sc->id, hst.kit_plan, disc,
+                                                  app.career.credits, &hub_phys_settings, &hub_pi_cfg,
+                                                  !app.class_bands.empty() ? &app.class_bands : nullptr, &msg)) {
+                        app.rally_hub_kit_confirm = false;
+                        app.saved.credits = app.career.credits;
+                        app.write_career_garage();
+                        save_now("rally kit");
+                        app.rally_notice = msg;
+                        app.audio_host.trigger_ui(audio::UiCue::kPurchase);
+                        close_rally_bg();
+                        hot_reload_car = true;
+                        running = false;
+                      } else {
+                        app.rally_notice = msg;
+                        app.audio_host.trigger_ui(audio::UiCue::kError);
+                      }
+                      break;
+                    }
+                    case carview::RallyKitConfirmAction::kToggleAero:
+                      if (hst.kit_plan.optional_aero_count > 0) {
+                        app.rally_hub_kit_aero = !app.rally_hub_kit_aero;
+                        app.audio_host.trigger_ui(audio::UiCue::kMove);
+                      }
+                      break;
+                    case carview::RallyKitConfirmAction::kCancel:
+                      app.rally_hub_kit_confirm = false;
+                      app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                      break;
+                    case carview::RallyKitConfirmAction::kNone:
+                      app.audio_host.trigger_ui(audio::UiCue::kError);
+                      break;
+                  }
+                };
+                if (e.type == SDL_EVENT_KEY_DOWN) {
+                  const SDL_Keycode k = e.key.key;
+                  if (k == SDLK_UP || k == SDLK_W) {
+                    hst.move_kit_confirm_cursor(-1);
+                    app.rally_hub_kit_cursor = hst.kit_confirm_cursor;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  } else if (k == SDLK_DOWN || k == SDLK_S) {
+                    hst.move_kit_confirm_cursor(1);
+                    app.rally_hub_kit_cursor = hst.kit_confirm_cursor;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  } else if (!e.key.repeat) {
+                    if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE) {
+                      run_confirm_action(carview::RallyKitConfirmAction::kCancel);
+                    } else if (k == SDLK_X) {
+                      run_confirm_action(carview::RallyKitConfirmAction::kToggleAero);
+                    } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) {
+                      run_confirm_action(hst.kit_confirm_activate());
+                    }
+                  }
+                } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                  const auto b = e.gbutton.button;
+                  if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) {
+                    hst.move_kit_confirm_cursor(-1);
+                    app.rally_hub_kit_cursor = hst.kit_confirm_cursor;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  } else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
+                    hst.move_kit_confirm_cursor(1);
+                    app.rally_hub_kit_cursor = hst.kit_confirm_cursor;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  } else if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_BACK) {
+                    run_confirm_action(carview::RallyKitConfirmAction::kCancel);
+                  } else if (b == SDL_GAMEPAD_BUTTON_WEST) {
+                    run_confirm_action(carview::RallyKitConfirmAction::kToggleAero);
+                  } else if (b == SDL_GAMEPAD_BUTTON_SOUTH) {
+                    run_confirm_action(hst.kit_confirm_activate());
+                  }
+                } else if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+                  if (e.wheel.y != 0) {
+                    hst.move_kit_confirm_cursor(e.wheel.y > 0 ? -1 : 1);
+                    app.rally_hub_kit_cursor = hst.kit_confirm_cursor;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  }
+                } else if (e.type == SDL_EVENT_MOUSE_MOTION) {
+                  carview::ui::HitZone hz{};
+                  if (ui_mouse_hit(e.motion.x, e.motion.y, hz) && hz.group == carview::ui::kHitRow &&
+                      hz.index >= 0 && hz.index <= 2 && app.rally_hub_kit_cursor != hz.index) {
+                    app.rally_hub_kit_cursor = hz.index;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  }
+                } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                  if (e.button.button == SDL_BUTTON_RIGHT) {
+                    run_confirm_action(carview::RallyKitConfirmAction::kCancel);
+                  } else if (e.button.button == SDL_BUTTON_LEFT) {
+                    carview::ui::HitZone hz{};
+                    if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
+                      const bool has_aero = hst.kit_plan.optional_aero_count > 0;
+                      if (hz.group == carview::ui::kHitRow) {
+                        if (hz.index == 0) {
+                          hst.kit_confirm_cursor = 0;
+                          run_confirm_action(hst.kit_confirm_activate());
+                        } else if (hz.index == 1) {
+                          run_confirm_action(carview::RallyKitConfirmAction::kToggleAero);
+                        } else if (hz.index == 2) {
+                          run_confirm_action(carview::RallyKitConfirmAction::kCancel);
+                        }
+                      } else if (hz.group == carview::ui4::kHitButton) {
+                        if (hz.index == 0) {
+                          hst.kit_confirm_cursor = 0;
+                          run_confirm_action(hst.kit_confirm_activate());
+                        } else if (has_aero && hz.index == 1) {
+                          run_confirm_action(carview::RallyKitConfirmAction::kToggleAero);
+                        } else if (hz.index == (has_aero ? 2 : 1)) {
+                          run_confirm_action(carview::RallyKitConfirmAction::kCancel);
+                        }
+                      }
+                    }
+                  }
+                }
+                return consumed;
+              }
+              // Helper to refresh PB & Bronze/Silver/Gold targets for the currently selected Rivals stage.
+              auto refresh_rivals_picker_targets = [&](bool pick_default_tier) {
+                auto& rh = app.rally_hub;
+                if (rh.rivals_stages.empty()) return;
+                rh.rivals_stage_idx = std::clamp(rh.rivals_stage_idx, 0, int(rh.rivals_stages.size()) - 1);
+                const auto& stg = rh.rivals_stages[size_t(rh.rivals_stage_idx)];
+                const std::string ev_id = "stage:" + std::to_string(stg.route_id);
+                const double base_s = stg.track.best_total() > 1.0 ? stg.track.best_total() : 95.0;
+                const auto* ch = app.rally_catalog.find_championship(rh.rivals_event_id);
+                const int64_t base_prize = (ch && ch->cash_prize > 0) ? ch->cash_prize : 15000;
+                rh.rivals_tiers = race::generate_rivals_targets(ev_id, base_s, base_prize, true);
+                rh.rivals_pb_time_s = 0.0;
+                rh.rivals_pb_clean = false;
+                const auto gdir = !rally_ghosts_dir.empty()
+                                      ? rally_ghosts_dir
+                                      : (replays_dir.has_parent_path() ? (replays_dir.parent_path() / "ghosts")
+                                                                       : std::filesystem::path{});
+                if (!gdir.empty()) {
+                  race::GhostRun pb;
+                  if (race::load_personal_best_ghost(gdir, ev_id, pb, nullptr) && pb.total_time > 0.0) {
+                    rh.rivals_pb_time_s = pb.total_time;
+                    rh.rivals_pb_clean = pb.clean;
+                  }
+                }
+                if (stg.track_id > 0) {
+                  if (auto it = app.saved.rally_stage_best_times.find(stg.track_id);
+                      it != app.saved.rally_stage_best_times.end() && it->second > 0.0) {
+                    if (rh.rivals_pb_time_s <= 0.0 || it->second < rh.rivals_pb_time_s) {
+                      rh.rivals_pb_time_s = it->second;
+                      rh.rivals_pb_clean = true;
+                    }
+                  }
+                }
+                if (pick_default_tier) {
+                  int def_tier = 1;
+                  if (rh.rivals_pb_time_s > 0.0) {
+                    if (rh.rivals_pb_time_s < rh.rivals_tiers[2].target_time_s) def_tier = 0;
+                    else if (rh.rivals_pb_time_s < rh.rivals_tiers[1].target_time_s) def_tier = 3;
+                    else if (rh.rivals_pb_time_s < rh.rivals_tiers[0].target_time_s) def_tier = 2;
+                  }
+                  rh.rivals_tier_idx = def_tier;
+                } else {
+                  const int lo = rh.rivals_pb_time_s > 0.0 ? 0 : 1;
+                  rh.rivals_tier_idx = std::clamp(rh.rivals_tier_idx, lo, 3);
+                }
+              };
+              auto launch_selected_rally_rivals = [&]() {
+                auto& rh = app.rally_hub;
+                if (rh.rivals_stages.empty()) {
+                  rh.rivals_picker_open = false;
+                  app.rally_notice = "NO RALLY STAGE AVAILABLE FOR RIVALS";
+                  app.audio_host.trigger_ui(audio::UiCue::kError);
+                  return;
+                }
+                refresh_rivals_picker_targets(false);
+                const auto& stg = rh.rivals_stages[size_t(std::clamp(rh.rivals_stage_idx, 0, int(rh.rivals_stages.size()) - 1))];
+                const std::string ev_id = "stage:" + std::to_string(stg.route_id);
+                std::string rival_name;
+                double target_time_s = 0.0;
+                int64_t bounty_cr = 15000;
+                int tier_idx = rh.rivals_tier_idx;
+                if (tier_idx == 0 && rh.rivals_pb_time_s > 0.0) {
+                  rival_name = "PERSONAL BEST";
+                  target_time_s = rh.rivals_pb_time_s;
+                  bounty_cr = rh.rivals_tiers[2].bounty_cr;
+                } else {
+                  const auto& rt = rh.rivals_tiers[size_t(std::clamp(tier_idx - 1, 0, 2))];
+                  rival_name = rt.rival_name;
+                  target_time_s = rt.target_time_s;
+                  bounty_cr = rt.bounty_cr;
+                  tier_idx = rt.tier_index;
+                }
+                app.active_rivals = DriveApp::RivalsAttempt{};
+                app.active_rivals.active = true;
+                app.active_rivals.is_rally_stage = true;
+                app.active_rivals.return_to_rally_hub = true;
+                app.active_rivals.event_id = ev_id;
+                app.active_rivals.rival_name = rival_name;
+                app.active_rivals.target_time_s = target_time_s;
+                app.active_rivals.bounty_cr = bounty_cr;
+                app.active_rivals.tier_index = tier_idx;
+                app.active_rivals.completed = false;
+                if (rh.rivals_use_loaner) {
+                  const int64_t loaner_id = 1626 + std::clamp(rh.rivals_loaner_idx, 0, 9);
+                  app.active_loaner_car_id = loaner_id;
+                  std::string loaner_media;
+                  if (auto bit = app.baked_ids.find(loaner_id); bit != app.baked_ids.end()) {
+                    loaner_media = bit->second;
+                  } else if (app.have_career_catalog) {
+                    if (const auto* sp = app.career_catalog.find_car(loaner_id); sp && !sp->media_name.empty()) {
+                      if (app.all_baked.count(lower_ascii(sp->media_name))) loaner_media = sp->media_name;
+                    }
+                  } else if (db_ptr && db_ptr->is_open()) {
+                    cars::CarPhysics tmp_phys;
+                    if (db_ptr->physics(loaner_id, {}, tmp_phys, nullptr) && !tmp_phys.media_name.empty() &&
+                        app.all_baked.count(lower_ascii(tmp_phys.media_name))) {
+                      loaner_media = tmp_phys.media_name;
+                    }
+                  }
+                  if (!loaner_media.empty()) {
+                    app.pending_event_loaner_car = loaner_media;
+                  }
+                } else {
+                  app.active_loaner_car_id = 0;
+                }
+                rh.rivals_picker_open = false;
+                app.rally_hub_extras = false;
+                app.rally_hub_open = false;
+                app.rally_hub_track_layout = false;
+                close_rally_bg();
+                app.race_options.stage_title = stg.name;
+                app.next_event = ev_id;
+                running = false;
+              };
+              // Rally Rivals Picker overlay takes priority while open.
+              if (app.rally_hub.rivals_picker_open) {
+                auto& rh = app.rally_hub;
+                auto step_rivals_row = [&](int row, int dir) {
+                  if (row == 0 && !rh.rivals_stages.empty()) {
+                    const int n = int(rh.rivals_stages.size());
+                    rh.rivals_stage_idx = ((rh.rivals_stage_idx + dir) % n + n) % n;
+                    refresh_rivals_picker_targets(false);
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  } else if (row == 1) {
+                    const int lo = rh.rivals_pb_time_s > 0.0 ? 0 : 1;
+                    const int span = 4 - lo;
+                    rh.rivals_tier_idx = lo + (((rh.rivals_tier_idx - lo + dir) % span) + span) % span;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  } else if (row == 2) {
+                    // 0 = Own Car, 1..10 = Rally Twins 1626..1635
+                    const int cur_slot = rh.rivals_use_loaner ? (1 + std::clamp(rh.rivals_loaner_idx, 0, 9)) : 0;
+                    const int next_slot = ((cur_slot + dir) % 11 + 11) % 11;
+                    if (next_slot == 0) {
+                      rh.rivals_use_loaner = false;
+                    } else {
+                      rh.rivals_use_loaner = true;
+                      rh.rivals_loaner_idx = next_slot - 1;
+                    }
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  }
+                };
+                auto confirm_rivals = [&]() {
+                  if (rh.rivals_cursor == 3) {
+                    app.audio_host.trigger_ui(audio::UiCue::kAccept);
+                    launch_selected_rally_rivals();
+                  } else {
+                    step_rivals_row(rh.rivals_cursor, +1);
+                  }
+                };
+                auto cancel_rivals = [&]() {
+                  rh.rivals_picker_open = false;
+                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                };
+                if (e.type == SDL_EVENT_KEY_DOWN) {
+                  const SDL_Keycode k = e.key.key;
+                  if (k == SDLK_UP || k == SDLK_W) {
+                    rh.rivals_cursor = (rh.rivals_cursor + 3) % 4;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  } else if (k == SDLK_DOWN || k == SDLK_S) {
+                    rh.rivals_cursor = (rh.rivals_cursor + 1) % 4;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  } else if (k == SDLK_LEFT || k == SDLK_A) {
+                    step_rivals_row(rh.rivals_cursor, -1);
+                  } else if (k == SDLK_RIGHT || k == SDLK_D) {
+                    step_rivals_row(rh.rivals_cursor, +1);
+                  } else if (!e.key.repeat) {
+                    if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE) cancel_rivals();
+                    else if (k == SDLK_X) {
+                      rh.rivals_use_loaner = !rh.rivals_use_loaner;
+                      rh.rivals_loaner_idx = std::clamp(rh.rivals_loaner_idx, 0, 9);
+                      app.audio_host.trigger_ui(audio::UiCue::kMove);
+                    } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) {
+                      confirm_rivals();
+                    }
+                  }
+                } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                  const auto b = e.gbutton.button;
+                  if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) {
+                    rh.rivals_cursor = (rh.rivals_cursor + 3) % 4;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  } else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
+                    rh.rivals_cursor = (rh.rivals_cursor + 1) % 4;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  } else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT || b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
+                    step_rivals_row(rh.rivals_cursor, -1);
+                  } else if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT || b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
+                    step_rivals_row(rh.rivals_cursor, +1);
+                  } else if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_BACK) {
+                    cancel_rivals();
+                  } else if (b == SDL_GAMEPAD_BUTTON_WEST) {
+                    rh.rivals_use_loaner = !rh.rivals_use_loaner;
+                    rh.rivals_loaner_idx = std::clamp(rh.rivals_loaner_idx, 0, 9);
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  } else if (b == SDL_GAMEPAD_BUTTON_START) {
+                    app.audio_host.trigger_ui(audio::UiCue::kAccept);
+                    launch_selected_rally_rivals();
+                  } else if (b == SDL_GAMEPAD_BUTTON_SOUTH) {
+                    confirm_rivals();
+                  }
+                } else if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0) {
+                  rh.rivals_cursor = (rh.rivals_cursor + (e.wheel.y > 0 ? 3 : 1)) % 4;
+                  app.audio_host.trigger_ui(audio::UiCue::kMove);
+                } else if (e.type == SDL_EVENT_MOUSE_MOTION) {
+                  carview::ui::HitZone hz{};
+                  if (ui_mouse_hit(e.motion.x, e.motion.y, hz) && hz.group == carview::ui::kHitRow &&
+                      hz.index >= 0 && hz.index <= 3 && rh.rivals_cursor != hz.index) {
+                    rh.rivals_cursor = hz.index;
+                    app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  }
+                } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                  if (e.button.button == SDL_BUTTON_RIGHT) {
+                    cancel_rivals();
+                  } else if (e.button.button == SDL_BUTTON_LEFT) {
+                    carview::ui::HitZone hz{};
+                    if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
+                      if (hz.group == carview::ui::kHitRow && hz.index >= 0 && hz.index <= 3) {
+                        rh.rivals_cursor = hz.index;
+                        confirm_rivals();
+                      } else if (hz.group == carview::ui::kHitConfirm ||
+                                 (hz.group == carview::ui4::kHitButton && hz.index == 0)) {
+                        app.audio_host.trigger_ui(audio::UiCue::kAccept);
+                        launch_selected_rally_rivals();
+                      } else if (hz.group == carview::ui::kHitCancel ||
+                                 (hz.group == carview::ui4::kHitButton && hz.index == 1)) {
+                        cancel_rivals();
+                      }
+                    }
+                  }
+                }
+                return consumed;
+              }
               // No ticket yet (the intro heats quit): the EXTRAS stay open.
               if (tickets == 0) app.rally_hub_extras = true;
+              auto launch_rally_rivals = [&](const carview::RallyHubItem* target_it) {
+                const race::RallyChampionshipDef* ch = nullptr;
+                if (target_it && target_it->event_id > 0) {
+                  ch = app.rally_catalog.find_championship(target_it->event_id);
+                }
+                if (!ch && tickets > 0) {
+                  const auto& focused = hst.items[size_t(std::clamp(app.rally_hub_selected, 0, tickets - 1))];
+                  ch = app.rally_catalog.find_championship(focused.event_id);
+                }
+                if (!ch && !app.rally_catalog.championships.empty()) {
+                  ch = &app.rally_catalog.championships.front();
+                }
+                if (!ch || ch->stages.empty()) {
+                  app.rally_notice = "NO RALLY STAGE AVAILABLE FOR RIVALS";
+                  app.audio_host.trigger_ui(audio::UiCue::kError);
+                  return;
+                }
+                auto& rh = app.rally_hub;
+                rh.rivals_picker_open = true;
+                rh.rivals_event_id = ch->event_id;
+                rh.rivals_event_name = ch->name;
+                rh.rivals_stages = ch->stages;
+                rh.rivals_stage_idx = 0;
+                rh.rivals_tier_idx = 1;
+                rh.rivals_use_loaner = false;
+                rh.rivals_loaner_idx = 0;
+                rh.rivals_cursor = 0;
+                refresh_rivals_picker_targets(true);
+                app.rally_hub_extras = false;
+                app.rally_hub_track_layout = false;
+                app.rally_notice.clear();
+                app.audio_host.trigger_ui(audio::UiCue::kMenuOpen);
+              };
+              auto open_kit_modal = [&](const std::string& target_event, int max_class) {
+                app.rally_hub_kit_confirm = true;
+                app.rally_hub_kit_event = target_event;
+                app.rally_hub_kit_max_class = max_class;
+                app.rally_hub_kit_cursor = 0;
+                app.rally_hub_extras = false;
+                app.rally_notice.clear();
+                app.audio_host.trigger_ui(audio::UiCue::kMenuOpen);
+              };
               auto activate_item = [&](const carview::RallyHubItem& it) {
                 if (it.kind == carview::RallyHubItem::kHeats) {
                   if (const std::string id = app.start_rally_heats(); !id.empty()) {
                     app.rally_hub_extras = false;
+                    close_rally_bg();
                     app.next_event = id;
                     running = false;
                   }
                 } else if (it.kind == carview::RallyHubItem::kChampionship) {
-                  if (!it.eligible) {
+                  if (!it.unlocked) {
                     app.rally_notice = it.lock_reason;
+                    app.audio_host.trigger_ui(audio::UiCue::kError);
+                    return;
+                  }
+                  if (!any_car_bypass && !hst.kit_status.is_rally_upgraded) {
+                    if (hst.kit_status.can_convert && app.have_garage && db_ptr && db_ptr->is_open()) {
+                      open_kit_modal(it.title, it.target_class);
+                    } else {
+                      app.rally_notice = it.lock_reason;
+                      app.audio_host.trigger_ui(audio::UiCue::kError);
+                    }
+                    return;
+                  }
+                  if (!any_car_bypass && !it.eligible) {
+                    app.rally_notice = it.lock_reason;
+                    app.audio_host.trigger_ui(audio::UiCue::kError);
                     return;
                   }
                   if (app.rally_session.start_championship(app.rally_catalog, it.event_id, int(app.race_options.difficulty),
@@ -1448,43 +2006,43 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                     if (const auto* stg = app.rally_session.current_stage()) {
                       app.rally_hub_open = false;
                       app.rally_hub_track_layout = false;
+                      close_rally_bg();
                       app.race_options.stage_title = stg->name;
                       app.next_event = "stage:" + std::to_string(stg->route_id);
                       running = false;
                     }
                   }
                 } else if (it.kind == carview::RallyHubItem::kFitRallyKit) {
-                  if (app.have_garage && db_ptr && db_ptr->is_open()) {
-                    if (const garage::Car* sc = app.career_garage.selected_car()) {
-                      const auto plan = garage::plan_rally_kit(app.career_garage, *db_ptr, sc->id, disc, true,
-                                                               &hub_phys_settings, &hub_pi_cfg,
-                                                               !app.class_bands.empty() ? &app.class_bands : nullptr);
-                      std::string msg;
-                      if (garage::apply_rally_kit(app.career_garage, *db_ptr, sc->id, plan, disc, app.career.credits,
-                                                  &hub_phys_settings, &hub_pi_cfg,
-                                                  !app.class_bands.empty() ? &app.class_bands : nullptr, &msg)) {
-                        app.saved.credits = app.career.credits;
-                        app.write_career_garage();
-                        save_now("rally kit");
-                        app.rally_notice = msg;
-                        hot_reload_car = true;
-                        running = false;
-                      } else {
-                        app.rally_notice = msg;
-                      }
-                    }
+                  if (app.have_garage && db_ptr && db_ptr->is_open() && app.career_garage.selected_car()) {
+                    open_kit_modal({}, -1);
+                  } else {
+                    app.rally_notice = "GARAGE NOT AVAILABLE";
+                    app.audio_host.trigger_ui(audio::UiCue::kError);
                   }
+                } else if (it.kind == carview::RallyHubItem::kRivals) {
+                  launch_rally_rivals(&it);
+                } else if (it.kind == carview::RallyHubItem::kSwitchCar) {
+                  app.rally_hub_extras = false;
+                  open_garage_browser(false);
+                } else if (it.kind == carview::RallyHubItem::kWorkshop) {
+                  app.rally_hub_extras = false;
+                  open_shop_or_autoshow(false, false);
+                } else if (it.kind == carview::RallyHubItem::kAutoshow) {
+                  app.rally_hub_extras = false;
+                  open_shop_or_autoshow(true, false);
                 } else if (it.kind == carview::RallyHubItem::kFreeRoam) {
                   app.rally_hub_extras = false;
                   app.rally_hub_open = false;
+                  close_rally_bg();
                 } else if (it.kind == carview::RallyHubItem::kReturnColorado) {
                   app.rally_hub_extras = false;
                   app.rally_hub_open = false;
+                  close_rally_bg();
                   app.rally_world_switch = -1;
                   running = false;
                 }
               };
-              enum class Press { kNone, kAccept, kBack, kPrev, kNext, kY, kExtras };
+              enum class Press { kNone, kAccept, kBack, kPrev, kNext, kRivals, kSwitchCar, kTrackLayout, kWorkshop, kExtras };
               Press p = Press::kNone;
               if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
@@ -1493,14 +2051,20 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                 else if (!e.key.repeat) {
                   if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE) p = Press::kBack;
                   else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) p = Press::kAccept;
-                  else if (k == SDLK_Y) p = Press::kY;
+                  else if (k == SDLK_X) p = Press::kRivals;
+                  else if (k == SDLK_Y) p = Press::kSwitchCar;
+                  else if (k == SDLK_Q) p = Press::kTrackLayout;
+                  else if (k == SDLK_E) p = Press::kWorkshop;
                   else if (k == SDLK_M || k == SDLK_TAB) p = Press::kExtras;
                 }
               } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 const auto b = e.gbutton.button;
                 if (b == SDL_GAMEPAD_BUTTON_EAST) p = Press::kBack;
                 else if (b == SDL_GAMEPAD_BUTTON_SOUTH) p = Press::kAccept;
-                else if (b == SDL_GAMEPAD_BUTTON_NORTH) p = Press::kY;
+                else if (b == SDL_GAMEPAD_BUTTON_WEST) p = Press::kRivals;
+                else if (b == SDL_GAMEPAD_BUTTON_NORTH) p = Press::kSwitchCar;
+                else if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) p = Press::kTrackLayout;
+                else if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) p = Press::kWorkshop;
                 else if (b == SDL_GAMEPAD_BUTTON_BACK) p = Press::kExtras;
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP || b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) p = Press::kPrev;
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN || b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) p = Press::kNext;
@@ -1524,11 +2088,19 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                       p = Press::kAccept;
                     } else if (hz.group == carview::ui::kHitRow && !app.rally_hub_extras && hz.index >= 0 &&
                                hz.index < tickets) {
-                      app.rally_hub_selected = hz.index;
-                      p = Press::kAccept;
+                      if (hz.index != app.rally_hub_selected) {
+                        app.rally_hub_selected = hz.index;
+                        app.rally_hub_track_layout = false;
+                        app.rally_notice.clear();
+                        app.audio_host.trigger_ui(audio::UiCue::kMove);
+                      } else {
+                        p = Press::kAccept;
+                      }
                     } else if (hz.group == carview::ui4::kHitButton) {
-                      static constexpr Press kBar[] = {Press::kAccept, Press::kBack, Press::kY, Press::kExtras};
-                      if (hz.index >= 0 && hz.index < 4) p = kBar[hz.index];
+                      static constexpr Press kBar[7] = {Press::kAccept,      Press::kRivals,  Press::kSwitchCar,
+                                                        Press::kTrackLayout, Press::kWorkshop, Press::kExtras,
+                                                        Press::kBack};
+                      if (hz.index >= 0 && hz.index < 7) p = kBar[hz.index];
                     }
                   }
                 }
@@ -1567,11 +2139,23 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                     activate_item(hst.items[size_t(std::clamp(app.rally_hub_selected, 0, tickets - 1))]);
                   }
                   break;
-                case Press::kY:
+                case Press::kRivals:
+                  app.audio_host.trigger_ui(audio::UiCue::kAccept);
+                  launch_rally_rivals(nullptr);
+                  break;
+                case Press::kSwitchCar:
+                  app.audio_host.trigger_ui(audio::UiCue::kMenuOpen);
+                  open_garage_browser(false);
+                  break;
+                case Press::kTrackLayout:
                   if (tickets > 0) {
                     app.rally_hub_track_layout = !app.rally_hub_track_layout;
                     app.audio_host.trigger_ui(audio::UiCue::kMove);
                   }
+                  break;
+                case Press::kWorkshop:
+                  app.audio_host.trigger_ui(audio::UiCue::kMenuOpen);
+                  open_shop_or_autoshow(false, false);
                   break;
                 case Press::kBack:
                   if (app.rally_hub_track_layout) {
@@ -1617,6 +2201,8 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                 const SDL_Keycode k = e.key.key;
                 if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE) club_menu_press(CB::kBack);
                 else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) club_menu_press(CB::kAccept);
+                else if (k == SDLK_Y) club_menu_press(CB::kToggle);
+                else if (k == SDLK_X) club_menu_press(CB::kSecondary);
                 else if (k == SDLK_UP || k == SDLK_W) club_menu_press(CB::kUp);
                 else if (k == SDLK_DOWN || k == SDLK_S) club_menu_press(CB::kDown);
                 else if (k == SDLK_LEFT || k == SDLK_A) club_menu_press(CB::kLeft);
@@ -1636,18 +2222,29 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                   club_open = false;
                   app.audio_host.trigger_ui(audio::UiCue::kCancel);
                 } else if (b == SDL_GAMEPAD_BUTTON_SOUTH) club_menu_press(CB::kAccept);
+                else if (b == SDL_GAMEPAD_BUTTON_NORTH) club_menu_press(CB::kToggle);
+                else if (b == SDL_GAMEPAD_BUTTON_WEST) club_menu_press(CB::kSecondary);
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) club_menu_press(CB::kUp);
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) club_menu_press(CB::kDown);
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) club_menu_press(CB::kLeft);
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) club_menu_press(CB::kRight);
               }
+              if (e.type == SDL_EVENT_MOUSE_MOTION) {
+                carview::ui::HitZone hz{};
+                if (ui_mouse_hit(e.motion.x, e.motion.y, hz)) carview::club_menu_hover(*this, hz.group, hz.index);
+              }
               if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 if (e.button.button == SDL_BUTTON_RIGHT) club_menu_press(CB::kBack);
-                else if (e.button.button == SDL_BUTTON_LEFT) club_menu_press(CB::kAccept);
+                else if (e.button.button == SDL_BUTTON_LEFT) {
+                  carview::ui::HitZone hz{};
+                  if (ui_mouse_hit(e.button.x, e.button.y, hz)) carview::club_menu_click(*this, hz.group, hz.index);
+                  else club_menu_press(CB::kAccept);
+                }
               }
               if (e.type == SDL_EVENT_MOUSE_WHEEL) {
-                if (e.wheel.y > 0) club_menu_press(CB::kUp);
-                else if (e.wheel.y < 0) club_menu_press(CB::kDown);
+                const bool horiz = club_menu.is_horizontal();
+                if (e.wheel.y > 0) club_menu_press(horiz ? CB::kLeft : CB::kUp);
+                else if (e.wheel.y < 0) club_menu_press(horiz ? CB::kRight : CB::kDown);
               }
               return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED && e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);
             }

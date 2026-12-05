@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "game_hud.h"
+#include "rally_hub.h"
 #include "scene_timeline.h"
 #include "ui4_chrome.h"
 
@@ -342,6 +343,12 @@ namespace {
 // oracle: 38 px).
 constexpr float kStandingsRight = 1213.0f;
 constexpr float kStandingsPad = 38.0f;
+// Clamp long OS usernames / gamertags so they stay inside the standings ribbon
+// without clipping off the right edge or colliding with HUDPositionTime.
+constexpr float kStandingsMaxNameW = 165.0f;
+constexpr float kStandingsMinLeft = kStandingsRight - 220.0f;
+// Top safe-zone margin (720p canvas px) so top-anchored HUD elements never clip at y = 0.
+constexpr float kHudTopSafeMargin = 24.0f;
 // A sprint's progress: the percentage from x 68, its label 15 px after it.
 constexpr float kEndConLeft = 68.0f, kEndConGap = 15.0f;
 // The popularity disc's fill along its groove (the banked oracle).
@@ -448,6 +455,44 @@ int bind_timers(SceneScreen& sc, const RaceHud& r) {
   return lines;
 }
 
+// Truncates a gamertag with "..." if needed so its measured width fits within `max_w`.
+std::string clamp_gamertag_to_width(const SceneDraw& sd, int node, const std::string& raw, float max_w) {
+  if (node < 0 || max_w <= 8.0f || sd.measure(node, raw) <= max_w) return raw;
+  std::string s = raw;
+  while (s.size() > 3) {
+    // Drop a UTF-8 codepoint cleanly.
+    s.pop_back();
+    while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0u) == 0x80u) s.pop_back();
+    if (sd.measure(node, s + "...") <= max_w) return s + "...";
+  }
+  return s.empty() ? raw : (s + "...");
+}
+
+// Computes the topmost visible canvas Y in a node's subtree (ignoring empty/off-canvas nodes).
+float subtree_top_y(const SceneDraw& sd, int root) {
+  if (root < 0) return kHudTopSafeMargin;
+  float min_y = 1e9f;
+  std::vector<int> stack{root};
+  for (size_t i = 0; i < stack.size(); ++i) {
+    const int n = stack[i];
+    const auto r = sd.rect(n);
+    if ((r[2] - r[0]) > 1.0f && (r[3] - r[1]) > 1.0f && r[1] > -100.0f) {
+      min_y = std::min(min_y, r[1]);
+    }
+    for (int c : sd.children_of(n)) stack.push_back(c);
+  }
+  return min_y < 1e8f ? min_y : kHudTopSafeMargin;
+}
+
+// Nudges a top-anchored HUD subtree downward if its top edge sits above kHudTopSafeMargin.
+void clamp_top_safe_margin(SceneScreen& sc, int node) {
+  if (node < 0) return;
+  const float top_y = subtree_top_y(sc.scene(), node) + sc.at(node).dy;
+  if (top_y < kHudTopSafeMargin) {
+    sc.at(node).dy += (kHudTopSafeMargin - top_y);
+  }
+}
+
 // PositionIndicators: the leader and the rows round the player, four in all.
 void bind_standings(SceneScreen& sc, const RaceHud& r) {
   const SceneDraw& sd = sc.scene();
@@ -464,12 +509,33 @@ void bind_standings(SceneScreen& sc, const RaceHud& r) {
     const size_t last = std::min(n - 1, me + 1);
     pick = {0, last - 2, last - 1, last};
   }
-  // One tape width for all rows: the widest name's.
+  // Fit/truncate long OS usernames to the standings ribbon width so they never
+  // clip off the right edge or push past HUDPositionTime.
+  std::vector<std::string> fitted_names(pick.size());
   float left = kStandingsRight;
   for (size_t k = 0; k < pick.size() && k < slots.size(); ++k) {
     const int name = child_path(sd, slots[k], "HUDPositionBar/Bar/TEXT_GAMERTAG");
-    if (name >= 0) left = std::min(left, sd.at(name)[0] - sd.measure(name, r.rows[pick[k]].name) - kStandingsPad);
+    const std::string& raw = r.rows[pick[k]].name;
+    if (name >= 0) {
+      const ui::Align align = sd.style(name, {}, 0).align;
+      const float ax = sd.at(name)[0];
+      float max_w = kStandingsMaxNameW;
+      if (align == ui::Align::kLeft) {
+        max_w = std::min(max_w, std::max(40.0f, kStandingsRight - 36.0f - ax));
+      } else if (align == ui::Align::kCenter) {
+        max_w = std::min(max_w, std::max(40.0f, 2.0f * (kStandingsRight - 36.0f - ax)));
+      }
+      fitted_names[k] = clamp_gamertag_to_width(sd, name, raw, max_w);
+      const float mw = sd.measure(name, fitted_names[k]);
+      const float name_left = (align == ui::Align::kLeft)     ? ax
+                              : (align == ui::Align::kCenter) ? (ax - 0.5f * mw)
+                                                              : (ax - mw);
+      left = std::min(left, name_left - kStandingsPad);
+    } else {
+      fitted_names[k] = raw;
+    }
   }
+  left = std::clamp(left, kStandingsMinLeft, kStandingsRight - 84.0f);
   const bool show_times = (r.phase == RaceHud::kRacing) && r.clock >= 0.0;
   auto find_first_prefix = [&](int root, std::string_view prefix) {
     if (root < 0) return -1;
@@ -488,7 +554,8 @@ void bind_standings(SceneScreen& sc, const RaceHud& r) {
     }
     const RaceHudRow& row = r.rows[pick[k]];
     const int bar = child_path(sd, slots[k], "HUDPositionBar/Bar");
-    sc.text(child(sd, bar, "TEXT_GAMERTAG"), row.name);
+    const int tag = child(sd, bar, "TEXT_GAMERTAG");
+    sc.text(tag, fitted_names[k]);
     sc.text(child(sd, bar, "TEXT_POSITION"), std::to_string(row.place));
     for (int icon : sd.children_of(child(sd, bar, "icon"))) sc.hide(icon);
     const int tape = child_path(sd, bar, "Bar/Bar");
@@ -577,25 +644,34 @@ bool draw_hud_wrong_way(ui::List& l, const RaceHud& r, float w, float h, float s
   if (!r.wrong_way) return true;
   show_all(sc, root);
   sc.bindings().dy = dy;
+  clamp_top_safe_margin(sc, root);
   return sc.draw(l, hud_frame(HudAnchor::kTop, w, h, s), root) >= 0;
 }
 
-bool draw_hud_race(ui::List& l, const RaceHud& r, float w, float h, float s, bool timers) {
+bool draw_hud_race(ui::List& l, const RaceHud& r, float w, float h, float s, bool timers, bool rally_stage) {
   SceneScreen sc(kHudScene);
   const int endcon = sc.node("EndConditionBlock"), place = sc.node("PlaceBlock");
   const int times = sc.node("HUDTimes"), standings = sc.node("PositionIndicators");
   if (endcon < 0 || place < 0 || times < 0 || standings < 0) return false;
   sc.bindings().fit_text = false;
+  const bool is_rally_stage = rally_stage || r.stage;
   bind_end_condition(sc, r);
-  bind_place(sc, r);
+  clamp_top_safe_margin(sc, endcon);
   const SceneFrame tl = hud_frame(HudAnchor::kTopLeft, w, h, s), tr = hud_frame(HudAnchor::kTopRight, w, h, s);
   sc.draw(l, tl, endcon);
-  sc.draw(l, tr, place);
+  // On Horizon Rally stages, PlaceBlock ("PLACE 1/1") and PositionIndicators are
+  // suppressed because stages run solo against the clock, while native HUDTimes
+  // stays enabled so the retail stage clock renders cleanly under EndConditionBlock.
+  if (!is_rally_stage) {
+    bind_place(sc, r);
+    clamp_top_safe_margin(sc, place);
+    sc.draw(l, tr, place);
+  }
   if (timers) {
     const int lines = bind_timers(sc, r);
     if (lines >= 0) sc.draw(l, tl, lines);
   }
-  if (!r.rows.empty()) {
+  if (!is_rally_stage && !r.rows.empty()) {
     bind_standings(sc, r);
     sc.draw(l, tr, standings);
   }
@@ -1117,6 +1193,8 @@ bool draw_hud_direction_arrow(ui::List& l, const GpsHud& gps, float w, float h, 
   sc.show(box);
   sc.hide(arrow);
   sc.hide(sc.node("DirectionArrows/TEXT_JUNCTION"));
+  clamp_top_safe_margin(sc, root);
+  const float safe_dy = sc.at(root).dy;
   const SceneFrame f = hud_frame(HudAnchor::kTop, w, h, s);
   if (sc.draw(l, f, root) <= 0) return false;
   const DirectionArrowCell c = direction_arrow_cell(gps.turn_kind);
@@ -1124,7 +1202,7 @@ bool draw_hud_direction_arrow(ui::List& l, const GpsHud& gps, float w, float h, 
   float u0 = uv[0] + cw * float(c.cell), u1 = u0 + cw;
   if (c.mirror) std::swap(u0, u1);
   const auto r = sd.rect(arrow);
-  l.image(f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3]), {u0, uv[1], u1, uv[3]}, kDirectionArrowInk);
+  l.image(f.x(r[0]), f.y(r[1] + safe_dy), f.x(r[2]), f.y(r[3] + safe_dy), {u0, uv[1], u1, uv[3]}, kDirectionArrowInk);
   return true;
 }
 
@@ -1569,6 +1647,251 @@ bool draw_hud_speed_camera(ui::List& l, const SpeedCameraView& v, float w, float
   sc.hide(child(sd, root, "CompLines"));
   sc.hide(child(sd, root, "Summary"));
   sc.hide(child(sd, root, "LeaderboardText"));
+  return sc.draw(l, hud_frame(HudAnchor::kBottom, w, h, s), root) > 0;
+}
+
+// --- Horizon Rally native 947_HUD subtrees (HUDCoDriver & RallySplitTime) --
+
+namespace {
+
+bool codriver_uv_spec(race::PaceIconKind kind, std::string_view& uv_slide, int& direct_cell, bool& mirror_x) {
+  uv_slide = {};
+  direct_cell = -1;
+  mirror_x = false;
+  switch (kind) {
+    case race::PaceIconKind::kEasyRight: uv_slide = "RIGHT1"; direct_cell = 0; return true;
+    case race::PaceIconKind::kMediumRight: uv_slide = "RIGHT2"; direct_cell = 1; return true;
+    case race::PaceIconKind::kHardRight: uv_slide = "RIGHT3"; direct_cell = 2; return true;
+    case race::PaceIconKind::kSquareRight: uv_slide = "RIGHT4"; direct_cell = 3; return true;
+    case race::PaceIconKind::kHairpinRight: uv_slide = "RIGHT5"; direct_cell = 4; return true;
+    case race::PaceIconKind::kEasyLeft: uv_slide = "LEFT1"; direct_cell = 0; mirror_x = true; return true;
+    case race::PaceIconKind::kMediumLeft: uv_slide = "LEFT2"; direct_cell = 1; mirror_x = true; return true;
+    case race::PaceIconKind::kHardLeft: uv_slide = "LEFT3"; direct_cell = 2; mirror_x = true; return true;
+    case race::PaceIconKind::kSquareLeft: uv_slide = "LEFT4"; direct_cell = 3; mirror_x = true; return true;
+    case race::PaceIconKind::kHairpinLeft: uv_slide = "LEFT5"; direct_cell = 4; mirror_x = true; return true;
+    // Crest=5, Jump=6, Caution=7 sit past RIGHT5 on CoDriverIconSet.xds (512x64, 8x1 strip):
+    // activate RIGHT1 for unmirrored orientation and override positionu directly.
+    case race::PaceIconKind::kCrest: uv_slide = "RIGHT1"; direct_cell = 5; return true;
+    case race::PaceIconKind::kJump: uv_slide = "RIGHT1"; direct_cell = 6; return true;
+    case race::PaceIconKind::kCaution: uv_slide = "RIGHT1"; direct_cell = 7; return true;
+    default: return false;
+  }
+}
+
+void set_comp_slide(SceneTimeline& tl, const fh1::UiScene* scene, int node, std::string_view slide, float ms) {
+  if (!scene || node < 0 || slide.empty()) return;
+  const int comp = tl.item_of_node(node);
+  if (comp < 0 || scene->bgf.find_slide(uint32_t(comp), slide) < 0) return;
+  if (tl.slide(uint32_t(comp)) != slide) tl.go_to(uint32_t(comp), slide);
+  tl.set_time(uint32_t(comp), ms);
+}
+
+}  // namespace
+
+bool draw_hud_rally_codriver(ui::List& l, const RallyStageHud& st, float w, float h, float s,
+                             HudTimelineState* timelines) {
+  SceneScreen sc(kHudScene);
+  const SceneDraw& sd = sc.scene();
+  const int root = sc.node("HUDCoDriver");
+  const int group = child(sd, root, "Group");
+  const int arr1 = child(sd, group, "Rally_Arrows1");
+  const int arr2 = child(sd, group, "Rally_Arrows2");
+  if (root < 0 || group < 0 || arr1 < 0) return false;
+  if (!st.active || !st.pace.active || (st.pace.icons.empty() && st.pace.modifiers.empty())) return true;
+
+  sc.bindings().fit_text = false;
+  HudTimelineState& tls = timelines ? *timelines : default_hud_timelines();
+  const fh1::UiScene* scene = sd.scene();
+  tls.rally_codriver_tl.bind(scene, /*init_all_components=*/false);
+  const bool use_tl = tls.rally_codriver_tl.ok() && scene_timelines_enabled();
+
+  const race::PaceNoteIcon* ic1 = !st.pace.icons.empty() ? &st.pace.icons[0] : nullptr;
+  const race::PaceNoteIcon* ic2 = st.pace.icons.size() >= 2 ? &st.pace.icons[1] : nullptr;
+  const double age_ms = std::max(0.0, st.pace.age_s * 1000.0);
+
+  struct DirectUv {
+    int icon_node = -1;
+    int cell = -1;
+    bool mirror = false;
+    bool force_scale = false;
+  };
+  std::vector<DirectUv> uv_overrides;
+
+  auto bind_slot = [&](int arr_node, const race::PaceNoteIcon* ic, bool primary) {
+    if (arr_node < 0) return;
+    const int scale_n = child(sd, arr_node, "IconScale");
+    const int uv_n = child(sd, scale_n, "UVPosition");
+    const int icon_n = child(sd, uv_n, "Icon");
+    if (!ic) {
+      if (use_tl) {
+        set_comp_slide(tls.rally_codriver_tl, scene, arr_node, "OFF", 0.0f);
+      } else {
+        sc.hide(arr_node);
+      }
+      return;
+    }
+    std::string_view uv_slide;
+    int cell = 0;
+    bool mirror = false;
+    if (!codriver_uv_spec(ic->kind, uv_slide, cell, mirror)) {
+      sc.hide(arr_node);
+      return;
+    }
+    if (use_tl) {
+      std::string_view arr_slide = primary ? "SHOWN_LARGE" : "SHOWN_SMALL";
+      float arr_ms = 0.0f;
+      if (primary) {
+        if (age_ms < 260.0) {
+          arr_slide = "SHOW_LARGE";
+          arr_ms = float(age_ms);
+        } else if (st.pace.age_s > 3.6 && scene->bgf.find_slide(uint32_t(std::max(0, tls.rally_codriver_tl.item_of_node(arr_node))), "HIDE_LARGE") >= 0) {
+          arr_slide = "HIDE_LARGE";
+          arr_ms = float((st.pace.age_s - 3.6) * 1000.0);
+        }
+      } else if (age_ms < 260.0) {
+        arr_slide = "SHOW_SMALL";
+        arr_ms = float(age_ms);
+      }
+      set_comp_slide(tls.rally_codriver_tl, scene, arr_node, arr_slide, arr_ms);
+      set_comp_slide(tls.rally_codriver_tl, scene, uv_n, uv_slide, 0.0f);
+      if (cell >= 5 && icon_n >= 0) {
+        uv_overrides.push_back({icon_n, cell, false, false});
+      }
+    } else {
+      show_all(sc, arr_node);
+      if (!primary) {
+        sc.at(arr_node).scale = 0.72f;
+        sc.at(arr_node).dx = 84.0f;
+      }
+      if (icon_n >= 0) uv_overrides.push_back({icon_n, cell, mirror, true});
+    }
+  };
+
+  bind_slot(arr1, ic1, true);
+  bind_slot(arr2, ic2, false);
+
+  if (use_tl) {
+    tls.rally_codriver_tl.apply_subtree(sc.bindings(), sd, root);
+  }
+  for (const auto& ov : uv_overrides) {
+    if (ov.icon_node < 0 || ov.cell < 0) continue;
+    auto& an = sc.bindings().anim[ov.icon_node];
+    if (ov.force_scale) {
+      an.tex0_u_scale = ov.mirror ? -0.125f : 0.125f;
+      an.tex0_u = float(ov.mirror ? (ov.cell + 1) : ov.cell) * 0.125f;
+    } else {
+      an.tex0_u = float(ov.cell) * 0.125f;
+    }
+  }
+
+  clamp_top_safe_margin(sc, root);
+  const SceneFrame f = hud_frame(HudAnchor::kTop, w, h, s);
+  const int drawn = sc.draw(l, f, root);
+
+  // Modifier chip ("50M", "DON'T CUT", "DROP", etc.) cleanly underneath HUDCoDriver.
+  if (!st.pace.modifiers.empty()) {
+    std::string mod_line;
+    for (const auto& m : st.pace.modifiers) {
+      if (!mod_line.empty()) mod_line += "   •   ";
+      mod_line += m;
+    }
+    const float u = f.s;
+    const auto arr_r = sd.rect(arr1);
+    const float base_bottom = (arr_r[3] > arr_r[1] + 4.0f) ? (arr_r[3] + sc.at(root).dy) : 132.0f;
+    const float my = f.y(std::clamp(base_bottom + 8.0f, 114.0f, 186.0f));
+    ui::TextStyle ms = ui4::style(ui::Font::kE, 13.0f * u, ui4::kYellow, ui::Align::kCenter);
+    const float max_mw = std::max(200.0f * u, w * 0.40f);
+    ui4::fit_text(mod_line, ms, max_mw - 28.0f * u, 9.0f * u);
+    const float mw = std::clamp(ui::List::measure(mod_line, ms) + 34.0f * u, 140.0f * u, max_mw);
+    ui4::pill(l, 0.5f * w - 0.5f * mw, my, 0.5f * w + 0.5f * mw, my + 24.0f * u, ui4::kBrushBlack,
+              ui4::PillKind::kHud01);
+    l.text(0.5f * w, my + 0.5f * (24.0f * u - ms.size), mod_line, ms);
+  }
+  return drawn > 0 || !st.pace.modifiers.empty();
+}
+
+bool draw_hud_rally_split_time(ui::List& l, const RallyStageHud& st, float w, float h, float s,
+                               HudTimelineState* timelines) {
+  SceneScreen sc(kHudScene);
+  const SceneDraw& sd = sc.scene();
+  const int root = sc.node("RallySplitTime");
+  const int comp = child(sd, root, "CompLines");
+  if (root < 0 || comp < 0) return false;
+  if (!st.active || st.splits_passed <= 0 || st.last_split_age < 0.0 || st.last_split_age >= 4.0) return true;
+
+  sc.bindings().fit_text = false;
+  HudTimelineState& tls = timelines ? *timelines : default_hud_timelines();
+  const fh1::UiScene* scene = sd.scene();
+  tls.rally_split_tl.bind(scene, /*init_all_components=*/false);
+  const bool use_tl = tls.rally_split_tl.ok() && scene_timelines_enabled();
+
+  const int cpu_line = child(sd, comp, "CPULine");
+  const int cpu_state = child(sd, cpu_line, "LineState");
+  const int plr_line = child(sd, comp, "PlayerLine");
+  const int plr_state = child(sd, plr_line, "LineState");
+  int vs_icon = child_path(sd, comp, "Icon/VSIcon");
+  if (vs_icon < 0) vs_icon = sd.find("VSIcon", comp);
+
+  const bool faster = st.last_split_delta <= 0.0;
+  const bool has_places = (st.split_prev_place > 0 && st.split_cur_place > 0);
+  const bool moved_up = has_places && (st.split_cur_place < st.split_prev_place);
+  const bool moved_down = has_places && (st.split_cur_place > st.split_prev_place);
+  const bool is_first = (has_places && st.split_cur_place == 1) || (!has_places && faster);
+
+  const std::string_view root_slide =
+      moved_up ? "MOVEUP" : (moved_down ? "MOVEDOWN" : (is_first ? "NOMOVE_FIRST" : "NOMOVE_BEHIND"));
+  const std::string_view plr_slide = faster ? "GREEN" : "RED";
+  const std::string_view vs_slide =
+      moved_up ? "UP" : (moved_down ? "DOWN" : (has_places ? "STAY" : (faster ? "UP" : "DOWN")));
+
+  if (use_tl) {
+    set_comp_slide(tls.rally_split_tl, scene, root, root_slide, float(st.last_split_age * 1000.0));
+    set_comp_slide(tls.rally_split_tl, scene, cpu_state, "BLACK", 0.0f);
+    set_comp_slide(tls.rally_split_tl, scene, plr_state, plr_slide, 0.0f);
+    set_comp_slide(tls.rally_split_tl, scene, vs_icon, vs_slide, 0.0f);
+    tls.rally_split_tl.apply_subtree(sc.bindings(), sd, root);
+  } else {
+    show_all(sc, root);
+  }
+
+  // Line1 header tape ("SPLIT TIME" from Rally/IDS_SpitTime).
+  static constexpr StringRef kSplitHeader{"rally", "IDS_SpitTime", 0, "SPLIT TIME"};
+  const int line1 = child(sd, root, "Line1");
+  if (const int hdr_t = child(sd, line1, "Text"); hdr_t >= 0) {
+    sc.text(hdr_t, text_of(kSplitHeader));
+  }
+
+  // Bind a CPULine / PlayerLine row's Place, Gamertag Text, and Speed time.
+  auto bind_split_row = [&](int state_node, int place, const std::string& name, const std::string& time_str,
+                            bool is_player) {
+    if (state_node < 0) return;
+    const int grp = child(sd, state_node, "Group");
+    const int gtag = child(sd, grp, "Gamertag");
+    const int spd = child(sd, grp, "Speed");
+    const int p_n = child(sd, gtag, "Place");
+    const int t_n = child(sd, gtag, "Text");
+    const int tm_n = child(sd, spd, "time");
+    if (p_n >= 0) sc.text(p_n, std::to_string(std::max(1, place)));
+    if (t_n >= 0) sc.text(t_n, clamp_gamertag_to_width(sd, t_n, name, 195.0f));
+    if (tm_n >= 0) sc.text(tm_n, time_str);
+    if (!use_tl) {
+      const uint32_t bar_tint = is_player ? (faster ? ui4::kGreen : ui4::kRed) : ui::rgba(22, 22, 26, 235);
+      if (const int b1 = child(sd, gtag, "Bar"); b1 >= 0) sc.at(b1).tint = bar_tint;
+      if (const int b2 = child(sd, spd, "Bar"); b2 >= 0) sc.at(b2).tint = bar_tint;
+    }
+  };
+
+  const int rival_place = st.split_rival_place > 0 ? st.split_rival_place : 1;
+  const std::string rival_name = !st.split_rival_name.empty() ? st.split_rival_name : "LEADER";
+  const double rival_time =
+      st.split_rival_time_s > 0.0 ? st.split_rival_time_s : std::max(0.0, st.stage_clock - st.last_split_delta);
+  bind_split_row(cpu_state, rival_place, rival_name, hud_clock(rival_time), false);
+
+  const int player_place = st.split_cur_place > 0 ? st.split_cur_place : (faster ? 1 : 2);
+  const std::string player_name = !st.player_name.empty() ? st.player_name : "YOU";
+  const std::string player_time = format_split_delta(st.last_split_delta);
+  bind_split_row(plr_state, player_place, player_name, player_time, true);
+
   return sc.draw(l, hud_frame(HudAnchor::kBottom, w, h, s), root) > 0;
 }
 

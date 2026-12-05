@@ -1037,9 +1037,9 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
   }
   if (st.rally_service && st.rally_service->active) {
     // game_rally_race_flow between stages: the stage's finish position on
-    // H_POST_RACE_FINISHED, then the next stage (V4-13); X keeps the
-    // engine's standings page.
-    if (st.rally_service->show_table || !draw_rally_finished(l, st.rally_service->stage_place, w, h))
+    // H_POST_RACE_FINISHED (A CONTINUE, Y RESTART, X STAGE RESULTS); X opens
+    // the cumulative standings page.
+    if (st.rally_service->show_table || !draw_rally_stage_finished(l, st.rally_service->stage_place, w, h))
       build_rally_service_area_screen(l, *st.rally_service, w, h);
     return;
   }
@@ -1053,7 +1053,7 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
     bool drawn = false;
     if (!rs.show_table) {
       if (step == RallyPostStep::kBanner) {
-        drawn = draw_rally_finished(l, rs.final_place, w, h);
+        drawn = draw_rally_finished(l, rs.final_place, w, h, rs.step_t);
       } else if (step == RallyPostStep::kEarnings) {
         RallyEarningsHud e;
         e.place = rs.final_place;
@@ -1071,9 +1071,14 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
         RallyPostHud p;
         p.xp_before = rs.old_rally_xp;
         p.xp_after = rs.new_rally_xp;
+        p.band_lo = rs.band_lo;
         p.band_hi = rs.next_level_xp;
         p.final_req = rs.final_xp_req;
         p.champion = rs.final_won;
+        p.place = rs.final_place;
+        p.band_up = rs.wristband_up || rs.champion_unlocked;
+        p.is_champion = rs.champion_unlocked || rs.final_won;
+        p.unlocked_title = rs.unlocked_text;
         p.band = rs.band_thumb;
         p.band_next = rs.band_next_thumb;
         p.t = rs.step_t;
@@ -1081,7 +1086,7 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
       } else if (step == RallyPostStep::kChampion) {
         // Over Rally_Champion_Cutscene when it plays; black without it.
         if (!rs.champion_cutscene) l.fullscreen_backdrop(0, 0, w, h, ui::rgba(0, 0, 0));
-        drawn = draw_rally_champion(l, w, h);
+        drawn = draw_rally_champion_named(l, rs.player_name, w, h, rs.step_t);
       }
     }
     if (!drawn) build_rally_championship_results_screen(l, rs, w, h);
@@ -1165,7 +1170,9 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
       } else if (r.phase == RaceHud::kGrid && r.grid_menu_open) event_card(l, r, g);
       else if (r.phase == RaceHud::kFinished) results(l, r, st, g);
       else {
-        race_hud(l, r, g, st.hud);
+        RaceHud r_eff = r;
+        if (st.rally_stage && st.rally_stage->active) r_eff.stage = true;
+        race_hud(l, r_eff, g, st.hud);
         showcase_hud(l, r, g, st.metric_units);
       }
     } else {

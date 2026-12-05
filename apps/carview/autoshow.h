@@ -24,6 +24,8 @@ struct AutoshowSwatch {
   bool metallic = false;
   bool has_stripe = false;
   uint32_t stripe_rgb = 0;
+  bool has_secondary = false;
+  uint32_t secondary_rgb = 0;
 };
 
 // Open-engine extra finish presets available alongside authentic factory paint swatches.
@@ -239,9 +241,9 @@ class Autoshow {
   void cycle_paint_finish(int by = 1);
   void set_paint_finish(AutoshowPaintFinish f);
   AutoshowPaintFinish paint_finish() const { return paint_finish_; }
-  // Retail Autoshow keeps factory manufacturer swatches only by default;
-  // non-retail finishes (Gloss/Metallic/Matte/Two-Tone/Chrome/Carbon) require
-  // opting in explicitly via extras/mod mode.
+  // Paint finish switching (Factory, Gloss, Metallic, Matte, Two-Tone, Chrome,
+  // Carbon) is enabled by default so pressing Y in Autoshow Select Paint
+  // previews and applies real finishes on the 3D showroom car.
   void set_extra_finishes_enabled(bool on) {
     extra_finishes_enabled_ = on;
     if (!on) paint_finish_ = AutoshowPaintFinish::kFactory;
@@ -308,7 +310,7 @@ class Autoshow {
   bool event_purchase_mode_ = false;
   std::string empty_reason_;
   bool open_ = false;
-  bool extra_finishes_enabled_ = false;
+  bool extra_finishes_enabled_ = true;
 };
 
 }  // namespace carview

@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "game_hud.h"
+#include "race/rally_championship.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -79,7 +80,9 @@ void EventsPage::cycle_rival_tier(int by) {
   const int span = 4 - lo;
   const int next = lo + (((e.rival_tier_index - lo + by) % span) + span) % span;
   apply_rival_tier(e, next);
-  if (e.event) {
+  if (e.is_rally_rivals) {
+    e.display_name = "HORIZON RALLY: " + e.rally_stage_name + " [" + e.rival_tier_label + "]";
+  } else if (e.event) {
     e.display_name = "RIVALS: " + resolve_event_name(*e.event) + " [" + e.rival_tier_label + "]";
   }
 }
@@ -136,6 +139,39 @@ void EventsPage::rebuild() {
       apply_rival_tier(e, default_tier);
       e.display_name = "RIVALS: " + resolve_event_name(ev) + " [" + e.rival_tier_label + "]";
       entries_.push_back(std::move(e));
+    }
+    if (rally_catalog_ && rally_catalog_->loaded) {
+      for (const auto& ch : rally_catalog_->championships) {
+        for (const auto& stg : ch.stages) {
+          Entry e;
+          e.is_rivals = true;
+          e.is_rally_rivals = true;
+          e.unlocked = true;
+          e.eligible = true;
+          e.rally_route_id = stg.route_id;
+          e.rally_stage_name = stg.name;
+          e.rally_championship_name = ch.name;
+          const std::string ev_id = "stage:" + std::to_string(stg.route_id);
+          const double base_s = stg.track.best_total() > 1.0 ? stg.track.best_total() : 95.0;
+          e.rival_tiers = race::generate_rivals_targets(ev_id, base_s, ch.cash_prize, true);
+          if (!ghosts_dir_.empty()) {
+            race::GhostRun pb;
+            if (race::load_personal_best_ghost(ghosts_dir_, ev_id, pb, nullptr) && pb.total_time > 0.0) {
+              e.pb_time_s = pb.total_time;
+              e.pb_clean = pb.clean;
+            }
+          }
+          int default_tier = 1;
+          if (e.pb_time_s > 0.0) {
+            if (e.pb_time_s < e.rival_tiers[2].target_time_s) default_tier = 0;
+            else if (e.pb_time_s < e.rival_tiers[1].target_time_s) default_tier = 3;
+            else if (e.pb_time_s < e.rival_tiers[0].target_time_s) default_tier = 2;
+          }
+          apply_rival_tier(e, default_tier);
+          e.display_name = "HORIZON RALLY: " + stg.name + " [" + e.rival_tier_label + "]";
+          entries_.push_back(std::move(e));
+        }
+      }
     }
     if (entries_.empty()) selected_ = 0;
     else selected_ = std::min(selected_, entries_.size() - 1);
@@ -268,10 +304,16 @@ void EventsPage::fill(std::string& title, std::vector<std::string>& lines, int& 
     return;
   }
 
-  if (sel.is_rivals && sel.event) {
-    const auto& ev = *sel.event;
-    detail_title = "RIVALS / TIME TRIALS";
-    detail_lines.push_back("EVENT: " + resolve_event_name(ev));
+  if (sel.is_rivals && (sel.event || sel.is_rally_rivals)) {
+    if (sel.is_rally_rivals) {
+      detail_title = "HORIZON RALLY - RIVALS / TIME TRIALS";
+      detail_lines.push_back("CHAMPIONSHIP: " + sel.rally_championship_name);
+      detail_lines.push_back("STAGE: " + sel.rally_stage_name);
+    } else {
+      const auto& ev = *sel.event;
+      detail_title = "RIVALS / TIME TRIALS";
+      detail_lines.push_back("EVENT: " + resolve_event_name(ev));
+    }
     if (sel.pb_time_s > 0.0) {
       detail_lines.push_back("PERSONAL BEST: " + race::format_rivals_time(sel.pb_time_s) +
                              (sel.pb_clean ? " (CLEAN)" : " (DIRTY)"));
@@ -285,6 +327,7 @@ void EventsPage::fill(std::string& title, std::vector<std::string>& lines, int& 
     detail_lines.push_back("ACTIVE TARGET [" + sel.rival_tier_label + "]: " + sel.rival_name + "  " +
                            race::format_rivals_time(sel.target_time_s) + "  BOUNTY " + thousands(sel.bounty_cr) + " Cr");
     if (!sel.eligible) detail_lines.push_back("INELIGIBLE: " + sel.reason);
+    else if (sel.is_rally_rivals) detail_lines.push_back("PRESS ENTER / [A] TO LAUNCH RALLY RIVALS GHOST RUN");
     else detail_lines.push_back("PRESS ENTER / [A] TO LAUNCH RIVALS GHOST RUN");
     return;
   }

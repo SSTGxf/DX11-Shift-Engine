@@ -29,6 +29,7 @@ namespace carview {
 struct DriveHud;
 struct GpsHud;
 struct RaceHud;
+struct RallyStageHud;
 struct SkillChainHud;
 struct WorldMarkerHud;
 
@@ -88,7 +89,11 @@ std::string hud_clock(double seconds);
 // (EndConditionBlock), place (PlaceBlock), the timers (HUDTimes, with the
 // engine's lap split line under them) and the standings
 // (PositionIndicators: the leader and the rows round the player).
-bool draw_hud_race(ui::List& l, const RaceHud& r, float w, float h, float s, bool timers = true);
+// On Rally stages (`rally_stage || r.stage`), PlaceBlock and PositionIndicators
+// are suppressed (stages are solo against the clock), while EndConditionBlock
+// and native HUDTimes stay enabled for the retail stage clock.
+bool draw_hud_race(ui::List& l, const RaceHud& r, float w, float h, float s, bool timers = true,
+                   bool rally_stage = false);
 
 // The skill chain's multiplier as the HUD shows it after its "X" ("1.1").
 // The value itself is the chain's (SkillTracker); only its text is here.
@@ -105,6 +110,8 @@ struct HudTimelineState {
   SceneTimeline notify_tl;
   SceneTimeline pop_unlock_tl;
   SceneTimeline speed_cam_tl;
+  SceneTimeline rally_codriver_tl;
+  SceneTimeline rally_split_tl;
   bool was_active = false;
   double chain_started = -1e9;
   float last_mult = 0.0f;
@@ -252,5 +259,20 @@ struct SpeedCameraView {
 bool draw_hud_speed_camera(ui::List& l, const SpeedCameraView& v, float w, float h, float s, float lift,
                            HudTimelineState* timelines = nullptr);
 bool hud_speed_camera_available();
+
+// --- Horizon Rally native 947_HUD subtrees (HUDCoDriver & RallySplitTime) --
+
+// Draws 947_HUD's native HUDCoDriver pace-note arrows (Rally_Arrows1/2,
+// UVPosition RIGHT1..5 / LEFT1..5 + direct tex0_u for Crest/Jump/Caution)
+// plus the modifier chip underneath. False when 947_HUD lacks HUDCoDriver.
+bool draw_hud_rally_codriver(ui::List& l, const RallyStageHud& st, float w, float h, float s,
+                             HudTimelineState* timelines = nullptr);
+
+// Draws 947_HUD's native RallySplitTime bottom-center split comparison card
+// (Line1 header, CPULine/PlayerLine with BLACK/GREEN/RED LineState slides,
+// VSIcon UP/DOWN/STAY, and NOMOVE_FIRST/NOMOVE_BEHIND/MOVEUP/MOVEDOWN overtake
+// slides over 4.0 s). False when 947_HUD lacks RallySplitTime.
+bool draw_hud_rally_split_time(ui::List& l, const RallyStageHud& st, float w, float h, float s,
+                               HudTimelineState* timelines = nullptr);
 
 }  // namespace carview

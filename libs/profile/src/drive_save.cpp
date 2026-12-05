@@ -275,7 +275,14 @@ void to_drive_save(const Imported& p, const std::function<std::string(int64_t)>&
   out.has_rally = p.rally_fields, out.num_rallies = int(p.num_rallies), out.num_rally_stages = int(p.num_rally_stages);
   out.num_rally_victories = int(p.num_rally_victories), out.rally_winnings = p.rally_winnings;
   out.rally_xp = int(p.rally_xp), out.rally_level = int(p.rally_level);
-  for (const auto& c : p.club) out.club.push_back({c.car_id, c.keys, c.progress});
+  bool club_any_done = false;
+  for (const auto& c : p.club) {
+    out.club.push_back({c.car_id, c.keys, c.progress});
+    for (const auto& [key, done] : c.keys) {
+      if (done) club_any_done = true;
+    }
+  }
+  if (!p.club.empty()) out.club_tutorial = club_any_done ? 4 : 2;
   // UpgradeDiscount: recomputed from the signs and compared.
   if (int64_t(p.signs_found()) != p.upgrade_discount)
     note("UpgradeDiscount " + std::to_string(p.upgrade_discount) + " but " + std::to_string(p.signs_found()) +

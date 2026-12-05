@@ -156,12 +156,28 @@ void UiOverlay::ensure_dlc_mounts() {
     });
   };
 
+  std::vector<std::filesystem::path> scanned_roots;
+  auto scan_unique_root = [&](const std::filesystem::path& root) {
+    if (root.empty()) return;
+    std::error_code ec;
+    const auto norm = root.lexically_normal();
+    if (!std::filesystem::exists(usable_path(norm), ec) || ec) return;
+    for (const auto& prev : scanned_roots) {
+      std::error_code eq_ec;
+      if (std::filesystem::equivalent(usable_path(prev), usable_path(norm), eq_ec) && !eq_ec) return;
+    }
+    scanned_roots.push_back(norm);
+    scan_root(norm);
+  };
+
   if (!state_root_.empty()) {
-    scan_root(state_root_ / "user");
-    scan_root(state_root_ / "dlc");
+    scan_unique_root(state_root_ / "user");
+    scan_unique_root(state_root_ / "dlc");
   }
   if (!game_root_.empty()) {
-    scan_root(game_root_ / "media" / "DLCZips");
+    scan_unique_root(game_root_ / "media" / "DLCZips");
+    scan_unique_root(game_root_ / ".." / "dlc");
+    scan_unique_root(game_root_ / ".." / ".." / "dlc");
   }
 
   std::stable_sort(dlc_mounts_.begin(), dlc_mounts_.end(), [](const DlcMount& a, const DlcMount& b) {

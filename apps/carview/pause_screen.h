@@ -57,6 +57,9 @@ inline constexpr StringRef kQuitDesc{"PauseMenu", "IDS_QuitRace_Desc_SinglePlaye
 inline constexpr StringRef kQuitRaceTitle{"PauseMenu", "IDS_QuitRace", 0, "QUIT RACE"};
 inline constexpr StringRef kQuitRaceDesc{"PauseMenu", "IDS_QuitRace_Desc_Career", 0,
                                          "Are you sure you want to quit the race and return to free roam?"};
+inline constexpr StringRef kQuitRaceRallyDesc{
+    "PauseMenu", "IDS_QuitRace_Desc_Rally", 0x49DC,
+    "Are you sure you want to quit the race and return to the Horizon Rally menu?"};
 inline constexpr StringRef kExitSinglePlayer{"HelpButtons", "IDS_Quit_QuitSinglePlayer", 0, "EXIT SINGLE PLAYER"};
 inline constexpr StringRef kQuitButton{"HelpButtons", "IDS_Quit", 0, "QUIT"};
 inline constexpr StringRef kCancel{"HelpButtons", "IDS_Cancel", 0, "CANCEL"};
@@ -75,6 +78,8 @@ struct PauseScreenHud {
   int sponsor_selected = 0;
   std::string band_texture;  // WRISTBANDS/<COLOUR>; empty: the scene's
   bool confirm_race = false;  // kConfirm asks for QUIT RACE (else QUIT)
+  bool in_rally_world = false;
+  bool rally_champion = false;
 };
 
 // The popup over the rows (kOffline, kConfirm): its title, message and help
@@ -87,7 +92,8 @@ bool pause_popup_text(const PauseScreenHud& ps, std::string& title, std::string&
 // band_texture: the wristband's texture (empty: from the HUD), or
 // kNoPlayerBarTopRow for a bar without its wristband row.
 inline constexpr const char* kNoPlayerBarTopRow = "-";
-void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& band_texture = {});
+void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& band_texture = {},
+                     bool rally_mode = false, bool rally_champion = false);
 
 // Fills `out` from the menu (the rows' texts resolved now).
 void fill_pause_screen(const PauseMenu& menu, double now, PauseScreenHud& out);

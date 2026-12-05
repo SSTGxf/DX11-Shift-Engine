@@ -327,7 +327,8 @@ bool same_visual_setup(const cars::VisualSetup& a, const cars::VisualSetup& b) {
          a.paint_exceptions.no_paintable_wing == b.paint_exceptions.no_paintable_wing &&
          a.front_bumper_level == b.front_bumper_level && a.rear_bumper_level == b.rear_bumper_level &&
          a.rear_wing_level == b.rear_wing_level && a.spring_damper_level == b.spring_damper_level &&
-         a.has_rally_bodykit == b.has_rally_bodykit && a.has_rally_suspension == b.has_rally_suspension &&
+         a.has_rally_bodykit == b.has_rally_bodykit && a.has_rally_light_pods == b.has_rally_light_pods &&
+         a.has_rally_suspension == b.has_rally_suspension &&
          a.has_rally_tires == b.has_rally_tires && a.ride_height_m == b.ride_height_m &&
          a.track_offset_m == b.track_offset_m && a.camber_rad == b.camber_rad &&
          same_brake_spec(a.brakes[0], b.brakes[0]) && same_brake_spec(a.brakes[1], b.brakes[1]) &&
@@ -387,6 +388,9 @@ ShowroomOptions DriveWorldHost::build_car_options() {
             }
           }
         }
+      }
+      if (!opts.visual.has_rally_light_pods && opts.car_id >= 1626 && opts.car_id <= 1635) {
+        opts.visual.has_rally_light_pods = true;
       }
       // The opening's Viper (CSetCarForInitialDrive) is yellow with black
       // stripes in the original (recomp capture, first30a): Combo_Colors
@@ -1151,7 +1155,8 @@ bool DriveWorldHost::open_world_and_car() {
             streamer->set_compact_mesh_after_prepare(true);
           }
           streamer->set_prepare([this](const world::Mesh& mesh, double cx, double cz) {
-            const bool async_mid_drive = !prepare_on_main && streamer_async && streamer && streamer->gathers() >= 1;
+            const bool async_mid_drive =
+                !prepare_on_main.load(std::memory_order_acquire) && streamer_async && streamer && streamer->gathers() >= 1;
             if (async_mid_drive) lower_stream_worker_priority();
             auto staged = std::make_shared<Showroom::StagedWorld>();
             {
@@ -1236,8 +1241,25 @@ bool DriveWorldHost::open_world_and_car() {
               const bool has_hint_y = app.fast_travel_has_y;
               app.fast_travel_has_y = false;
               const double hint_y = app.spawn[1];
-              world::resolve_fast_travel_spawn(streamer->ground(), &streamer->mesh(), app.spawn[0], app.spawn[1],
-                                               app.spawn[2], has_hint_y, hint_y);
+              if (!world::resolve_fast_travel_spawn(streamer->ground(), &streamer->mesh(), app.spawn[0], app.spawn[1],
+                                                    app.spawn[2], has_hint_y, hint_y)) {
+                world::Spawn fsp{};
+                if (world::find_spawn(streamer->mesh(), app.spawn[0], app.spawn[2], fsp)) {
+                  app.spawn[0] = fsp.position[0];
+                  app.spawn[1] = fsp.position[1];
+                  app.spawn[2] = fsp.position[2];
+                  app.spawn[3] = fsp.heading;
+                } else {
+                  app.spawn[0] = world::kSpawnX;
+                  app.spawn[1] = world::kSpawnY;
+                  app.spawn[2] = world::kSpawnZ;
+                  app.spawn[3] = world::spawn_heading();
+                  if (std::hypot(app.spawn[0] - streamer->centre_x(), app.spawn[2] - streamer->centre_z()) >
+                      streamer->regather_distance()) {
+                    streamer->update(app.spawn[0], app.spawn[2], nullptr, &app.error);
+                  }
+                }
+              }
             }
             const double* given_spawn = app.have_spawn ? app.spawn : (have_rally_default ? rally_spawn : nullptr);
             if (!world::choose_spawn(*streamer, given_spawn, app.near_given ? near : nullptr,
@@ -1482,13 +1504,13 @@ bool DriveWorldHost::hot_reload_car_and_world() {
               // Mesh and MeshGround into async destruction instead of blocking the main thread.
               // Keep prepare_on_main = true during the hot-reload gather so the loading screen
               // runs at full worker priority and uploads all textures before handing off.
-              prepare_on_main = true;
+              prepare_on_main.store(true, std::memory_order_release);
               streamer->set_options(world_gather_options);
               if (!app.render_ground && route_changed) collision.set_active_route(want_route);
               streamer->set_async(false);
               const bool ok = streamer->update(sx, sz, nullptr, err_out);
               streamer->set_async(streamer_async);
-              prepare_on_main = false;
+              prepare_on_main.store(false, std::memory_order_release);
               return ok;
             };
             // Invalidate all raw ground pointers before streamer->update() runs on the
@@ -1523,8 +1545,27 @@ bool DriveWorldHost::hot_reload_car_and_world() {
               const bool has_hint_y = app.fast_travel_has_y;
               app.fast_travel_has_y = false;
               const double hint_y = app.spawn[1];
-              world::resolve_fast_travel_spawn(streamer->ground(), &streamer->mesh(), app.spawn[0], app.spawn[1],
-                                               app.spawn[2], has_hint_y, hint_y);
+              if (!world::resolve_fast_travel_spawn(streamer->ground(), &streamer->mesh(), app.spawn[0], app.spawn[1],
+                                                    app.spawn[2], has_hint_y, hint_y)) {
+                world::Spawn fsp{};
+                if (world::find_spawn(streamer->mesh(), app.spawn[0], app.spawn[2], fsp)) {
+                  app.spawn[0] = fsp.position[0];
+                  app.spawn[1] = fsp.position[1];
+                  app.spawn[2] = fsp.position[2];
+                  app.spawn[3] = fsp.heading;
+                } else {
+                  app.spawn[0] = world::kSpawnX;
+                  app.spawn[1] = world::kSpawnY;
+                  app.spawn[2] = world::kSpawnZ;
+                  app.spawn[3] = world::spawn_heading();
+                  if (std::hypot(app.spawn[0] - streamer->centre_x(), app.spawn[2] - streamer->centre_z()) >
+                      streamer->regather_distance()) {
+                    streamer->set_async(false);
+                    streamer->update(app.spawn[0], app.spawn[2], nullptr, &app.error);
+                    streamer->set_async(streamer_async);
+                  }
+                }
+              }
             }
             ground = &streamer->ground();
             follower.set_ground(&streamer->ground());
@@ -1545,8 +1586,33 @@ bool DriveWorldHost::hot_reload_car_and_world() {
               const bool has_hint_y = app.fast_travel_has_y;
               app.fast_travel_has_y = false;
               const double hint_y = app.spawn[1];
-              world::resolve_fast_travel_spawn(streamer->ground(), &streamer->mesh(), app.spawn[0], app.spawn[1],
-                                               app.spawn[2], has_hint_y, hint_y);
+              if (!world::resolve_fast_travel_spawn(streamer->ground(), &streamer->mesh(), app.spawn[0], app.spawn[1],
+                                                    app.spawn[2], has_hint_y, hint_y)) {
+                world::Spawn fsp{};
+                if (world::find_spawn(streamer->mesh(), app.spawn[0], app.spawn[2], fsp)) {
+                  app.spawn[0] = fsp.position[0];
+                  app.spawn[1] = fsp.position[1];
+                  app.spawn[2] = fsp.position[2];
+                  app.spawn[3] = fsp.heading;
+                } else {
+                  app.spawn[0] = world::kSpawnX;
+                  app.spawn[1] = world::kSpawnY;
+                  app.spawn[2] = world::kSpawnZ;
+                  app.spawn[3] = world::spawn_heading();
+                  if (std::hypot(app.spawn[0] - streamer->centre_x(), app.spawn[2] - streamer->centre_z()) >
+                      streamer->regather_distance()) {
+                    bool fb_changed = false;
+                    streamer->set_async(false);
+                    const bool fb_ok = streamer->update(app.spawn[0], app.spawn[2], &fb_changed, &app.error);
+                    streamer->set_async(streamer_async);
+                    if (fb_ok && fb_changed && streamer->prepared()) {
+                      ground = &streamer->ground();
+                      follower.set_ground(&streamer->ground());
+                      set_staged_world();
+                    }
+                  }
+                }
+              }
             }
             if (room_world != HubRoom::kNone) {
               leave_room_world();
@@ -1678,9 +1744,9 @@ bool DriveWorldHost::leave_room_world() {
   }
   if (streamer->mesh().triangles() == 0) return false;
   // On this thread: no worker priority, no deferred textures.
-  prepare_on_main = true;
+  prepare_on_main.store(true, std::memory_order_release);
   std::shared_ptr<void> any = streamer->prepare()(streamer->mesh(), streamer->centre_x(), streamer->centre_z());
-  prepare_on_main = false;
+  prepare_on_main.store(false, std::memory_order_release);
   std::shared_ptr<Prepared> prepared = std::static_pointer_cast<Prepared>(std::move(any));
   if (!prepared || !prepared->staged) return false;
   follower.set_points(std::move(prepared->road));

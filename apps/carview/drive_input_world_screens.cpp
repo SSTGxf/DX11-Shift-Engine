@@ -235,14 +235,56 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                     host.set_staged_world();
                     world::Spawn rsp;
                     const char* rhow = nullptr;
-                    if (world::choose_spawn(*host.streamer, app.saved_resume_spawn, nullptr, nullptr, rsp, &rhow)) {
+                    const bool chosen =
+                        world::choose_spawn(*host.streamer, app.saved_resume_spawn, nullptr, nullptr, rsp, &rhow);
+                    if (chosen) {
                       vehicle.place({rsp.position[0], rsp.position[1] + 0.03, rsp.position[2]}, rsp.heading);
-                      const drive::Vec3 vp = vehicle.position();
-                      const drive::Vec3 vf = drive::rotate(vehicle.orientation(), {0, 0, 1});
-                      drive::Hit wh;
-                      if (host.streamer->ground().raycast({vp.x, vp.y + 0.8, vp.z}, {0, 1, 0}, 3.5, wh) ||
-                          host.streamer->ground().raycast({vp.x, vp.y + 0.7, vp.z}, vf, 2.5, wh)) {
-                        world::recover(*host.streamer, vehicle);
+                    }
+                    const drive::Vec3 vp = vehicle.position();
+                    const drive::Vec3 vf = drive::rotate(vehicle.orientation(), {0, 0, 1});
+                    const drive::Ground& fiz_g =
+                        host.streamer->uses_collision()
+                            ? static_cast<const drive::Ground&>(host.streamer->mesh_ground())
+                            : host.streamer->ground();
+                    drive::Hit gh{}, wh{};
+                    const bool has_valid_ground =
+                        chosen && fiz_g.raycast({vp.x, vp.y + 1.5, vp.z}, {0, -1, 0}, 4.5, gh) &&
+                        gh.normal.y >= 0.85 && !gh.tyre.is_hand_of_god &&
+                        gh.surface != world::kSurfaceInvisible && gh.surface != world::kSurfaceCameraCollision;
+                    const bool obstructed =
+                        host.streamer->ground().raycast({vp.x, vp.y + 0.8, vp.z}, {0, 1, 0}, 3.5, wh) ||
+                        host.streamer->ground().raycast({vp.x, vp.y + 0.7, vp.z}, vf, 2.5, wh);
+                    if (!has_valid_ground || obstructed) {
+                      bool recovered = world::recover(*host.streamer, vehicle);
+                      if (recovered && host.streamer->uses_collision()) {
+                        const drive::Vec3 rvp = vehicle.position();
+                        drive::Hit rgh{};
+                        recovered = fiz_g.raycast({rvp.x, rvp.y + 1.5, rvp.z}, {0, -1, 0}, 4.5, rgh) &&
+                                    rgh.normal.y >= 0.85 && !rgh.tyre.is_hand_of_god &&
+                                    rgh.surface != world::kSurfaceInvisible &&
+                                    rgh.surface != world::kSurfaceCameraCollision;
+                      }
+                      if (!recovered) {
+                        // Saved coordinate (e.g. from Rally) had no valid Colorado .fiz ground:
+                        // fall back cleanly to the measured Colorado spawn.
+                        const bool prev_async = host.streamer_async;
+                        host.streamer->set_async(false);
+                        std::string ferr;
+                        bool fchanged = false;
+                        if (host.streamer->update(world::kSpawnX, world::kSpawnZ, &fchanged, &ferr) && fchanged &&
+                            host.streamer->prepared()) {
+                          host.ground = &host.streamer->ground();
+                          host.follower.set_ground(&host.streamer->ground());
+                          host.set_staged_world();
+                        }
+                        host.streamer->set_async(prev_async);
+                        world::Spawn fsp{};
+                        if (world::choose_spawn(*host.streamer, nullptr, nullptr, nullptr, fsp)) {
+                          vehicle.place({fsp.position[0], fsp.position[1] + 0.03, fsp.position[2]}, fsp.heading);
+                        } else {
+                          vehicle.place({world::kSpawnX, world::kSpawnY + 0.03, world::kSpawnZ},
+                                        world::spawn_heading());
+                        }
                       }
                     }
                     drawn_before = vehicle.pose();
@@ -691,19 +733,6 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                 map_dirty = true;
                 update_map_selection();
               };
-              auto road_heading_near = [&](double x, double z) -> double {
-                const traffic::Roads* roads =
-                    app.gps_solver.ready() ? &app.gps_solver.roads()
-                                           : (!festival_roads.roads().empty() ? &festival_roads : nullptr);
-                if (!roads) return 0.0;
-                const traffic::RoadHit rhit = roads->nearest(x, z, false, 150.0);
-                if (rhit.road >= 0 && size_t(rhit.road) < roads->roads().size()) {
-                  std::array<double, 2> dir{0.0, 1.0};
-                  roads->point_at(rhit.road, rhit.s, nullptr, &dir);
-                  if (std::hypot(dir[0], dir[1]) > 1e-4) return std::atan2(dir[0], dir[1]);
-                }
-                return 0.0;
-              };
               const bool ftc_map_locked = app.campaign.ftc_active() && app.campaign.ftc().map_locked();
               auto map_fast_travel_or_secondary = [&]() {
                 const drive::Vec3 at = vehicle.position();
@@ -778,7 +807,17 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                       app.audio_host.trigger_ui(audio::UiCue::kError);
                       return;
                     }
-                    map_travel_to(m.x, m.z, road_heading_near(m.x, m.z));
+                    double tx = m.x, tz = m.z, th = 0.0;
+                    double ty = std::numeric_limits<double>::quiet_NaN();
+                    if (app.have_career_catalog) {
+                      if (const auto* site = app.career_catalog.find_site(race::FestivalSite::Kind(m.site_or_hub))) {
+                        tx = site->pos[0];
+                        ty = site->pos[1];
+                        tz = site->pos[2];
+                      }
+                    }
+                    snap_fast_travel_target(tx, tz, th, ty, 500.0);
+                    map_travel_to(tx, tz, th, ty);
                     return;
                   } else if (m.kind == MapMarker::kEvent && player_dist <= 180.0) {
                     close_map();
@@ -806,7 +845,16 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                     app.audio_host.trigger_ui(audio::UiCue::kError);
                     return;
                   }
-                  map_travel_to(target_x, target_z, road_heading_near(target_x, target_z));
+                  double tx = target_x, tz = target_z, th = 0.0;
+                  double ty = std::numeric_limits<double>::quiet_NaN();
+                  const double max_d = (map_selected_marker >= 0) ? 500.0 : 120.0;
+                  if (!snap_fast_travel_target(tx, tz, th, ty, max_d)) {
+                    notice = "MOVE CURSOR NEAR A ROAD TO FAST TRAVEL";
+                    notice_until = vehicle.time() + 3.0;
+                    app.audio_host.trigger_ui(audio::UiCue::kError);
+                    return;
+                  }
+                  map_travel_to(tx, tz, th, ty);
                   return;
                 }
 
@@ -898,6 +946,31 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                       } else if (pkey == "X") {
                         if (ftc_map_locked) {
                           if (map_open_details()) map_dirty = true;
+                        } else if (map_screen_hud.active) {
+                          if (map_selected_marker >= 0 && size_t(map_selected_marker) < cached_map_markers.size() &&
+                              map_marker_is_here(cached_map_markers[size_t(map_selected_marker)])) {
+                            close_map();
+                            const bool h2h_before = festival_mgr && festival_mgr->h2h_active();
+                            activate_world_trigger();
+                            if (!h2h_before && festival_mgr && festival_mgr->h2h_active()) {
+                              app.audio_host.trigger_ui(audio::UiCue::kH2hGo);
+                            }
+                          } else {
+                            map_fast_travel_request();
+                            if (map_dialog != MapDialog::kNone) {
+                              map_dirty = true;
+                            } else if (map_open_details()) {
+                              map_dirty = true;
+                            } else if (map_selected_marker >= 0 &&
+                                       size_t(map_selected_marker) < cached_map_markers.size()) {
+                              const MapMarker& m = cached_map_markers[size_t(map_selected_marker)];
+                              if ((m.kind == MapMarker::kEvent || m.kind == MapMarker::kStreetHub) && !app.race) {
+                                const int hub = m.kind == MapMarker::kStreetHub ? m.site_or_hub : 0;
+                                close_map();
+                                open_events_browser(hub);
+                              }
+                            }
+                          }
                         } else {
                           map_fast_travel_or_secondary();
                         }

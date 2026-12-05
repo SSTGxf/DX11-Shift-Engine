@@ -53,8 +53,25 @@ class UpgradeShop {
   int stats_view_mode() const { return stats_view_mode_; }
   void cycle_stats_view() { stats_view_mode_ = (stats_view_mode_ + 1) % 3; }
   bool confirm_open() const { return confirm_open_; }
-  void open_confirm() { confirm_open_ = true; }
+  void open_confirm() { confirm_open_ = true; rally_kit_confirm_open_ = false; }
   void close_confirm() { confirm_open_ = false; }
+  // Horizon Rally Conversion Kit inspection & confirmation popup in Dak's Workshop.
+  void set_rally_installed(bool installed) { rally_installed_ = installed; }
+  bool rally_installed() const { return rally_installed_; }
+  garage::RallyKitStatus rally_kit_status() const;
+  bool rally_kit_available() const;
+  bool rally_kit_confirm_open() const { return rally_kit_confirm_open_; }
+  void open_rally_kit_confirm() {
+    if (rally_kit_available()) {
+      rally_kit_confirm_open_ = true;
+      confirm_open_ = false;
+    }
+  }
+  void close_rally_kit_confirm() { rally_kit_confirm_open_ = false; }
+  bool rally_kit_include_aero() const { return rally_kit_include_aero_; }
+  void toggle_rally_kit_aero() { rally_kit_include_aero_ = !rally_kit_include_aero_; }
+  std::string rally_kit_confirm_title() const;
+  std::string rally_kit_confirm_body(int discount_percent, int64_t credits) const;
   int64_t pending_fit_cost(int discount_percent) const;
   bool can_fit_selected() const;
   std::string confirm_title() const;
@@ -203,6 +220,9 @@ class UpgradeShop {
   bool auto_upgrade_only_ = false;
   int stats_view_mode_ = 0;  // 0 = Ratings, 1 = Tech Specs, 2 = Performance & Dyno
   bool confirm_open_ = false;
+  bool rally_installed_ = true;
+  bool rally_kit_confirm_open_ = false;
+  bool rally_kit_include_aero_ = true;
   bool changed_ = false;
   bool visual_dirty_ = false;
   bool metric_units_ = false;

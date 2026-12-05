@@ -999,6 +999,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
           menu->note_shown(now);
           carview::fill_pause_screen(*menu, now, pause_screen);
+          pause_screen.rally_champion = app.rally_catalog.loaded && app.rally_catalog.champion_unlocked(app.saved);
           if (menu->screen == PauseMenu::Screen::kSponsorChallenges && app.have_skills_data) {
             pause_sponsors = sponsor_rows();
             pause_screen.sponsors = &pause_sponsors;
@@ -1150,6 +1151,13 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             club_pick = 2 < clist.size() ? 2 : 0;
           }
         }
+        {
+          static bool s_last_rally_hub_audio = false;
+          if (app.rally_hub_open != s_last_rally_hub_audio) {
+            s_last_rally_hub_audio = app.rally_hub_open;
+            app.audio_host.set_rally_hub_audio(app.rally_hub_open);
+          }
+        }
         if (app.race && app.race->is_stage() && (race_hud.phase == carview::RaceHud::kRacing || app.demo_rally_stage)) {
           rally_stage_hud.active = true;
           rally_stage_hud.championship_name = app.rally_session.active() ? app.rally_session.title() : "BEAUMONT RALLY";
@@ -1162,11 +1170,62 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           rally_stage_hud.splits_passed = int(app.race->split_times().size());
           rally_stage_hud.last_split_delta = app.race->last_split_delta();
           rally_stage_hud.last_split_age = race_hud.clock - app.race->last_split_at();
+          rally_stage_hud.overall_place = app.rally_session.active() ? app.rally_session.player_overall_place() : 0;
           rally_stage_hud.pace = app.race->codriver().hud(race_hud.clock);
+          if (!app.rally_session.overall_standings().empty()) {
+            for (const auto& row : app.rally_session.overall_standings()) {
+              if (row.is_player && !row.name.empty()) {
+                rally_stage_hud.player_name = row.name;
+                break;
+              }
+            }
+          }
+          if (rally_stage_hud.player_name.empty()) rally_stage_hud.player_name = "YOU";
+
+          // Evaluate live Rally split rival comparison via RallyChampionshipSession::evaluate_split.
+          static int s_last_split_count = 0;
+          static int s_last_split_stage = -1;
+          static int64_t s_last_split_event = 0;
+          static race::RallySplitComparison s_split_cmp{};
+          const int64_t cur_ev = app.rally_session.active() ? app.rally_session.event_id() : 0;
+          if (rally_stage_hud.splits_passed <= 0 || rally_stage_hud.stage_number != s_last_split_stage ||
+              cur_ev != s_last_split_event) {
+            s_last_split_count = 0;
+            s_last_split_stage = rally_stage_hud.stage_number;
+            s_last_split_event = cur_ev;
+            s_split_cmp = {};
+          }
+          if (app.rally_session.active() && rally_stage_hud.splits_passed > 0 &&
+              !app.race->split_times().empty()) {
+            if (rally_stage_hud.splits_passed != s_last_split_count) {
+              const int split_idx = rally_stage_hud.splits_passed - 1;
+              const double player_split_s = app.race->split_times().back();
+              const int prev_place = (s_last_split_count > 0 && s_split_cmp.valid)
+                                         ? s_split_cmp.cur_place
+                                         : rally_stage_hud.overall_place;
+              s_split_cmp = app.rally_session.evaluate_split(split_idx, player_split_s, prev_place);
+              s_last_split_count = rally_stage_hud.splits_passed;
+            }
+            if (s_split_cmp.valid) {
+              rally_stage_hud.split_prev_place = s_split_cmp.prev_place;
+              rally_stage_hud.split_cur_place = s_split_cmp.cur_place;
+              rally_stage_hud.split_rival_place = s_split_cmp.rival_place;
+              rally_stage_hud.split_rival_name = s_split_cmp.rival_name;
+              rally_stage_hud.split_rival_time_s = s_split_cmp.rival_split_s;
+              rally_stage_hud.split_player_time_s = app.race->split_times().back();
+              rally_stage_hud.last_split_delta = s_split_cmp.delta_to_rival_s;
+            }
+          }
           if (app.demo_rally_stage && rally_stage_hud.splits_passed == 0) {
             rally_stage_hud.splits_passed = 1;
             rally_stage_hud.last_split_delta = -1.42;
             rally_stage_hud.last_split_age = 0.8;
+            rally_stage_hud.split_prev_place = 2;
+            rally_stage_hud.split_cur_place = 1;
+            rally_stage_hud.split_rival_place = 2;
+            rally_stage_hud.split_rival_name = "M. ROSSI";
+            rally_stage_hud.split_rival_time_s = 34.85;
+            rally_stage_hud.split_player_time_s = 33.43;
           }
           if (app.demo_rally_stage && !rally_stage_hud.pace.active) {
             rally_stage_hud.splits_passed = std::max(1, rally_stage_hud.splits_passed);
@@ -1190,16 +1249,43 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           const int disc = discount();
           app.saved.credits = app.career.credits;
           const auto db_ptr = app.parts_db.valid() ? app.parts_db.get() : std::shared_ptr<cars::PartsDb>{};
+          const auto rally_ghosts_dir =
+              app.save_path.empty() ? std::filesystem::path{} : (app.save_path.parent_path() / "ghosts");
           rally_hub_state = carview::make_rally_hub_state(app.rally_catalog, app.saved, app.have_garage ? &app.career_garage : nullptr,
                                                           db_ptr.get(), app.class_bands, app.car, clid, d.car_pi, disc,
-                                                          app.rally_hub_selected, app.rally_notice);
+                                                          app.rally_hub_selected, app.rally_notice, rally_ghosts_dir,
+                                                          &hub_phys_settings, &hub_pi_cfg,
+                                                          slice12.trainer.effective_any_car());
           rally_hub_state.track_layout = app.rally_hub_track_layout;
           // No ticket yet (the intro heats quit): the EXTRAS, whose first row
           // runs the heats again.
           rally_hub_state.extras_open = app.rally_hub_extras || rally_hub_state.tickets == 0;
           rally_hub_state.extras_selected = app.rally_hub_extra_selected;
+          // Copy live Rally Rivals picker overlay state owned by app.rally_hub.
+          rally_hub_state.rivals_picker_open = app.rally_hub.rivals_picker_open;
+          rally_hub_state.rivals_event_id = app.rally_hub.rivals_event_id;
+          rally_hub_state.rivals_event_name = app.rally_hub.rivals_event_name;
+          rally_hub_state.rivals_stage_idx = app.rally_hub.rivals_stage_idx;
+          rally_hub_state.rivals_tier_idx = app.rally_hub.rivals_tier_idx;
+          rally_hub_state.rivals_use_loaner = app.rally_hub.rivals_use_loaner;
+          rally_hub_state.rivals_loaner_idx = app.rally_hub.rivals_loaner_idx;
+          rally_hub_state.rivals_cursor = app.rally_hub.rivals_cursor;
+          rally_hub_state.rivals_stages = app.rally_hub.rivals_stages;
+          rally_hub_state.rivals_tiers = app.rally_hub.rivals_tiers;
+          rally_hub_state.rivals_pb_time_s = app.rally_hub.rivals_pb_time_s;
+          rally_hub_state.rivals_pb_clean = app.rally_hub.rivals_pb_clean;
+          if (app.rally_hub_kit_confirm && app.have_garage && db_ptr && db_ptr->is_open()) {
+            if (const garage::Car* sc = app.career_garage.selected_car()) {
+              carview::populate_rally_kit_confirm(
+                  rally_hub_state, app.career_garage, *db_ptr, sc->id, disc, app.rally_hub_kit_aero,
+                  app.rally_hub_kit_event, app.rally_hub_kit_max_class,
+                  &hub_phys_settings, &hub_pi_cfg, !app.class_bands.empty() ? &app.class_bands : nullptr);
+              rally_hub_state.kit_confirm_cursor = app.rally_hub_kit_cursor;
+            }
+          }
           // The quit popup brings its own A OK / B CANCEL bar.
-          rally_hub_state.help_hidden = app.rally_hub_tutorial != 0 || rally_entry != carview::RallyEntryPopup::kNone;
+          rally_hub_state.help_hidden = app.rally_hub_tutorial != 0 || rally_entry != carview::RallyEntryPopup::kNone ||
+                                        rally_hub_state.kit_confirm_open || rally_hub_state.rivals_picker_open;
           d.rally_hub = &rally_hub_state;
         }
         if (app.rally_service_open && app.rally_session.active()) {
@@ -1212,6 +1298,13 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           rally_service_state = carview::make_rally_service_state(app.rally_session, d.car_name, d.car_class, d.car_pi,
                                                                   dmg_pct, app.rally_service_repaired,
                                                                   app.rally_service_selected, app.rally_notice);
+          if (const auto* ch = app.rally_catalog.find_championship(app.rally_session.event_id())) {
+            rally_service_state.event_logo =
+                !ch->event_logo.empty() ? ch->event_logo
+                                        : (ch->series_id >= 1 && ch->series_id <= 8
+                                               ? ("RLY_S_00" + std::to_string(ch->series_id))
+                                               : std::string{});
+          }
           rally_service_state.show_table = app.rally_service_table;
           d.rally_service = &rally_service_state;
         }
@@ -1303,8 +1396,8 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         }
         if (!campaign_hide_hud && !fullscreen_replace_ui) carview::build_drive_hud(list, d, float(width), float(height));
         // Brief white flash on confirming START RACE (CAMERAS.md:85, UI_LAYOUTS.md:121-125).
-        if (pre_race_blend_t >= 0.0 && pre_race_blend_t < 0.12) {
-          const float fa = float(std::clamp(1.0 - pre_race_blend_t / 0.12, 0.0, 1.0)) * 0.65f;
+        if (pre_race_flash_t >= 0.0 && pre_race_flash_t < 0.12) {
+          const float fa = float(std::clamp(1.0 - pre_race_flash_t / 0.12, 0.0, 1.0)) * 0.65f;
           list.fullscreen_backdrop(0.0f, 0.0f, float(width), float(height),
                                    carview::ui::rgba(255, 255, 255, uint8_t(fa * 255.0f)));
         }
@@ -1850,6 +1943,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         } else if (shop.is_open()) {
           list.clear();
           shop.set_metric_units(app.metric_units);
+          shop.set_rally_installed(app.rally_catalog.loaded || app.saved.has_rally);
           carview::draw_upgrade_shop_hud(list, float(width), float(height), shop, app.class_bands, discount(),
                                          app.career.credits, carview::car_name(app.car),
                                          vehicle.time() < notice_until ? notice : std::string(), app.metric_units);

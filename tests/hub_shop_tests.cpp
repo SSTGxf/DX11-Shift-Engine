@@ -983,11 +983,17 @@ void test_disc_hub_shops_and_garage() {
       CHECK(autoshow.step() == carview::AutoshowStep::kColorSelect);
       CHECK(autoshow.breadcrumb_text().find("SELECT PAINT") != std::string::npos);
 
-      // Retail Autoshow Color Select keeps factory paint finish and stock calipers only.
+      // Autoshow Color Select supports finish cycling by default and locks to factory when disabled.
+      autoshow.cycle_paint_finish(1);
+      CHECK(autoshow.paint_finish() != carview::AutoshowPaintFinish::kFactory);
+      autoshow.set_paint_finish(carview::AutoshowPaintFinish::kMatte);
+      CHECK(autoshow.paint_finish() == carview::AutoshowPaintFinish::kMatte);
+      autoshow.set_extra_finishes_enabled(false);
+      CHECK(autoshow.paint_finish() == carview::AutoshowPaintFinish::kFactory);
       autoshow.cycle_paint_finish(1);
       CHECK(autoshow.paint_finish() == carview::AutoshowPaintFinish::kFactory);
-      autoshow.set_paint_finish(carview::AutoshowPaintFinish::kMatte);
-      CHECK(autoshow.paint_finish() == carview::AutoshowPaintFinish::kFactory);
+      autoshow.set_extra_finishes_enabled(true);
+      autoshow.set_paint_finish(carview::AutoshowPaintFinish::kFactory);
       autoshow.cycle_caliper_option(1);
       CHECK(!autoshow.selected_caliper().active);
       const cars::CarPaintSpec pspec = autoshow.preview_paint_spec();

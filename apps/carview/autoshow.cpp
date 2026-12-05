@@ -8,11 +8,20 @@
 #include <cstdio>
 #include <map>
 
+#include "games/fh1/gameplay/club_menu.h"
 #include "drive/trainer.h"
 #include "game_hud.h"
 
 namespace carview {
 namespace {
+
+constexpr bool is_club_bonus_car(int64_t car_id) {
+  // 1000 Club Expansion Pack (puboffer 2700) free first-claim bonus cars:
+  // 1515 = 1956 Ford F-100, 1682 = 1995 RUF CTR2.
+  return car_id == 1515 || car_id == 1682;
+}
+
+std::map<int64_t, int64_t> g_club_bonus_regular_cost;
 
 std::string lower(std::string s) {
   for (char& c : s) c = char(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
@@ -193,6 +202,20 @@ bool Autoshow::open(const cars::PartsDb& db, const std::set<std::string>& baked,
             }
           },
           nullptr);
+  db.each("SELECT Ordinal, Sequence, HasColor2, Color2 FROM Combo_Colors_Exceptions WHERE HasColor2 != 0", {},
+          [&](sqlite3_stmt* st) {
+            auto it = swatches_by_car.find(sqlite3_column_int64(st, 0));
+            if (it == swatches_by_car.end()) return;
+            const int64_t seq = sqlite3_column_int64(st, 1);
+            const uint32_t col2 = uint32_t(sqlite3_column_int64(st, 3));
+            for (auto& sw : it->second) {
+              if (sw.sequence == seq && !sw.has_secondary && col2 != sw.rgb) {
+                sw.has_secondary = true;
+                sw.secondary_rgb = col2;
+              }
+            }
+          },
+          nullptr);
 
   // Cache full Data_Car metadata for cars already in the player's garage so
   // live comparison resolves real car names & stock ratings even when the
@@ -222,11 +245,35 @@ bool Autoshow::open(const cars::PartsDb& db, const std::set<std::string>& baked,
     }
   }
 
+  std::set<int64_t> initially_owned;
+  if (owned_garage) {
+    for (const auto& gc : owned_garage->cars) initially_owned.insert(gc.car_id);
+  }
+  std::set<int64_t> club_2700_db_cars;
+  db.each(
+      "SELECT m.ContentId FROM ContentOffersMapping m JOIN ContentOffers o ON o.OfferId = m.OfferId "
+      "WHERE m.ContentType = 1 AND o.PubOfferingID = 2700",
+      {},
+      [&](sqlite3_stmt* st) { club_2700_db_cars.insert(sqlite3_column_int64(st, 0)); },
+      nullptr);
+  const bool club_installed_now = club_pack_installed();
+
   for (auto& c : all) {
     const drive::HiddenCarInfo* hc = include_hidden ? drive::find_hidden_car(c.id) : nullptr;
     if (hc && c.base_cost <= 0) c.base_cost = hc->fallback_cost;
-    if (c.base_cost <= 0) continue;
-    c.base_cost = pacing.scale_price(c.base_cost, c.is_dlc);
+    const bool is_free_club_bonus =
+        is_club_bonus_car(c.id) &&
+        (club_installed_now || (c.is_dlc && club_2700_db_cars.count(c.id) != 0)) &&
+        !initially_owned.count(c.id);
+    if (is_club_bonus_car(c.id) && c.base_cost > 0) {
+      g_club_bonus_regular_cost[c.id] = pacing.scale_price(c.base_cost, c.is_dlc);
+    }
+    if (is_free_club_bonus) {
+      c.base_cost = 0;
+    } else {
+      if (c.base_cost <= 0) continue;
+      c.base_cost = pacing.scale_price(c.base_cost, c.is_dlc);
+    }
     if (!baked.empty() && !baked.count(lower(c.media_name))) continue;
     // SPEC-AUTOSHOW-PAINT: 2-car tutorial list (ids 1323 and 1009).
     if (tutorial_mode_ && c.id != 1323 && c.id != 1009) continue;
@@ -830,6 +877,7 @@ cars::CarPaintSpec Autoshow::preview_paint_spec() const {
   if (const AutoshowSwatch* sw = selected_swatch()) {
     spec.body.active = true;
     spec.body.rgb = sw->rgb;
+    if (sw->has_secondary) spec.body.sec_rgb = sw->secondary_rgb;
     if (!extra_finishes_enabled_ || paint_finish_ == AutoshowPaintFinish::kFactory) {
       spec.body.finish = sw->metallic ? cars::PaintFinish::kMetallic : cars::PaintFinish::kNormal;
     } else {
@@ -884,7 +932,8 @@ bool Autoshow::request_buy_confirm(int64_t credits, std::string& message) {
     return false;
   }
   buy_confirm_open_ = true;
-  message = "CONFIRM PURCHASE FOR " + credits_text(entry->dealer.base_cost) + " CR";
+  message = entry->dealer.base_cost <= 0 ? std::string("CLAIM FREE 1000 CLUB BONUS CAR")
+                                         : ("CONFIRM PURCHASE FOR " + credits_text(entry->dealer.base_cost) + " CR");
   return true;
 }
 
@@ -895,7 +944,7 @@ bool Autoshow::buy(const cars::PartsDb& db, garage::Garage& g, int64_t& credits,
     message = empty_reason_.empty() ? "no car selected" : empty_reason_;
     return false;
   }
-  const cars::DealerCar& c = entry->dealer;
+  const cars::DealerCar c = entry->dealer;
   if (credits < c.base_cost) {
     message = "insufficient CR: " + credits_text(c.base_cost) + " CR";
     buy_confirm_open_ = false;
@@ -908,9 +957,19 @@ bool Autoshow::buy(const cars::PartsDb& db, garage::Garage& g, int64_t& credits,
   if (!garage::buy_car(g, c.id, c.base_cost, c.performance_index, int(c.class_id), colour_seq, stock, credits, &id))
     return false;
   owned_car_ids_.insert(c.id);
+  const bool was_free_bonus = (is_club_bonus_car(c.id) && c.base_cost == 0);
+  if (was_free_bonus) {
+    if (auto it = g_club_bonus_regular_cost.find(c.id); it != g_club_bonus_regular_cost.end() && it->second > 0) {
+      for (auto& cat : catalog_)
+        if (cat.dealer.id == c.id) cat.dealer.base_cost = it->second;
+      for (auto& vis : visible_)
+        if (vis.dealer.id == c.id) vis.dealer.base_cost = it->second;
+    }
+  }
   buy_confirm_open_ = false;
   media = c.media_name;
-  message = car_name(c.media_name) + " bought for " + credits_text(c.base_cost) + " CR";
+  message = was_free_bonus ? (car_name(c.media_name) + " claimed FREE (1000 Club bonus)")
+                           : (car_name(c.media_name) + " bought for " + credits_text(c.base_cost) + " CR");
   return true;
 }
 

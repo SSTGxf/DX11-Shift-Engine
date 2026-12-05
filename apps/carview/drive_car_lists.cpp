@@ -120,6 +120,28 @@ std::string model_of(const std::string& display, const std::string& make) {
   return display;
 }
 
+void stamp_club_medals(const DriveApp& app, carview::CarTile& tile, int64_t car_id) {
+  if (!app.club_loaded || car_id <= 0) return;
+  const auto cit = app.club_data.cars.find(car_id);
+  if (cit == app.club_data.cars.end()) return;
+  const drive::SavedClubCar* rec = nullptr;
+  for (const auto& sc : app.saved.club) {
+    if (sc.car_id == car_id) {
+      rec = &sc;
+      break;
+    }
+  }
+  std::vector<bool> completed;
+  if (rec) {
+    completed.reserve(cit->second.size());
+    for (size_t i = 0; i < cit->second.size(); ++i)
+      completed.push_back(i < rec->challenges.size() && rec->challenges[i].second);
+  }
+  const auto cm = freeroam::club::car_medals(app.club_data, car_id, rec ? &completed : nullptr);
+  tile.club_medals_earned = cm.earned;
+  tile.club_medals_total = cm.available;
+}
+
 }  // namespace
 
 void DriveSession::fill_autoshow_list(carview::CarListHud& out) {
@@ -131,7 +153,8 @@ void DriveSession::fill_autoshow_list(carview::CarListHud& out) {
   for (const auto& c : autoshow.visible_cars()) {
     carview::CarTile tile;
     tile.car_id = c.dealer.id;
-    tile.cursor = carview::car_list_credits(c.dealer.base_cost);
+    tile.cursor = c.dealer.base_cost <= 0 ? std::string("FREE") : carview::car_list_credits(c.dealer.base_cost);
+    stamp_club_medals(app, tile, c.dealer.id);
     out.tiles.push_back(std::move(tile));
   }
   out.selected = int(autoshow.selected_index());
@@ -175,14 +198,16 @@ void DriveSession::fill_autoshow_list(carview::CarListHud& out) {
             : std::string("SELECTED CAR");
     const int64_t cost = sel ? sel->dealer.base_cost : 0;
     const bool can_afford = cost <= app.career.credits;
-    std::string msg = "Buy " + car_label + " for " + carview::car_list_credits(cost) + "?";
+    std::string msg = cost <= 0 ? ("Claim " + car_label + " for FREE (1000 Club bonus)?")
+                                : ("Buy " + car_label + " for " + carview::car_list_credits(cost) + "?");
     if (can_afford) {
       msg += "\nRemaining credits: " + carview::car_list_credits(app.career.credits - cost);
     } else {
       msg += "\nInsufficient credits (" + carview::car_list_credits(app.career.credits) + " available).";
     }
     out.popup = {true, "CONFIRM PURCHASE", std::move(msg),
-                 {{"A", can_afford ? "BUY CAR" : carview::text_of(t::kOk)}, {"B", carview::text_of(t::kBack)}}};
+                 {{"A", can_afford ? (cost <= 0 ? "CLAIM FREE" : "BUY CAR") : carview::text_of(t::kOk)},
+                  {"B", carview::text_of(t::kBack)}}};
   }
 }
 
@@ -248,14 +273,16 @@ void DriveSession::fill_make_list(carview::MakeListHud& out) {
             : std::string("SELECTED CAR");
     const int64_t cost = sel ? sel->dealer.base_cost : 0;
     const bool can_afford = cost <= app.career.credits;
-    std::string msg = "Buy " + car_label + " for " + carview::car_list_credits(cost) + "?";
+    std::string msg = cost <= 0 ? ("Claim " + car_label + " for FREE (1000 Club bonus)?")
+                                : ("Buy " + car_label + " for " + carview::car_list_credits(cost) + "?");
     if (can_afford) {
       msg += "\nRemaining credits: " + carview::car_list_credits(app.career.credits - cost);
     } else {
       msg += "\nInsufficient credits (" + carview::car_list_credits(app.career.credits) + " available).";
     }
     out.popup = {true, "CONFIRM PURCHASE", std::move(msg),
-                 {{"A", can_afford ? "BUY CAR" : carview::text_of(t::kOk)}, {"B", carview::text_of(t::kBack)}}};
+                 {{"A", can_afford ? (cost <= 0 ? "CLAIM FREE" : "BUY CAR") : carview::text_of(t::kOk)},
+                  {"B", carview::text_of(t::kBack)}}};
   }
 }
 
@@ -288,6 +315,7 @@ void DriveSession::fill_garage_list(carview::CarListHud& out) {
           break;
         case freeroam::kBarnCollected:
           tile.cursor = carview::text_of(t::kBarnCollected);
+          stamp_club_medals(app, tile, barns[bi].car_id);
           break;
         default:
           tile.state = carview::CarTileState::kUndiscovered;
@@ -311,6 +339,8 @@ void DriveSession::fill_garage_list(carview::CarListHud& out) {
     for (const auto& e : vis) {
       carview::CarTile tile;
       tile.car_id = e.car_id;
+      tile.is_current = e.is_current;
+      stamp_club_medals(app, tile, e.car_id);
       out.tiles.push_back(std::move(tile));
     }
     out.selected = int(garage_browser.selected_index());

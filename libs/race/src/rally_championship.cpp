@@ -1,6 +1,7 @@
 #include "race/rally_championship.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -249,7 +250,7 @@ bool RallyCatalog::champion_unlocked(const drive::DriveSave& save) const {
   for (const auto& ch : championships) {
     if (ch.unlocks_event_id != 0) continue;
     for (const auto& [eid, place] : save.event_results) {
-      if (eid == ch.event_id && place >= 1 && place <= 3) return true;
+      if (eid == ch.event_id && place == 1) return true;
     }
   }
   return false;
@@ -373,78 +374,153 @@ bool load_rally_catalog(const std::filesystem::path& state_root, const cars::Par
         "order by sp.TrackId, sp.Split",
         {}, [&](sqlite3_stmt* st) { split_map[sqlite3_column_int64(st, 0)].push_back(sqlite3_column_double(st, 1)); });
 
+  // 5b. Probe optional schema columns and EventUIColors table.
+  bool ev_has_tod_start = false, ev_has_tod_end = false, ev_has_logo = false;
+  bool trk_has_logo_small = false;
+  bool has_ui_colors_table = false;
+  auto lower_str = [](std::string s) {
+    for (char& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    return s;
+  };
+  query("PRAGMA table_info(Events)", {}, [&](sqlite3_stmt* st) {
+    const std::string c = lower_str(col_text(st, 1));
+    if (c == "timeofdaystart") ev_has_tod_start = true;
+    else if (c == "timeofdayend") ev_has_tod_end = true;
+    else if (c == "eventlogo") ev_has_logo = true;
+  });
+  query("PRAGMA table_info(Tracks)", {}, [&](sqlite3_stmt* st) {
+    if (lower_str(col_text(st, 1)) == "logosmall") trk_has_logo_small = true;
+  });
+  query("select 1 from sqlite_master where type = 'table' and name = 'EventUIColors' limit 1", {},
+        [&](sqlite3_stmt*) { has_ui_colors_table = true; });
+
+  std::map<int64_t, std::array<uint32_t, 7>> ui_color_map;
+  if (has_ui_colors_table) {
+    query("select EventId, Color1, Color2, Color3, Color4, Color5, Color6, Color7 from EventUIColors", {},
+          [&](sqlite3_stmt* st) {
+            const int64_t eid = sqlite3_column_int64(st, 0);
+            std::array<uint32_t, 7> cols{};
+            for (int i = 0; i < 7; ++i) cols[size_t(i)] = uint32_t(sqlite3_column_int64(st, 1 + i)) & 0xFFFFFFu;
+            ui_color_map[eid] = cols;
+          });
+  }
+
+  auto norm_tod = [](double sec) {
+    double r = std::fmod(sec, 86400.0);
+    if (r < 0.0) r += 86400.0;
+    return r;
+  };
+
   // 6. MultiStageSeriesEvents (7 championships in hub order).
-  if (!query("select m.Id, m.EventId, e.HorizonEventID, e.Name, e.TargetClass, e.CashPrize, e.UnlockPointsReq, "
-             "e.EventTicket, e.RestrictionDescription from MultiStageSeriesEvents m join Events e on e.Id = m.EventId order by m.Id",
-             {}, [&](sqlite3_stmt* st) {
-               RallyChampionshipDef ch;
-               ch.series_id = sqlite3_column_int(st, 0);
-               ch.event_id = sqlite3_column_int64(st, 1);
-               ch.horizon_id = col_text(st, 2);
-               ch.name = resolve_text(strings, col_text(st, 3), default_championship_name(ch.horizon_id));
-               ch.target_class = sqlite3_column_int(st, 4);
-               ch.cash_prize = sqlite3_column_int64(st, 5);
-               ch.unlock_points_req = sqlite3_column_int(st, 6);
-               ch.event_ticket = col_text(st, 7);
-               ch.restriction = resolve_text(strings, col_text(st, 8), {});
-               if (auto it = unlock_map.find(ch.event_id); it != unlock_map.end()) ch.unlocks_event_id = it->second;
-               out.championships.push_back(std::move(ch));
-             })) {
+  const std::string msse_sql =
+      std::string("select m.Id, m.EventId, e.HorizonEventID, e.Name, e.TargetClass, e.CashPrize, e.UnlockPointsReq, "
+                  "e.EventTicket, e.RestrictionDescription, ") +
+      (ev_has_logo ? "coalesce(e.EventLogo, '')" : "''") +
+      " from MultiStageSeriesEvents m join Events e on e.Id = m.EventId order by m.Id";
+  if (!query(msse_sql.c_str(), {}, [&](sqlite3_stmt* st) {
+        RallyChampionshipDef ch;
+        ch.series_id = sqlite3_column_int(st, 0);
+        ch.event_id = sqlite3_column_int64(st, 1);
+        ch.horizon_id = col_text(st, 2);
+        ch.name = resolve_text(strings, col_text(st, 3), default_championship_name(ch.horizon_id));
+        ch.target_class = sqlite3_column_int(st, 4);
+        ch.cash_prize = sqlite3_column_int64(st, 5);
+        ch.unlock_points_req = sqlite3_column_int(st, 6);
+        ch.event_ticket = col_text(st, 7);
+        ch.restriction = resolve_text(strings, col_text(st, 8), {});
+        ch.event_logo = col_text(st, 9);
+        if (auto it = ui_color_map.find(ch.event_id); it != ui_color_map.end()) {
+          ch.ui_colors = it->second;
+          ch.has_ui_colors = true;
+        }
+        if (auto it = unlock_map.find(ch.event_id); it != unlock_map.end()) ch.unlocks_event_id = it->second;
+        out.championships.push_back(std::move(ch));
+      })) {
     close_owned();
     return false;
   }
 
   // 7. MultiStageSeriesRaces (28 stages across the 7 championships).
+  const std::string stage_sql =
+      std::string("select msr.StageIndex, msr.EventId, e.HorizonEventID, e.Name, r.TrackId, t.RouteId, t.DisplayName, "
+                  "t.Length, t.StartLine, t.FinishLine, t.DevName, ") +
+      (ev_has_tod_start ? "e.TimeOfDayStart" : "NULL") + ", " +
+      (ev_has_tod_end ? "e.TimeOfDayEnd" : "NULL") + ", " +
+      (trk_has_logo_small ? "coalesce(t.LogoSmall, '')" : "''") +
+      " from MultiStageSeriesRaces msr "
+      "join Events e on e.Id = msr.EventId "
+      "join Races r on r.EventId = msr.EventId "
+      "join Tracks t on t.id = r.TrackId "
+      "where msr.MultiStageSeriesEventId = ? order by msr.StageIndex";
   for (auto& ch : out.championships) {
-    if (!query("select msr.StageIndex, msr.EventId, e.HorizonEventID, e.Name, r.TrackId, t.RouteId, t.DisplayName, "
-               "t.Length, t.StartLine, t.FinishLine, t.DevName "
-               "from MultiStageSeriesRaces msr "
-               "join Events e on e.Id = msr.EventId "
-               "join Races r on r.EventId = msr.EventId "
-               "join Tracks t on t.id = r.TrackId "
-               "where msr.MultiStageSeriesEventId = ? order by msr.StageIndex",
-               {std::to_string(ch.series_id)}, [&](sqlite3_stmt* st) {
-                 RallyStageInfo s;
-                 s.stage_index = sqlite3_column_int(st, 0);
-                 s.event_id = sqlite3_column_int64(st, 1);
-                 s.horizon_id = col_text(st, 2);
-                 s.track_id = sqlite3_column_int64(st, 4);
-                 s.route_id = sqlite3_column_int(st, 5);
-                 const std::string fallback = ch.name + " - Stage " + std::to_string(s.stage_index);
-                 s.name = resolve_text(strings, col_text(st, 6), resolve_text(strings, col_text(st, 3), fallback));
-                 s.track.track_id = s.track_id;
-                 s.track.route_id = s.route_id;
-                 s.track.length = sqlite3_column_double(st, 7);
-                 s.track.start_line = sqlite3_column_double(st, 8);
-                 s.track.finish_line = sqlite3_column_double(st, 9);
-                 s.dev_name = col_text(st, 10);
-                 if (auto it = split_map.find(s.track_id); it != split_map.end()) s.track.splits = it->second;
-                 if (auto it = timings.best_splits.find(s.track_id); it != timings.best_splits.end())
-                   s.track.best = it->second;
-                 ch.stages.push_back(std::move(s));
-               })) {
+    if (!query(stage_sql.c_str(), {std::to_string(ch.series_id)}, [&](sqlite3_stmt* st) {
+          RallyStageInfo s;
+          s.stage_index = sqlite3_column_int(st, 0);
+          s.event_id = sqlite3_column_int64(st, 1);
+          s.horizon_id = col_text(st, 2);
+          s.track_id = sqlite3_column_int64(st, 4);
+          s.route_id = sqlite3_column_int(st, 5);
+          const std::string fallback = ch.name + " - Stage " + std::to_string(s.stage_index);
+          s.name = resolve_text(strings, col_text(st, 6), resolve_text(strings, col_text(st, 3), fallback));
+          s.track.track_id = s.track_id;
+          s.track.route_id = s.route_id;
+          s.track.length = sqlite3_column_double(st, 7);
+          s.track.start_line = sqlite3_column_double(st, 8);
+          s.track.finish_line = sqlite3_column_double(st, 9);
+          s.dev_name = col_text(st, 10);
+          if (ev_has_tod_start && sqlite3_column_type(st, 11) != SQLITE_NULL) {
+            const double ts = sqlite3_column_double(st, 11);
+            const double te =
+                (ev_has_tod_end && sqlite3_column_type(st, 12) != SQLITE_NULL) ? sqlite3_column_double(st, 12) : -1.0;
+            if (ts > 0.0 || te > 0.0) {
+              s.time_of_day_start_s = norm_tod(ts);
+              if (te > 0.0) s.time_of_day_end_s = norm_tod(te);
+            }
+          }
+          s.logo_texture = col_text(st, 13);
+          if (auto it = split_map.find(s.track_id); it != split_map.end()) s.track.splits = it->second;
+          if (auto it = timings.best_splits.find(s.track_id); it != timings.best_splits.end())
+            s.track.best = it->second;
+          ch.stages.push_back(std::move(s));
+        })) {
       close_owned();
       return false;
     }
   }
 
   // 8. RALLY_HEATS (EventId 279, route 24, WRX twin 1626).
-  query("select e.Id, e.Name, e.CashPrize, e.PlayerCarId, r.TrackId, t.RouteId, t.Length, t.StartLine, t.FinishLine "
-        "from Events e join Races r on r.EventId = e.Id join Tracks t on t.id = r.TrackId "
-        "where e.HorizonEventID = 'RALLY_HEATS' limit 1",
-        {}, [&](sqlite3_stmt* st) {
-          out.heats.event_id = sqlite3_column_int64(st, 0);
-          out.heats.name = resolve_text(strings, col_text(st, 1), "Horizon Rally Heats");
-          out.heats.cash_prize = sqlite3_column_int64(st, 2);
-          out.heats.player_car_id = sqlite3_column_int64(st, 3);
-          out.heats.track.track_id = sqlite3_column_int64(st, 4);
-          out.heats.route_id = out.heats.track.route_id = sqlite3_column_int(st, 5);
-          out.heats.track.length = sqlite3_column_double(st, 6);
-          out.heats.track.start_line = sqlite3_column_double(st, 7);
-          out.heats.track.finish_line = sqlite3_column_double(st, 8);
-          if (auto it = timings.best_splits.find(out.heats.track.track_id); it != timings.best_splits.end())
-            out.heats.track.best = it->second;
-        });
+  const std::string heats_sql =
+      std::string("select e.Id, e.Name, e.CashPrize, e.PlayerCarId, r.TrackId, t.RouteId, t.Length, t.StartLine, "
+                  "t.FinishLine, ") +
+      (ev_has_tod_start ? "e.TimeOfDayStart" : "NULL") + ", " +
+      (ev_has_tod_end ? "e.TimeOfDayEnd" : "NULL") +
+      " from Events e join Races r on r.EventId = e.Id join Tracks t on t.id = r.TrackId "
+      "where e.HorizonEventID = 'RALLY_HEATS' limit 1";
+  query(heats_sql.c_str(), {}, [&](sqlite3_stmt* st) {
+    out.heats.event_id = sqlite3_column_int64(st, 0);
+    out.heats.name = resolve_text(strings, col_text(st, 1), "Horizon Rally Heats");
+    out.heats.cash_prize = sqlite3_column_int64(st, 2);
+    out.heats.player_car_id = sqlite3_column_int64(st, 3);
+    out.heats.track.track_id = sqlite3_column_int64(st, 4);
+    out.heats.route_id = out.heats.track.route_id = sqlite3_column_int(st, 5);
+    out.heats.track.length = sqlite3_column_double(st, 6);
+    out.heats.track.start_line = sqlite3_column_double(st, 7);
+    out.heats.track.finish_line = sqlite3_column_double(st, 8);
+    if (ev_has_tod_start && sqlite3_column_type(st, 9) != SQLITE_NULL) {
+      const double ts = sqlite3_column_double(st, 9);
+      out.heats.time_of_day_start_s = (ts > 0.0) ? norm_tod(ts) : 63000.0;
+    } else {
+      out.heats.time_of_day_start_s = 63000.0;
+    }
+    if (ev_has_tod_end && sqlite3_column_type(st, 10) != SQLITE_NULL) {
+      const double te = sqlite3_column_double(st, 10);
+      out.heats.time_of_day_end_s = (te > 0.0) ? norm_tod(te) : -1.0;
+    } else {
+      out.heats.time_of_day_end_s = -1.0;
+    }
+    if (auto it = timings.best_splits.find(out.heats.track.track_id); it != timings.best_splits.end())
+      out.heats.track.best = it->second;
+  });
 
   close_owned();
 
@@ -517,6 +593,7 @@ bool RallyChampionshipSession::start_championship(const RallyCatalog& catalog, i
   seed_ = seed;
   stages_ = ch->stages;
   current_stage_ = 0;
+  field_ = catalog.field;
   stages_credited_to_save_ = 0;
   last_finish_ = {};
   init_drivers(catalog, player_name);
@@ -546,8 +623,11 @@ bool RallyChampionshipSession::start_heats(const RallyCatalog& catalog, int diff
   s.horizon_id = "RALLY_HEATS";
   s.name = catalog.heats.name;
   s.track = catalog.heats.track;
+  s.time_of_day_start_s = catalog.heats.time_of_day_start_s;
+  s.time_of_day_end_s = catalog.heats.time_of_day_end_s;
   stages_.push_back(std::move(s));
   current_stage_ = 0;
+  field_ = catalog.field;
   stages_credited_to_save_ = 0;
   last_finish_ = {};
   // RALLY_HEATS: 15 drivers (SPEC-V4-CONTENT); interim (Q148): the field's first 14.
@@ -638,6 +718,12 @@ RallyStageFinish RallyChampionshipSession::record_stage_finish(const RallyCatalo
     save->has_rally = true;
     save->num_rally_stages += 1;
     ++stages_credited_to_save_;
+    if (player_stage_time > 0.0 && std::isfinite(player_stage_time) && stg.track_id > 0) {
+      auto it = save->rally_stage_best_times.find(stg.track_id);
+      if (it == save->rally_stage_best_times.end() || player_stage_time < it->second) {
+        save->rally_stage_best_times[stg.track_id] = player_stage_time;
+      }
+    }
     if (!is_heats_) {
       upsert_best_result(save->event_results, stg.event_id, player_stage_place);
     }
@@ -689,6 +775,130 @@ bool RallyChampionshipSession::advance_from_service_area(int car_class_id, bool 
   return advance_from_service_area();
 }
 
+bool RallyChampionshipSession::rollback_last_stage() {
+  if (!active_ || !in_service_area_ || drivers_.empty()) return false;
+  if (drivers_[0].stage_times.empty()) return false;
+
+  for (auto& d : drivers_) {
+    if (!d.stage_times.empty()) d.stage_times.pop_back();
+    double sum = 0.0;
+    for (double t : d.stage_times) sum += t;
+    d.total_time = sum;
+    d.last_stage_time = d.stage_times.empty() ? 0.0 : d.stage_times.back();
+  }
+
+  if (drivers_[0].stage_times.empty()) {
+    overall_.clear();
+  } else {
+    overall_ = drivers_;
+    std::sort(overall_.begin(), overall_.end(), [](const RallyStandingRow& a, const RallyStandingRow& b) {
+      if (a.total_time != b.total_time) return a.total_time < b.total_time;
+      return a.is_player && !b.is_player;
+    });
+    const double overall_lead = overall_.empty() ? 0.0 : overall_.front().total_time;
+    for (size_t i = 0; i < overall_.size(); ++i) {
+      overall_[i].overall_place = int(i) + 1;
+      overall_[i].gap_to_leader = overall_[i].total_time - overall_lead;
+    }
+  }
+
+  in_service_area_ = false;
+  finished_ = false;
+  finalized_ = false;
+  if (stages_credited_to_save_ > 0) --stages_credited_to_save_;
+  last_finish_ = {};
+  return true;
+}
+
+double RallyChampionshipSession::stage_leader_time_s(int stage_idx) const {
+  if (!active_ || stage_idx < 0 || stage_idx >= int(stages_.size())) return 0.0;
+  const auto& stg = stages_[size_t(stage_idx)];
+  if (field_.drivers.empty()) return stg.track.best_total();
+  const uint64_t stage_seed = seed_ ^ (uint64_t(stage_idx + 1) * 0xBF58476D1CE4E5B9ull);
+  const auto ai_times = field_times(field_, stg.track, difficulty_, stage_seed);
+  const size_t limit = drivers_.size() > 1 ? std::min(ai_times.size(), drivers_.size() - 1) : ai_times.size();
+  double best = 0.0;
+  for (size_t i = 0; i < limit; ++i) {
+    if (ai_times[i] > 0.0 && (best <= 0.0 || ai_times[i] < best)) best = ai_times[i];
+  }
+  return best > 0.0 ? best : stg.track.best_total();
+}
+
+RallySplitComparison RallyChampionshipSession::evaluate_split(int split_idx, double player_split_s,
+                                                              int prev_place) const {
+  RallySplitComparison out;
+  if (!active_ || current_stage_ < 0 || current_stage_ >= int(stages_.size()) || !(player_split_s > 0.0) ||
+      !std::isfinite(player_split_s)) {
+    return out;
+  }
+  const auto& stg = stages_[size_t(current_stage_)];
+  const double total_best = stg.track.best_total();
+  double frac = 0.0;
+  if (!stg.track.best.empty() && total_best > 0.0) {
+    const int last_i = std::clamp(split_idx, 0, int(stg.track.best.size()) - 1);
+    double cum_best = 0.0;
+    for (int i = 0; i <= last_i; ++i) cum_best += stg.track.best[size_t(i)];
+    frac = std::clamp(cum_best / total_best, 0.05, 1.0);
+  } else if (split_idx >= 0 && split_idx < int(stg.track.splits.size())) {
+    frac = std::clamp(stg.track.splits[size_t(split_idx)], 0.05, 1.0);
+  } else {
+    const int denom = std::max(1, int(stg.track.splits.size()) + 1);
+    frac = std::clamp(double(std::max(0, split_idx) + 1) / double(denom), 0.05, 1.0);
+  }
+
+  struct AiSplit {
+    double time = 0.0;
+    std::string name;
+  };
+  std::vector<AiSplit> ai_splits;
+  if (!field_.drivers.empty()) {
+    const uint64_t stage_seed = seed_ ^ (uint64_t(current_stage_ + 1) * 0xBF58476D1CE4E5B9ull);
+    const auto ai_times = field_times(field_, stg.track, difficulty_, stage_seed);
+    const size_t limit = drivers_.size() > 1 ? std::min(ai_times.size(), drivers_.size() - 1) : ai_times.size();
+    ai_splits.reserve(limit);
+    for (size_t i = 0; i < limit; ++i) {
+      if (!(ai_times[i] > 0.0)) continue;
+      std::string nm = (i + 1 < drivers_.size() && !drivers_[i + 1].name.empty())
+                           ? drivers_[i + 1].name
+                           : ("RALLY DRIVER " + std::to_string(i + 1));
+      ai_splits.push_back({ai_times[i] * frac, std::move(nm)});
+    }
+  }
+  if (ai_splits.empty()) {
+    if (!(total_best > 0.0)) return out;
+    ai_splits.push_back({total_best * frac, "STAGE LEADER"});
+  }
+
+  std::sort(ai_splits.begin(), ai_splits.end(),
+            [](const AiSplit& a, const AiSplit& b) { return a.time < b.time; });
+
+  int cur_place = 1;
+  for (const auto& a : ai_splits) {
+    if (a.time < player_split_s) ++cur_place;
+  }
+
+  out.prev_place = prev_place > 0 ? prev_place : (overall_.empty() ? cur_place : player_overall_place());
+  out.cur_place = cur_place;
+  out.leader_split_s = ai_splits.front().time;
+  out.delta_to_leader_s = player_split_s - out.leader_split_s;
+
+  if (cur_place == 1) {
+    // Player is leading: compare against immediate pursuer in 2nd place.
+    out.rival_place = 2;
+    out.rival_name = ai_splits.front().name;
+    out.rival_split_s = ai_splits.front().time;
+  } else {
+    // Compare against the immediate rival directly ahead of the player.
+    const size_t ridx = std::min(size_t(cur_place - 2), ai_splits.size() - 1);
+    out.rival_place = cur_place - 1;
+    out.rival_name = ai_splits[ridx].name;
+    out.rival_split_s = ai_splits[ridx].time;
+  }
+  out.delta_to_rival_s = player_split_s - out.rival_split_s;
+  out.valid = true;
+  return out;
+}
+
 void RallyChampionshipSession::retire() {
   active_ = false;
   in_service_area_ = false;
@@ -733,14 +943,26 @@ RallyChampionshipReward RallyChampionshipSession::finalize(const RallyCatalog& c
     }
   }
 
-  // Record each stage result in Career_EventResults (and championship result).
-  if (!is_heats_) {
-    for (size_t s = 0; s < stages_.size() && s < drivers_[0].stage_times.size(); ++s) {
+  // Record each stage result and personal bests in save.
+  for (size_t s = 0; s < stages_.size() && s < drivers_[0].stage_times.size(); ++s) {
+    const double pt = drivers_[0].stage_times[s];
+    if (pt > 0.0 && std::isfinite(pt) && stages_[s].track_id > 0) {
+      auto it = save.rally_stage_best_times.find(stages_[s].track_id);
+      if (it == save.rally_stage_best_times.end() || pt < it->second) {
+        save.rally_stage_best_times[stages_[s].track_id] = pt;
+      }
+    }
+    if (!is_heats_) {
       int st_place = 1;
-      const double pt = drivers_[0].stage_times[s];
       for (size_t d = 1; d < drivers_.size(); ++d)
         if (s < drivers_[d].stage_times.size() && drivers_[d].stage_times[s] < pt) ++st_place;
       upsert_best_result(save.event_results, stages_[s].event_id, st_place);
+    }
+  }
+  if (!is_heats_ && rew.total_time > 0.0 && std::isfinite(rew.total_time) && event_id_ > 0) {
+    auto it = save.rally_best_times.find(event_id_);
+    if (it == save.rally_best_times.end() || rew.total_time < it->second) {
+      save.rally_best_times[event_id_] = rew.total_time;
     }
   }
   upsert_best_result(save.event_results, event_id_, rew.final_place);
@@ -784,8 +1006,8 @@ RallyChampionshipReward RallyChampionshipSession::finalize(const RallyCatalog& c
     if (rew.final_place >= 1) {
       if (add_unique_unlock(save.event_unlocks, unlocks_event_id_)) rew.unlocked_events.push_back(unlocks_event_id_);
     }
-  } else if (rew.final_place >= 1 && rew.final_place <= 3) {
-    // Completed the final championship (MS_RALLY_02, Clear Springs) on the podium.
+  } else if (rew.final_place == 1) {
+    // Won the final championship (MS_RALLY_02, Clear Springs).
     rew.champion_unlocked = true;
     save.ach.rally_champion = true;  // achievement 209
   }

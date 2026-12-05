@@ -80,7 +80,9 @@ struct Node {
 
 struct DescParam {
   enum class Kind { kNone, kNumber, kSkill, kLocation, kSpeedCamera, kEventId };
+  enum class Unit : uint8_t { kNone, kSpeedMph, kDistanceM, kTimeSec };
   Kind kind = Kind::kNone;
+  Unit unit = Unit::kNone;
   std::string raw;       // attribute value (lowercase for ids/names)
   double number = 0;
   int64_t event_id = 0;
@@ -206,9 +208,11 @@ struct Signal {
 // Metadata per car used to tally the 10 1000 Club medal achievements (SPA 216..225).
 struct CarMeta {
   int64_t car_id = 0;
-  std::string make;     // display or lowercase make name
+  std::string make;     // pure manufacturer display or lowercase name
   std::string country;  // country name or code (e.g. "UK", "United Kingdom", "Great Britain")
   int64_t base_cost = 0;
+  int32_t make_id = 0;     // Data_Car.MakeID (List_CarMake.ID; 0 = unknown/synthetic)
+  int32_t country_id = 0;  // Data_Car.CountryID (List_Country.CountryID; 9 = UK; 0 = unknown/synthetic)
 };
 
 // Unified retail 1000 Club achievement thresholds (SPA 216..225), shared between
@@ -300,6 +304,16 @@ class Run {
   // [0..1] completion progress for HUD / pause screen progress bars.
   double progress(const Signal& s) const;
 
+  // Live a_to_b and timer state queries for free-roam HUD & GPS routing.
+  // `active_target_location()` returns `end_loc` once an a_to_b trip has started,
+  // `start_loc` before leaving start, or empty if the challenge has no a_to_b node.
+  std::string active_target_location() const;
+  bool a_to_b_started() const;
+  bool in_a_to_b_start() const;
+  // Remaining seconds on an active timer (a_to_b limit, pass_interval, or hold timer),
+  // or < 0 if no timer is currently active.
+  double time_remaining_s(double now_s) const;
+
   // Persistence for `save_progress="true"` nodes (preorder counts).
   std::vector<int> export_save_progress() const;
   void import_save_progress(const std::vector<int>& counts);
@@ -326,14 +340,16 @@ class Run {
     std::vector<State> children;
   };
   void build(const Node& n, State& st);
-  void activate(const Node& n, State& st, double t, bool keep_saved);
-  Result advance(const Node& n, State& st, const Signal& s);
-  bool holds(const Condition& c, const Node& owner_node, const State& owner, const Signal& s) const;
+  void activate(const Node& n, State& st, double t, bool keep_saved, bool parent_saved = false);
+  Result advance(const Node& n, State& st, const Signal& s, bool parent_saved = false);
+  bool holds(const Condition& c, const Node& owner_node, const State& owner, const Signal& s,
+             bool parent_saved = false) const;
   bool progressed(const Node& n, const State& st) const;
-  bool is_cumulative_skill_points(const Node& n) const;
-  void export_saved_rec(const Node& n, const State& st, std::vector<int>& out) const;
-  void import_saved_rec(const Node& n, State& st, const std::vector<int>& in, size_t& idx);
-  static bool node_saves_progress(const Node& n);
+  bool is_cumulative_skill_points(const Node& n, bool parent_saved = false) const;
+  void export_saved_rec(const Node& n, const State& st, std::vector<int>& out, bool parent_saved = false) const;
+  void import_saved_rec(const Node& n, State& st, const std::vector<int>& in, size_t& idx,
+                        bool parent_saved = false);
+  static bool node_saves_progress(const Node& n, bool parent_saved = false);
   static bool has_saved_rec(const Node& n);
 
   const Challenge* c_;

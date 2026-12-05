@@ -49,6 +49,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -126,6 +127,9 @@ struct DriveSave {
   bool has_spawn = false;
   std::array<double, 3> spawn{};
   double spawn_heading = 0;
+  bool has_colorado_return = false;
+  std::array<double, 3> colorado_return_pos{0, 0, 0};
+  double colorado_return_heading = 0.0;
   double total_distance = 0;
   std::vector<std::string> signs_found;
   std::vector<SavedBarn> barns;
@@ -204,6 +208,8 @@ struct DriveSave {
   bool has_rally = false;
   int num_rallies = 0, num_rally_stages = 0, num_rally_victories = 0, rally_xp = 0, rally_level = 0;
   int64_t rally_winnings = 0;
+  std::map<int64_t, double> rally_best_times;        // event_id -> best total championship time (s)
+  std::map<int64_t, double> rally_stage_best_times;  // track_id -> best stage time (s)
   std::vector<SavedClubCar> club;
   // The 1000 Club's first-visit flow (car_challenge_intro / _tutorial.xml):
   // 0 intro not seen, 1 intro seen (tutorial: pick a car), 2 challenges
@@ -240,6 +246,16 @@ struct DriveSave {
     has_rally = s.has_rally, num_rallies = s.num_rallies, num_rally_stages = s.num_rally_stages, club = s.club;
     num_rally_victories = s.num_rally_victories, rally_xp = s.rally_xp, rally_level = s.rally_level;
     rally_winnings = s.rally_winnings;
+    for (const auto& [eid, t] : s.rally_best_times) {
+      if (!(t > 0.0)) continue;
+      auto it = rally_best_times.find(eid);
+      if (it == rally_best_times.end() || t < it->second) rally_best_times[eid] = t;
+    }
+    for (const auto& [tid, t] : s.rally_stage_best_times) {
+      if (!(t > 0.0)) continue;
+      auto it = rally_stage_best_times.find(tid);
+      if (it == rally_stage_best_times.end() || t < it->second) rally_stage_best_times[tid] = t;
+    }
     rivals_beaten = std::max(rivals_beaten, s.rivals_beaten);
     rally_rivals_beaten = std::max(rally_rivals_beaten, s.rally_rivals_beaten);
     if (car_history.empty()) car_history = s.car_history;
@@ -248,6 +264,11 @@ struct DriveSave {
     if (car_club_shared.empty()) car_club_shared = s.car_club_shared;
     if (!video_seen && s.video_seen) video_seen = true;
     if (!has_subtitles && s.has_subtitles) has_subtitles = true, subtitles = s.subtitles;
+    if (!has_colorado_return && s.has_colorado_return) {
+      has_colorado_return = true;
+      colorado_return_pos = s.colorado_return_pos;
+      colorado_return_heading = s.colorado_return_heading;
+    }
   }
 };
 

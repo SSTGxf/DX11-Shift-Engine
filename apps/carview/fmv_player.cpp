@@ -14,6 +14,7 @@
 
 #include "audio/bake.h"
 #include "audio/xml.h"
+#include "fh1data/fs_walk.h"
 #include "fh1data/stringtables.h"
 
 #ifdef _WIN32
@@ -45,6 +46,15 @@ extern "C" {
 #include <libavutil/imgutils.h>
 #include <libavutil/log.h>
 }
+#endif
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace carview {
@@ -427,6 +437,8 @@ struct PipeProcess {
   FILE* stream = nullptr;
 #ifdef _WIN32
   HANDLE process = nullptr;
+#elif !defined(__EMSCRIPTEN__)
+  pid_t pid = -1;
 #endif
 };
 
@@ -483,9 +495,58 @@ PipeProcess open_pipe_read(const std::string& cmd) {
     return out;
   }
   out.process = pi.hProcess;
+#elif defined(__EMSCRIPTEN__)
+  (void)cmd;
 #else
-  const std::string silent_cmd = cmd + " 2>/dev/null";
-  out.stream = popen(silent_cmd.c_str(), "r");
+  int pipefd[2] = {-1, -1};
+  if (::pipe(pipefd) != 0) return out;
+  ::fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
+
+  const pid_t pid = ::fork();
+  if (pid < 0) {
+    ::close(pipefd[0]);
+    ::close(pipefd[1]);
+    return out;
+  }
+  if (pid == 0) {
+    // Isolate into its own process group so close_pipe(abort_early) kills both
+    // /bin/sh and its ffmpeg/ffprobe child cleanly without leaving orphans.
+    ::setpgid(0, 0);
+    // Reset SIGPIPE to SIG_DFL so broken-pipe termination is never masked by a
+    // parent launcher's SIG_IGN (e.g. shift-launcher on macOS).
+    ::signal(SIGPIPE, SIG_DFL);
+    ::close(pipefd[0]);
+    if (pipefd[1] != STDOUT_FILENO) {
+      while (::dup2(pipefd[1], STDOUT_FILENO) < 0 && errno == EINTR) {}
+      ::close(pipefd[1]);
+    }
+    const int devnull = ::open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+      if (devnull != STDIN_FILENO) {
+        while (::dup2(devnull, STDIN_FILENO) < 0 && errno == EINTR) {}
+      }
+      if (devnull != STDERR_FILENO) {
+        while (::dup2(devnull, STDERR_FILENO) < 0 && errno == EINTR) {}
+      }
+      if (devnull != STDIN_FILENO && devnull != STDOUT_FILENO && devnull != STDERR_FILENO) {
+        ::close(devnull);
+      }
+    }
+    ::execl("/bin/sh", "sh", "-c", cmd.c_str(), static_cast<char*>(nullptr));
+    ::_exit(127);
+  }
+  ::setpgid(pid, pid);
+  ::close(pipefd[1]);
+  out.stream = ::fdopen(pipefd[0], "rb");
+  if (!out.stream) {
+    ::close(pipefd[0]);
+    ::kill(-pid, SIGKILL);
+    ::kill(pid, SIGKILL);
+    int st = 0;
+    while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return out;
+  }
+  out.pid = pid;
 #endif
   return out;
 }
@@ -505,11 +566,36 @@ void close_pipe(PipeProcess& p, bool abort_early = false) {
     CloseHandle(p.process);
     p.process = nullptr;
   }
-#else
+#elif defined(__EMSCRIPTEN__)
+  (void)p;
   (void)abort_early;
+#else
   if (p.stream) {
-    pclose(p.stream);
+    std::fclose(p.stream);
     p.stream = nullptr;
+  }
+  if (p.pid > 0) {
+    int st = 0;
+    if (abort_early) {
+      if (::kill(-p.pid, SIGTERM) != 0) ::kill(p.pid, SIGTERM);
+      bool reaped = false;
+      for (int i = 0; i < 10; ++i) {
+        const pid_t r = ::waitpid(p.pid, &st, WNOHANG);
+        if (r == p.pid || (r < 0 && errno != EINTR)) {
+          reaped = true;
+          break;
+        }
+        ::usleep(5000);
+      }
+      if (!reaped) {
+        ::kill(-p.pid, SIGKILL);
+        ::kill(p.pid, SIGKILL);
+        while (::waitpid(p.pid, &st, 0) < 0 && errno == EINTR) {}
+      }
+    } else {
+      while (::waitpid(p.pid, &st, 0) < 0 && errno == EINTR) {}
+    }
+    p.pid = -1;
   }
 #endif
 }
@@ -917,44 +1003,116 @@ std::filesystem::path FmvPlayer::resolve_movie(const std::filesystem::path& game
     }
   }
 
-  // Search extracted DLC packages under `state_root` (Rally & 1000 Club intro/background WMVs).
-  auto scan_dlc_root = [&](const std::filesystem::path& dlc_root) -> std::filesystem::path {
-    if (dlc_root.empty() || !std::filesystem::is_directory(dlc_root, ec)) return {};
-    for (const auto& pkg : std::filesystem::directory_iterator(dlc_root, ec)) {
-      if (!pkg.is_directory(ec)) continue;
-      const auto dlczips = pkg.path() / "Media" / "DLCZips";
-      if (!std::filesystem::is_directory(dlczips, ec)) continue;
-      for (const auto& zdir : std::filesystem::directory_iterator(dlczips, ec)) {
-        if (!zdir.is_directory(ec)) continue;
-        const auto vdir = zdir.path() / "Media" / "UI" / "Videos";
-        const std::filesystem::path direct[] = {
-            vdir / rel,
-            vdir / "Splash_Intros" / rel.filename(),
-            vdir / rel.filename(),
-        };
-        for (const auto& c : direct) {
-          if (std::filesystem::exists(c, ec)) return c;
-        }
-        // Case-insensitive scan inside Splash_Intros when running on case-sensitive filesystems.
-        const auto sdir = vdir / "Splash_Intros";
-        if (std::filesystem::is_directory(sdir, ec)) {
-          for (const auto& f : std::filesystem::directory_iterator(sdir, ec)) {
-            if (lower_str(f.path().filename().string()) == fname_low) return f.path();
-          }
-        }
+  // Search extracted DLC packages under `state_root` and sibling `dlc/` trees
+  // (Rally & 1000 Club intro/background WMVs: Splash_Intros/BgLoop.wmv,
+  // car_challenges_intro.wmv, Forza_Tone_Rally.wmv).
+  auto check_videos_dir = [&](const std::filesystem::path& vdir) -> std::filesystem::path {
+    if (vdir.empty() || !std::filesystem::is_directory(fh1::usable_path(vdir), ec)) return {};
+    const std::filesystem::path direct[] = {
+        vdir / rel,
+        vdir / "Splash_Intros" / rel.filename(),
+        vdir / rel.filename(),
+    };
+    for (const auto& c : direct) {
+      if (std::filesystem::exists(fh1::usable_path(c), ec)) return fh1::short_path(c);
+    }
+    // Case-insensitive scan inside Videos and Splash_Intros when running on case-sensitive filesystems.
+    for (const auto& dir : {vdir / "Splash_Intros", vdir}) {
+      std::error_code dec;
+      const auto udir = fh1::usable_path(dir);
+      if (!std::filesystem::is_directory(udir, dec) || dec) continue;
+      std::filesystem::directory_iterator it(udir, std::filesystem::directory_options::skip_permission_denied, dec);
+      for (const std::filesystem::directory_iterator end; !dec && it != end; it.increment(dec)) {
+        if (lower_str(it->path().filename().string()) == fname_low) return fh1::short_path(it->path());
       }
     }
     return {};
+  };
+
+  auto check_dlczips_dir = [&](const std::filesystem::path& dlczips) -> std::filesystem::path {
+    std::error_code zec;
+    const auto udlczips = fh1::usable_path(dlczips);
+    if (!std::filesystem::is_directory(udlczips, zec) || zec) return {};
+    std::filesystem::directory_iterator it(udlczips, std::filesystem::directory_options::skip_permission_denied, zec);
+    for (const std::filesystem::directory_iterator end; !zec && it != end; it.increment(zec)) {
+      std::error_code de;
+      if (!it->is_directory(de) || de) continue;
+      if (auto hit = check_videos_dir(it->path() / "Media" / "UI" / "Videos"); !hit.empty()) return hit;
+    }
+    return {};
+  };
+
+  auto scan_dlc_root = [&](const std::filesystem::path& dlc_root) -> std::filesystem::path {
+    std::error_code pec;
+    const auto uroot = fh1::usable_path(dlc_root);
+    if (dlc_root.empty() || !std::filesystem::is_directory(uroot, pec) || pec) return {};
+    if (auto hit = check_dlczips_dir(dlc_root / "Media" / "DLCZips"); !hit.empty()) return hit;
+    std::filesystem::directory_iterator it(uroot, std::filesystem::directory_options::skip_permission_denied, pec);
+    for (const std::filesystem::directory_iterator end; !pec && it != end; it.increment(pec)) {
+      std::error_code de;
+      if (!it->is_directory(de) || de) continue;
+      if (auto hit = check_dlczips_dir(it->path() / "Media" / "DLCZips"); !hit.empty()) return hit;
+    }
+    return {};
+  };
+
+  auto scan_dlc_recursive = [&](const std::filesystem::path& root) -> std::filesystem::path {
+    std::error_code rec;
+    if (root.empty()) return {};
+    const auto norm = root.lexically_normal();
+    if (!std::filesystem::is_directory(fh1::usable_path(norm), rec) || rec) return {};
+    std::filesystem::path found;
+    fh1::walk_tree(
+        norm,
+        [&](const std::filesystem::directory_entry& e) {
+          std::error_code fec;
+          const auto p = e.path();
+          const std::string name_low = lower_str(p.filename().string());
+          if (e.is_directory(fec) && !fec) {
+            if (name_low == "dlczips" && lower_str(p.parent_path().filename().string()) == "media") {
+              if (auto hit = check_dlczips_dir(p); !hit.empty()) {
+                found = std::move(hit);
+                return false;
+              }
+            } else if (name_low == "videos" && lower_str(p.parent_path().filename().string()) == "ui") {
+              if (auto hit = check_videos_dir(p); !hit.empty()) {
+                found = std::move(hit);
+                return false;
+              }
+            }
+          } else if (e.is_regular_file(fec) && !fec && name_low == fname_low) {
+            const std::string parent_low = lower_str(p.parent_path().filename().string());
+            if (parent_low == "videos" || parent_low == "splash_intros") {
+              found = fh1::short_path(p);
+              return false;
+            }
+          }
+          return true;
+        },
+        8);
+    return found;
   };
 
   if (!state_root.empty()) {
     const std::filesystem::path dlc_roots[] = {
         state_root / "user" / "0000000000000000" / "4D5309C9" / "00000002",
         state_root / "00000002",
+        state_root / "dlc",
         state_root,
     };
     for (const auto& r : dlc_roots) {
       if (auto hit = scan_dlc_root(r); !hit.empty()) return hit;
+    }
+    if (auto hit = scan_dlc_recursive(state_root / "dlc"); !hit.empty()) return hit;
+  }
+  if (!game_root.empty()) {
+    if (auto hit = check_dlczips_dir(game_root / "media" / "DLCZips"); !hit.empty()) return hit;
+    const std::filesystem::path sibling_dlcs[] = {
+        (game_root / ".." / "dlc").lexically_normal(),
+        (game_root / ".." / ".." / "dlc").lexically_normal(),
+    };
+    for (const auto& r : sibling_dlcs) {
+      if (auto hit = scan_dlc_recursive(r); !hit.empty()) return hit;
     }
   }
   return {};
@@ -1836,9 +1994,11 @@ void FmvPlayer::video_worker(std::string cmd, int w, int h, double fps) {
       VideoFrame vf;
       vf.pts = double(idx) / fps;
       vf.rgba.resize(frame_bytes);
+      constexpr size_t kReadChunk = 65536;
       size_t got = 0;
-      while (got < frame_bytes && !stop_.load(std::memory_order_acquire)) {
-        const size_t n = std::fread(vf.rgba.data() + got, 1, frame_bytes - got, pipe.stream);
+      while (got < frame_bytes && !stop_.load(std::memory_order_relaxed)) {
+        const size_t want = std::min(frame_bytes - got, kReadChunk);
+        const size_t n = std::fread(vf.rgba.data() + got, 1, want, pipe.stream);
         if (n == 0) break;
         got += n;
       }

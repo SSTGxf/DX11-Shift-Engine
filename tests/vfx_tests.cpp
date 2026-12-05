@@ -648,7 +648,11 @@ void test_corpus_counts() {
   world::ParticleLibrary lib;
   std::string err;
   CHECK(lib.load(media, colorado, &err));
-  CHECK(lib.effects().size() == 260);  // 261 XMLs in effects.zip minus DefaultTrack.xml
+  CHECK(lib.effects().size() >= 260);  // 260 base effects (+22 TU4 Rally effects when title-update-v4 is installed)
+  if (lib.effects().size() > 260) {
+    CHECK(lib.find_effect("dust2") != nullptr);
+    CHECK(lib.find_effect("dirt2") != nullptr);
+  }
   CHECK(lib.xds_count() == 72);
   CHECK(lib.world_emitters().size() == 2367);
   CHECK(lib.smashable_effects().size() == 15);

@@ -427,11 +427,11 @@ std::vector<SpeedActivityEvent> SpeedActivityTracker::step(double dt, double tim
   const double dx_move = x1 - x0, dz_move = z1 - z0;
   const double moved = std::hypot(dx_move, dz_move);
 
-  // 1. Check Speed Traps (single gate crossing at >= minimumSpeed while driving forward).
+  // 1. Check Speed Traps (single gate crossing at >= minimumSpeed; allow reverse for 1000 Club reverse traps).
   for (const auto& t : data_.traps) {
     if (std::hypot(x1 - t.gate.center[0], z1 - t.gate.center[2]) > t.gate.width + 25.0) continue;
     if (time < trap_cd_[t.id]) continue;
-    if (moving_forward && crossed_gate(x0, z0, x1, z1, t.gate, 4.5, car_y)) {
+    if (crossed_gate(x0, z0, x1, z1, t.gate, 4.5, car_y)) {
       trap_cd_[t.id] = time + 8.0;
       if (mph >= t.min_speed_mph) {
         const double prev = best_trap_mph(t.id);

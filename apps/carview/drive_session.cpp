@@ -209,6 +209,45 @@ drive::CarParams build_session_vehicle_params(DriveApp& app, DriveWorldHost& hos
                                               int& audio_sc_level, bool& audio_sc_is_centrifugal,
                                               int& audio_camshaft_level,
                                               std::vector<std::string>& physics_notes) {
+        auto apply_audio_from_rows = [&](const cars::CarPhysics& rows) {
+          audio_upgrades.intake = int(rows.get("List_UpgradeEngineIntake.Level", 0));
+          audio_upgrades.exhaust = int(rows.get("List_UpgradeEngineExhaust.Level", 0));
+          audio_trans_level = int(rows.get("List_UpgradeDrivetrainTransmission.Level", 0));
+          auto fi_tier = [&](const char* tbl) -> int {
+            const std::string lvl_k = std::string(tbl) + ".Level";
+            const std::string max_k = std::string(tbl) + ".MaxScale";
+            const std::string red_k = std::string(tbl) + ".RedlineRPMScale";
+            if (!rows.has(lvl_k) && !rows.has(max_k) && !rows.has(red_k)) return 0;
+            const int raw = int(std::lround(rows.get(lvl_k, 0.0)));
+            return std::clamp(raw <= 0 ? 1 : raw, 1, 3);
+          };
+          audio_turbo_level = std::max({fi_tier("List_UpgradeEngineTurboSingle"),
+                                        fi_tier("List_UpgradeEngineTurboTwin"),
+                                        fi_tier("List_UpgradeEngineTurboQuad")});
+          const int csc_lvl = fi_tier("List_UpgradeEngineCSC");
+          const int dsc_lvl = fi_tier("List_UpgradeEngineDSC");
+          audio_sc_level = std::max(csc_lvl, dsc_lvl);
+          audio_sc_is_centrifugal = (csc_lvl > 0 && csc_lvl >= dsc_lvl);
+          audio_camshaft_level = int(rows.get("List_UpgradeEngineCamshaft.Level", 0));
+        };
+        if (app.active_loaner_car_id > 0 && app.parts_db.valid()) {
+          const auto t0 = std::chrono::steady_clock::now();
+          const auto db = app.parts_db.get();
+          cars::CarPhysics rows;
+          std::string e = "no parts database";
+          if (db && db->physics(app.active_loaner_car_id, {}, rows, &e)) {
+            apply_audio_from_rows(rows);
+            app.audio_host.set_focus_descriptor_scalar(0.0);
+            drive::CarParams loaner_p =
+                drive::params_for_fitted_car(info, app.bake_dir, rows, &physics_notes, nullptr);
+            std::printf("loaner: car_id %lld (%s), %.0f kg, %.0f rpm redline (%.2f s)\n",
+                        (long long)app.active_loaner_car_id, rows.media_name.c_str(), loaner_p.mass,
+                        loaner_p.redline_rpm,
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            return loaner_p;
+          }
+          physics_notes.push_back("loaner physics not applied: " + e);
+        }
         if (app.have_garage && app.parts_db.valid()) {
           const garage::Car* gc = app.career_garage.selected_car();
           auto media_for_car_id = [&](int64_t cid) -> std::string {
@@ -361,6 +400,14 @@ void DriveSession::init_session() {
           std::printf("save: recovered save from backup %s\n", recovered_from.string().c_str());
         }
       }
+      // Backfill Achievements 208 & 215 for Horizon Rally cars already in the garage
+      // (deduplicated inside drive::note_rally_car; never double-counts or clobbers).
+      if (app.have_garage && app.parts_db.valid() &&
+          app.parts_db.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        for (const auto& gc : app.career_garage.cars) {
+          app.note_car_obtained(gc.car_id, !gc.is_prize);
+        }
+      }
       // R3-CAM-23: Reconcile intro_completed & campaign_stage vehicle selection on Continue Career reload.
       // Not while the first-time career runs: it swaps the car itself, and
       // the save its swap carries still has the stage before the swap (the
@@ -436,11 +483,66 @@ void DriveSession::init_session() {
       for (const auto& n : physics_notes) std::fprintf(stderr, "carview: physics: %s\n", n.c_str());
       if (!app.world_dir.empty()) {
         drive::Vec3 sp_pos = app.have_spawn ? drive::Vec3{app.spawn[0], app.spawn[1], app.spawn[2]} : host.start;
-        const double sp_head = app.have_spawn ? app.spawn[3] : host.start_heading;
+        double sp_head = app.have_spawn ? app.spawn[3] : host.start_heading;
         app.have_spawn = false;
         if (host.ground) {
           double gy = sp_pos.y;
-          if (world::road_ground_height(*host.ground, sp_pos.x, sp_pos.z, sp_pos.y, gy)) sp_pos.y = gy;
+          if (world::road_ground_height(*host.ground, sp_pos.x, sp_pos.z, sp_pos.y, gy)) {
+            sp_pos.y = gy;
+          } else {
+            struct SpawnCandidate {
+              drive::Vec3 pos;
+              double head;
+            };
+            std::vector<SpawnCandidate> fallbacks;
+            if (app.colorado_world()) {
+              if (app.saved.has_colorado_return) {
+                fallbacks.push_back({{app.saved.colorado_return_pos[0], app.saved.colorado_return_pos[1],
+                                      app.saved.colorado_return_pos[2]},
+                                     app.saved.colorado_return_heading});
+              }
+              if (app.have_saved && app.saved.has_spawn) {
+                fallbacks.push_back(
+                    {{app.saved.spawn[0], app.saved.spawn[1], app.saved.spawn[2]}, app.saved.spawn_heading});
+              }
+            }
+            fallbacks.push_back({host.start, host.start_heading});
+            if (app.colorado_world()) {
+              fallbacks.push_back({{world::kSpawnX, world::kSpawnY, world::kSpawnZ}, world::spawn_heading()});
+            }
+            bool recovered = false;
+            for (const auto& cand : fallbacks) {
+              if (!std::isfinite(cand.pos.x) || !std::isfinite(cand.pos.y) || !std::isfinite(cand.pos.z)) continue;
+              double cgy = cand.pos.y;
+              if (world::road_ground_height(*host.ground, cand.pos.x, cand.pos.z, cand.pos.y, cgy)) {
+                sp_pos = {cand.pos.x, cgy, cand.pos.z};
+                sp_head = cand.head;
+                recovered = true;
+                break;
+              }
+              if (host.streamer && !host.streamer->gathering()) {
+                host.streamer->set_async(false);
+                bool changed = false;
+                std::string ge;
+                const bool ok = host.streamer->update(cand.pos.x, cand.pos.z, &changed, &ge);
+                host.streamer->set_async(host.streamer_async);
+                if (ok) {
+                  if (changed) host.set_staged_world();
+                  host.ground = &host.streamer->ground();
+                  if (world::road_ground_height(*host.ground, cand.pos.x, cand.pos.z, cand.pos.y, cgy)) {
+                    sp_pos = {cand.pos.x, cgy, cand.pos.z};
+                    sp_head = cand.head;
+                    recovered = true;
+                    break;
+                  }
+                }
+              }
+            }
+            if (!recovered && !fallbacks.empty()) {
+              sp_pos = fallbacks.back().pos;
+              sp_head = fallbacks.back().head;
+            }
+          }
         }
         vehicle.reset(sp_pos, sp_head);
         if (host.ground) vehicle.settle_on_ground(*host.ground);
@@ -508,6 +610,7 @@ void DriveSession::init_session() {
       } else {
         app.audio_host.clear_car();
       }
+      prev_codriver_completed = app.audio_host.telemetry().codriver_completed_cues;
       if (app.skill_tracker) app.skill_tracker->reset_session_clock();
       if (app.speed_tracker) {
         app.speed_tracker->cancel_active();
@@ -1134,6 +1237,10 @@ void DriveSession::run(bool& session_again) {
 }
 
 void DriveSession::finalize_session(bool& session_again) {
+      if (!app.rally_hub_open && app.rally_bg_video.active()) {
+        app.rally_bg_video.close();
+        app.rally_bg_tried = false;
+      }
       if (!app.map_png.empty() && app.status == 0) {
         if (!app.map_view.ready()) {
           std::fprintf(stderr, "carview: no map to write\n");
@@ -1254,7 +1361,11 @@ void DriveSession::finalize_session(bool& session_again) {
         }
         if (app.leave_race) {
           app.leave_race = false;
+          if (app.active_rivals.return_to_rally_hub) {
+            app.rally_hub_open = true;
+          }
           app.active_rivals = {};
+          app.active_loaner_car_id = 0;
           if (app.race) {
             app.race->release_models();
             app.race.reset();
@@ -1282,22 +1393,27 @@ void DriveSession::finalize_session(bool& session_again) {
           // R3-CAM-07: Propagate Rivals / Time Trials challenge context when launched from the Rivals tab.
           bool matched_rivals_launch = false;
           if (events_page.active_tab() == EventsPage::kRivals) {
-            if (const auto* sel = events_page.selected_entry();
-                sel && sel->is_rivals && sel->event && sel->event->horizon_id == id) {
-              app.active_rivals = DriveApp::RivalsAttempt{};
-              app.active_rivals.active = true;
-              app.active_rivals.is_rally_stage = false;
-              app.active_rivals.event_id = id;
-              app.active_rivals.rival_name = sel->rival_name;
-              app.active_rivals.target_time_s = sel->target_time_s;
-              app.active_rivals.bounty_cr = sel->bounty_cr;
-              app.active_rivals.tier_index = sel->rival_tier_index;
-              app.active_rivals.completed = false;
-              matched_rivals_launch = true;
+            if (const auto* sel = events_page.selected_entry(); sel && sel->is_rivals) {
+              const bool match_road = sel->event && sel->event->horizon_id == id;
+              const bool match_rally = sel->is_rally_rivals && sel->rally_route_id > 0 &&
+                                       id == ("stage:" + std::to_string(sel->rally_route_id));
+              if (match_road || match_rally) {
+                app.active_rivals = DriveApp::RivalsAttempt{};
+                app.active_rivals.active = true;
+                app.active_rivals.is_rally_stage = match_rally;
+                app.active_rivals.event_id = id;
+                app.active_rivals.rival_name = sel->rival_name;
+                app.active_rivals.target_time_s = sel->target_time_s;
+                app.active_rivals.bounty_cr = sel->bounty_cr;
+                app.active_rivals.tier_index = sel->rival_tier_index;
+                app.active_rivals.completed = false;
+                matched_rivals_launch = true;
+              }
             }
           }
           if (!matched_rivals_launch) {
-            if (app.active_rivals.active && app.race_restart && app.active_rivals.event_id == id) {
+            if (app.active_rivals.active && (app.race_restart || app.active_rivals.is_rally_stage) &&
+                app.active_rivals.event_id == id) {
               app.active_rivals.completed = false;
             } else {
               app.active_rivals = {};
@@ -1319,6 +1435,7 @@ void DriveSession::finalize_session(bool& session_again) {
           } else {
             std::fprintf(stderr, "carview: event %s: %s\n", id.c_str(), why.c_str());
             app.race_event.clear();
+            app.active_loaner_car_id = 0;
             if (!app.pre_loaner_car.empty()) {
               app.car = app.pre_loaner_car;
               if (app.pre_loaner_garage_id > 0) app.career_garage.selected = app.pre_loaner_garage_id;
@@ -1331,6 +1448,7 @@ void DriveSession::finalize_session(bool& session_again) {
         }
         if (!app.next_car.empty()) {
           app.active_rivals = {};
+          app.active_loaner_car_id = 0;
           if (app.speed_tracker) app.speed_tracker->cancel_active();
           app.audio_host.set_speed_zone_active(false);
           if (app.rally_service_resume_after_reload && app.rally_session.active() &&
@@ -1609,8 +1727,29 @@ void DriveSession::save_now(const char* why) {
         const drive::Vec3 at = vehicle.position();
         const drive::Vec3 fwd = drive::rotate(vehicle.orientation(), {0, 0, 1});
         if (app.colorado_world()) {
-          s.position = {at.x, at.y, at.z};
-          s.heading = std::atan2(fwd.x, fwd.z);
+          double gy = at.y;
+          const bool at_finite = std::isfinite(at.x) && std::isfinite(at.y) && std::isfinite(at.z);
+          const bool at_valid =
+              at_finite && (!host.ground || world::road_ground_height(*host.ground, at.x, at.z, at.y, gy));
+          if (at_valid) {
+            s.position = {at.x, at.y, at.z};
+            s.heading = std::atan2(fwd.x, fwd.z);
+          } else if (app.has_colorado_return) {
+            s.position = app.colorado_return_pos;
+            s.heading = app.colorado_return_heading;
+          } else if (app.have_saved) {
+            s.position = app.saved.position;
+            s.heading = app.saved.heading;
+          } else if (app.saved.has_spawn) {
+            s.position = app.saved.spawn;
+            s.heading = app.saved.spawn_heading;
+          } else if (std::isfinite(host.start.x) && std::isfinite(host.start.y) && std::isfinite(host.start.z)) {
+            s.position = {host.start.x, host.start.y, host.start.z};
+            s.heading = host.start_heading;
+          } else {
+            s.position = {world::kSpawnX, world::kSpawnY, world::kSpawnZ};
+            s.heading = world::spawn_heading();
+          }
           s.has_spawn = host.streamer != nullptr;
           s.spawn = {host.start.x, host.start.y, host.start.z};
           s.spawn_heading = host.start_heading;
@@ -1626,11 +1765,20 @@ void DriveSession::save_now(const char* why) {
           s.has_spawn = app.saved.has_spawn;
           s.spawn = app.saved.spawn;
           s.spawn_heading = app.saved.spawn_heading;
+        } else if (app.saved.has_spawn) {
+          s.position = app.saved.spawn;
+          s.heading = app.saved.spawn_heading;
+          s.has_spawn = true;
+          s.spawn = app.saved.spawn;
+          s.spawn_heading = app.saved.spawn_heading;
         } else {
-          s.position = {at.x, at.y, at.z};
-          s.heading = std::atan2(fwd.x, fwd.z);
+          s.position = {world::kSpawnX, world::kSpawnY, world::kSpawnZ};
+          s.heading = world::spawn_heading();
           s.has_spawn = false;
         }
+        s.has_colorado_return = app.has_colorado_return;
+        s.colorado_return_pos = app.colorado_return_pos;
+        s.colorado_return_heading = app.colorado_return_heading;
         s.credits = app.career.credits, s.total_winnings = app.career.total_winnings;
         s.wristband_points = app.career.wristband_points;
         s.num_races = app.career.num_races, s.num_victories = app.career.num_victories, s.num_podiums = app.career.num_podiums;

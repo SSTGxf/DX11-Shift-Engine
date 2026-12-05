@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 
 #include "frontend_screens.h"
 #include "game_hud.h"
 #include "pause_screen.h"
+#include "scene_timeline.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -212,12 +214,29 @@ namespace {
 // the place 20 px lower and turned ~0.9 degrees less.
 constexpr float kPlaceDx = 990.0f, kPlaceDy = -16.0f, kPlaceTurn = -0.016f, kFinishedDy = 18.0f;
 
-bool draw_finished(ui::List& l, const RaceHud& r, float w, float h, float opacity, bool rally = false) {
+// Plays a root component (component 0) intro slide at `t_s` seconds, clamped cleanly
+// at the slide's end. Returns true if the scene has the slide and timelines are enabled.
+bool play_root_intro_slide(SceneScreen& sc, SceneTimeline& tl, std::string_view slide, double t_s) {
+  const SceneDraw& sd = sc.scene();
+  if (!sd.ok() || !scene_timelines_enabled() || t_s < 0.0) return false;
+  tl.bind(sd.scene(), /*init_all_components=*/false);
+  if (!tl.ok() || sd.scene()->bgf.find_slide(0u, slide) < 0) return false;
+  if (tl.slide(0u) != slide) tl.go_to(0u, slide);
+  tl.set_time(0u, float(std::clamp(t_s * 1000.0, 0.0, 10000.0)));
+  tl.apply(sc.bindings());
+  return true;
+}
+
+bool draw_finished(ui::List& l, const RaceHud& r, float w, float h, float opacity, bool rally = false,
+                   bool rally_between_stages = false) {
   SceneScreen sc(kFinishedScene);
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   sc.bindings().fit_text = false;
   sc.bindings().opacity = opacity;
+  static SceneTimeline s_fin_tl;
+  const std::string_view intro_slide = (r.place == 1) ? std::string_view("1ST_IN") : std::string_view("2ND_IN");
+  const bool played_intro = play_root_intro_slide(sc, s_fin_tl, intro_slide, r.screen_t);
   for (const char* n : {"ButtonBar", "Timer", "OnlineText", "OfflineText", "Tape"}) sc.hide(sc.node(n));
   const int title = sc.node("TEXT_TITLE"), pos = sc.node("TEXT_POSITION");
   const std::string fin = text_of(race_text::kFinished);
@@ -226,18 +245,32 @@ bool draw_finished(ui::List& l, const RaceHud& r, float w, float h, float opacit
     sc.at(title).dy = 7.0f;
     fit_tapes(sc, sc.node("ScreenTitle"), sd.measure(title, fin) + kTitleTapePad, kTapeBlack);
   }
-  if (const int st = sc.node("ScreenTitle"); st >= 0) sc.at(st).dy = kFinishedDy;
+  if (!played_intro) {
+    if (const int st = sc.node("ScreenTitle"); st >= 0) sc.at(st).dy = kFinishedDy;
+  }
   const std::string place =
       r.place <= 0 ? std::string("DNF") : upper(format1(text_of(race_text::kPlace), ordinal(r.place)));
   sc.text(pos, place);
+  float pos_anim_dx = 0.0f;
+  bool slide_moved_pos = false;
+  if (played_intro && pos >= 0) {
+    if (auto it = sc.bindings().anim.find(pos); it != sc.bindings().anim.end()) {
+      pos_anim_dx = it->second.dx;
+      slide_moved_pos = std::fabs(pos_anim_dx) > 1.0f || (sd.at(pos)[0] + pos_anim_dx >= 0.0f);
+    }
+  }
   if (pos >= 0) {
-    sc.at(pos).dx = kPlaceDx, sc.at(pos).dy = kPlaceDy;
-    sc.at(pos).extra_angle = kPlaceTurn;
-    sc.at(pos).alpha = 1.0f;
+    if (!slide_moved_pos) {
+      sc.at(pos).dx = kPlaceDx, sc.at(pos).dy = kPlaceDy;
+      sc.at(pos).extra_angle = kPlaceTurn;
+      sc.at(pos).alpha = 1.0f;
+    } else if (r.screen_t >= 0.35) {
+      sc.at(pos).alpha = 1.0f;
+    }
   }
   const int tape2 = sc.node("Tape2");
   if (tape2 >= 0) {
-    const float text_left = pos >= 0 ? (sd.at(pos)[0] + kPlaceDx) : 85.0f;
+    const float text_left = pos >= 0 ? (sd.at(pos)[0] + (slide_moved_pos ? pos_anim_dx : kPlaceDx)) : 85.0f;
     const float place_w = pos >= 0 ? sd.measure(pos, place) : 360.0f;
     const float tape_end = std::max(text_left + 320.0f, text_left + place_w + 56.0f);
     for (int c : sd.children_of(tape2)) {
@@ -267,7 +300,16 @@ bool draw_finished(ui::List& l, const RaceHud& r, float w, float h, float opacit
   // offline, VIEW REPLAY with a replay. The engine shows A CONTINUE and
   // X RACE RESULTS (interim, Q251).
   if (opacity >= 1.0f && rally) {
-    ui4::button_bar(l, {{"A", text_of(race_text::kContinue)}, {"X", text_of(race_text::kRaceResults)}}, w, h);
+    if (rally_between_stages) {
+      static constexpr StringRef kStageResults{"rally", "IDS_ResultsStageTitle", 0, "STAGE RESULTS"};
+      ui4::button_bar(l,
+                      {{"A", text_of(race_text::kContinue)},
+                       {"Y", text_of(race_text::kRestart)},
+                       {"X", text_of(kStageResults)}},
+                      w, h);
+    } else {
+      ui4::button_bar(l, {{"A", text_of(race_text::kContinue)}, {"X", text_of(race_text::kRaceResults)}}, w, h);
+    }
   } else if (opacity >= 1.0f && r.head_to_head) {
     ui4::button_bar(l, {{"A", text_of(race_text::kContinue)}}, w, h);
   } else if (opacity >= 1.0f) {
@@ -640,7 +682,9 @@ float points_slide_x(double t, double t0, double t1) {
   return float(20.0 * (1.0 - s));
 }
 
-bool draw_points_collect(ui::List& l, SceneScreen& sc, const RaceHud& r, float w, float h, double collect_t) {
+bool draw_points_collect(ui::List& l, SceneScreen& sc, const RaceHud& r, float w, float h, double collect_t,
+                         bool rally_mode = false, bool rally_champion = false,
+                         const std::string& rally_unlocked_title = {}) {
   const SceneDraw& sd = sc.scene();
   sc.hide(sc.node("MainTape"));
   sc.hide(sc.node("LevelBar"));
@@ -652,7 +696,9 @@ bool draw_points_collect(ui::List& l, SceneScreen& sc, const RaceHud& r, float w
   if (const int tgroup = sc.node("RotationHelper/Title"); tgroup >= 0) {
     sc.show(tgroup);
     const int title = child(sd, tgroup, "TEXT_TITLE");
-    const std::string ul = text_of(race_text::kWristbandUnlocked);
+    const std::string ul =
+        rally_mode ? (rally_champion ? std::string("HORIZON RALLY CHAMPION!") : std::string("NEW EVENT UNLOCKED"))
+                   : text_of(race_text::kWristbandUnlocked);
     sc.text(title, ul);
     if (title >= 0) {
       sc.at(title).dy = 21.0f;
@@ -667,11 +713,19 @@ bool draw_points_collect(ui::List& l, SceneScreen& sc, const RaceHud& r, float w
       const float env = float(std::exp(-collect_t * 3.2));
       sc.at(band).extra_angle = 0.052f * env * std::sin(float(collect_t * 14.0));
     }
-    if (const std::string tex = band_xl_texture(unlock_band); !tex.empty()) sc.at(band).texture = tex;
+    if (rally_mode) {
+      sc.at(band).texture = rally_champion ? "WRISTBANDS/RALLYCHAMPIONICON" : "WRISTBANDS/RALLYFINALEVENT";
+    } else if (const std::string tex = band_xl_texture(unlock_band); !tex.empty()) {
+      sc.at(band).texture = tex;
+    }
   }
   const int xp = child(sd, car, "XPRemainingText");
   const int text = child(sd, xp, "TEXT_COLLECT"), pill = child(sd, xp, "Pill");
-  const std::string collect = text_of(race_text::kCollectIt);
+  const std::string collect =
+      rally_mode ? (!rally_unlocked_title.empty()
+                        ? upper(rally_unlocked_title)
+                        : (rally_champion ? std::string("HORIZON RALLY CHAMPION") : std::string("HORIZON RALLY FINAL")))
+                 : text_of(race_text::kCollectIt);
   sc.text(text, collect);
   if (xp >= 0 && pill >= 0 && text >= 0) {
     const auto pr = sd.rect(pill);
@@ -711,7 +765,8 @@ bool draw_points_collect(ui::List& l, SceneScreen& sc, const RaceHud& r, float w
 }
 
 bool draw_points(ui::List& l, const RaceHud& r, float w, float h, std::string_view scene = kPointsScene,
-                 const std::string* to_next = nullptr) {
+                 const std::string* to_next = nullptr, bool rally_champion = false,
+                 const std::string& rally_unlocked_title = {}) {
   SceneScreen sc(scene);
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
@@ -727,12 +782,14 @@ bool draw_points(ui::List& l, const RaceHud& r, float w, float h, std::string_vi
   constexpr double kPointsFillDelay = 0.95;
   constexpr double kPointsFillDuration = 1.25;
   constexpr double kCollectAfterFill = kPointsFillDelay + kPointsFillDuration + 0.15;
-  const bool freshly_crossed = (r.band_up && !to_next && r.band_hi > 0 && r.band_before < r.band_hi &&
+  const bool is_rally_scene = (scene == kRallyPointsScene);
+  const bool allow_collect = (!to_next || is_rally_scene);
+  const bool freshly_crossed = (r.band_up && allow_collect && r.band_hi > 0 && r.band_before < r.band_hi &&
                                 r.band_after >= r.band_hi);
-  const bool already_pending = (r.band_up && !to_next && !freshly_crossed);
+  const bool already_pending = (r.band_up && allow_collect && !freshly_crossed);
   if (already_pending || (freshly_crossed && r.screen_t >= kCollectAfterFill)) {
     const double ct = freshly_crossed ? std::max(0.0, r.screen_t - kCollectAfterFill) : r.screen_t;
-    return draw_points_collect(l, sc, r, w, h, ct);
+    return draw_points_collect(l, sc, r, w, h, ct, is_rally_scene, rally_champion, rally_unlocked_title);
   }
 
   // Title ("POINTS EARNED"): BSG TEXT_TITLE (size=42, valign=0) sits 21 px above Crisp_Tape
@@ -836,16 +893,32 @@ bool draw_points(ui::List& l, const RaceHud& r, float w, float h, std::string_vi
     const int left = std::max(0, r.band_hi - int(std::lround(anim_pts)));
     rem_str = format1(text_of(left == 1 ? race_text::kPointToNext : race_text::kPointsToNext), std::to_string(left));
   }
-  const int xp_rem = sc.node("LevelBar/XPRemainingText");
+  int xp_rem = sc.node("LevelBar/XPRemainingText");
+  if (xp_rem < 0) xp_rem = sc.node("XPRemainingText");
+  const int rem_txt = (xp_rem >= 0) ? child(sd, xp_rem, "TEXT_POINTS_TO_NEXT") : sc.node("TEXT_POINTS_TO_NEXT");
+  const bool draw_rem_over_bar = (scene == kRallyPointsScene && !rem_str.empty() && xp_rem >= 0);
   if (!rem_str.empty()) {
-    sc.text(sc.node("TEXT_POINTS_TO_NEXT"), rem_str);
+    sc.text(rem_txt, rem_str);
+    sc.show(rem_txt);
     // Retail BGF XPRemainingText offset under MainGroup (+187.8, +30.2 for clean
     // shadow clearance) + exact 3-degree slope alignment of Pill behind right-aligned text.
     if (xp_rem >= 0) {
+      sc.show(xp_rem);
       sc.at(xp_rem).dx = 187.8f;
       sc.at(xp_rem).dy = 30.2f;
-      const int rem_txt = child(sd, xp_rem, "TEXT_POINTS_TO_NEXT");
+      // Ensure Rally points-to-final line always sits visibly below the progress bar.
+      if (scene == kRallyPointsScene && rem_txt >= 0) {
+        const int fb_ref = sc.node("FillBar");
+        if (fb_ref >= 0) {
+          const float bar_bottom = sd.rect(fb_ref)[3];
+          const float cur_y = sd.at(rem_txt)[1] + sc.at(xp_rem).dy;
+          if (cur_y < bar_bottom + 18.0f) {
+            sc.at(xp_rem).dy += (bar_bottom + 24.0f - cur_y);
+          }
+        }
+      }
       const int rem_pill = child(sd, xp_rem, "Pill");
+      if (rem_pill >= 0) sc.show(rem_pill);
       if (rem_txt >= 0 && rem_pill >= 0) {
         const float theta = sd.angle(rem_pill);
         const float ct = std::cos(theta), st = std::sin(theta);
@@ -860,16 +933,33 @@ bool draw_points(ui::List& l, const RaceHud& r, float w, float h, std::string_vi
         sc.at(rem_pill).dy = (ta[1] - s * st) - pa[1];
         sc.at(rem_pill).visible_width = vis_w;
       }
+    } else if (scene == kRallyPointsScene && rem_txt >= 0) {
+      const int fb_ref = sc.node("FillBar");
+      if (fb_ref >= 0) {
+        const float bar_bottom = sd.rect(fb_ref)[3];
+        if (sd.at(rem_txt)[1] < bar_bottom + 18.0f) {
+          sc.at(rem_txt).dy = (bar_bottom + 24.0f) - sd.at(rem_txt)[1];
+        }
+      }
     }
   } else {
     sc.hide(xp_rem);
+    if (xp_rem < 0) sc.hide(rem_txt);
   }
 
   // Use 2:1 WRISTBANDS/<COLOR>LARGE textures matching the 179.2x89.6 quads (fixes 2x stretch & right gap).
   if (!r.band_name.empty())
     if (const int wc = sc.node("WristbandCurrent/Rectangle"); wc >= 0)
       sc.at(wc).texture = band_large_texture(r.band_name);
-  if (is_headline_goal) {
+  if (is_rally_scene) {
+    sc.hide(sc.node("NextReward/Wristband"));
+    int hl = sc.node("NextReward/HeadlineEvent");
+    if (hl < 0) hl = sc.node("HeadlineEvent");
+    if (hl >= 0) {
+      sc.show(hl);
+      sc.at(hl).texture = rally_champion ? "WRISTBANDS/RALLYCHAMPIONICON" : "WRISTBANDS/RALLYFINALEVENT";
+    }
+  } else if (is_headline_goal) {
     sc.hide(sc.node("NextReward/Wristband"));
     sc.show(sc.node("HeadlineEvent"));
   } else {
@@ -928,7 +1018,18 @@ bool draw_points(ui::List& l, const RaceHud& r, float w, float h, std::string_vi
     }
   }
 
-  sc.draw(l, SceneScreen::frame(w, h));
+  const SceneFrame f = SceneScreen::frame(w, h);
+  if (draw_rem_over_bar) {
+    sc.hide(xp_rem);
+    sc.draw(l, f);
+    sc.show(xp_rem);
+    // Propagate LevelBar's intro slide-in dx onto the separately-drawn remaining text group.
+    const float bar_dx = (level_bar >= 0) ? sc.at(level_bar).dx : 0.0f;
+    sc.at(xp_rem).dx += bar_dx;
+    sc.draw(l, f, xp_rem);
+  } else {
+    sc.draw(l, f);
+  }
   if (r.screen_t >= 1.0 && !freshly_crossed) ui4::button_bar(l, {{"A", text_of(race_text::kContinue)}}, w, h);
   return true;
 }
@@ -1082,25 +1183,79 @@ void draw_black_out(ui::List& l, const RaceHud& r, float w, float h) {
 
 // --- H_HORIZON_CHAMPION ------------------------------------------------------
 
+std::string resolve_champion_gamertag(const std::string& player_name) {
+  if (!player_name.empty()) return player_name;
+  for (const char* v : {"SHIFT_PLAYER_NAME", "USERNAME", "USER"}) {
+    if (const char* env = std::getenv(v); env && *env) return std::string(env);
+  }
+  return "HORIZON DRIVER";
+}
+
 // The champion's screen over Rally_Champion_Cutscene (game_rally_race_flow's
 // RallyChampionSequence, CShowUIScreen_PostRaceHorizonChampion with
 // doneOnCutsceneFinish). CHorizonChampion (82677D18) sets TEXT_TITLE to
-// CareerEventUI IDS_HorizonRallyChampion in Rally mode (IDS_HorizonChampion
-// otherwise) and TEXT_POSITION from the profile (inferred: the player's
-// name); it adds no help buttons. The engine keeps no gamertag, so the
-// position tape is hidden (interim, Q251). The scene rests on screen (no
-// Tape2, no intro offset); its 1ST_IN / 1ST_OUT slides are not run.
-bool draw_rally_champion_scene(ui::List& l, float w, float h) {
+// CareerEventUI IDS_HorizonRallyChampion in Rally mode and binds the player's
+// gamertag to TEXT_POSITION on its pink tape.
+bool draw_rally_champion_scene(ui::List& l, const std::string& player_name, float w, float h, double t = 4.0) {
   SceneScreen sc(kChampionScene);
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   sc.bindings().fit_text = false;
-  for (const char* n : {"ButtonBar", "Timer", "OnlineText", "OfflineText", "TEXT_POSITION", "Tape"})
-    sc.hide(sc.node(n));
+  static SceneTimeline s_champ_tl;
+  const bool played_intro = play_root_intro_slide(sc, s_champ_tl, "1ST_IN", t);
+  for (const char* n : {"ButtonBar", "Timer", "OnlineText", "OfflineText"}) sc.hide(sc.node(n));
   const int title = sc.node("TEXT_TITLE");
-  const std::string t = upper(text_of(race_text::kRallyChampion));
-  sc.text(title, t);
-  if (title >= 0) fit_tapes(sc, sc.node("ScreenTitle"), sd.measure(title, t) + kTitleTapePad, kTapeBlack);
+  const std::string t_str = upper(text_of(race_text::kRallyChampion));
+  sc.text(title, t_str);
+  if (title >= 0) fit_tapes(sc, sc.node("ScreenTitle"), sd.measure(title, t_str) + kTitleTapePad, kTapeBlack);
+
+  const int pos = sc.node("TEXT_POSITION");
+  const std::string gt = upper(resolve_champion_gamertag(player_name));
+  float text_left = 95.0f;
+  float fitted_w = 320.0f;
+  if (pos >= 0) {
+    sc.show(pos);
+    constexpr float kChampNameMaxW = 980.0f;
+    const float raw_w = sd.measure(pos, gt);
+    const float text_scale = raw_w > kChampNameMaxW ? std::clamp(kChampNameMaxW / raw_w, 0.35f, 1.0f) : 1.0f;
+    fitted_w = raw_w * text_scale;
+    sc.text(pos, gt);
+    sc.at(pos).scale = text_scale;
+    sc.at(pos).alpha = 1.0f;
+    float anim_dx = 0.0f;
+    bool slide_moved = false;
+    if (played_intro) {
+      if (auto it = sc.bindings().anim.find(pos); it != sc.bindings().anim.end()) {
+        anim_dx = it->second.dx;
+        slide_moved = std::fabs(anim_dx) > 1.0f || (sd.at(pos)[0] + anim_dx >= 0.0f);
+      }
+    }
+    text_left = sd.at(pos)[0] + anim_dx;
+    if (!slide_moved && text_left < 0.0f) {
+      sc.at(pos).dx = kPlaceDx;
+      sc.at(pos).dy = kPlaceDy;
+      sc.at(pos).extra_angle = kPlaceTurn;
+      text_left = sd.at(pos)[0] + kPlaceDx;
+    }
+  }
+  const int tape = sc.node("Tape");
+  if (tape >= 0) {
+    show_tree(sc, tape);
+    const float tape_end = std::max(text_left + 320.0f, text_left + fitted_w + 56.0f);
+    for (int c : sd.children_of(tape)) {
+      std::string low(sd.object_name(c));
+      for (char& ch : low) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+      const bool is_tp = low.find("crisp") != std::string::npos || low.find("smudge") != std::string::npos;
+      const bool is_dirt = low.find("dirt") != std::string::npos;
+      if (is_tp) {
+        const auto rr = sd.rect(c);
+        sc.at(c).tint = kTapePink;
+        sc.at(c).visible_width = std::clamp(tape_end - rr[0], 1.0f, rr[2] - rr[0]);
+      } else if (is_dirt) {
+        sc.at(c).tint = kTapePink;
+      }
+    }
+  }
   sc.draw(l, SceneScreen::frame(w, h));
   return true;
 }
@@ -1115,10 +1270,26 @@ std::string rally_points_to_final(const RallyPostHud& r) {
                  std::to_string(left));
 }
 
-bool draw_rally_finished(ui::List& l, int place, float w, float h) {
+bool draw_rally_finished(ui::List& l, int place, float w, float h, double t) {
   RaceHud r;
   r.place = place;
-  return draw_finished(l, r, w, h, 1.0f, true);
+  r.screen_t = t;
+  return draw_finished(l, r, w, h, 1.0f, true, false);
+}
+
+bool draw_rally_finished(ui::List& l, int place, float w, float h) {
+  return draw_rally_finished(l, place, w, h, 4.0);
+}
+
+bool draw_rally_stage_finished(ui::List& l, int place, float w, float h, double t) {
+  RaceHud r;
+  r.place = place;
+  r.screen_t = t;
+  return draw_finished(l, r, w, h, 1.0f, true, true);
+}
+
+bool draw_rally_stage_finished(ui::List& l, int place, float w, float h) {
+  return draw_rally_stage_finished(l, place, w, h, 4.0);
 }
 
 bool draw_rally_earnings(ui::List& l, const RallyEarningsHud& e, float w, float h) {
@@ -1142,18 +1313,36 @@ bool draw_rally_prize_car(ui::List& l, const std::string& car_name, float w, flo
 
 bool draw_rally_points(ui::List& l, const RallyPostHud& p, float w, float h) {
   RaceHud r;
-  r.band_before = p.xp_before;
-  r.band_after = p.xp_after;
-  r.band_lo = p.band_lo;
-  r.band_hi = p.band_hi;
+  r.place = p.place;
+  r.band_up = p.band_up;
+  r.band_before = std::max(0, p.xp_before);
+  r.band_after = std::max(r.band_before, p.xp_after);
+  r.band_lo = std::max(0, p.band_lo);
+  r.band_hi = (p.band_hi > r.band_lo) ? p.band_hi : std::max({p.final_req, r.band_after, r.band_lo + 1});
   r.band_name = p.band;
   r.band_next = p.band_next;
   r.screen_t = p.t;
-  const std::string to_final = rally_points_to_final(p);
-  return draw_points(l, r, w, h, kRallyPointsScene, to_final.empty() ? nullptr : &to_final);
+  // Animate points-to-final line alongside the fill bar from previous points to new points.
+  constexpr double kFillDelay = 0.95;
+  constexpr double kFillDuration = 1.25;
+  const double raw_u = std::clamp((p.t - kFillDelay) / kFillDuration, 0.0, 1.0);
+  const double fill_u = raw_u * raw_u * (3.0 - 2.0 * raw_u);
+  RallyPostHud anim_p = p;
+  anim_p.xp_after = int(std::lround(double(r.band_before) + double(r.band_after - r.band_before) * fill_u));
+  const std::string to_final = rally_points_to_final(anim_p);
+  return draw_points(l, r, w, h, kRallyPointsScene, to_final.empty() ? nullptr : &to_final,
+                     p.is_champion || p.champion, p.unlocked_title);
 }
 
-bool draw_rally_champion(ui::List& l, float w, float h) { return draw_rally_champion_scene(l, w, h); }
+bool draw_rally_champion_named(ui::List& l, const std::string& player_name, float w, float h, double t) {
+  return draw_rally_champion_scene(l, player_name, w, h, t);
+}
+
+bool draw_rally_champion_named(ui::List& l, const std::string& player_name, float w, float h) {
+  return draw_rally_champion_scene(l, player_name, w, h, 4.0);
+}
+
+bool draw_rally_champion(ui::List& l, float w, float h) { return draw_rally_champion_scene(l, {}, w, h, 4.0); }
 
 std::vector<StringRef> rally_champion_text_refs() { return {race_text::kRallyChampion}; }
 

@@ -692,15 +692,49 @@ AchievementGameplayState AchievementGameplayState::from_drive_save(
       st.rally_cars_purchased = int(ids.size());
     }
   }
-  for (const auto& c : save.club) {
-    bool any = false;
-    for (const auto& [key, done] : c.challenges) {
-      if (done) {
-        ++st.club_medals_total;
-        any = true;
+  {
+    std::vector<std::pair<int64_t, int>> medals_per_car;
+    std::set<int64_t> seen_club_cars;
+    for (const auto& c : save.club) {
+      int car_medals = 0;
+      for (const auto& [key, done] : c.challenges) {
+        if (done) ++car_medals;
+      }
+      if (car_medals > 0) {
+        st.club_medals_total += car_medals;
+        if (seen_club_cars.insert(c.car_id).second) ++st.club_cars_with_medal;
+        medals_per_car.emplace_back(c.car_id, car_medals);
       }
     }
-    if (any) ++st.club_cars_with_medal;
+    if (catalog && !medals_per_car.empty()) {
+      std::map<int64_t, freeroam::club::CarMeta> meta;
+      for (const auto& [cid, count] : medals_per_car) {
+        (void)count;
+        if (const race::CarSpec* spec = catalog->find_car(cid)) {
+          freeroam::club::CarMeta m;
+          m.car_id = cid;
+          m.base_cost = spec->base_cost;
+          m.make_id = int32_t(spec->props.make);
+          m.country_id = int32_t(spec->props.country);
+          if (auto mit = catalog->make_names.find(spec->props.make);
+              mit != catalog->make_names.end() && !mit->second.empty()) {
+            m.make = game_text(mit->second);
+          }
+          meta[cid] = std::move(m);
+        }
+      }
+      const auto cstats = freeroam::club::compute_medal_stats(medals_per_car, meta);
+      st.club_medals_total = cstats.total_medals;
+      st.club_cars_with_medal = cstats.cars_with_medal;
+      st.club_ferrari_cars = cstats.ferrari_cars;
+      st.club_million_cr_cars = cstats.million_cr_cars;
+      st.club_shelby_cars = cstats.shelby_cars;
+      st.club_lamborghini_cars = cstats.lamborghini_cars;
+      st.club_nissan_cars = cstats.nissan_cars;
+      st.club_bmw_cars = cstats.bmw_cars;
+      st.club_british_cars = cstats.british_cars;
+      st.club_ford_cars = cstats.ford_cars;
+    }
   }
   return st;
 }

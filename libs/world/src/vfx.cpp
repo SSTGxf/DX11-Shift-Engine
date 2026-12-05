@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 
 #include "fh1data/archive.h"
@@ -529,8 +530,55 @@ std::vector<std::string> expand_composite_effect(std::string_view effect_name) {
   return {};
 }
 
+namespace {
+
+struct Tu4EffectsOverlay {
+  std::unique_ptr<fh1::Archive> zip;
+  std::unordered_map<std::string, std::string> xds_members;
+};
+
+std::mutex g_tu4_overlay_mutex;
+std::unordered_map<const ParticleLibrary*, Tu4EffectsOverlay> g_tu4_overlays;
+
+std::filesystem::path find_tu4_media_zip(const std::filesystem::path& media_dir,
+                                         const std::filesystem::path& world_dir) {
+  std::error_code ec;
+  std::vector<std::filesystem::path> cands;
+  auto push_unique = [&](const std::filesystem::path& p) {
+    if (p.empty() || !std::filesystem::is_regular_file(p, ec)) return;
+    if (std::find(cands.begin(), cands.end(), p) == cands.end()) cands.push_back(p);
+  };
+  {
+    std::filesystem::path cur = world_dir;
+    for (int depth = 0; depth < 12 && !cur.empty(); ++depth) {
+      push_unique(cur / "title-update-v4" / "media.zip");
+      const auto par = cur.parent_path();
+      if (par == cur) break;
+      cur = par;
+    }
+  }
+  {
+    std::filesystem::path cur = media_dir;
+    for (int depth = 0; depth < 5 && !cur.empty(); ++depth) {
+      push_unique(cur / "title-update-v4" / "media.zip");
+      const auto par = cur.parent_path();
+      if (par == cur) break;
+      cur = par;
+    }
+  }
+  if (const char* sr = std::getenv("SHIFT_STATE_ROOT"); sr && *sr) {
+    push_unique(std::filesystem::path(sr) / "title-update-v4" / "media.zip");
+  }
+  return cands.empty() ? std::filesystem::path{} : cands.front();
+}
+
+}  // namespace
+
 ParticleLibrary::ParticleLibrary() = default;
-ParticleLibrary::~ParticleLibrary() = default;
+ParticleLibrary::~ParticleLibrary() {
+  std::lock_guard<std::mutex> lk(g_tu4_overlay_mutex);
+  g_tu4_overlays.erase(this);
+}
 
 bool ParticleLibrary::load(const std::filesystem::path& media_dir, const std::filesystem::path& world_dir,
                            std::string* error) {
@@ -540,6 +588,10 @@ bool ParticleLibrary::load(const std::filesystem::path& media_dir, const std::fi
   world_emitters_.clear();
   backfire_config_ = BackfireTimerConfig{};
   rally_world_ = is_rally_world_dir(world_dir);
+  {
+    std::lock_guard<std::mutex> lk(g_tu4_overlay_mutex);
+    g_tu4_overlays.erase(this);
+  }
 
   const auto zip_path = media_dir / "effects.zip";
   if (std::filesystem::exists(zip_path)) {
@@ -565,6 +617,42 @@ bool ParticleLibrary::load(const std::filesystem::path& media_dir, const std::fi
         }
       } else if (base.size() > 4 && base.substr(base.size() - 4) == ".xds") {
         xds_members_[base] = m.name;
+      }
+    }
+  }
+
+  // Overlay TU4 media.zip (`effects/*.xml`, including Rally dirt2/dirt3/dust2/dust3/
+  // dustbumper2/dustbumper3/amb_dirt_*/amb_rallystartgantry_*) on top of base effects.zip.
+  if (const auto tu4_zip_path = find_tu4_media_zip(media_dir, world_dir); !tu4_zip_path.empty()) {
+    if (auto tu4_zip = fh1::Archive::open(tu4_zip_path, nullptr)) {
+      Tu4EffectsOverlay ov;
+      for (const auto& m : tu4_zip->members()) {
+        std::string low = to_lower(m.name);
+        for (char& c : low)
+          if (c == '\\') c = '/';
+        const bool in_effects = (low.rfind("effects/", 0) == 0 || low.find("/effects/") != std::string::npos);
+        if (!in_effects) continue;
+        const size_t slash = low.find_last_of('/');
+        const std::string base = (slash == std::string::npos) ? low : low.substr(slash + 1);
+        if (base.size() > 4 && base.substr(base.size() - 4) == ".xml") {
+          const auto res = tu4_zip->read(m);
+          if (res.ok() && !res.data.empty()) {
+            const std::string stem = base.substr(0, base.size() - 4);
+            ParticleEffectDef def;
+            const std::string_view view(reinterpret_cast<const char*>(res.data.data()), res.data.size());
+            if (parse_particle_effect_xml(view, stem, def)) {
+              effects_[stem] = std::move(def);
+            }
+          }
+        } else if (base.size() > 4 && base.substr(base.size() - 4) == ".xds") {
+          xds_members_[base] = m.name;
+          ov.xds_members[base] = m.name;
+        }
+      }
+      if (!ov.xds_members.empty()) {
+        ov.zip = std::move(tu4_zip);
+        std::lock_guard<std::mutex> lk(g_tu4_overlay_mutex);
+        g_tu4_overlays[this] = std::move(ov);
       }
     }
   }
@@ -627,13 +715,26 @@ std::string ParticleLibrary::smashable_effect_for(std::string_view stem) const {
 }
 
 bool ParticleLibrary::decode_texture(std::string_view filename, fh1::RgbaImage& out) const {
-  if (!effects_zip_) return false;
   const std::string key = normalize_xds_name(filename);
-  auto it = xds_members_.find(key);
-  if (it == xds_members_.end()) return false;
-  const auto res = effects_zip_->read(it->second);
-  if (!res.ok() || res.data.empty()) return false;
-  const auto dec = fh1::decode_xds(res.data, false);
+  std::vector<uint8_t> raw_bytes;
+  {
+    std::lock_guard<std::mutex> lk(g_tu4_overlay_mutex);
+    if (auto oit = g_tu4_overlays.find(this); oit != g_tu4_overlays.end() && oit->second.zip) {
+      if (auto xit = oit->second.xds_members.find(key); xit != oit->second.xds_members.end()) {
+        const auto res = oit->second.zip->read(xit->second);
+        if (res.ok() && !res.data.empty()) raw_bytes = res.data;
+      }
+    }
+  }
+  if (raw_bytes.empty()) {
+    if (!effects_zip_) return false;
+    auto it = xds_members_.find(key);
+    if (it == xds_members_.end()) return false;
+    const auto res = effects_zip_->read(it->second);
+    if (!res.ok() || res.data.empty()) return false;
+    raw_bytes = res.data;
+  }
+  const auto dec = fh1::decode_xds(raw_bytes, false);
   if ((dec.status != fh1::XdsStatus::kOk && dec.status != fh1::XdsStatus::kBaseOnly) || dec.levels.empty()) {
     return false;
   }
@@ -1008,23 +1109,46 @@ void ParticleSystem::update_vehicle(const VehicleVfxInput& in, float dt) {
     // Off-road dust, dirt, gravel, grass, leaves & litter plumes (scale with speed + slip).
     const float offroad_drive = std::max(slip_factor, speed_factor * std::max(wh.surface.skid_min_intensity, 0.45f));
     if (wh.surface.dust_weight > 0.01f && offroad_drive > 0.08f) {
-      emit_continuous("dust1", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.dust_weight,
+      const char* primary_dust = "dust1";
+      if (wh.surface.dust_variant == 3 && lib_->find_effect("dust3")) {
+        primary_dust = "dust3";
+      } else if (wh.surface.dust_variant == 2 && lib_->find_effect("dust2")) {
+        primary_dust = "dust2";
+      }
+      emit_continuous(primary_dust, patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.dust_weight,
                       key_base | (0x120u + uint64_t(w)), wheel_gy);
-      if (offroad_drive > 0.55f && lib_->find_effect("dust2")) {
-        emit_continuous("dust2", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.dust_weight * 0.65f,
-                        key_base | (0x128u + uint64_t(w)), wheel_gy);
+      if (offroad_drive > 0.55f) {
+        const char* secondary_dust =
+            (wh.surface.dust_variant == 3 && lib_->find_effect("dustbumper3")) ? "dustbumper3"
+            : (wh.surface.dust_variant == 2 && lib_->find_effect("dustbumper2")) ? "dustbumper2"
+            : (lib_->find_effect("dust2") ? "dust2" : nullptr);
+        if (secondary_dust && std::string_view(secondary_dust) != primary_dust) {
+          emit_continuous(secondary_dust, patch, plume_dir, in.car_vel, dt,
+                          offroad_drive * wh.surface.dust_weight * 0.65f,
+                          key_base | (0x128u + uint64_t(w)), wheel_gy);
+        }
       }
     }
     if (wh.surface.dirt_weight > 0.01f && offroad_drive > 0.08f) {
-      emit_continuous("dirt1", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.dirt_weight * 0.75f,
+      const char* primary_dirt = "dirt1";
+      if (wh.surface.dirt_variant == 3 && lib_->find_effect("dirt3")) {
+        primary_dirt = "dirt3";
+      } else if (wh.surface.dirt_variant == 2 && lib_->find_effect("dirt2")) {
+        primary_dirt = "dirt2";
+      }
+      emit_continuous(primary_dirt, patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.dirt_weight * 0.75f,
                       key_base | (0x130u + uint64_t(w)), wheel_gy);
-      if (offroad_drive > 0.55f && lib_->find_effect("dirt2")) {
+      if (offroad_drive > 0.55f && wh.surface.dirt_variant == 1 && lib_->find_effect("dirt2")) {
         emit_continuous("dirt2", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.dirt_weight * 0.50f,
                         key_base | (0x134u + uint64_t(w)), wheel_gy);
       }
       // Dirt also kicks up soft dust plumes on Colorado trails.
       if (wh.surface.dust_weight < 0.05f) {
-        emit_continuous("dust1", patch, plume_dir, in.car_vel, dt, offroad_drive * 0.55f,
+        const char* dirt_dust =
+            (wh.surface.dirt_variant == 3 && lib_->find_effect("dust3")) ? "dust3"
+            : (wh.surface.dirt_variant == 2 && lib_->find_effect("dust2")) ? "dust2"
+            : "dust1";
+        emit_continuous(dirt_dust, patch, plume_dir, in.car_vel, dt, offroad_drive * 0.55f,
                         key_base | (0x138u + uint64_t(w)), wheel_gy);
       }
     }

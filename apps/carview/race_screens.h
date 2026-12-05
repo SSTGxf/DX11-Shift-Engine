@@ -213,6 +213,10 @@ struct RallyPostHud {
   int band_lo = 0, band_hi = 0;     // the Rally level's span
   int final_req = 0;                // the final's UnlockPointsReq
   bool champion = false;            // the final already won
+  int place = 0;                    // championship finishing place (1..50)
+  bool band_up = false;             // true when Rally Final or Champion unlocked
+  bool is_champion = false;         // true when Horizon Rally Champion icon applies
+  std::string unlocked_title;       // unlocked event / champion title for collect card
   std::string band, band_next;      // the levels' WRISTBANDS thumbnails
   double t = 3.0;                   // elapsed seconds on the points screen
 };
@@ -220,6 +224,9 @@ struct RallyPostHud {
 // once the final is open, empty once champion.
 std::string rally_points_to_final(const RallyPostHud& r);
 bool draw_rally_finished(ui::List& l, int place, float w, float h);
+bool draw_rally_finished(ui::List& l, int place, float w, float h, double t);
+bool draw_rally_stage_finished(ui::List& l, int place, float w, float h, double t);
+bool draw_rally_champion_named(ui::List& l, const std::string& player_name, float w, float h, double t);
 // The earnings: FINISHED <place> with the championship's prize, the
 // difficulty and assists bonus and the balance, `t` seconds in (the banner
 // goes out first, as after a race).

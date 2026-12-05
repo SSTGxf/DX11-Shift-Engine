@@ -254,36 +254,64 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
   // line (v4's Tracks row; ours: SPEC-V4-CONTENT's interim is progress 1,
   // and the line runs on past the stage), and the field's times are drawn.
   have_stage_track_ = false;
+  stage_finish_progress_ = 0.0;
   stage_field_.clear(), split_times_.clear();
+  stage_leader_scale_ = 1.0;
   stage_place_ = 0;
   if (stage_) {
     std::string se;
     have_stage_track_ =
         !state_root.empty() && race::load_stage_track(state_root, event_.route_id, stage_track_, &se, o.parts_db);
+    // The whole line: route 18's start is 3.5 km along it (a 2 km
+    // window put its finish 1.5 km early).
+    if (gate) line_.gate_progress = line_.line.nearest(gate->x, gate->z, 0, line_.line.length());
+    double p = -1.0;
+    bool anchored_post_race = false;
+    if (const auto* post = route_.find("post_race_location_00");
+        post && line_.line.length() > line_.gate_progress + 101.0) {
+      const double search_lo = std::min(line_.line.length() - 1.0, line_.gate_progress + 100.0);
+      double cand = line_.line.nearest(post->x, post->z, search_lo, line_.line.length());
+      cand = std::min(line_.line.length() - 1.0, cand);
+      if (cand > line_.gate_progress + 100.0 && cand <= line_.line.length() - 1.0) {
+        p = cand;
+        anchored_post_race = true;
+      }
+    }
     if (!have_stage_track_) {
-      std::fprintf(stderr, "race: note: no stage row (%s): the finish at the last waypoint\n",
-                   !state_root.empty() ? se.c_str() : "SHIFT_STATE_ROOT not set");
-    } else {
-      // The whole line: route 18's start is 3.5 km along it (a 2 km
-      // window put its finish 1.5 km early).
-      if (gate) line_.gate_progress = line_.line.nearest(gate->x, gate->z, 0, line_.line.length());
+      std::fprintf(stderr, "race: note: no stage row (%s): the finish at %s\n",
+                   !state_root.empty() ? se.c_str() : "SHIFT_STATE_ROOT not set",
+                   anchored_post_race ? "post_race_location_00" : "the last waypoint");
+    } else if (!anchored_post_race) {
       const double stage_span =
           std::max(0.01, stage_track_.finish_line - stage_track_.start_line) * stage_track_.length;
       const double want = line_.gate_progress + stage_span;
-      const double p = std::min(line_.line.length() - 1, want);
+      p = std::min(line_.line.length() - 1.0, want);
       if (p < want)
         std::fprintf(stderr, "race: note: route %d's line ends %.0f m short of the stage finish (%.0f of %.0f m)\n",
                      event_.route_id, want - p, p - line_.gate_progress, want - line_.gate_progress);
-      double x, y, z, h;
+    }
+    if (p > 0.0) {
+      double x = 0.0, y = 0.0, z = 0.0, h = 0.0;
       line_.line.pose(p, 0, x, y, z, h);
       finish = race::Gate{x, z, std::sin(h), std::cos(h), 40};
       stage_finish_progress_ = p;
+    }
+    if (have_stage_track_) {
       race::RallyField field;
-      if (race::load_rally_field(state_root, field, &se))
+      if (race::load_rally_field(state_root, field, &se)) {
         stage_field_ = race::field_times(field, stage_track_, int(o.difficulty), o.seed);
-      std::printf("race: stage track %lld, %.0f m, finish at %.4f, %zu splits, best %.2f s, field of %zu\n",
-                  (long long)stage_track_.track_id, stage_track_.length, stage_track_.finish_line,
-                  stage_track_.splits.size(), stage_track_.best_total(), stage_field_.size());
+        if (!stage_field_.empty()) {
+          const double best_total = stage_track_.best_total();
+          const double leader_t = *std::min_element(stage_field_.begin(), stage_field_.end());
+          if (best_total > 0.0 && leader_t > 0.0) stage_leader_scale_ = leader_t / best_total;
+        }
+      }
+      std::printf(
+          "race: stage track %lld, %.0f m, finish at %.4f (%.0f m via %s), %zu splits, best %.2f s, field of %zu\n",
+          (long long)stage_track_.track_id, stage_track_.length, stage_track_.finish_line,
+          stage_finish_progress_ - line_.gate_progress,
+          anchored_post_race ? "post_race_location_00" : "Tracks.FinishLine", stage_track_.splits.size(),
+          stage_track_.best_total(), stage_field_.size());
     }
   }
   const auto slots = route_.slots();
@@ -545,7 +573,7 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
   if (finish) finish_progress_ = line_.line.nearest(finish->x, finish->z, line_.gate_progress, line_.line.length());
   // A stage's finish is placed by progress; the nearest point can be an
   // earlier pass where the line doubles back.
-  if (stage_ && have_stage_track_) finish_progress_ = stage_finish_progress_;
+  if (stage_ && stage_finish_progress_ > line_.gate_progress) finish_progress_ = stage_finish_progress_;
   // Airborne Showcases (PLANE_RACE_001..007, CareerTypeId = 8): load airborne_challenges.xml
   // and initialize the animated retail aircraft (P-51 Mustang, Helicopter, Biplane, Hot-Air Balloon).
   showcase_xml_specs_.clear();
@@ -1210,6 +1238,28 @@ drive::Input RaceView::player_input(const drive::Vehicle& player, const drive::I
     for (size_t k = 0; k < n; ++k) inputs_[k] = countdown_grid_input({}, false, session_->clock());
   // Held on the grid in first until GO while passing player throttle through for launch revving.
   if (!session_->started()) return countdown_grid_input(user, o_.autopilot, session_->clock());
+  if (stage_ && session_->finished(n)) {
+    drive::Input out = inputs_[n];
+    out.throttle = 0.0;
+    out.handbrake = false;
+    const double fin_p = stage_finish_progress_ > line_.gate_progress ? stage_finish_progress_ : finish_progress_;
+    const double past_finish = std::max(0.0, progress_[n] - fin_p);
+    const double spd = std::fabs(player.speed());
+    if (spd <= 0.6) {
+      out.steer = 0.0;
+      out.brake = 0.4;
+      out.handbrake = true;
+    } else {
+      const double u = std::clamp(past_finish / 45.0, 0.0, 1.0);
+      double brk = 0.15 + 0.40 * u;
+      if (past_finish > 35.0 && spd > 6.0) {
+        brk = std::max(brk, std::clamp(0.55 + 0.25 * (past_finish - 35.0) / 20.0, 0.55, 0.80));
+      }
+      if (spd < 2.5) brk = std::min(brk, 0.45);
+      out.brake = brk;
+    }
+    return out;
+  }
   if (o_.autopilot || session_->finished(n)) return inputs_[n];
   return user;
 }
@@ -1805,12 +1855,15 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
     } else if (split_times_.size() < stage_track_.splits.size() && session_->clock() > 0) {
       const size_t k = split_times_.size();
       const double stage_span =
-          std::max(0.01, stage_track_.finish_line - stage_track_.start_line) * stage_track_.length;
+          stage_finish_progress_ > line_.gate_progress + 1.0
+              ? (stage_finish_progress_ - line_.gate_progress)
+              : std::max(0.01, stage_track_.finish_line - stage_track_.start_line) * stage_track_.length;
       if (field_->progress(n) >= line_.gate_progress + stage_span * stage_track_.splits[k]) {
         const double clk = session_->clock();
         split_times_.push_back(clk);
         double target_cum = 0.0;
         for (size_t j = 0; j <= k && j < stage_track_.best.size(); ++j) target_cum += stage_track_.best[j];
+        target_cum *= stage_leader_scale_;
         last_split_delta_ = target_cum > 0.0 ? (clk - target_cum) : 0.0;
         last_split_at_ = clk;
         std::printf("race: t %.2f s: split %zu (delta %+.2f s)\n", clk, split_times_.size(), last_split_delta_);
@@ -2233,6 +2286,48 @@ void RaceView::set_difficulty(race::Difficulty d) {
     const double fin_p = finish_progress_ > line_.gate_progress + 100.0 ? finish_progress_ : line_.line.length();
     showcase_.init(spec, line_.line, line_.gate_progress, fin_p);
   }
+  if (stage_ && have_stage_track_ && session_ && !session_->started() && !o_.state_root.empty()) {
+    race::RallyField field;
+    if (race::load_rally_field(o_.state_root, field, nullptr)) {
+      stage_field_ = race::field_times(field, stage_track_, int(d), o_.seed);
+      if (!stage_field_.empty()) {
+        const double best_total = stage_track_.best_total();
+        const double leader_t = *std::min_element(stage_field_.begin(), stage_field_.end());
+        if (best_total > 0.0 && leader_t > 0.0) stage_leader_scale_ = leader_t / best_total;
+      }
+    }
+  }
+}
+
+void RaceView::set_stage_leader_time(double leader_total_s) {
+  const double best_total = stage_track_.best_total();
+  if (leader_total_s > 0.0 && best_total > 0.0) {
+    stage_leader_scale_ = leader_total_s / best_total;
+  }
+}
+
+void RaceView::set_stage_tod(double start_s, double end_s) {
+  if (start_s >= 0.0) {
+    event_.has_tod_start = true;
+    event_.tod_start_sec = std::fmod(std::fmod(start_s, 86400.0) + 86400.0, 86400.0);
+    event_.tod_end_sec = end_s >= 0.0 ? std::fmod(std::fmod(end_s, 86400.0) + 86400.0, 86400.0) : -1.0;
+  } else {
+    event_.has_tod_start = false;
+    event_.tod_start_sec = 0.0;
+    event_.tod_end_sec = -1.0;
+  }
+}
+
+double RaceView::stage_progress_fraction() const {
+  if (!stage_ || !field_) return 0.0;
+  const double stage_span =
+      stage_finish_progress_ > line_.gate_progress + 1.0
+          ? (stage_finish_progress_ - line_.gate_progress)
+          : (have_stage_track_
+                 ? std::max(0.01, stage_track_.finish_line - stage_track_.start_line) * stage_track_.length
+                 : std::max(1.0, line_.line.length() - line_.gate_progress));
+  if (stage_span <= 1e-3) return 0.0;
+  return std::clamp((field_->progress(player_index()) - line_.gate_progress) / stage_span, 0.0, 1.0);
 }
 
 void RaceView::set_ai_mode(race::AiMode m) {

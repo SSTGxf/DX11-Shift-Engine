@@ -87,6 +87,7 @@ struct CoDriverAudioCue {
   std::string sample_id;
   std::string group;
   std::string cue;
+  bool supersede = false;
 };
 
 // Classifies a CoDriverAudio icon/sample id into a HUD icon.

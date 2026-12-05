@@ -177,6 +177,11 @@ class MapView {
   // under `game_root` (loading localized MapIconSheet for `lang` with EN fallback).
   bool open(const std::filesystem::path& game_root, std::string* error, const std::string& lang = "EN");
   bool ready() const { return !roads_.empty(); }
+  // Switches the minimap between Colorado and Horizon Rally (rallymapprofileminimap.xml +
+  // Map/icons/RallyMapIcons/<LANG>/MapIconSheetSmall.xds, suppressing non-stage roads and
+  // rendering the stage ribbon in Rally's dark-green track + bright-green route palette).
+  void set_rally_mode(bool on, const std::filesystem::path& state_root = {});
+  bool rally_mode() const { return rally_mode_; }
 
   // The minimap panel, size x size pixels.
   HudImage minimap(const MapScene& scene, int size) const;
@@ -250,6 +255,10 @@ class MapView {
     std::map<std::string, LineStyle> roads;               // by road_type
     std::map<std::string, std::vector<IconStyle>> icons;  // by filter value, drawn in order
     Rgba region_fill{255, 255, 255, 255}, region_rim{0, 0, 0, 51};
+    bool has_track = false;
+    LineStyle track;
+    bool has_route = false;
+    LineStyle route;
     mapanim::Library anims;       // the profile's <animations>
     mapanim::Bindings new_badge;  // the career icons' "NEW" symbolizer (icon_up_career_new)
   };
@@ -314,8 +323,14 @@ class MapView {
   void find_art_bounds();
   int nx_ = 0, nz_ = 0;
   std::vector<std::vector<std::pair<uint32_t, uint32_t>>> grid_;
-  Profile mini_, full_;
-  Atlas small_icons_, large_icons_, background_, new_badge_;
+  Profile mini_, full_, mini_rally_;
+  Atlas small_icons_, large_icons_, small_icons_rally_, background_, new_badge_;
+  bool rally_mode_ = false;
+  bool rally_assets_loaded_ = false;
+  bool has_mini_rally_ = false;
+  bool has_small_icons_rally_ = false;
+  std::filesystem::path game_root_, state_root_;
+  std::string lang_ = "EN";
   std::filesystem::path horizon_zip_path_;
   mutable std::shared_ptr<fh1::Archive> horizon_zip_;
   static constexpr int kHighCols = 5, kHighRows = 3, kHighTileSize = 1024;

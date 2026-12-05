@@ -25,7 +25,8 @@ constexpr const char* kCategoryNames[kCategories] = {
 };
 
 constexpr const char* kGroupNames[kSnapshotGroups] = {
-    "Gameplay", "Location", "Speed", "Impact", "SpeedZones", "VO", "Reverb", "Radio", "SatNav",
+    "Gameplay", "Location", "Speed", "Impact", "SpeedZones",
+    "VO",       "Reverb",   "Radio", "SatNav", "RallyCoDriver",
 };
 
 std::string read_text_file(const std::filesystem::path& p) {
@@ -180,6 +181,8 @@ bool SnapshotMatrix::parse(std::string_view xml, std::string* error) {
   active_idx_.fill(-1);
   saved_gameplay_idx_ = -1;
   radio_rally_mode_ = false;
+  has_rally_codriver_group_ = false;
+  codriver_playing_ = false;
   radio_rally_gain_ = 1.0f;
   radio_rally_start_ = 1.0f;
   radio_rally_target_ = 1.0f;
@@ -206,6 +209,7 @@ bool SnapshotMatrix::parse(std::string_view xml, std::string* error) {
     }
     SnapshotGroup g{};
     if (!child.has("group") || !snapshot_group_from_name(child.attr("group"), g)) continue;
+    if (g == SnapshotGroup::kRallyCoDriver) has_rally_codriver_group_ = true;
     MixSnapshotDef def;
     def.name = child.name;
     def.group = g;
@@ -250,6 +254,7 @@ bool SnapshotMatrix::parse(std::string_view xml, std::string* error) {
   init_snap("NotInTunnel");
   init_snap("RadioNormal");
   init_snap("SatNavNotPlaying");
+  init_snap("RallyCoDriverNotPlaying");
   return true;
 }
 
@@ -369,7 +374,10 @@ void SnapshotMatrix::restore_gameplay() {
 
 void SnapshotMatrix::set_radio_rally_mode(bool on, float fade_s) {
   radio_rally_mode_ = on;
-  const float target = on ? 0.30f : 1.0f;
+  // When v4 SnapshotGroup::kRallyCoDriver is loaded, let retail RaceRally (0.75)
+  // x RallyCoDriverPlaying (0.60) handle GameMusic ducking instead of crushing it
+  // with a hardcoded 0.30x multiplier.
+  const float target = (on && !has_rally_codriver_group_) ? 0.30f : 1.0f;
   // Also activate any Rally radio snapshot defined in v4 AudioMixerSnapshots.xml.
   if (on) {
     if (find("RadioRally") >= 0) activate("RadioRally");
@@ -383,6 +391,38 @@ void SnapshotMatrix::set_radio_rally_mode(bool on, float fade_s) {
   if (radio_rally_duration_ <= 1e-5f) {
     radio_rally_gain_ = target;
   }
+}
+
+void SnapshotMatrix::set_codriver_playing(bool playing) {
+  if (playing == codriver_playing_) return;
+  codriver_playing_ = playing;
+  if (playing ? activate("RallyCoDriverPlaying") : activate("RallyCoDriverNotPlaying")) {
+    return;
+  }
+  // Synthesize gentle retail-equivalent ducking (0.75 car/ambience, 0.60 music)
+  // when v4 RallyCoDriverPlaying / RallyCoDriverNotPlaying were not present in XML.
+  const size_t gi = size_t(SnapshotGroup::kRallyCoDriver);
+  const float fade = playing ? 0.15f : 0.25f;
+  auto set_cell = [&](Category c, float target) {
+    Cell& cell = cells_[gi][size_t(c)];
+    cell.start = cell.current;
+    cell.target = target;
+    cell.elapsed = 0.0f;
+    cell.duration = fade;
+    cell.hold_time = 0.0f;
+    cell.return_fade = 0.0f;
+    cell.phase = Phase::kFadeIn;
+  };
+  constexpr Category kCarCats[] = {
+      Category::kFocusCar,      Category::kOppCar,      Category::kTransmission, Category::kSuperCharger,
+      Category::kTurbo,         Category::kEngineDamage, Category::kBackfire,    Category::kSuspension,
+      Category::kCarWind,       Category::kTire,        Category::kCollision,    Category::kAmbientStatic,
+      Category::kAmbientDynamic,
+  };
+  for (Category c : kCarCats) set_cell(c, playing ? 0.75f : 1.0f);
+  set_cell(Category::kGameMusic, playing ? 0.60f : 1.0f);
+  set_cell(Category::kHomespaceMusic, playing ? 0.60f : 1.0f);
+  set_cell(Category::kMenuMusic, playing ? 0.60f : 1.0f);
 }
 
 void SnapshotMatrix::reset_dynamics() {

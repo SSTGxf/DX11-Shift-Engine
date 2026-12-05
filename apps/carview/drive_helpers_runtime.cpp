@@ -113,7 +113,7 @@ bool load_ui_fonts(const std::filesystem::path& game_root, UiFontCache& cache,
   auto st = cache.state;
   // The UI's files: the title update's media.zip over the disc's, file by
   // file (fh1data/ui_overlay.h).
-  st->overlay = std::make_shared<fh1::UiOverlay>(game_root, fh1::UiOverlay::v4_media_zip_of(state_root));
+  st->overlay = std::make_shared<fh1::UiOverlay>(game_root, fh1::UiOverlay::v4_media_zip_of(state_root), state_root);
   // The content packages' loose UI textures:
   //   - dlc_horizon_dirs: <pkg>/Media/DLCZips/<zip>/Media/UI/Textures/Horizon (Horizon-relative paths)
   //   - dlc_tex_dirs:     <pkg>/Media/DLCZips/<zip>/Media/UI/Textures         ("T:"-prefixed paths, e.g. Thumbnails/)

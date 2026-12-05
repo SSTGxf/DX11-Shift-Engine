@@ -37,12 +37,29 @@ struct RallyStageHud {
   double last_split_delta = 0.0;  // s vs best split (<0 green faster, >0 red slower)
   double last_split_age = 99.0;   // s since last split crossed
   int overall_place = 0;          // prior cumulative place (0 on stage 1)
+  int split_prev_place = 0;
+  int split_cur_place = 1;
+  int split_rival_place = 1;
+  std::string split_rival_name;
+  double split_rival_time_s = 0.0;
+  double split_player_time_s = 0.0;
+  std::string player_name;
   race::PaceNoteHudState pace;
 };
 
 // Horizon Rally Hub screen model.
 struct RallyHubItem {
-  enum Kind { kHeats, kChampionship, kRivals, kFitRallyKit, kFreeRoam, kReturnColorado };
+  enum Kind {
+    kHeats,
+    kChampionship,
+    kRivals,
+    kFitRallyKit,
+    kSwitchCar,
+    kWorkshop,
+    kAutoshow,
+    kFreeRoam,
+    kReturnColorado
+  };
   Kind kind = kChampionship;
   int64_t event_id = 0;
   std::string title;
@@ -52,6 +69,10 @@ struct RallyHubItem {
   bool eligible = true;
   std::string lock_reason;
   int64_t cash_prize = 0;
+  int target_class = 4;        // championship CarClasses cap (4=B, 5=A, 6=S, 7=R3)
+  int points_reward = 0;       // 1st-place Rally XP reward for ticket Points tape
+  int unlock_points_req = 0;   // Rally XP required to unlock (e.g. 310 for Final)
+  double best_time_s = 0.0;    // best recorded championship time (<= 0 if none yet)
   int stages = 4;
   std::vector<std::string> stage_names;
   // Rivals / Time Trials metadata (populated for `kind == kRivals`).
@@ -68,7 +89,12 @@ struct RallyHubItem {
   std::string ticket;
   std::string restriction;
   int best_place = 0;
+  std::string event_logo;             // Events.EventLogo (e.g. "RLY_S_001")
+  std::array<uint32_t, 7> ui_colors{};// EventUIColors Color1..7 (0xRRGGBB)
+  bool has_ui_colors = false;
 };
+
+enum class RallyKitConfirmAction : uint8_t { kNone, kConfirmInstall, kToggleAero, kCancel };
 
 struct RallyHubState {
   bool active = false;
@@ -87,17 +113,45 @@ struct RallyHubState {
   int car_pi = 0;
   garage::RallyKitStatus kit_status{};
   int64_t rally_kit_cost = 0;
-  // items[0 .. tickets) are the unlocked championships (the hub's tickets, in
-  // MultiStageSeries order); the rest are the engine's EXTRAS.
+  // items[0 .. tickets) are all championships (unlocked and locked, in
+  // MultiStageSeries order); the rest are hub EXTRAS actions.
   std::vector<RallyHubItem> items;
   int tickets = 0;
   std::string notice;
   std::string band_texture;  // WRISTBANDS/<thumbnail> of the rally wristband
   std::string band_next;     // the next rally wristband's name (" at the top)
-  bool track_layout = false; // Y: the focused ticket's reverse (TRACK LAYOUT)
+  bool track_layout = false; // LB: the focused ticket's reverse (TRACK LAYOUT)
   bool help_hidden = false;  // first_time_hub_flow's CDisableRallyRaceSelectHelpBar
   bool extras_open = false;  // the engine's EXTRAS list over the hub
   int extras_selected = 0;   // index into items[tickets ..]
+
+  // Retail-parity Rally Conversion Confirmation Modal state.
+  bool kit_confirm_open = false;
+  bool kit_include_optional_aero = true;
+  int kit_confirm_cursor = 0;  // 0 = FIT RALLY KIT / Confirm, 1 = toggle OPTIONAL RALLY AERO, 2 = CANCEL
+  std::string kit_target_event;
+  int kit_target_max_class = -1;  // >= 0 when opened from a championship ticket; warns on class-cap overflow
+  garage::RallyKitPlan kit_plan{};
+
+  // Rally Rivals Stage / Tier / Loaner Picker overlay state.
+  bool rivals_picker_open = false;
+  int64_t rivals_event_id = 0;
+  std::string rivals_event_name;
+  int rivals_stage_idx = 0;   // 0..3
+  int rivals_tier_idx = 1;    // 0=PB, 1=Bronze, 2=Silver, 3=Gold
+  bool rivals_use_loaner = false;
+  int rivals_loaner_idx = 0;  // 0..9 -> car IDs 1626..1635
+  int rivals_cursor = 0;      // 0=Stage, 1=Tier, 2=Car(Own/Loaner), 3=Start
+  std::vector<race::RallyStageInfo> rivals_stages;
+  std::array<race::RivalTarget, 3> rivals_tiers{};
+  double rivals_pb_time_s = 0.0;
+  bool rivals_pb_clean = false;
+
+  void open_kit_confirm(const garage::RallyKitPlan& plan, bool include_aero, const std::string& target_event = {},
+                        int target_max_class = -1);
+  void close_kit_confirm();
+  void move_kit_confirm_cursor(int delta);
+  RallyKitConfirmAction kit_confirm_activate() const;
 };
 
 // Between-Stage Service Area screen model.
@@ -125,6 +179,9 @@ struct RallyServiceAreaState {
   // (CPostRaceFinishPosition); X RACE RESULTS is this engine page.
   bool show_table = false;
   int field_size = 50;  // actual Rally field size (defaults to 50)
+  std::string completed_stage_logo;  // Tracks.LogoSmall (e.g. "TRK_S_1114")
+  std::string next_stage_logo;       // Tracks.LogoSmall (e.g. "TRK_S_1115")
+  std::string event_logo;            // Events.EventLogo (e.g. "RLY_S_001")
 };
 
 // Final Championship / Heats Results screen model.
@@ -139,7 +196,9 @@ struct RallyChampResultsState {
   int rally_xp_earned = 0;
   int old_rally_xp = 0;
   int new_rally_xp = 0;
+  int band_lo = 0;
   int next_level_xp = 310;
+  std::string player_name;
   std::string wristband_name;
   bool wristband_up = false;
   bool champion_unlocked = false;
@@ -166,6 +225,7 @@ struct RallyChampResultsState {
   // the cutscene cannot play.
   bool champion_cutscene = false;
   std::string stage_dev_name;  // the last stage's Tracks.DevName (its cutscenes_<DevName>.xml)
+  std::string event_logo;      // Events.EventLogo (e.g. "RLY_S_001")
 };
 
 // game_rally_race_flow after the last stage (postrace_results, then
@@ -210,12 +270,27 @@ std::vector<StringRef> rally_results_text_refs();
 std::string rally_time_str(double seconds);
 std::string rally_gap_str(double seconds);
 
+// Populates the Rally Conversion Confirmation Modal on `st` with live PI/class projections.
+void populate_rally_kit_confirm(RallyHubState& st, const garage::Garage& g, const cars::PartsDb& db,
+                                int64_t garage_id, int discount_pct, bool include_optional_aero,
+                                const std::string& target_event = {}, int target_max_class = -1,
+                                const cars::PhysicsSettings* phys = nullptr, const garage::PiConfig* pi_cfg = nullptr,
+                                const std::vector<garage::ClassBand>* bands = nullptr);
+
+// Between-stage H_POST_RACE_FINISHED banner (with A CONTINUE, Y RESTART, X STAGE RESULTS).
+bool draw_rally_stage_finished(ui::List& l, int place, float w, float h);
+// H_HORIZON_CHAMPION with player gamertag bound to TEXT_POSITION on its pink tape.
+bool draw_rally_champion_named(ui::List& l, const std::string& player_name, float w, float h);
+
 // Populates UI state structs cleanly from engine models (keeps showroom_main modular).
 RallyHubState make_rally_hub_state(const race::RallyCatalog& catalog, const drive::DriveSave& save,
                                    const garage::Garage* garage, const cars::PartsDb* db,
                                    const std::vector<garage::ClassBand>& bands, const std::string& car_media,
                                    int car_class_id, int car_pi, int discount_pct, int selected,
-                                   const std::string& notice, const std::filesystem::path& ghosts_dir = {});
+                                   const std::string& notice, const std::filesystem::path& ghosts_dir = {},
+                                   const cars::PhysicsSettings* phys = nullptr,
+                                   const garage::PiConfig* pi_cfg = nullptr,
+                                   bool any_car_bypass = false);
 
 RallyServiceAreaState make_rally_service_state(const race::RallyChampionshipSession& session,
                                                const std::string& car_name, const std::string& car_class, int car_pi,

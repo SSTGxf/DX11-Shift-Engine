@@ -516,6 +516,47 @@ void DriveSession::place_world() {
           }
           host.showroom.set_instances(std::move(rmore));
         } else if (app.race) {
+          if (app.race->is_stage()) {
+            static const carview::RaceView* s_sync_stage_tod_race = nullptr;
+            if (s_sync_stage_tod_race != app.race.get()) {
+              s_sync_stage_tod_race = app.race.get();
+              double start_s = -1.0, end_s = -1.0;
+              if (app.rally_session.active()) {
+                if (const auto* stg = app.rally_session.current_stage()) {
+                  start_s = stg->time_of_day_start_s;
+                  end_s = stg->time_of_day_end_s;
+                }
+                if (start_s < 0.0 && app.rally_session.is_heats()) {
+                  start_s = app.rally_catalog.heats.time_of_day_start_s;
+                  end_s = app.rally_catalog.heats.time_of_day_end_s;
+                }
+              }
+              if (start_s < 0.0 && app.rally_catalog.loaded) {
+                const int rid = app.race->event().route_id;
+                if (rid > 0 && rid == app.rally_catalog.heats.route_id) {
+                  start_s = app.rally_catalog.heats.time_of_day_start_s;
+                  end_s = app.rally_catalog.heats.time_of_day_end_s;
+                } else if (rid > 0) {
+                  for (const auto& ch : app.rally_catalog.championships) {
+                    for (const auto& stg : ch.stages) {
+                      if (stg.route_id == rid && stg.time_of_day_start_s >= 0.0) {
+                        start_s = stg.time_of_day_start_s;
+                        end_s = stg.time_of_day_end_s;
+                        break;
+                      }
+                    }
+                    if (start_s >= 0.0) break;
+                  }
+                }
+              }
+              if (start_s >= 0.0) {
+                app.race->set_stage_tod(start_s, end_s);
+                if (slice12.trainer.effective_fixed_hour() < 0.0) {
+                  app.tod_clock.set_hour(start_s / 3600.0);
+                }
+              }
+            }
+          }
           app.race->set_tod_sec(float(app.tod_clock.tod_sec));
           std::vector<Showroom::Instance> more;
           app.race->instances(info, vehicle, more);
@@ -959,6 +1000,42 @@ void DriveSession::place_world() {
           lin.light_override = (light_override == 0 && (player_in_tunnel || tunnel_t > 0.25f)) ? 1 : light_override;
           lin.popup_open = app.headless ? 1.0f : host.showroom.popup_open();
           lin.snap_headlamps = app.headless;
+          {
+            static const DriveSession* s_pod_session = nullptr;
+            static const DriveWorldHost* s_pod_host = nullptr;
+            static std::string s_pod_car;
+            static int64_t s_pod_info_id = -1;
+            static int64_t s_pod_garage_id = -1;
+            static uint64_t s_pod_slots_hash = 0;
+            static bool s_pod_cached = false;
+
+            int64_t cur_gid = -1;
+            uint64_t cur_hash = 14695981039346656037ull;
+            if (app.have_garage) {
+              if (const garage::Car* sc = app.career_garage.selected_car()) {
+                cur_gid = sc->id;
+                for (const auto& [k, v] : sc->slots) {
+                  for (unsigned char c : k) {
+                    cur_hash ^= uint64_t(c);
+                    cur_hash *= 1099511628211ull;
+                  }
+                  cur_hash ^= uint64_t(v);
+                  cur_hash *= 1099511628211ull;
+                }
+              }
+            }
+            if (s_pod_session != this || s_pod_host != &host || s_pod_car != app.car ||
+                s_pod_info_id != info.car_id || s_pod_garage_id != cur_gid || s_pod_slots_hash != cur_hash) {
+              s_pod_session = this;
+              s_pod_host = &host;
+              s_pod_car = app.car;
+              s_pod_info_id = info.car_id;
+              s_pod_garage_id = cur_gid;
+              s_pod_slots_hash = cur_hash;
+              s_pod_cached = host.build_car_options().visual.has_rally_light_pods;
+            }
+            lin.rally_light_pods = s_pod_cached || (info.car_id >= 1626 && info.car_id <= 1635);
+          }
           if (host.showroom.hub_room_active()) {
             // Inside Autoshow / Dak's Workshop / Paint Shop / Garage hub rooms, keep
             // all player lamp emitters off so showroom lighting is never blown out.

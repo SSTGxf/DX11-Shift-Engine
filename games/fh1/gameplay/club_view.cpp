@@ -213,12 +213,16 @@ void draw_club_screen(ui::List& out, int w, int h, const ClubScreenState& st) {
     std::snprintf(vb, sizeof vb, "%d / %d", std::min(cur, target), target);
     spec.detail_kvs.push_back({lbl, vb, done ? ui4::kGreen : ui4::kWhite});
   };
-  mk_kv("FIRST MEDAL", std::min(1, st.stats.total_medals), 1, st.stats.ach_first_medal);
-  mk_kv("DIFFERENT CARS", st.stats.cars_with_medal, 5, st.stats.ach_multi_cars);
-  mk_kv("FORD / FERRARI", st.stats.ford_cars + st.stats.ferrari_cars, 8, st.stats.ach_ford && st.stats.ach_ferrari);
-  mk_kv("NISSAN / BMW", st.stats.nissan_cars + st.stats.bmw_cars, 6, st.stats.ach_nissan && st.stats.ach_bmw);
-  mk_kv("BRITISH CARS", st.stats.british_cars, 5, st.stats.ach_british);
-  mk_kv("1,000,000+ CR CAR", st.stats.million_cr_cars, 1, st.stats.ach_million_cr);
+  mk_kv("FIRST MEDAL", std::min(1, st.stats.total_medals), freeroam::club::kClubThresholdFirstMedal,
+        st.stats.ach_first_medal);
+  mk_kv("DIFFERENT CARS", st.stats.cars_with_medal, freeroam::club::kClubThresholdMultiCars, st.stats.ach_multi_cars);
+  mk_kv("FORD", st.stats.ford_cars, freeroam::club::kClubThresholdFord, st.stats.ach_ford);
+  mk_kv("FERRARI", st.stats.ferrari_cars, freeroam::club::kClubThresholdFerrari, st.stats.ach_ferrari);
+  mk_kv("NISSAN", st.stats.nissan_cars, freeroam::club::kClubThresholdNissan, st.stats.ach_nissan);
+  mk_kv("BMW", st.stats.bmw_cars, freeroam::club::kClubThresholdBmw, st.stats.ach_bmw);
+  mk_kv("BRITISH CARS", st.stats.british_cars, freeroam::club::kClubThresholdBritish, st.stats.ach_british);
+  mk_kv("1,000,000+ CR CARS", st.stats.million_cr_cars, freeroam::club::kClubThresholdMillionCr,
+        st.stats.ach_million_cr);
 
   if (st.show_intro) {
     spec.detail_footer = "Complete challenges in each garage car to earn Gold Medals and unlock 1000 Club Achievements.";

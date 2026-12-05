@@ -78,6 +78,15 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           // kSettling, where rw_audio.blend smoothly ramps focus_car_gain back in), and
           // keep Pause snapshot out of the way while <Rewind> snapshot/DSP is active.
           const bool rewind_audio_frozen = rewind_buf.is_paused_at_keyframe();
+          const bool rally_results_banner = [&]() {
+            if (!app.rally_results_open || app.rally_results_state.show_table) return false;
+            const auto rsteps = carview::rally_post_steps(app.rally_results_state);
+            if (rsteps.empty()) return false;
+            const int idx = std::clamp(app.rally_results_state.step, 0, int(rsteps.size()) - 1);
+            return rsteps[size_t(idx)] == carview::RallyPostStep::kBanner;
+          }();
+          const bool rally_finish_banner =
+              (app.rally_service_open && !app.rally_service_table) || rally_results_banner;
           const bool hub_showroom_menu_open =
               hub_menu.open() &&
               (hub_menu.top() == carview::HubMenu::kWorkshop || hub_menu.top() == carview::HubMenu::kPaintBooth ||
@@ -85,7 +94,8 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           const bool exterior_ui_open =
               !app.show_title && !app.fmv_player.active() &&
               (autoshow.is_open() || shop.is_open() || paint_open || garage_open || events_page.is_open() ||
-               hub_showroom_menu_open || outpost_hub_open || app.rally_hub_open || app.rally_service_open);
+               hub_showroom_menu_open || outpost_hub_open || app.rally_hub_open ||
+               (app.rally_service_open && !rally_finish_banner));
           const bool pause_snapshot_active =
               !app.show_title && !app.fmv_player.active() && !rewind_audio_hold && !rewind_snapshot_on &&
               (menu.open || map_open || event_summary_open() || settings_page.is_open() || mods_page.is_open() ||
@@ -93,8 +103,9 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                career_page.is_open() || (hub_menu.open() && !hub_showroom_menu_open) ||
                slice12.trainer_overlay.is_open() || photo_mode.active() || trainer_freecam_active ||
                (replay_viewer.active() && replay_viewer.paused()) ||
-               (menu_paused && !exterior_ui_open && !replay_viewer.active()));
-          const bool sim_audio_paused = (menu_paused && !replay_viewer.active()) || rewind_audio_frozen;
+               (menu_paused && !rally_finish_banner && !exterior_ui_open && !replay_viewer.active()));
+          const bool sim_audio_paused =
+              (menu_paused && !rally_finish_banner && !replay_viewer.active()) || rewind_audio_frozen;
           audio::EnginePlayer::Update eng_in = sound_inputs(cur_audio_view);
           if (replay_viewer.active()) {
             const auto rcm = replay_viewer.camera_mode();
@@ -165,7 +176,8 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                          app.campaign.flow().stage() == race::CampaignStage::kFinaleVictory) {
                 ui_mus = UiMusic::kPostRaceVictory;
               } else if (autoshow.is_open() || shop.is_open() || paint_open || garage_open || events_page.is_open() ||
-                         hub_showroom_menu_open || outpost_hub_open || app.rally_hub_open || app.rally_service_open) {
+                         hub_showroom_menu_open || outpost_hub_open || app.rally_hub_open ||
+                         (app.rally_service_open && !rally_finish_banner)) {
                 ui_mus = UiMusic::kHomespace;
               }
             }
@@ -1394,8 +1406,9 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             fc_cam.up = {0.0, 1.0, 0.0};
             fc_cam.fov_degrees = 60.0;
           }
-          const bool pause_freeze = menu_paused && !app.show_title && !app.fmv_player.active() && !photo_mode.active() &&
-                                    !replay_viewer.active() && !trainer_freecam_active && !(app.race && grid_menu_open);
+          const bool pause_freeze = menu_paused && !rally_finish_banner && !app.show_title &&
+                                    !app.fmv_player.active() && !photo_mode.active() && !replay_viewer.active() &&
+                                    !trainer_freecam_active && !(app.race && grid_menu_open);
           if (!skip_3d_prep) {
             // 3D Driving / Braking Line ribbon on the road (SPEC-CAR-PHYSICS):
             // hidden cleanly in Photo Mode, Replay, Rewind scrub, hub rooms, and
@@ -1430,6 +1443,10 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           // pre_race_blend_t so the swoop does not expire behind the countdown cutscene.
           drive::CameraView pre_race_cam{};
           bool pre_race_cam_active = false;
+          if (pre_race_flash_t >= 0.0) {
+            if (!pause_freeze) pre_race_flash_t += frame_dt;
+            if (pre_race_flash_t >= 0.12) pre_race_flash_t = -1.0;
+          }
           if (pre_race_blend_t >= 0.0 && !race_cut_active) {
             if (!pause_freeze) pre_race_blend_t += frame_dt;
             if (pre_race_blend_t >= 1.2) {

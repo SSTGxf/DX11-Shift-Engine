@@ -117,6 +117,8 @@ struct SurfaceType {
   float litter_weight = 0.0f;
   bool should_spark = false;
   bool defined = false;
+  uint8_t dust_variant = 1;    // 1 = Dust, 2 = Dust2 (TU4 Dirt2), 3 = Dust3 (TU4 Dirt3)
+  uint8_t dirt_variant = 1;    // 1 = Dirt, 2 = Dirt2 (TU4 Dirt2), 3 = Dirt3 (TU4 Dirt3)
 };
 
 bool parse_surface_types(std::string_view xml, std::vector<SurfaceType>& out, std::string* error);

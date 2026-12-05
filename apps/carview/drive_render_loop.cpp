@@ -753,6 +753,15 @@ void DriveSession::run_window_loop() {
           }
           const bool trainer_freecam_active = slice12.trainer.effective_free_camera();
           const bool campaign_paused = app.campaign.is_blocking_gameplay() && !app.campaign.cutscene_drives_player();
+          const bool rally_results_banner = [&]() {
+            if (!app.rally_results_open || app.rally_results_state.show_table) return false;
+            const auto rsteps = carview::rally_post_steps(app.rally_results_state);
+            if (rsteps.empty()) return false;
+            const int idx = std::clamp(app.rally_results_state.step, 0, int(rsteps.size()) - 1);
+            return rsteps[size_t(idx)] == carview::RallyPostStep::kBanner;
+          }();
+          const bool rally_finish_banner =
+              (app.rally_service_open && !app.rally_service_table) || rally_results_banner;
           const bool menu_paused = app.show_title || app.fmv_player.active() ||
                                    app.story_intro.stage() == carview::StoryStage::kBootSplash ||
                                    loading_screen.active() || ceremony.active ||
@@ -760,7 +769,8 @@ void DriveSession::run_window_loop() {
                                    map_open || events_page.is_open() || event_summary_open() || outpost_hub_open ||
                                    garage_open || shop.is_open() || autoshow.is_open() || career_page.is_open() || hub_menu.open() ||
                                    settings_page.is_open() || paint_open || club_open || car_club_open || app.rally_hub_open ||
-                                   app.rally_service_open || app.rally_results_open || photo_mode.active() ||
+                                   ((app.rally_service_open || app.rally_results_open) && !rally_finish_banner) ||
+                                   photo_mode.active() ||
                                    replay_viewer.active() || replay_viewer.browser_open() || achievements.screen_open() ||
                                    mods_page.is_open() || save_page.is_open() || slice12.trainer_overlay.is_open() ||
                                    trainer_freecam_active;

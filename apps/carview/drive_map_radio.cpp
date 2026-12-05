@@ -386,6 +386,7 @@ MapScene DriveSession::map_scene() {
 
 void DriveSession::set_minimap(int height, bool force, int width_override) {
         if (!app.map_view.ready() || !host.streamer) return;
+        app.map_view.set_rally_mode(!app.colorado_world(), app.state_root);
         if (live_minimap_mode == 2) {
           if (mm_size > 0) mm_size = 0;
           return;

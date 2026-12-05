@@ -330,6 +330,35 @@ bool scene_node_cropped_rect(const SceneDraw& sd, int node, std::array<float, 4>
   const fh1::UiScene* raw = sd.scene();
   if (!raw || size_t(node) >= raw->nodes.size()) return false;
   const fh1::UiNode& n = raw->nodes[size_t(node)];
+  const bool is_group = (n.object_index < 0 || size_t(n.object_index) >= raw->objects.size() ||
+                         raw->objects[size_t(n.object_index)].kind == fh1::UiObjectKind::kGroup);
+  if (is_group) {
+    bool any = false;
+    bool any_cropped = false;
+    std::array<float, 4> u{1e9f, 1e9f, -1e9f, -1e9f};
+    for (int c : sd.children_of(node)) {
+      if (c < 0 || size_t(c) >= raw->nodes.size()) continue;
+      const fh1::UiNode& cn = raw->nodes[size_t(c)];
+      if (cn.alpha <= 1e-4f) continue;
+      if (cn.object_index >= 0 && size_t(cn.object_index) < raw->objects.size()) {
+        const auto ck = raw->objects[size_t(cn.object_index)].kind;
+        if (ck != fh1::UiObjectKind::kGroup && ck != fh1::UiObjectKind::kModel) continue;
+      }
+      std::array<float, 4> cr{};
+      bool c_crop = false;
+      if (!scene_node_cropped_rect(sd, c, cr, &c_crop)) continue;
+      u[0] = std::min(u[0], cr[0]);
+      u[1] = std::min(u[1], cr[1]);
+      u[2] = std::max(u[2], cr[2]);
+      u[3] = std::max(u[3], cr[3]);
+      any = true;
+      if (c_crop) any_cropped = true;
+    }
+    if (!any || u[2] <= u[0] + 1e-4f || u[3] <= u[1] + 1e-4f) return false;
+    out_rect = u;
+    if (crop_applied) *crop_applied = any_cropped;
+    return true;
+  }
   std::array<float, 4> r = sd.rect(node);
   if (r[2] <= r[0] + 1e-4f || r[3] <= r[1] + 1e-4f) {
     if (const fh1::UiGeometry* geo = raw->geometry_of(node)) {

@@ -11,6 +11,7 @@
 
 #include "audio/xml.h"
 #include "fh1data/archive.h"
+#include "fh1data/ui_overlay.h"
 #include "fh1data/worker_pool.h"
 #include "fh1data/xds.h"
 #include "traffic/nav.h"
@@ -64,6 +65,28 @@ MapView::Profile read_profile(const audio::XmlNode& root) {
         }
       }
       out.roads[value] = s;
+    } else if (audio::iequals(tag, "type") && (audio::iequals(value, "track") || audio::iequals(value, "route"))) {
+      MapView::LineStyle s;
+      for (const auto& sym : g.children) {
+        if (!audio::iequals(sym.name, "Symbolizer")) continue;
+        const std::string type = sym.attr("type");
+        const audio::XmlNode* size = sym.child("Size");
+        if (type.find("fade") != std::string::npos) {
+          s.under_size = size ? size->number("value") : 0;
+          s.under = colour(sym.child("ColourPrimary"), {0, 0, 0, 128});
+        } else if (type.rfind("line_coloured", 0) == 0) {
+          s.line_size = size ? size->number("value") : 0;
+          s.edge = colour(sym.child("ColourPrimary"), {46, 130, 74, 255});
+          s.core = colour(sym.child("ColourSecondary"), s.edge);
+        }
+      }
+      if (audio::iequals(value, "track")) {
+        out.has_track = true;
+        out.track = s;
+      } else {
+        out.has_route = true;
+        out.route = s;
+      }
     } else if (audio::iequals(tag, "type") && audio::iequals(value, "barn_find_region")) {
       for (const auto& sym : g.children) {
         if (!audio::iequals(sym.name, "Symbolizer")) continue;
@@ -1059,10 +1082,19 @@ MapView::MapView(MapView&& other) noexcept
       grid_(std::move(other.grid_)),
       mini_(std::move(other.mini_)),
       full_(std::move(other.full_)),
+      mini_rally_(std::move(other.mini_rally_)),
       small_icons_(std::move(other.small_icons_)),
       large_icons_(std::move(other.large_icons_)),
+      small_icons_rally_(std::move(other.small_icons_rally_)),
       background_(std::move(other.background_)),
       new_badge_(std::move(other.new_badge_)),
+      rally_mode_(other.rally_mode_),
+      rally_assets_loaded_(other.rally_assets_loaded_),
+      has_mini_rally_(other.has_mini_rally_),
+      has_small_icons_rally_(other.has_small_icons_rally_),
+      game_root_(std::move(other.game_root_)),
+      state_root_(std::move(other.state_root_)),
+      lang_(std::move(other.lang_)),
       horizon_zip_path_(std::move(other.horizon_zip_path_)),
       horizon_zip_(std::move(other.horizon_zip_)),
       high_tiles_async_(std::move(other.high_tiles_async_)),
@@ -1088,10 +1120,19 @@ MapView& MapView::operator=(MapView&& other) noexcept {
     grid_ = std::move(other.grid_);
     mini_ = std::move(other.mini_);
     full_ = std::move(other.full_);
+    mini_rally_ = std::move(other.mini_rally_);
     small_icons_ = std::move(other.small_icons_);
     large_icons_ = std::move(other.large_icons_);
+    small_icons_rally_ = std::move(other.small_icons_rally_);
     background_ = std::move(other.background_);
     new_badge_ = std::move(other.new_badge_);
+    rally_mode_ = other.rally_mode_;
+    rally_assets_loaded_ = other.rally_assets_loaded_;
+    has_mini_rally_ = other.has_mini_rally_;
+    has_small_icons_rally_ = other.has_small_icons_rally_;
+    game_root_ = std::move(other.game_root_);
+    state_root_ = std::move(other.state_root_);
+    lang_ = std::move(other.lang_);
     horizon_zip_path_ = std::move(other.horizon_zip_path_);
     horizon_zip_ = std::move(other.horizon_zip_);
     high_tiles_async_ = std::move(other.high_tiles_async_);
@@ -1104,6 +1145,13 @@ MapView& MapView::operator=(MapView&& other) noexcept {
 }
 
 bool MapView::open(const std::filesystem::path& game_root, std::string* error, const std::string& lang) {
+  game_root_ = game_root;
+  lang_ = lang.empty() ? std::string("EN") : lang;
+  rally_assets_loaded_ = false;
+  has_mini_rally_ = false;
+  has_small_icons_rally_ = false;
+  small_icons_rally_ = Atlas{};
+  mini_rally_ = Profile{};
   const auto media = game_root / "media";
   traffic::NavMap nav;
   if (!traffic::read_nav(media / "tracks" / "colorado" / "colorado.nav", nav, error)) return false;
@@ -1215,6 +1263,45 @@ bool MapView::open(const std::filesystem::path& game_root, std::string* error, c
     }
   }
   return true;
+}
+
+void MapView::set_rally_mode(bool on, const std::filesystem::path& state_root) {
+  rally_mode_ = on;
+  const bool root_changed = !state_root.empty() && state_root != state_root_;
+  if (!state_root.empty()) state_root_ = state_root;
+  if (!on || (rally_assets_loaded_ && !root_changed)) return;
+  rally_assets_loaded_ = true;
+  has_mini_rally_ = false;
+  has_small_icons_rally_ = false;
+  mini_rally_ = Profile{};
+  small_icons_rally_ = Atlas{};
+  if (game_root_.empty()) return;
+
+  fh1::UiOverlay overlay(game_root_, fh1::UiOverlay::v4_media_zip_of(state_root_), state_root_);
+  if (const auto pf = overlay.ui_file("rallymapprofileminimap.xml"); pf.ok()) {
+    audio::XmlNode xml;
+    if (audio::parse_xml(std::string(pf.read.data.begin(), pf.read.data.end()), xml, nullptr)) {
+      mini_rally_ = read_profile(xml);
+      has_mini_rally_ = true;
+    }
+  }
+  const std::string lcode = lang_.empty() ? std::string("EN") : lang_;
+  auto load_rally_sheet = [&](const std::string& rel) -> bool {
+    const auto f = overlay.texture(rel);
+    if (!f.ok()) return false;
+    const auto x = fh1::decode_xds(f.read.data);
+    if (x.levels.empty() || x.levels[0].rgba.empty()) return false;
+    small_icons_rally_.width = x.levels[0].width;
+    small_icons_rally_.height = x.levels[0].height;
+    small_icons_rally_.rgba = x.levels[0].rgba;
+    return true;
+  };
+  if (load_rally_sheet("Map/icons/RallyMapIcons/" + lcode + "/MapIconSheetSmall") ||
+      (lcode != "EN" && load_rally_sheet("Map/icons/RallyMapIcons/EN/MapIconSheetSmall")) ||
+      load_rally_sheet("Map/icons/RallyMapIcons/" + lcode + "/MapIconSheet") ||
+      (lcode != "EN" && load_rally_sheet("Map/icons/RallyMapIcons/EN/MapIconSheet"))) {
+    has_small_icons_rally_ = true;
+  }
 }
 
 int MapView::loaded_high_tiles() const {
@@ -1355,9 +1442,11 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
   // The perspective scale of a line or icon at `depth` (1 at the car).
   auto persp = [](double depth) { return kMiniR / std::max(depth, 1.0); };
   const double reach = kMiniReach;  // m around the car that can show
+  const Profile& active_mini = (rally_mode_ && has_mini_rally_) ? mini_rally_ : mini_;
+  const Atlas& active_icons = (rally_mode_ && has_small_icons_rally_) ? small_icons_rally_ : small_icons_;
 
   // Rumour circles (sort order 21, under the roads).
-  if (scene.data && scene.progress)
+  if (!rally_mode_ && scene.data && scene.progress)
     for (size_t i = 0; i < scene.data->barns.size() && i < scene.progress->barns.size(); ++i) {
       if (scene.progress->barns[i].status != freeroam::kBarnRumour) continue;
       const auto& b = scene.data->barns[i];
@@ -1377,11 +1466,11 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
         ring.push_back(p);
         poly.push_back({p.x, p.y});
       }
-      cv.polygon(poly, mini_.region_fill);
+      cv.polygon(poly, active_mini.region_fill);
       for (size_t k = 0; k < ring.size(); ++k) {
         const P& p = ring[k];
         const P& q = ring[(k + 1) % ring.size()];
-        cv.line(p.x, p.y, q.x, q.y, 3, mini_.region_rim);
+        cv.line(p.x, p.y, q.x, q.y, 3, active_mini.region_rim);
       }
     }
 
@@ -1441,63 +1530,98 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
   };
 
   const bool has_disc = scene.road_discovery && scene.road_discovery->ready();
-  for (int pass = 0; pass < 2; ++pass)
-    for (int style = 0; style < kRoadTypeCount; ++style) {
-      const auto st = mini_.roads.find(kRoadTypes[style]);
-      if (st == mini_.roads.end()) continue;
-      const LineStyle& ls = st->second;
-      // The profile's line Size is its width in px at the car (b roads 14).
-      const double road_world_w = 12.6 * double(ls.line_size) / 14.0;
-      const bool is_dirt = (style == 0);
-      const Rgba shadow_vis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 78.0f)};
-      const Rgba shadow_unvis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 78.0f) * 0.65f};
-      const Rgba core_vis = is_dirt ? Rgba{196.0f, 178.0f, 156.0f, 234.0f}
-                                    : Rgba{ls.core.r, ls.core.g, ls.core.b, 248.0f};
-      const Rgba core_unvis = is_dirt ? Rgba{126.0f, 118.0f, 108.0f, 142.0f}
-                                      : Rgba{ls.edge.r, ls.edge.g, ls.edge.b, 148.0f};
-      for (int driven_layer = 0; driven_layer < 2; ++driven_layer) {
-        const bool want_driven = (driven_layer == 1);
-        bool any = false;
-        std::memset(road_mask.data(), 0, road_mask.size() * sizeof(float));
-        for (const auto& [r, s] : segs) {
-          if (roads_[r].style != style) continue;
-          bool driven = true;
-          if (has_disc && s + 1 < roads_[r].nodes.size()) {
-            driven = scene.road_discovery->is_node_discovered(roads_[r].nodes[s]) &&
-                     scene.road_discovery->is_node_discovered(roads_[r].nodes[s + 1]);
+  // Horizon Rally (rallymapprofileminimap.xml) suppresses all non-stage Colorado roads.
+  if (!rally_mode_) {
+    for (int pass = 0; pass < 2; ++pass)
+      for (int style = 0; style < kRoadTypeCount; ++style) {
+        const auto st = active_mini.roads.find(kRoadTypes[style]);
+        if (st == active_mini.roads.end()) continue;
+        const LineStyle& ls = st->second;
+        // The profile's line Size is its width in px at the car (b roads 14).
+        const double road_world_w = 12.6 * double(ls.line_size) / 14.0;
+        const bool is_dirt = (style == 0);
+        const Rgba shadow_vis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 78.0f)};
+        const Rgba shadow_unvis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 78.0f) * 0.65f};
+        const Rgba core_vis = is_dirt ? Rgba{196.0f, 178.0f, 156.0f, 234.0f}
+                                      : Rgba{ls.core.r, ls.core.g, ls.core.b, 248.0f};
+        const Rgba core_unvis = is_dirt ? Rgba{126.0f, 118.0f, 108.0f, 142.0f}
+                                        : Rgba{ls.edge.r, ls.edge.g, ls.edge.b, 148.0f};
+        for (int driven_layer = 0; driven_layer < 2; ++driven_layer) {
+          const bool want_driven = (driven_layer == 1);
+          bool any = false;
+          std::memset(road_mask.data(), 0, road_mask.size() * sizeof(float));
+          for (const auto& [r, s] : segs) {
+            if (roads_[r].style != style) continue;
+            bool driven = true;
+            if (has_disc && s + 1 < roads_[r].nodes.size()) {
+              driven = scene.road_discovery->is_node_discovered(roads_[r].nodes[s]) &&
+                       scene.road_discovery->is_node_discovered(roads_[r].nodes[s + 1]);
+            }
+            if (driven != want_driven) continue;
+            any = true;
+            const auto& a = roads_[r].points[s];
+            const auto& b = roads_[r].points[s + 1];
+            if (pass == 0) {
+              draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 1.6, 2.4, road_mask);
+            } else {
+              draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 0.0, 2.0, road_mask);
+            }
           }
-          if (driven != want_driven) continue;
-          any = true;
-          const auto& a = roads_[r].points[s];
-          const auto& b = roads_[r].points[s + 1];
-          if (pass == 0) {
-            draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 1.6, 2.4, road_mask);
-          } else {
-            draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 0.0, 2.0, road_mask);
+          if (any) {
+            const Rgba col = (pass == 0) ? (want_driven ? shadow_vis : shadow_unvis)
+                                         : (want_driven ? core_vis : core_unvis);
+            cv.composite_mask(road_mask, col);
           }
-        }
-        if (any) {
-          const Rgba col = (pass == 0) ? (want_driven ? shadow_vis : shadow_unvis)
-                                       : (want_driven ? core_vis : core_unvis);
-          cv.composite_mask(road_mask, col);
         }
       }
-    }
+  }
 
-  // A race's route, green nested inside the road ribbon so road shoulders remain visible.
+  // A race's route: in Rally mode draw rallymapprofileminimap.xml's dark-green
+  // `track` bed rgb(46,130,74) topped by bright-green `route` rgb(74,238,97).
   if (scene.route.size() >= 2) {
-    for (int pass = 0; pass < 2; ++pass) {
-      std::memset(road_mask.data(), 0, road_mask.size() * sizeof(float));
-      for (size_t i = 0; i + 1 < scene.route.size(); ++i) {
-        if (pass == 0) {
-          draw_projected_segment_mask(scene.route[i][0], scene.route[i][1], scene.route[i + 1][0],
-                                      scene.route[i + 1][1], 6.2, 1.6, 2.2, road_mask);
-        } else {
-          draw_projected_segment_mask(scene.route[i][0], scene.route[i][1], scene.route[i + 1][0],
-                                      scene.route[i + 1][1], 6.2, 0.0, 1.6, road_mask);
+    if (rally_mode_) {
+      const Rgba track_under =
+          active_mini.has_track ? active_mini.track.under : Rgba{0.0f, 0.0f, 0.0f, 128.0f};
+      const Rgba track_col =
+          active_mini.has_track ? active_mini.track.core : Rgba{46.0f, 130.0f, 74.0f, 255.0f};
+      const Rgba route_col =
+          active_mini.has_route ? active_mini.route.core : Rgba{74.0f, 238.0f, 97.0f, 255.0f};
+      const double track_w = (active_mini.has_track && active_mini.track.line_size > 1.0)
+                                 ? (12.6 * active_mini.track.line_size / 14.0)
+                                 : 12.6;
+      const double route_w = (active_mini.has_route && active_mini.route.line_size > 1.0)
+                                 ? (12.6 * active_mini.route.line_size / 14.0 * 0.60)
+                                 : 6.4;
+      for (int pass = 0; pass < 3; ++pass) {
+        std::memset(road_mask.data(), 0, road_mask.size() * sizeof(float));
+        for (size_t i = 0; i + 1 < scene.route.size(); ++i) {
+          if (pass == 0) {
+            draw_projected_segment_mask(scene.route[i][0], scene.route[i][1], scene.route[i + 1][0],
+                                        scene.route[i + 1][1], track_w, 2.2, 3.0, road_mask);
+          } else if (pass == 1) {
+            draw_projected_segment_mask(scene.route[i][0], scene.route[i][1], scene.route[i + 1][0],
+                                        scene.route[i + 1][1], track_w, 0.0, 2.4, road_mask);
+          } else {
+            draw_projected_segment_mask(scene.route[i][0], scene.route[i][1], scene.route[i + 1][0],
+                                        scene.route[i + 1][1], route_w, 0.0, 1.6, road_mask);
+          }
         }
+        cv.composite_mask(road_mask, pass == 0 ? track_under : (pass == 1 ? track_col : route_col));
       }
-      cv.composite_mask(road_mask, pass == 0 ? Rgba{20, 60, 25, 180} : Rgba{46, 152, 62, 242});
+    } else {
+      for (int pass = 0; pass < 2; ++pass) {
+        std::memset(road_mask.data(), 0, road_mask.size() * sizeof(float));
+        for (size_t i = 0; i + 1 < scene.route.size(); ++i) {
+          if (pass == 0) {
+            draw_projected_segment_mask(scene.route[i][0], scene.route[i][1], scene.route[i + 1][0],
+                                        scene.route[i + 1][1], 6.2, 1.6, 2.2, road_mask);
+          } else {
+            draw_projected_segment_mask(scene.route[i][0], scene.route[i][1], scene.route[i + 1][0],
+                                        scene.route[i + 1][1], 6.2, 0.0, 1.6, road_mask);
+          }
+        }
+        cv.composite_mask(road_mask, pass == 0 ? Rgba{20, 60, 25, 180} : Rgba{46, 152, 62, 242});
+      }
     }
   }
 
@@ -1542,9 +1666,9 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
     const bool in_panel = dp.depth >= 1.0 && std::hypot(dp.x - cxp, dp.y - cyp) <= rim_r;
     if (in_panel) {
       const double k = persp(dp.depth);
-      cv.icon(small_icons_, 2, 4, dp.x, dp.y - 20 * unit * k, 52 * unit * k, 0, Rgba{74, 238, 97, 255});
+      cv.icon(active_icons, 2, 4, dp.x, dp.y - 20 * unit * k, 52 * unit * k, 0, Rgba{74, 238, 97, 255});
     } else if (clamp_to_rim(scene.gps_dest_x, scene.gps_dest_z, dp)) {
-      cv.icon(small_icons_, 2, 4, dp.x, dp.y - 10 * unit, 40 * unit, 0, Rgba{74, 238, 97, 240});
+      cv.icon(active_icons, 2, 4, dp.x, dp.y - 10 * unit, 40 * unit, 0, Rgba{74, 238, 97, 240});
     }
   }
   // The activity icons by their profile's VisibleRange (2,400 m, faded out
@@ -1559,9 +1683,9 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
   std::vector<MiniMark> mini_marks;
   for (const auto& m : marks(scene, false)) {
     const double dist = std::hypot(m.x - scene.x, m.z - scene.z);
-    auto it = mini_.icons.find(m.key);
-    if (it == mini_.icons.end()) it = mini_.icons.find("gas_station");
-    if (it == mini_.icons.end()) continue;
+    auto it = active_mini.icons.find(m.key);
+    if (it == active_mini.icons.end()) it = active_mini.icons.find("gas_station");
+    if (it == active_mini.icons.end()) continue;
     double range = 0.0;
     for (const auto& ic : it->second) range = std::max(range, ic.max_distance);
     if (range <= 0.0) range = reach;
@@ -1582,7 +1706,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
   for (const auto& mm : mini_marks) {
     const Mark& m = mm.m;
     const P& p = mm.p;
-    const auto& styles = mini_.icons.count(m.key) ? mini_.icons.at(m.key) : mini_.icons.at("gas_station");
+    const auto& styles = active_mini.icons.count(m.key) ? active_mini.icons.at(m.key) : active_mini.icons.at("gas_station");
     double top_y = p.y;
     for (const auto& ic : styles) {
       const ResolvedIconLayer layer = resolve_icon_layer(ic, m.key, m.state);
@@ -1593,7 +1717,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
       const double isz = kMiniIconGain * ic.size * u * persp(p.depth);
       const double iy = p.y - isz * 0.18;  // lifted about 12 px at the car (the fit)
       top_y = std::min(top_y, iy - isz * 0.45);
-      cv.icon(small_icons_, layer.cell_x, layer.cell_y, p.x, iy, isz, 0, tint);
+      cv.icon(active_icons, layer.cell_x, layer.cell_y, p.x, iy, isz, 0, tint);
     }
     // Pink NEW badge (MapProfileMinimap.xml icon_facing_career_new: cell 3,4),
     // shown only on uncompleted career/facility markers that carry a NEW badge.
@@ -1607,10 +1731,10 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
       }
       if (badge_vis > 0.01f) {
         const double sc = 1.25 * u * persp(p.depth);
-        if (!small_icons_.rgba.empty()) {
+        if (!active_icons.rgba.empty()) {
           const double bsz = kMiniIconGain * (m.key == "nemesisrace" ? 40.0 : 45.0) * u * persp(p.depth);
           const double by = top_y - bsz * 0.08;
-          cv.icon(small_icons_, 3, 4, p.x, by, bsz, -3.0 * kPi / 180.0, Rgba{255, 255, 255, 255.0f * badge_vis});
+          cv.icon(active_icons, 3, 4, p.x, by, bsz, -3.0 * kPi / 180.0, Rgba{255, 255, 255, 255.0f * badge_vis});
         } else if (!new_badge_.rgba.empty() && new_badge_.height > 0) {
           const double bh = 12.0 * sc;
           const double aspect = std::clamp(double(new_badge_.width) / double(new_badge_.height), 0.75, 4.0);
@@ -1651,7 +1775,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
     if (std::hypot(x - scene.x, z - scene.z) > reach) return;
     const P p = project(x, z);
     if (p.depth < 1) return;
-    cv.icon(small_icons_, 5, 3, p.x, p.y, kMiniIconGain * 45.0 * u * persp(p.depth), 0, Rgba{255, 255, 255, 255});
+    cv.icon(active_icons, 5, 3, p.x, p.y, kMiniIconGain * 45.0 * u * persp(p.depth), 0, Rgba{255, 255, 255, 255});
   };
   for (const auto& t : scene.traffic) vehicle(t[0], t[1]);
   for (const auto& f : scene.festival_ai) vehicle(f[0], f[1]);
@@ -1696,13 +1820,13 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
     }
   }
   // The player: heading up in rotating mode, or compass-rotated in north-up mode.
-  if (const auto it = mini_.icons.find("player_local"); it != mini_.icons.end()) {
+  if (const auto it = active_mini.icons.find("player_local"); it != active_mini.icons.end()) {
     const P p = project(scene.x, scene.z);
     const double player_angle = scene.north_up ? scene.heading : 0.0;
     // The arrow's glyph about 35 px at 720 lines, as the frames show (its own
     // size: the event icons' gain would draw it 50 px).
     for (const auto& ic : it->second)
-      cv.icon(small_icons_, ic.cell_x, ic.cell_y, p.x, p.y, 1.08 * ic.size * u, player_angle, ic.colour);
+      cv.icon(active_icons, ic.cell_x, ic.cell_y, p.x, p.y, 1.08 * ic.size * u, player_angle, ic.colour);
   }
   // No frame (SPEC-UI-LAYOUTS a).
   HudImage img = cv.image();

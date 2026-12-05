@@ -1,5 +1,6 @@
 #include "fh1data/collision.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 
@@ -323,8 +324,32 @@ void read_surface_definition(std::string_view xml, size_t defs, size_t defs_end,
         if (attribute(xml, st, attr, v)) out_f = float(std::atof(v.c_str()));
       };
       read_attr("Smoke", s.smoke_weight);
-      read_attr("Dust", s.dust_weight);
-      read_attr("Dirt", s.dirt_weight);
+      float dust1 = 0.0f, dust2 = 0.0f, dust3 = 0.0f;
+      read_attr("Dust", dust1);
+      read_attr("Dust2", dust2);
+      read_attr("Dust3", dust3);
+      if (dust1 > 0.0f || dust2 > 0.0f || dust3 > 0.0f) {
+        s.dust_weight = std::max({dust1, dust2, dust3});
+        if (dust3 >= dust2 && dust3 >= dust1) s.dust_variant = 3;
+        else if (dust2 >= dust1) s.dust_variant = 2;
+        else s.dust_variant = 1;
+      } else {
+        s.dust_weight = 0.0f;
+        s.dust_variant = 1;
+      }
+      float dirt1 = 0.0f, dirt2 = 0.0f, dirt3 = 0.0f;
+      read_attr("Dirt", dirt1);
+      read_attr("Dirt2", dirt2);
+      read_attr("Dirt3", dirt3);
+      if (dirt1 > 0.0f || dirt2 > 0.0f || dirt3 > 0.0f) {
+        s.dirt_weight = std::max({dirt1, dirt2, dirt3});
+        if (dirt3 >= dirt2 && dirt3 >= dirt1) s.dirt_variant = 3;
+        else if (dirt2 >= dirt1) s.dirt_variant = 2;
+        else s.dirt_variant = 1;
+      } else {
+        s.dirt_weight = 0.0f;
+        s.dirt_variant = 1;
+      }
       read_attr("Grass", s.grass_weight);
       read_attr("GravelBits", s.gravel_weight);
       read_attr("Litter", s.litter_weight);

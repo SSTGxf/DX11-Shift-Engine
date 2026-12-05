@@ -645,6 +645,22 @@ void DriveSession::poll_sdl_events() {
               }
               return false;
             };
+            auto try_open_club_details_shortcut = [&]() -> bool {
+              if (in_post_race || app.race || picking || touch_blocks_driving()) return false;
+              if (club_car < 0 || !app.club_data.cars.count(club_car) || !club_record()) return false;
+              club_open_menu();
+              if (club_open && club_menu.open() && !club_menu_data.gated()) {
+                if (app.fmv_player.active()) app.fmv_player.close();
+                club_menu.show_details(club_menu_data, club_car, carview::ClubMenu::Screen::kClosed);
+                if (club_menu.tutorial_to > app.saved.club_tutorial) {
+                  app.saved.club_tutorial = club_menu.tutorial_to;
+                  club_menu_data.tutorial = club_menu.tutorial_to;
+                  club_menu.tutorial_to = 0;
+                  save_now("1000 club");
+                }
+              }
+              return true;
+            };
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
               const bool on_banner = app.race && app.race->player_finished() && !picking && results_page == 0;
               if (e.key.key == SDLK_ESCAPE) {
@@ -661,6 +677,10 @@ void DriveSession::poll_sdl_events() {
                 }
               }
               const std::string kn = sdl_key_name(e.key.key);
+              if ((e.key.key == SDLK_UP || e.key.key == SDLK_DOWN) && !key_bound_to_any_action(kn) &&
+                  try_open_club_details_shortcut()) {
+                continue;
+              }
               const bool photo_key = live_controls.keys.matches(drive::ControlAction::kPhotoMode, kn);
               if (!in_post_race && photo_key && !picking) {
                 const drive::Vec3 pat = vehicle.position();
@@ -888,6 +908,10 @@ void DriveSession::poll_sdl_events() {
                 else open_map();
               } else if (!in_post_race && act == "Map") {
                 open_map();
+              }
+              if ((e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_UP || e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) &&
+                  try_open_club_details_shortcut()) {
+                continue;
               }
               if (!in_post_race && act == "PhotoMode" && !picking) {
                 const drive::Vec3 pat = vehicle.position();

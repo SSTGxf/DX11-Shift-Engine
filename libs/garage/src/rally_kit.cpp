@@ -61,6 +61,10 @@ RallyKitStatus inspect_rally_kit(const Car& car, const cars::PartsDb& db) {
   RallyKitStatus st;
   if (!db.is_open()) return st;
 
+  bool avail_tyres = false;
+  bool avail_susp = false;
+  bool avail_trans = false;
+
   std::vector<cars::PartRow> rows;
   std::string ignored;
   if (db.options(car.car_id, fitted(car), rows, &ignored)) {
@@ -74,11 +78,13 @@ RallyKitStatus inspect_rally_kit(const Car& car, const cars::PartsDb& db) {
 
     for (const auto& r : rows) {
       if (r.part_enum == 8 && r.level == 5) {
-        st.can_convert = true;
+        avail_tyres = true;
         if (r.id == fit_tyre || (fit_tyre < 0 && r.is_stock)) st.has_rally_tyres = true;
       } else if (r.part_enum == 5 && r.level == 4) {
+        avail_susp = true;
         if (r.id == fit_susp || (fit_susp < 0 && r.is_stock)) st.has_rally_suspension = true;
       } else if (r.part_enum == 31 && r.level == 4) {
+        avail_trans = true;
         if (r.id == fit_trans || (fit_trans < 0 && r.is_stock)) st.has_rally_transmission = true;
       }
     }
@@ -90,7 +96,10 @@ RallyKitStatus inspect_rally_kit(const Car& car, const cars::PartsDb& db) {
     if (it != car.slots.end() && it->second >= 0) {
       db.each("select Level, TireCompoundID from List_UpgradeTireCompound where Id = ?", {std::to_string(it->second)},
               [&](sqlite3_stmt* s) {
-                if (sqlite3_column_int(s, 0) == 5 || sqlite3_column_int(s, 1) == 9) st.has_rally_tyres = true;
+                if (sqlite3_column_int(s, 0) == 5 || sqlite3_column_int(s, 1) == 9) {
+                  st.has_rally_tyres = true;
+                  avail_tyres = true;
+                }
               },
               &ignored);
     }
@@ -102,7 +111,9 @@ RallyKitStatus inspect_rally_kit(const Car& car, const cars::PartsDb& db) {
     st.has_rally_tyres = true;
     st.has_rally_suspension = true;
     st.has_rally_transmission = true;
-    st.can_convert = true;
+    avail_tyres = true;
+    avail_susp = true;
+    avail_trans = true;
   }
 
   // Optional Rally body parts (light pods, rally wings, etc.) for the 5 Rally cars.
@@ -117,6 +128,12 @@ RallyKitStatus inspect_rally_kit(const Car& car, const cars::PartsDb& db) {
     }
   }
   st.has_optional_aero = st.optional_aero_total > 0;
+  // Require ALL 3 core Rally parts (tires + suspension + transmission) to be
+  // available in the DB (or already fitted) before allowing conversion, so we
+  // never charge credits for a partial kit that fails restriction bit 0x80.
+  st.can_convert = (avail_tyres || st.has_rally_tyres) &&
+                   (avail_susp || st.has_rally_suspension) &&
+                   (avail_trans || st.has_rally_transmission);
   st.is_full_kit = st.has_rally_tyres && st.has_rally_suspension && st.has_rally_transmission;
   // SPEC-V4-CONTENT: Horizon Rally 0x80 restriction requires all 3 core Rally parts
   // (Rally tires, Rally suspension, and Rally transmission).
@@ -137,6 +154,22 @@ RallyKitPlan plan_rally_kit(const Garage& g, const cars::PartsDb& db, int64_t ga
   plan.start_pi = car->performance_index;
   plan.start_class_id = car->class_id;
   plan.start_shown_pi = bands ? shown_index(car->performance_index, *bands) : int(car->performance_index * 999.0);
+  plan.pi_before = plan.start_shown_pi;
+  plan.class_before = plan.start_class_id;
+  plan.pi_after = plan.pi_before;
+  plan.class_after = plan.class_before;
+
+  // Event-only Rally twins (1626..1635) come pre-configured as Rally cars.
+  const bool is_rally_twin = (car->car_id >= 1626 && car->car_id <= 1635);
+  if (is_rally_twin) {
+    plan.ok = true;
+    plan.already_complete = true;
+    plan.result.raw_pi = car->performance_index;
+    plan.result.class_id = car->class_id;
+    plan.result.shown_pi = plan.start_shown_pi;
+    plan.message = "Rally Kit already fitted";
+    return plan;
+  }
 
   std::vector<cars::PartRow> rows;
   std::string why;
@@ -145,7 +178,7 @@ RallyKitPlan plan_rally_kit(const Garage& g, const cars::PartsDb& db, int64_t ga
     return plan;
   }
 
-  auto add_candidate = [&](const cars::PartRow& r, const char* col, const std::string& label, bool opt_aero) {
+  auto build_step = [&](const cars::PartRow& r, const char* col, const std::string& label, bool opt_aero) {
     RallyKitStep step;
     step.part = r;
     step.column = col;
@@ -155,48 +188,70 @@ RallyKitPlan plan_rally_kit(const Garage& g, const cars::PartsDb& db, int64_t ga
     step.already_fitted = (it != car->slots.end() && it->second == r.id) || (it == car->slots.end() && r.is_stock);
     step.already_owned = step.already_fitted || r.is_stock || g.owns_part(garage_id, r.part_enum, r.id);
     step.cost = step.already_owned ? 0 : discounted_price(r.price, discount_percent);
-    if (!step.already_fitted) plan.total_cost += step.cost;
+    return step;
+  };
+
+  auto add_candidate = [&](const cars::PartRow& r, const char* col, const std::string& label, bool opt_aero) {
+    RallyKitStep step = build_step(r, col, label, opt_aero);
+    if (!step.already_fitted) {
+      plan.total_cost += step.cost;
+      if (!opt_aero) plan.core_cost += step.cost;
+    }
     plan.steps.push_back(std::move(step));
   };
 
   // Core 3 Rally kit upgrades: Tyres (enum 8, L5), Suspension (enum 5, L4), Transmission (enum 31, L4).
+  bool found_tyres = false, found_susp = false, found_trans = false;
   for (const auto& r : rows) {
     if (r.part_enum == 8 && r.level == 5) {
       add_candidate(r, "TireCompound", "Rally Tires (Compound 9)", false);
+      found_tyres = true;
       break;
     }
   }
   for (const auto& r : rows) {
     if (r.part_enum == 5 && r.level == 4) {
       add_candidate(r, "SpringDamper", "Rally Suspension", false);
+      found_susp = true;
       break;
     }
   }
   for (const auto& r : rows) {
     if (r.part_enum == 31 && r.level == 4) {
       add_candidate(r, "Transmission", "Rally Transmission", false);
+      found_trans = true;
       break;
     }
   }
 
-  if (include_optional_aero) {
-    const auto opts = query_optional_rally_parts(db, car->car_id);
-    std::set<int> added_enums;
-    for (const auto& opt : opts) {
-      if (!added_enums.insert(opt.part_enum).second) continue;
-      const auto* slot = find_slot_by_enum(opt.part_enum);
-      if (!slot) continue;
-      for (const auto& r : rows) {
-        if (r.part_enum == opt.part_enum && r.id == opt.part_id) {
-          add_candidate(r, slot->column, aero_slot_label(opt.part_enum), true);
-          break;
+  // Always inspect optional Rally aero parts so the UI knows their count & cost
+  // even when the user toggles optional aero OFF.
+  const auto opts = query_optional_rally_parts(db, car->car_id);
+  std::set<int> added_enums;
+  for (const auto& opt : opts) {
+    if (!added_enums.insert(opt.part_enum).second) continue;
+    const auto* slot = find_slot_by_enum(opt.part_enum);
+    if (!slot) continue;
+    for (const auto& r : rows) {
+      if (r.part_enum == opt.part_enum && r.id == opt.part_id) {
+        const RallyKitStep step = build_step(r, slot->column, aero_slot_label(opt.part_enum), true);
+        ++plan.optional_aero_count;
+        if (!step.already_fitted) plan.optional_aero_cost += step.cost;
+        if (include_optional_aero) {
+          if (!step.already_fitted) plan.total_cost += step.cost;
+          plan.steps.push_back(step);
         }
+        break;
       }
     }
   }
 
-  if (plan.steps.empty()) {
-    plan.message = "No Rally upgrades exist for this car";
+  if (!found_tyres || !found_susp || !found_trans) {
+    plan.ok = false;
+    plan.steps.clear();
+    plan.total_cost = 0;
+    plan.core_cost = 0;
+    plan.message = "Full Horizon Rally Kit is not available for this car";
     return plan;
   }
 
@@ -216,6 +271,8 @@ RallyKitPlan plan_rally_kit(const Garage& g, const cars::PartsDb& db, int64_t ga
     plan.result.class_id = car->class_id;
     plan.result.shown_pi = plan.start_shown_pi;
   }
+  plan.pi_after = plan.result.shown_pi;
+  plan.class_after = plan.result.class_id;
 
   if (plan.already_complete) {
     plan.message = "Rally Kit already fitted";

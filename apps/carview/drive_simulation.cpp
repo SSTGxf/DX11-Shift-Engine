@@ -1114,14 +1114,19 @@ bool DriveSession::step(const drive::Input& user_in) {
         step_physics_ms += std::chrono::duration<double, std::milli>(ai_t0 - ph_t0).count();
         const bool reset_ghost_active = reset_ux.ghost_active(reset_timing.collisions_off);
         if (traffic) {
-          const auto pre_traffic_pose = vehicle.pose();
+          // Post-reset no-contact window (PostResetNonCollideTime): pass nullptr
+          // into Bodies::step() via the traffic collision toggle so a ghosted player
+          // after Reset neither gets rear-ended nor punts traffic cars.
+          set_traffic_player_collision_enabled(traffic.get(), !reset_ghost_active);
           traffic->step(vehicle);
-          if (reset_ghost_active && traffic->player_impulse() > 0.0) {
-            // Post-reset no-contact window (PostResetNonCollideTime) keeps traffic
-            // from immediately rear-ending the player right after resetting to the road.
-            vehicle.set_pose(pre_traffic_pose);
-          }
+          set_traffic_player_collision_enabled(traffic.get(), true);
         }
+        // Provide active .fiz collision ground to kinematic AI (ScriptedCars & Festival AI)
+        // so post-crash spin & knockback clamp/bounce off walls, barriers, and cliffs.
+        struct ScopedWallGround {
+          explicit ScopedWallGround(const drive::Ground* g) { traffic::set_active_wall_ground(g); }
+          ~ScopedWallGround() { traffic::set_active_wall_ground(nullptr); }
+        } wall_ground_guard(host.ground);
         // Free-roam Festival AI Racers & instant Head-to-Head point-to-point race.
         // Stepped BEFORE SkillTracker so Festival AI collisions break the active skill chain
         // on the exact frame they occur and apply visual damage + realistic angular impulse.
@@ -1300,12 +1305,66 @@ bool DriveSession::step(const drive::Input& user_in) {
           }
         }
         if (app.race && host.streamer) {
+          static const carview::RaceView* s_stage_state_race = nullptr;
+          static size_t s_prev_split_count = 0;
+          static double s_last_split_vo_t = -1e9;
+          static int s_prev_split_place = 0;
+          static uint32_t s_finish_vo_take = 0;
+          if (app.race->is_stage() && s_stage_state_race != app.race.get()) {
+            s_stage_state_race = app.race.get();
+            s_prev_split_count = app.race->split_times().size();
+            s_last_split_vo_t = -1e9;
+            s_prev_split_place = 0;
+
+            double start_s = -1.0, end_s = -1.0;
+            if (app.rally_session.active()) {
+              if (const auto* stg = app.rally_session.current_stage()) {
+                start_s = stg->time_of_day_start_s;
+                end_s = stg->time_of_day_end_s;
+              }
+              if (start_s < 0.0 && app.rally_session.is_heats()) {
+                start_s = app.rally_catalog.heats.time_of_day_start_s;
+                end_s = app.rally_catalog.heats.time_of_day_end_s;
+              }
+              const double leader_s = app.rally_session.stage_leader_time_s(app.rally_session.current_stage_index());
+              if (leader_s > 0.0) app.race->set_stage_leader_time(leader_s);
+            }
+            if (start_s < 0.0 && app.rally_catalog.loaded) {
+              const int rid = app.race->event().route_id;
+              if (rid > 0 && rid == app.rally_catalog.heats.route_id) {
+                start_s = app.rally_catalog.heats.time_of_day_start_s;
+                end_s = app.rally_catalog.heats.time_of_day_end_s;
+              } else if (rid > 0) {
+                for (const auto& ch : app.rally_catalog.championships) {
+                  for (const auto& stg : ch.stages) {
+                    if (stg.route_id == rid && stg.time_of_day_start_s >= 0.0) {
+                      start_s = stg.time_of_day_start_s;
+                      end_s = stg.time_of_day_end_s;
+                      break;
+                    }
+                  }
+                  if (start_s >= 0.0) break;
+                }
+              }
+            }
+            if (start_s >= 0.0) {
+              app.race->set_stage_tod(start_s, end_s);
+              if (slice12.trainer.effective_fixed_hour() < 0.0) {
+                app.tod_clock.set_hour(start_s / 3600.0);
+              }
+            }
+          }
           app.race->after_step(vehicle, *host.ground, host.streamer->centre_x(), host.streamer->centre_z(),
                            host.streamer->collision_radius(), traffic.get());
           const bool r_started = app.race->session().started();
           if (r_started && !club_race_was_started) {
             club_pending.event_started = true;
-            if (app.race->is_stage()) app.rally_stage_signals.start();
+            if (app.race->is_stage()) {
+              app.rally_stage_signals.start();
+              if (app.race->stage_tod_start_s() >= 0.0 && slice12.trainer.effective_fixed_hour() < 0.0) {
+                app.tod_clock.set_hour(app.race->stage_tod_start_s() / 3600.0);
+              }
+            }
             prev_audio_checkpoint = app.race->player_checkpoints_passed();
             prev_audio_lap = int(app.race->session().car(app.race->player_index()).laps.size());
             race_celebration.reset();
@@ -1324,6 +1383,14 @@ bool DriveSession::step(const drive::Input& user_in) {
           club_race_was_started = r_started;
           const auto& pc = app.race->session().car(app.race->player_index());
           const bool r_finished = (pc.finish >= 0.0);
+          if (app.race->is_stage() && slice12.trainer.effective_fixed_hour() < 0.0) {
+            const double tod_start = app.race->stage_tod_start_s();
+            const double tod_end = app.race->stage_tod_end_s();
+            if (tod_start >= 0.0 && tod_end > tod_start) {
+              const double frac = r_started ? app.race->stage_progress_fraction() : 0.0;
+              app.tod_clock.set_hour((tod_start + frac * (tod_end - tod_start)) / 3600.0);
+            }
+          }
           if (r_started) {
             const int cur_cp = app.race->player_checkpoints_passed();
             if (cur_cp > prev_audio_checkpoint && !r_finished) {
@@ -1362,6 +1429,15 @@ bool DriveSession::step(const drive::Input& user_in) {
             club_pending.event_completed = true;
             club_pending.event_finish_place = app.race->player_place();
             app.audio_host.trigger_ui(audio::UiCue::kRaceFinish);
+            if (app.race->is_stage() && !app.rally_session.active()) {
+              const int sp = app.race->stage_place() > 0 ? app.race->stage_place() : 1;
+              const auto rx = race::rally_finish_reaction(sp, s_finish_vo_take++);
+              if (rx.is_codriver_cue && !rx.trigger.empty()) {
+                app.audio_host.trigger_codriver(rx.trigger, true);
+              } else if (!rx.trigger.empty()) {
+                app.audio_host.trigger_vo(rx.trigger, false, rx.variant);
+              }
+            }
             if (!race_celebration.finish_triggered) {
               const drive::Vec3 vp = vehicle.position();
               const drive::Quat vq = vehicle.orientation();
@@ -1376,6 +1452,32 @@ bool DriveSession::step(const drive::Input& user_in) {
           }
           club_race_was_finished = r_finished;
           if (app.race->is_stage()) {
+            const size_t cur_splits = app.race->split_times().size();
+            if (cur_splits < s_prev_split_count) {
+              // Rewind rolled back across a split gate.
+              s_prev_split_count = cur_splits;
+              if (cur_splits == 0) {
+                s_last_split_vo_t = -1e9;
+                s_prev_split_place = 0;
+              }
+            } else if (cur_splits > s_prev_split_count && !r_finished) {
+              s_prev_split_count = cur_splits;
+              if (app.rally_session.active()) {
+                const int split_idx = int(cur_splits) - 1;
+                const double player_split_s = app.race->split_times().back();
+                const auto cmp = app.rally_session.evaluate_split(split_idx, player_split_s, s_prev_split_place);
+                if (cmp.valid) {
+                  app.race->set_last_split_delta(cmp.delta_to_leader_s);
+                  s_prev_split_place = cmp.cur_place;
+                }
+              }
+              app.audio_host.trigger_ui(audio::UiCue::kCheckpoint);
+              const auto sline =
+                  race::rally_split_line(app.race->last_split_delta(), app.race->session().clock(), s_last_split_vo_t);
+              if (!sline.trigger.empty()) {
+                app.audio_host.trigger_vo(sline.trigger, false, sline.variant);
+              }
+            }
             const uint32_t cd_done = app.audio_host.telemetry().codriver_completed_cues;
             while (prev_codriver_completed < cd_done) {
               ++prev_codriver_completed;
@@ -1383,7 +1485,7 @@ bool DriveSession::step(const drive::Input& user_in) {
             }
             race::CoDriverAudioCue cd_cue;
             while (app.race->codriver().pop_audio_cue(cd_cue)) {
-              app.audio_host.trigger_codriver(cd_cue.group + "/" + cd_cue.cue);
+              app.audio_host.trigger_codriver(cd_cue.group + "/" + cd_cue.cue, cd_cue.supersede);
             }
           }
         } else {
@@ -1406,13 +1508,28 @@ bool DriveSession::step(const drive::Input& user_in) {
             ++app.saved.ach.rally_hard_manual_stage_wins;
           // Achievement 214: a stage win without crashing or rewinding.
           if (app.rally_stage_signals.finish(fin.stage_place)) ++app.saved.ach.rally_flawless_stage_wins;
-          // The co-driver's finish call (stages before the last; the heats'
-          // own line), then Alice after the last stage (CPostRaceResults).
+          // Co-driver stage finish reaction (`FinishedRallyFirst` for 1st,
+          // `WellDone01..05` for podium 2..3, `Unlucky01..05` for 4+), then
+          // Alice after the last stage (CPostRaceResults).
           {
-            const auto line = race::rally_stage_finish_line(app.rally_session.current_stage_index() + 1,
-                                                            app.rally_session.total_stages(), fin.stage_place,
-                                                            app.rally_session.is_heats());
-            if (!line.trigger.empty()) app.audio_host.trigger_vo(line.trigger, false, line.variant);
+            static uint32_t s_rally_finish_take = 0;
+            const auto rx = race::rally_finish_reaction(fin.stage_place, s_rally_finish_take++);
+            if (rx.is_codriver_cue && !rx.trigger.empty()) {
+              app.audio_host.trigger_codriver(rx.trigger, true);
+              const auto line = race::rally_stage_finish_line(app.rally_session.current_stage_index() + 1,
+                                                              app.rally_session.total_stages(), fin.stage_place,
+                                                              app.rally_session.is_heats());
+              if (app.rally_session.is_heats() && !line.trigger.empty()) {
+                app.audio_host.trigger_vo(line.trigger, false, line.variant);
+              }
+            } else if (!rx.trigger.empty()) {
+              app.audio_host.trigger_vo(rx.trigger, false, rx.variant);
+            } else {
+              const auto line = race::rally_stage_finish_line(app.rally_session.current_stage_index() + 1,
+                                                              app.rally_session.total_stages(), fin.stage_place,
+                                                              app.rally_session.is_heats());
+              if (!line.trigger.empty()) app.audio_host.trigger_vo(line.trigger, false, line.variant);
+            }
           }
           if (fin.championship_complete) {
             const int dpct = race::difficulty_bonus_percent(int(app.race_options.difficulty));

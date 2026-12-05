@@ -1540,9 +1540,14 @@ void AudioHost::sync_gameplay_snapshot() {
                                : last_paused_         ? GameplayOverlay::kPaused
                                : interior_active      ? GameplayOverlay::kInterior
                                : pre_event_active_    ? GameplayOverlay::kPreEvent
-                               : (last_on_title_ || last_menu_) ? GameplayOverlay::kMenu
+                               : (last_on_title_ || last_menu_ || rally_hub_audio_active_) ? GameplayOverlay::kMenu
                                : race_encounter_active_         ? GameplayOverlay::kRaceEncounter
                                                                 : GameplayOverlay::kNone;
+  const auto gameplay_snap = [&]() -> std::string_view {
+    if (!last_in_race_) return "FreeRoam";
+    if (rally_world_ && engine_.find_matrix_snapshot("RaceRally") >= 0) return "RaceRally";
+    return "Race";
+  };
   if (want != last_overlay_) {
     last_overlay_ = want;
     switch (want) {
@@ -1558,7 +1563,7 @@ void AudioHost::sync_gameplay_snapshot() {
       case GameplayOverlay::kNone:
         if (last_in_race_ != applied_in_race_) {
           applied_in_race_ = last_in_race_;
-          engine_.activate_matrix_snapshot(last_in_race_ ? "Race" : "FreeRoam");
+          engine_.activate_matrix_snapshot(gameplay_snap());
         } else {
           engine_.restore_gameplay_snapshot();
         }
@@ -1566,7 +1571,7 @@ void AudioHost::sync_gameplay_snapshot() {
     }
   } else if (want == GameplayOverlay::kNone && last_in_race_ != applied_in_race_) {
     applied_in_race_ = last_in_race_;
-    engine_.activate_matrix_snapshot(last_in_race_ ? "Race" : "FreeRoam");
+    engine_.activate_matrix_snapshot(gameplay_snap());
   }
 }
 
@@ -1908,15 +1913,82 @@ void AudioHost::play_firework_burst(float dist_m, float pan_lr, float gain) {
 }
 
 void AudioHost::set_rally_world(bool on) {
+  const bool changed = (on != rally_world_);
   rally_world_ = on;
   acoustics_.set_rally_world(on);
   engine_.set_rally_world(on);
+  if (changed && engine_.has_snapshot_matrix() && last_overlay_ == GameplayOverlay::kNone && last_in_race_) {
+    engine_.activate_matrix_snapshot((on && engine_.find_matrix_snapshot("RaceRally") >= 0) ? "RaceRally" : "Race");
+  }
 }
 
 void AudioHost::set_radio_rally_mode(bool on) {
   if (on == last_radio_rally_mode_) return;
   last_radio_rally_mode_ = on;
   engine_.set_radio_rally_mode(on);
+}
+
+void AudioHost::set_rally_hub_audio(bool active) {
+  if (active == rally_hub_audio_active_) return;
+  if (active) {
+    rally_hub_audio_active_ = true;
+    rally_hub_saved_flow_dj_off_ = flow_dj_off_;
+    rally_hub_saved_silent_idents_ = flow_silent_idents_;
+    rally_hub_saved_unified_pos_ = unified_pos_;
+    rally_hub_saved_station_.clear();
+    const auto tel = telemetry();
+    if (has_radio() && tel.radio_selected >= 0 && size_t(tel.radio_selected) < radio_data_.stations.size()) {
+      rally_hub_saved_station_ = radio_data_.stations[size_t(tel.radio_selected)].name;
+    } else if (radio_) {
+      rally_hub_saved_station_ = radio_->selected_name();
+    }
+    radio_set_silent_idents(true);
+    radio_set_flow_dj(false);
+    radio_stop_dj();
+    if (!radio_select_station_by_name("Radio1") && !radio_select_station_by_name("bass_arena") &&
+        !radio_select_station_by_name("Bass Arena")) {
+      (void)radio_select_station_by_name("Bass");
+    }
+    set_ui_music(audio::AudioEngine::UiMusicMode::kNone);
+    set_radio_rally_mode(false);
+    engine_.set_radio_held(false);
+    activate_mix_snapshot("UIExterior");
+    sync_gameplay_snapshot();
+  } else {
+    rally_hub_audio_active_ = false;
+    radio_set_flow_dj(!rally_hub_saved_flow_dj_off_);
+    radio_set_silent_idents(rally_hub_saved_silent_idents_);
+    bool restored = false;
+    if (!rally_hub_saved_station_.empty() && has_radio()) {
+      for (size_t i = 0; i < radio_data_.stations.size(); ++i) {
+        if (radio_data_.stations[i].name == rally_hub_saved_station_) {
+          for (size_t p = 0; p < unified_cycle_.size(); ++p) {
+            if (unified_cycle_[p] == int(i)) {
+              select_unified_station(int(p), false);
+              restored = true;
+              break;
+            }
+          }
+          if (!restored && radio_ && i < stock_radio_data_.stations.size()) {
+            active_custom_idx_ = -1;
+            active_custom_station_ = -1;
+            engine_.runtime_radio_select(-1);
+            engine_.radio_select(int(i), false);
+            restored = true;
+          }
+          break;
+        }
+      }
+      if (!restored) restored = radio_select_station_by_name(rally_hub_saved_station_);
+    }
+    if (!restored && rally_hub_saved_unified_pos_ >= 0 &&
+        size_t(rally_hub_saved_unified_pos_) < unified_cycle_.size()) {
+      select_unified_station(rally_hub_saved_unified_pos_, false);
+    }
+    rally_hub_saved_station_.clear();
+    rally_hub_saved_unified_pos_ = -1;
+    sync_gameplay_snapshot();
+  }
 }
 
 void AudioHost::trigger_ui(audio::UiCue cue) {

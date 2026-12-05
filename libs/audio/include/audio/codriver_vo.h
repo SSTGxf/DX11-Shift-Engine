@@ -83,7 +83,7 @@ class CoDriverVoPlayer {
   bool active_ = false;
   int active_id_ = -1;
   double phase_ = 0.0;
-  float gain_ = 1.1f;
+  float gain_ = 0.46f;
 
   std::vector<std::string> cue_paths_;
   std::unordered_map<std::string, int> path_to_id_;

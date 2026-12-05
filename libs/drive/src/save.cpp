@@ -53,6 +53,9 @@ std::string save_to_text(const DriveSave& s) {
   if (s.has_spawn)
     out += "spawn " + num(s.spawn[0]) + " " + num(s.spawn[1]) + " " + num(s.spawn[2]) + " " + num(s.spawn_heading) +
            "\n";
+  if (s.has_colorado_return)
+    out += "colorado_return " + num(s.colorado_return_pos[0]) + " " + num(s.colorado_return_pos[1]) + " " +
+           num(s.colorado_return_pos[2]) + " " + num(s.colorado_return_heading) + "\n";
   if (s.total_distance > 0) out += "distance " + num(s.total_distance) + "\n";
   if (!s.signs_found.empty()) {
     out += "signs";
@@ -210,6 +213,10 @@ std::string save_to_text(const DriveSave& s) {
     out += "rally " + std::to_string(s.num_rallies) + " " + std::to_string(s.num_rally_stages) + " " +
            std::to_string(s.num_rally_victories) + " " + std::to_string(s.rally_winnings) + " " +
            std::to_string(s.rally_xp) + " " + std::to_string(s.rally_level) + "\n";
+  for (const auto& [id, t] : s.rally_best_times)
+    if (t > 0.0 && std::isfinite(t)) out += "rally_best " + std::to_string(id) + " " + num(t) + "\n";
+  for (const auto& [id, t] : s.rally_stage_best_times)
+    if (t > 0.0 && std::isfinite(t)) out += "rally_stage_best " + std::to_string(id) + " " + num(t) + "\n";
   for (const auto& car : s.club) {
     out += "club " + std::to_string(car.car_id);
     for (size_t i = 0; i < car.challenges.size(); ++i) {
@@ -298,6 +305,15 @@ bool save_from_text(const std::string& text, DriveSave& out, std::string* error)
       have_heading = bool(l >> out.heading);
     } else if (key == "spawn") {
       out.has_spawn = bool(l >> out.spawn[0] >> out.spawn[1] >> out.spawn[2] >> out.spawn_heading);
+    } else if (key == "colorado_return") {
+      std::array<double, 3> p{};
+      double h = 0.0;
+      if ((l >> p[0] >> p[1] >> p[2] >> h) &&
+          std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) && std::isfinite(h)) {
+        out.has_colorado_return = true;
+        out.colorado_return_pos = p;
+        out.colorado_return_heading = h;
+      }
     } else if (key == "distance") {
       if (!(l >> out.total_distance) || !std::isfinite(out.total_distance) || out.total_distance < 0)
         out.total_distance = 0;
@@ -505,6 +521,20 @@ bool save_from_text(const std::string& text, DriveSave& out, std::string* error)
       out.has_rally = bool(l >> out.num_rallies >> out.num_rally_stages);
       // Older saves stop after the stage count.
       if (out.has_rally) l >> out.num_rally_victories >> out.rally_winnings >> out.rally_xp >> out.rally_level;
+    } else if (key == "rally_best") {
+      int64_t id = 0;
+      double t = 0.0;
+      if (l >> id >> t && id > 0 && std::isfinite(t) && t > 0.0) {
+        auto it = out.rally_best_times.find(id);
+        if (it == out.rally_best_times.end() || t < it->second) out.rally_best_times[id] = t;
+      }
+    } else if (key == "rally_stage_best") {
+      int64_t id = 0;
+      double t = 0.0;
+      if (l >> id >> t && id > 0 && std::isfinite(t) && t > 0.0) {
+        auto it = out.rally_stage_best_times.find(id);
+        if (it == out.rally_stage_best_times.end() || t < it->second) out.rally_stage_best_times[id] = t;
+      }
     } else if (key == "club") {
       SavedClubCar car;
       if (!(l >> car.car_id)) continue;

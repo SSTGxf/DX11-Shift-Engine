@@ -29,4 +29,36 @@ RallyLine rally_post_race_line(bool won, bool final_series, bool first_win_heard
   return {"PlayerWonRally", -1};
 }
 
+RallyLine rally_split_line(double split_delta_s) {
+  return split_delta_s <= 0.0 ? RallyLine{"PositiveSplit", -1} : RallyLine{"NegativeSplit", -1};
+}
+
+RallyLine rally_split_line(double split_delta_s, double now_s, double& last_vo_time_s, double min_interval_s) {
+  if (last_vo_time_s > -1e8 && (now_s - last_vo_time_s) < min_interval_s) {
+    return {};
+  }
+  last_vo_time_s = now_s;
+  return rally_split_line(split_delta_s);
+}
+
+RallyFinishCue rally_finish_reaction(int place, uint32_t take_index) {
+  if (place <= 0) return {};
+  if (place == 1) {
+    return {"FinishedRallyFirst", -1, false};
+  }
+  static constexpr const char* kWellDone[5] = {
+      "CoDriver/FinishGood/WellDone01", "CoDriver/FinishGood/WellDone02", "CoDriver/FinishGood/WellDone03",
+      "CoDriver/FinishGood/WellDone04", "CoDriver/FinishGood/WellDone05",
+  };
+  static constexpr const char* kUnlucky[5] = {
+      "CoDriver/FinishBad/Unlucky01", "CoDriver/FinishBad/Unlucky02", "CoDriver/FinishBad/Unlucky03",
+      "CoDriver/FinishBad/Unlucky04", "CoDriver/FinishBad/Unlucky05",
+  };
+  const uint32_t idx = take_index % 5u;
+  if (place <= 3) {
+    return {kWellDone[idx], -1, true};
+  }
+  return {kUnlucky[idx], -1, true};
+}
+
 }  // namespace race

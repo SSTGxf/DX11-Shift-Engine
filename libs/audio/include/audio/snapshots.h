@@ -54,8 +54,9 @@ enum class SnapshotGroup : int {
   kReverb,
   kRadio,
   kSatNav,
+  kRallyCoDriver,
 };
-inline constexpr int kSnapshotGroups = 9;
+inline constexpr int kSnapshotGroups = 10;
 
 const char* snapshot_group_name(SnapshotGroup g);
 bool snapshot_group_from_name(std::string_view name, SnapshotGroup& out);
@@ -108,6 +109,11 @@ class SnapshotMatrix {
   // while keeping RallyCoDriver clear (1.0).
   void set_radio_rally_mode(bool on, float fade_s = 0.20f);
   bool radio_rally_mode() const { return radio_rally_mode_; }
+  bool has_rally_codriver_group() const { return has_rally_codriver_group_; }
+  // Drives SnapshotGroup::kRallyCoDriver (v4 RallyCoDriverPlaying /
+  // RallyCoDriverNotPlaying, or gentle synthesized 0.75 car / 0.60 music ducking).
+  void set_codriver_playing(bool playing);
+  bool codriver_playing() const { return codriver_playing_; }
 
   // Automatic CrashData and TopSpeedData triggers.
   void update_dynamics(double dt, float focus_speed_mph, float car_top_speed_mph = 140.0f);
@@ -169,6 +175,8 @@ class SnapshotMatrix {
 
   // Radio Rally Mode state (attenuates GameMusic while preserving RallyCoDriver).
   bool radio_rally_mode_ = false;
+  bool has_rally_codriver_group_ = false;
+  bool codriver_playing_ = false;
   float radio_rally_gain_ = 1.0f;
   float radio_rally_start_ = 1.0f;
   float radio_rally_target_ = 1.0f;

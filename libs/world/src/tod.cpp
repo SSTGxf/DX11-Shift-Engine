@@ -37,6 +37,73 @@ bool read_binary_file(const std::filesystem::path& path, std::vector<uint8_t>& o
   return bool(in.read(reinterpret_cast<char*>(out.data()), sz));
 }
 
+bool is_rally_world_dir(const std::filesystem::path& world_dir) {
+  if (world_dir.empty()) return false;
+  const std::string low = lower_ascii(world_dir.string());
+  return low.find("coloradodirt") != std::string::npos || low.find("1600_pri_65") != std::string::npos;
+}
+
+std::unique_ptr<fh1::Archive> open_rally_world_archive(const std::filesystem::path& world_dir,
+                                                       const std::filesystem::path& fallback_media_dir) {
+  if (!is_rally_world_dir(world_dir)) return nullptr;
+  std::error_code ec;
+  std::vector<std::filesystem::path> cands;
+  auto push_unique = [&](const std::filesystem::path& p) {
+    if (p.empty() || !std::filesystem::is_regular_file(p, ec)) return;
+    if (std::find(cands.begin(), cands.end(), p) == cands.end()) cands.push_back(p);
+  };
+  if (lower_ascii(world_dir.extension().string()) == ".zip") push_unique(world_dir);
+  std::filesystem::path cur = world_dir;
+  for (int depth = 0; depth < 7 && !cur.empty(); ++depth) {
+    if (cur.has_filename() && cur.has_parent_path()) {
+      push_unique(cur.parent_path() / (cur.filename().string() + ".zip"));
+    }
+    push_unique(cur / "1600_pri_65.zip");
+    push_unique(cur / "Media" / "DLCZips" / "1600_pri_65.zip");
+    push_unique(cur / "Media" / "DLCZips" / "1600_pri_65" / "1600_pri_65.zip");
+    const auto par = cur.parent_path();
+    if (par == cur) break;
+    cur = par;
+  }
+  if (!fallback_media_dir.empty()) {
+    push_unique(fallback_media_dir / "DLCZips" / "1600_pri_65.zip");
+    push_unique(fallback_media_dir / "DLCZips" / "1600_pri_65" / "1600_pri_65.zip");
+    if (fallback_media_dir.has_parent_path()) {
+      push_unique(fallback_media_dir.parent_path() / "Media" / "DLCZips" / "1600_pri_65.zip");
+      push_unique(fallback_media_dir.parent_path() / "Media" / "DLCZips" / "1600_pri_65" / "1600_pri_65.zip");
+    }
+  }
+  for (const auto& zp : cands) {
+    if (auto ar = fh1::Archive::open(zp, nullptr)) return ar;
+  }
+  return nullptr;
+}
+
+bool read_archive_suffix_bytes(fh1::Archive& ar, std::string_view suffix_low, std::vector<uint8_t>& out) {
+  for (const auto& m : ar.members()) {
+    std::string low = lower_ascii(m.name);
+    for (char& c : low)
+      if (c == '\\') c = '/';
+    if (low.size() >= suffix_low.size() &&
+        low.compare(low.size() - suffix_low.size(), suffix_low.size(), suffix_low) == 0 &&
+        (low.size() == suffix_low.size() || low[low.size() - suffix_low.size() - 1] == '/')) {
+      const auto rd = ar.read(m);
+      if (rd.ok() && !rd.data.empty()) {
+        out = rd.data;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool read_archive_suffix_text(fh1::Archive& ar, std::string_view suffix_low, std::string& out) {
+  std::vector<uint8_t> bytes;
+  if (!read_archive_suffix_bytes(ar, suffix_low, bytes)) return false;
+  out.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  return true;
+}
+
 // Lightweight self-contained XML tree parser for TOD / TrackSettings / Zones / Templates.
 struct XmlElem {
   std::string tag;
@@ -1060,43 +1127,46 @@ bool PostZoneSet::load(const std::filesystem::path& world_dir, const std::filesy
   fog_templates.clear();
   vignette_templates.clear();
 
-  // Fallback LUTs in track folder.
+  // Fallback LUTs in track folder (with 1600_pri_65.zip fallback for ColoradoDirt).
   fallback_day = ColorLut16::identity();
   fallback_night = ColorLut16::identity();
-  fallback_day.load_dds_file(world_dir / "ColorGradingLookup.dds", nullptr);
-  fallback_night.load_dds_file(world_dir / "ColorGradingLookup_Night.dds", nullptr);
-
-  // Parse PostProcessingZones_Safe.xml.
-  std::string zone_xml;
-  const auto zones_path = world_dir / "Ribbon_00" / "PostProcessingZones_Safe.xml";
-  if (read_text_file(zones_path, zone_xml)) {
-    XmlElem root;
-    if (parse_xml_root(zone_xml, root)) {
-      for (const auto& z : root.children) {
-        if (lower_ascii(z.tag) != "postprocessingzone") continue;
-        PostZone pz;
-        pz.name = z.attr("Name");
-        pz.bloom_template = z.attr("BloomTemplate");
-        pz.color_grading_day = lower_ascii(z.attr("ColorGradingMap"));
-        pz.color_grading_night = lower_ascii(z.attr("ColorGradingMapNight"));
-        pz.color_settings = z.attr("ColorSettings");
-        pz.fog_template = z.attr("Fog");
-        pz.vignette_top = z.attr("VignetteTop");
-        pz.vignette_bottom = z.attr("VignetteBottom");
-        pz.lerp_time = z.num("LerpTime", 15.0f);
-        for (const auto& tri : z.children) {
-          if (lower_ascii(tri.tag) != "postprocessingzonetriangle") continue;
-          if (tri.children.size() < 3) continue;
-          PostZone::Tri t;
-          for (int k = 0; k < 3; ++k) {
-            t.x[k] = tri.children[size_t(k)].num("posX", 0.0f);
-            t.z[k] = tri.children[size_t(k)].num("posZ", 0.0f);
-          }
-          pz.triangles.push_back(t);
-        }
-        zones.push_back(std::move(pz));
+  std::unique_ptr<fh1::Archive> rally_ar;
+  bool rally_ar_tried = false;
+  auto get_rally_ar = [&]() -> fh1::Archive* {
+    if (!rally_ar_tried) {
+      rally_ar_tried = true;
+      rally_ar = open_rally_world_archive(world_dir, fallback_media_dir);
+    }
+    return rally_ar.get();
+  };
+  if (!fallback_day.load_dds_file(world_dir / "ColorGradingLookup.dds", nullptr)) {
+    if (auto* ar = get_rally_ar()) {
+      std::vector<uint8_t> dds;
+      if (read_archive_suffix_bytes(*ar, "coloradodirt/colorgradinglookup.dds", dds)) {
+        fallback_day.load_dds(dds, nullptr);
       }
     }
+  }
+  if (!fallback_night.load_dds_file(world_dir / "ColorGradingLookup_Night.dds", nullptr)) {
+    if (auto* ar = get_rally_ar()) {
+      std::vector<uint8_t> dds;
+      if (read_archive_suffix_bytes(*ar, "coloradodirt/colorgradinglookup_night.dds", dds)) {
+        fallback_night.load_dds(dds, nullptr);
+      }
+    }
+  }
+
+  // Parse PostProcessingZones_Safe.xml (loose or 1600_pri_65.zip fallback for ColoradoDirt).
+  std::string zone_xml;
+  const auto zones_path = world_dir / "Ribbon_00" / "PostProcessingZones_Safe.xml";
+  bool have_zone_xml = read_text_file(zones_path, zone_xml);
+  if (!have_zone_xml) {
+    if (auto* ar = get_rally_ar()) {
+      have_zone_xml = read_archive_suffix_text(*ar, "coloradodirt/ribbon_00/postprocessingzones_safe.xml", zone_xml);
+    }
+  }
+  if (have_zone_xml) {
+    parse_post_zones_xml(zone_xml, zones);
   }
 
   // Load 3D LUTs and track templates from media/dynamicpost.zip (with optional fallback media root).
@@ -1755,18 +1825,48 @@ bool TodSystem::load(const std::filesystem::path& world_dir, std::string* error,
   loaded_tod = false;
   loaded_sky = false;
 
-  post_config.load_file(world_dir / "TrackSettings.xml");
+  std::unique_ptr<fh1::Archive> rally_ar;
+  bool rally_ar_tried = false;
+  auto get_rally_ar = [&]() -> fh1::Archive* {
+    if (!rally_ar_tried) {
+      rally_ar_tried = true;
+      rally_ar = open_rally_world_archive(world_dir, fallback_media_dir);
+    }
+    return rally_ar.get();
+  };
+
+  if (!post_config.load_file(world_dir / "TrackSettings.xml")) {
+    if (auto* ar = get_rally_ar()) {
+      std::string ts_xml;
+      if (read_archive_suffix_text(*ar, "coloradodirt/tracksettings.xml", ts_xml)) {
+        post_config.load_xml(ts_xml);
+      }
+    }
+  }
 
   const auto ribbon_dir = world_dir / "Ribbon_00";
+  auto load_preset_with_fallback = [&](TodPreset& dst, const char* filename, std::string_view archive_suffix,
+                                       std::string* err_out) -> bool {
+    if (dst.load_file(ribbon_dir / filename, err_out)) return true;
+    if (auto* ar = get_rally_ar()) {
+      std::string xml;
+      if (read_archive_suffix_text(*ar, archive_suffix, xml)) {
+        return dst.load_xml(xml, err_out);
+      }
+    }
+    return false;
+  };
+
   std::string err_a;
-  if (preset_a.load_file(ribbon_dir / "TimeOfDayA.xml", &err_a)) {
+  if (load_preset_with_fallback(preset_a, "TimeOfDayA.xml", "coloradodirt/ribbon_00/timeofdaya.xml", &err_a)) {
     loaded_tod = true;
-    if (preset_b.load_file(ribbon_dir / "TimeOfDayB.xml", nullptr)) {
+    if (load_preset_with_fallback(preset_b, "TimeOfDayB.xml", "coloradodirt/ribbon_00/timeofdayb.xml", nullptr)) {
       preset_b.merge_fallback(preset_a);
     } else {
       preset_b = preset_a;
     }
-    if (preset_neutral.load_file(ribbon_dir / "TimeOfDayNeutral.xml", nullptr)) {
+    if (load_preset_with_fallback(preset_neutral, "TimeOfDayNeutral.xml", "coloradodirt/ribbon_00/timeofdayneutral.xml",
+                                  nullptr)) {
       preset_neutral.merge_fallback(preset_a);
     } else {
       preset_neutral = preset_a;

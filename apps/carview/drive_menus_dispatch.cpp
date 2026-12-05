@@ -405,6 +405,7 @@ void DriveSession::open_events_browser(int hub_filter) {
           int clid = 2;
           current_car_info(cid, clid);
           events_page.set_wristband_tables(&app.wristbands);
+          events_page.set_rally_catalog(app.rally_catalog.loaded ? &app.rally_catalog : nullptr);
           events_page.set_any_car_override(slice12.trainer.effective_any_car());
           events_page.open(app.career_catalog, app.career, app.collected_wristband, app.current_pop_rank(), cid, clid, app.class_bands,
                            hub_filter);
@@ -565,6 +566,7 @@ void DriveSession::start_new_career() {
           app.sponsor_banner_detail.clear();
           app.sponsor_banner_at = -1e9;
           app.rally_session.retire();
+          app.rally_hub.rivals_picker_open = false;
           app.rally_hub_open = false;
           app.rally_hub_selected = 0;
           app.rally_hub_track_layout = false;
@@ -584,6 +586,8 @@ void DriveSession::start_new_career() {
           app.rally_notice.clear();
           app.rally_first_autoshow_pending = false;
           app.rally_first_autoshow_open = false;
+          app.rally_post_heats_vo_pending = false;
+          app.active_loaner_car_id = 0;
           app.rally_stage_signals = {};
           app.has_colorado_return = false;
           app.audio_host.radio_reset_flow();
@@ -890,6 +894,7 @@ void DriveSession::sync_pause_labels() {
                         race::difficulty_bonus_percent(int(app.race_options.difficulty)));
           menu.difficulty_label = db;
           menu.in_rally_world = !app.colorado_world();
+          menu.can_restart_championship = app.rally_session.active() && !app.rally_session.is_heats();
           // The packages' rows (SPEC-V4-CONTENT: Rally is offer 1600, the
           // 1000 Club 2700), read once per drive.
           if (!pause_packs_read) {
@@ -1056,7 +1061,7 @@ const cutscene::Cutscene* DriveSession::hub_sequence(std::string_view member, st
 bool DriveSession::page_backdrop() const {
   const bool option_page = options_page != carview::OptionsPage::kNone && settings_page.is_open();
   const bool stats_page = career_page.is_open() && career_page.active_tab() == carview::CareerTab::kStats;
-  return option_page || stats_page;
+  return option_page || stats_page || club_open;
 }
 
 void DriveSession::open_stats() {
@@ -1329,10 +1334,6 @@ void DriveSession::choose() {
             }
           }
           if (act == PauseMenu::kClub) {
-            if ((app.saved.ach.festival_venues & drive::AchievementSignals::kCarClub) == 0u) {
-              app.saved.ach.festival_venues |= drive::AchievementSignals::kCarClub;
-              save_due = true;
-            }
             club_open_menu();
           }
           if (act == PauseMenu::kCarClub) {
@@ -1399,6 +1400,32 @@ void DriveSession::confirm_pause_popup() {
 }
 
 void DriveSession::run_pause_action(PauseMenu::Action act) {
+          if (act == PauseMenu::kRestartChampionship && app.race && app.rally_session.active() &&
+              !app.rally_session.is_heats()) {
+            app.race->drop_award();
+            club_pending.event_restarted = true;
+            club_step();
+            results_page = 0;
+            race_screens.stop();
+            car_damage.reset();
+            host.showroom.set_damage_state(car_damage);
+            host.showroom.clear_detached_part_transforms();
+            const int64_t ch_id = app.rally_session.event_id();
+            if (app.rally_session.start_championship(app.rally_catalog, ch_id, int(app.race_options.difficulty),
+                                                     app.race_options.seed)) {
+              app.rally_service_open = false;
+              app.rally_service_table = false;
+              app.rally_service_return = false;
+              app.rally_results_open = false;
+              app.rally_notice.clear();
+              if (const auto* stg = app.rally_session.current_stage()) {
+                app.race_options.stage_title = stg->name;
+                app.race_restart = true;
+                app.next_event = "stage:" + std::to_string(stg->route_id);
+                running = false;
+              }
+            }
+          }
           if (act == PauseMenu::kQuitRace && app.race) {
             app.race->drop_award();
             results_page = 0;
@@ -1407,7 +1434,13 @@ void DriveSession::run_pause_action(PauseMenu::Action act) {
             // no service menu, this is the retirement.
             if (app.race->is_stage() && app.rally_session.active()) {
               app.rally_session.retire();
+              app.active_loaner_car_id = 0;
               app.rally_service_open = false;
+              app.rally_hub_open = true;
+            }
+            if (app.active_rivals.return_to_rally_hub) {
+              app.active_rivals.return_to_rally_hub = false;
+              app.active_loaner_car_id = 0;
               app.rally_hub_open = true;
             }
             begin_race_quit();
@@ -1417,6 +1450,9 @@ void DriveSession::run_pause_action(PauseMenu::Action act) {
             // active races/Rally sessions, cutscenes, barn/race/crowd audio, traffic suppression,
             // and title FMV state so returning to title never leaks audio/VFX or skips PressStart.wmv.
             app.pending_event_loaner_car.clear();
+            app.active_loaner_car_id = 0;
+            app.rally_post_heats_vo_pending = false;
+            app.rally_hub.rivals_picker_open = false;
             if (app.pr_stunt_session.active() || app.pr_stunt_loaner_active) {
               app.pr_stunt_session.cancel();
               pr_stunt_has_prev = false;
@@ -1478,6 +1514,10 @@ void DriveSession::run_pause_action(PauseMenu::Action act) {
             app.title_video_tried = false;
             app.show_title = true;
             app.title.show_menu();
+            if (!app.colorado_world() && !app.colorado_world_dir.empty()) {
+              app.rally_world_switch = -1;
+              running = false;
+            }
             if (!app.next_car.empty()) running = false;
           }
           if (act == PauseMenu::kQuit) running = false;

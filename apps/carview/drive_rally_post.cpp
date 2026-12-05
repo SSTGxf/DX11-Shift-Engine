@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #include "drive_session.h"
 #include "race/rally_dialogue.h"
@@ -20,6 +21,8 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr const char* kChampionCutscene = "Rally_Champion_Cutscene";
+constexpr StringRef kRivalsEndGameMsg{"rally", "IDS_RivalsEndGame_Msg", 0,
+                                      "YOU ARE THE HORIZON RALLY CHAMPION! CHALLENGE RIVALS ON EVERY STAGE."};
 
 // The ui4audio player for a cutscene's CCutsceneAudioTrigger (its FEV path,
 // else the play name; campaign_director.cpp's rule).
@@ -45,6 +48,18 @@ void DriveSession::rally_post_enter_step() {
   auto& rs = app.rally_results_state;
   rs.step_t = 0.0;
   rs.show_table = false;
+  if (rs.player_name.empty()) {
+    std::string gt = app.save_session.gamertag();
+    if (gt.empty()) {
+      for (const char* v : {"SHIFT_PLAYER_NAME", "USERNAME", "USER"}) {
+        if (const char* env = std::getenv(v); env && *env) {
+          gt = env;
+          break;
+        }
+      }
+    }
+    rs.player_name = gt.empty() ? "HORIZON DRIVER" : gt;
+  }
   const auto steps = rally_post_steps(rs);
   if (rs.step < 0 || rs.step >= int(steps.size())) return;
   std::fprintf(stderr, "carview: rally post step %d of %zu (kind %d, place %d)\n", rs.step + 1, steps.size(),
@@ -168,21 +183,56 @@ void DriveSession::rally_post_finish() {
     race_cut_name.clear();
   }
   // CSetHasSeenRallyEndSequence: the champion's sequence plays once.
+  const bool first_champion = (champion_shown || rs.champion_unlocked) && !app.saved.rally_end_seen;
   if (champion_shown && !app.saved.rally_end_seen) app.saved.rally_end_seen = true;
+
+  // Record championship & per-stage personal best times before retiring the session.
+  if (app.rally_session.active()) {
+    const auto& stages = app.rally_session.stages();
+    for (const auto& row : app.rally_session.overall_standings()) {
+      if (!row.is_player) continue;
+      for (size_t s = 0; s < stages.size() && s < row.stage_times.size(); ++s) {
+        const double st = row.stage_times[s];
+        const int64_t tid = stages[s].track_id;
+        if (tid > 0 && st > 0.0 && std::isfinite(st)) {
+          auto it = app.saved.rally_stage_best_times.find(tid);
+          if (it == app.saved.rally_stage_best_times.end() || st < it->second) {
+            app.saved.rally_stage_best_times[tid] = st;
+          }
+        }
+      }
+      break;
+    }
+    if (!app.rally_session.is_heats() && app.rally_session.event_id() > 0 && rs.total_time > 0.0 &&
+        std::isfinite(rs.total_time)) {
+      const int64_t eid = app.rally_session.event_id();
+      auto it = app.saved.rally_best_times.find(eid);
+      if (it == app.saved.rally_best_times.end() || rs.total_time < it->second) {
+        app.saved.rally_best_times[eid] = rs.total_time;
+      }
+    }
+  }
+
   app.rally_results_open = false;
   // The intro race's end (game_rally_intro_flow): to the first Autoshow,
   // then the hub's first visit.
   const bool intro_heats = app.rally_session.is_heats() && app.saved.rally_flow == 1;
   app.rally_session.retire();
+  app.active_loaner_car_id = 0;
   if (intro_heats) {
     app.audio_host.trigger_vo("PostraceHeatsQualification", false);
-    app.audio_host.trigger_vo("ToTheAutoshow", false);
+    app.rally_post_heats_vo_pending = true;
+    app.rally_post_heats_vo_seen = false;
+    app.rally_post_heats_vo_t = 0.0;
     app.saved.rally_flow = 2;
     app.rally_first_autoshow_pending = true;
     app.rally_hub_open = false;
   } else {
     // The flow loads into the Rally's free roam: the hub.
     app.rally_hub_open = true;
+    if (first_champion) {
+      app.rally_notice = text_of(kRivalsEndGameMsg);
+    }
   }
   // The championship's results, Rally XP and flags reach the profile before
   // the load (the session's exit save is skipped when leaving a race).
@@ -192,9 +242,7 @@ void DriveSession::rally_post_finish() {
 }
 
 void DriveSession::rally_pep_talk_tick() {
-  if (rally_pep_talk_done || !app.race || !app.race->is_stage() || !app.rally_session.active() ||
-      app.rally_session.is_heats())
-    return;
+  if (rally_pep_talk_done || !app.race || !app.race->is_stage() || !app.rally_session.active()) return;
   // The race is held while the grid menu is open: the clock moving below 0
   // is the countdown (game_rally_race_flow's countdown state).
   const double clock = app.race->session().clock();
@@ -203,6 +251,10 @@ void DriveSession::rally_pep_talk_tick() {
   rally_pep_have_clock = true;
   if (!counting || grid_menu_open) return;
   rally_pep_talk_done = true;
+  if (app.rally_session.is_heats()) {
+    app.audio_host.trigger_vo("CoDriverOpeningLine", false);
+    return;
+  }
   const int stage = app.rally_session.current_stage_index() + 1;
   const auto* ch = app.rally_catalog.find_championship(app.rally_session.event_id());
   const auto& field = app.rally_session.overall_standings();
@@ -213,6 +265,16 @@ void DriveSession::rally_pep_talk_tick() {
 }
 
 void DriveSession::rally_post_tick(double dt, const std::vector<const cutscene::Event*>& events) {
+  if (app.rally_post_heats_vo_pending) {
+    const bool vo_playing = app.audio_host.telemetry().vo_playing;
+    if (vo_playing) app.rally_post_heats_vo_seen = true;
+    app.rally_post_heats_vo_t += dt;
+    const bool vo_done = app.rally_post_heats_vo_seen ? !vo_playing : (app.rally_post_heats_vo_t >= 2.0);
+    if (vo_done) {
+      app.rally_post_heats_vo_pending = false;
+      app.audio_host.trigger_vo("ToTheAutoshow", false);
+    }
+  }
   if (!app.rally_results_open) return;
   auto& rs = app.rally_results_state;
   rs.step_t += dt;

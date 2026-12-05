@@ -90,6 +90,30 @@ void DriveApp::snap_to_event_tod(const std::string& id) {
         has_event_tod = extract_event_tod_start(*cev, event_tod_sec);
       }
     }
+    if (!has_event_tod && rally_session.active()) {
+      if (const auto* stg = rally_session.current_stage(); stg && stg->time_of_day_start_s >= 0.0) {
+        event_tod_sec = stg->time_of_day_start_s;
+        has_event_tod = true;
+      }
+    }
+    if (!has_event_tod && rally_catalog.loaded && id.rfind("stage:", 0) == 0) {
+      const int rid = std::atoi(id.c_str() + 6);
+      if (rid == rally_catalog.heats.route_id && rally_catalog.heats.time_of_day_start_s >= 0.0) {
+        event_tod_sec = rally_catalog.heats.time_of_day_start_s;
+        has_event_tod = true;
+      } else {
+        for (const auto& ch : rally_catalog.championships) {
+          for (const auto& stg : ch.stages) {
+            if (stg.route_id == rid && stg.time_of_day_start_s >= 0.0) {
+              event_tod_sec = stg.time_of_day_start_s;
+              has_event_tod = true;
+              break;
+            }
+          }
+          if (has_event_tod) break;
+        }
+      }
+    }
     if (has_event_tod && event_tod_sec >= 0.0) {
       double sec = std::fmod(event_tod_sec, 86400.0);
       if (sec < 0.0) sec += 86400.0;
@@ -157,6 +181,7 @@ bool DriveApp::start_race(const std::string& id, std::string& why) {
 int DriveApp::current_pop_rank() const { return skill_tracker ? skill_tracker->popularity_rank() : 250; }
 
 std::string DriveApp::loading_group() const {
+  if (!colorado_world() || rally_session.active() || (race && race->is_stage())) return "rallyevent";
   if (!race) return "freeroam";
   const race::CareerEvent* ev = have_career_catalog ? career_catalog.find_event(race_event) : nullptr;
   return ev ? loading_group_for_event(ev->style, ev->level) : std::string("festivalevent");
@@ -278,12 +303,15 @@ std::string DriveApp::start_rally_heats() {
   if (!rally_catalog.loaded ||
       !rally_session.start_heats(rally_catalog, int(race_options.difficulty), race_options.seed))
     return {};
+  active_loaner_car_id = rally_catalog.heats.player_car_id;
   if (auto bit = baked_ids.find(rally_catalog.heats.player_car_id); bit != baked_ids.end()) {
     pre_loaner_car = car;
     pre_loaner_garage_id = career_garage.selected;
     car = bit->second;
   }
   rally_hub_open = false;
+  if (rally_bg_video.active()) rally_bg_video.close();
+  rally_bg_tried = false;
   race_options.stage_title = rally_catalog.heats.name;
   return "stage:" + std::to_string(rally_catalog.heats.route_id);
 }
@@ -585,6 +613,11 @@ bool DriveApp::init(int& exit_code) {
     have_saved = drive::load_save_with_recovery(save_path, backup_dir, saved, &recovered_from, &e);
     if (have_saved) {
       save_read_error = false;
+      if (saved.has_colorado_return) {
+        has_colorado_return = true;
+        colorado_return_pos = saved.colorado_return_pos;
+        colorado_return_heading = saved.colorado_return_heading;
+      }
       if (!recovered_from.empty()) {
         std::printf("carview: recovered save from backup %s\n", recovered_from.string().c_str());
       }
@@ -1536,6 +1569,7 @@ bool DriveApp::handle_rally_world_switch() {
           } else {
             std::fprintf(stderr, "rally: intro race %s: %s\n", id.c_str(), why.c_str());
             rally_session.retire();
+            active_loaner_car_id = 0;
             rally_hub_open = true;
             if (!pre_loaner_car.empty()) {
               car = pre_loaner_car;
@@ -1548,6 +1582,8 @@ bool DriveApp::handle_rally_world_switch() {
       } else if (saved.rally_flow == 2) {
         // Left before the first Autoshow: it opens on the way back in.
         rally_hub_open = false;
+        if (rally_bg_video.active()) rally_bg_video.close();
+        rally_bg_tried = false;
         rally_first_autoshow_pending = true;
       }
     } else if (dir < 0 && !colorado_world_dir.empty()) {
@@ -1560,15 +1596,28 @@ bool DriveApp::handle_rally_world_switch() {
         spawn[2] = colorado_return_pos[2];
         spawn[3] = colorado_return_heading;
         have_spawn = true;
+      } else if (have_saved) {
+        spawn[0] = saved.position[0];
+        spawn[1] = saved.position[1];
+        spawn[2] = saved.position[2];
+        spawn[3] = saved.heading;
+        have_spawn = true;
+      } else {
+        have_spawn = false;
       }
       rally_session.retire();
+      active_loaner_car_id = 0;
       rally_hub_open = false;
+      rally_hub.rivals_picker_open = false;
+      if (rally_bg_video.active()) rally_bg_video.close();
+      rally_bg_tried = false;
       rally_service_open = false;
       rally_service_return = false;
       rally_service_resume_after_reload = false;
       rally_results_open = false;
       rally_first_autoshow_pending = false;
       rally_first_autoshow_open = false;
+      rally_post_heats_vo_pending = false;
       {
         std::string se;
         freeroam::SpeedActivitiesData base;

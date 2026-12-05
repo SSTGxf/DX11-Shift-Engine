@@ -92,6 +92,7 @@ struct DriveApp : DriveConfig {
     int64_t bounty_cr = 0;
     int tier_index = 0;  // 0 = Personal Best, 1..3 = Bronze/Silver/Gold target ghost
     bool completed = false;
+    bool return_to_rally_hub = false;
   };
 
   struct Logo {
@@ -152,6 +153,7 @@ struct DriveApp : DriveConfig {
   std::string pre_loaner_car;
   int64_t pre_loaner_garage_id = 0;
   std::string pending_event_loaner_car;
+  int64_t active_loaner_car_id = 0;
   bool pr_stunt_loaner_active = false;
 
   std::unique_ptr<RaceView> race;
@@ -287,11 +289,17 @@ struct DriveApp : DriveConfig {
   race::RallyCatalog rally_catalog;
   bool rally_catalog_tried = false;
   race::RallyChampionshipSession rally_session;
+  RallyHubState rally_hub{};
   bool rally_hub_open = false;
   int rally_hub_selected = 0;         // the focused ticket
   bool rally_hub_track_layout = false; // Y: the ticket's reverse
   bool rally_hub_extras = false;       // the engine's EXTRAS list
   int rally_hub_extra_selected = 0;
+  bool rally_hub_kit_confirm = false;  // Rally Conversion confirmation modal
+  bool rally_hub_kit_aero = true;
+  int rally_hub_kit_cursor = 0;
+  std::string rally_hub_kit_event;
+  int rally_hub_kit_max_class = -1;
   // first_time_hub_flow: 1 ChampionshipStructure, 2 the half second, 3
   // CoDriverIntro (each VO waited for); the help bar is off meanwhile.
   int rally_hub_tutorial = 0;
@@ -351,6 +359,10 @@ struct DriveApp : DriveConfig {
   // the Autoshow with the Rally cars only, then the hub's tutorial.
   bool rally_first_autoshow_pending = false;
   bool rally_first_autoshow_open = false;
+  // Post-heats VO sequencing: wait for PostraceHeatsQualification before ToTheAutoshow.
+  bool rally_post_heats_vo_pending = false;
+  bool rally_post_heats_vo_seen = false;
+  double rally_post_heats_vo_t = 0.0;
   // Achievements 208/215: a car came into the garage (bought or given).
   void note_car_obtained(int64_t car_id, bool purchased);
   // Achievements 211/214: the Horizon Rally stage being driven.
