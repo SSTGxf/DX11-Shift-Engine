@@ -113,7 +113,8 @@ void MultiGameCameraRig::reset_smoothing(const drive::Vehicle& vehicle) {
   smooth_yaw_vel_ = 0.0f;
   prev_speed_mps_ = static_cast<float>(vehicle.speed());
   const float speed_kmh = std::fabs(prev_speed_mps_) * 3.6f;
-  smooth_speed_fov_ = std::clamp((speed_kmh - 30.0f) / 250.0f, 0.0f, 1.0f) * 8.0f;
+  const float speed_u = std::clamp(speed_kmh / 300.0f, 0.0f, 1.0f);
+  smooth_speed_fov_ = speed_u * (0.40f + 0.60f * speed_u) * 9.0f;
   smooth_long_g_ = 0.0f;
   smooth_lat_g_ = 0.0f;
   initialized_ = true;
@@ -141,15 +142,15 @@ DriveCameraView MultiGameCameraRig::update_and_evaluate(const drive::Vehicle& ve
   const float car_yaw = std::atan2(static_cast<float>(fwd_d.x), static_cast<float>(fwd_d.z));
 
   if (clamped_dt > 1e-5f) {
-    // Critically damped yaw spring for chase/orbit follow.
+    // Critically damped yaw spring for Horizon chase/orbit follow.
     const float spring_mult = std::clamp(static_cast<float>(vehicle.surface_chase_cam_spring_mult()), 0.5f, 2.0f);
-    const float base_omega = (mode_ == DriveCameraMode::kFarChase) ? 6.2f : 7.5f;
+    const float base_omega = (mode_ == DriveCameraMode::kFarChase) ? 6.0f : 7.4f;
     const float omega = base_omega * std::sqrt(spring_mult);
     float yaw_err = wrap_pi(smooth_yaw_ - car_yaw);
     step_critical_spring(yaw_err, smooth_yaw_vel_, omega, clamped_dt);
     smooth_yaw_ = wrap_pi(car_yaw + yaw_err);
 
-    // Smooth longitudinal & lateral g-forces for head-bob & chase surge.
+    // Smooth longitudinal & lateral g-forces for cockpit inertia & chase surge.
     const float raw_long_g = std::clamp((speed_mps - prev_speed_mps_) / (clamped_dt * 9.81f), -2.5f, 2.5f);
     const float raw_lat_g = std::clamp(static_cast<float>(vehicle.lateral_g()), -2.5f, 2.5f);
     const float g_alpha = 1.0f - std::exp(-clamped_dt / 0.12f);
@@ -157,9 +158,10 @@ DriveCameraView MultiGameCameraRig::update_and_evaluate(const drive::Vehicle& ve
     smooth_lat_g_ += (raw_lat_g - smooth_lat_g_) * g_alpha;
     prev_speed_mps_ = speed_mps;
 
-    // Speed-sense FOV ramp.
-    const float target_fov_boost = std::clamp((speed_kmh - 30.0f) / 250.0f, 0.0f, 1.0f) * 8.0f;
-    const float fov_alpha = 1.0f - std::exp(-clamped_dt / 0.30f);
+    // Smooth Horizon speed-sense dynamic FOV kick (+0..+9 deg smoothly scaling up to 300 km/h).
+    const float speed_u = std::clamp(speed_kmh / 300.0f, 0.0f, 1.0f);
+    const float target_fov_boost = speed_u * (0.40f + 0.60f * speed_u) * 9.0f;
+    const float fov_alpha = 1.0f - std::exp(-clamped_dt / 0.26f);
     smooth_speed_fov_ += (target_fov_boost - smooth_speed_fov_) * fov_alpha;
   }
 
@@ -178,9 +180,12 @@ DriveCameraView MultiGameCameraRig::update_and_evaluate(const drive::Vehicle& ve
       const std::array<float, 3> dir{std::sin(view_yaw), 0.0f, std::cos(view_yaw)};
       const std::array<float, 3> lat_dir{dir[2], 0.0f, -dir[0]};
 
-      const float speed_pull = std::clamp(abs_speed_mps / 80.0f, 0.0f, 1.0f) * (far_mode ? 0.85f : 0.65f);
-      const float surge = smooth_long_g_ * (far_mode ? 0.34f : 0.28f);
-      const float back = (far_mode ? (2.75f + 0.98f * dims.length) : (1.95f + 0.72f * dims.length)) + speed_pull + surge;
+      // Horizon spring-damped chase feel: gentle acceleration pull-back (+0..+0.38 m)
+      // plus subtle high-speed setback & cornering sway.
+      const float speed_pull = std::clamp(speed_kmh / 300.0f, 0.0f, 1.0f) * (far_mode ? 0.72f : 0.52f);
+      const float accel_pull = std::clamp(smooth_long_g_ * (far_mode ? 0.38f : 0.32f), -0.22f, 0.38f);
+      const float back =
+          (far_mode ? (2.75f + 0.98f * dims.length) : (1.95f + 0.72f * dims.length)) + speed_pull + accel_pull;
       const float height = far_mode ? (1.05f + 1.02f * dims.height) : (0.78f + 0.78f * dims.height);
       const float sway = std::clamp(-smooth_lat_g_ * 0.14f, -0.35f, 0.35f);
 
@@ -195,7 +200,7 @@ DriveCameraView MultiGameCameraRig::update_and_evaluate(const drive::Vehicle& ve
           base[1] + (far_mode ? 0.58f : 0.55f) * dims.height,
           base[2] + dir[2] * look_ahead,
       };
-      view.fovy_deg = (far_mode ? 54.0f : 52.0f) + smooth_speed_fov_ * (far_mode ? 1.05f : 1.0f);
+      view.fovy_deg = (far_mode ? 54.0f : 52.0f) + smooth_speed_fov_;
       view.near_z = 0.25f;
       break;
     }
@@ -211,11 +216,11 @@ DriveCameraView MultiGameCameraRig::update_and_evaluate(const drive::Vehicle& ve
       };
       view.eye = body_to_world(pos, rot, local_eye);
 
-      const float pitch_bob = std::clamp(-smooth_long_g_ * 0.015f, -0.035f, 0.035f);
+      const float pitch_bob = std::clamp(smooth_long_g_ * 0.015f, -0.035f, 0.035f);
       std::array<float, 3> look_dir = look_back_ ? mul3(fwd, -1.0f) : fwd;
       look_dir = normalize3(add3(look_dir, mul3(up, pitch_bob)));
       view.target = add3(view.eye, mul3(look_dir, 25.0f));
-      view.fovy_deg = 58.0f + smooth_speed_fov_ * 0.75f;
+      view.fovy_deg = 58.0f + smooth_speed_fov_ * 0.72f;
       view.near_z = 0.12f;
       break;
     }
@@ -227,29 +232,33 @@ DriveCameraView MultiGameCameraRig::update_and_evaluate(const drive::Vehicle& ve
 
       const std::array<float, 3> look_dir = look_back_ ? mul3(fwd, -1.0f) : fwd;
       view.target = add3(view.eye, mul3(look_dir, 25.0f));
-      view.fovy_deg = 62.0f + smooth_speed_fov_ * 0.85f;
+      view.fovy_deg = 62.0f + smooth_speed_fov_ * 0.80f;
       view.near_z = 0.10f;
       break;
     }
 
     case DriveCameraMode::kCockpit: {
-      // LHD interior driver eye with physical acceleration pitch/roll head-bob.
-      const float head_x = std::clamp(-smooth_lat_g_ * 0.030f, -0.045f, 0.045f);
-      const float head_y = std::clamp(-smooth_long_g_ * 0.014f, -0.025f, 0.025f);
-      const float head_z = std::clamp(-smooth_long_g_ * 0.035f, -0.055f, 0.055f);
+      // LHD interior driver eye cleanly positioned over the dashboard & steering wheel
+      // with subtle cornering head-roll and braking/acceleration pitch inertia.
+      const float head_roll_x = std::clamp(-smooth_lat_g_ * 0.034f, -0.052f, 0.052f);
+      const float head_roll_dip = -std::clamp(std::fabs(smooth_lat_g_) * 0.008f, 0.0f, 0.016f);
+      const float brake_pitch_y = std::clamp(smooth_long_g_ * 0.014f, -0.026f, 0.018f);
+      const float head_y = brake_pitch_y + head_roll_dip;
+      const float head_z = std::clamp(-smooth_long_g_ * 0.038f, -0.055f, 0.060f);
       const std::array<float, 3> local_eye{
-          -0.22f * dims.width + head_x,
-          0.72f * dims.height + head_y,
-          -0.05f * dims.length + head_z,
+          -0.34f + head_roll_x,
+          1.08f + head_y,
+          -0.14f + head_z,
       };
       view.eye = body_to_world(pos, rot, local_eye);
 
-      const float pitch_bob = std::clamp(-smooth_long_g_ * 0.018f, -0.04f, 0.04f);
-      const float apex_yaw = look_back_ ? 0.0f : std::clamp(smooth_lat_g_ * 0.045f, -0.09f, 0.09f);
+      // Subtle braking nose-dive pitch inertia + apex-seeking cornering gaze through windshield.
+      const float pitch_inertia = -0.020f + std::clamp(smooth_long_g_ * 0.022f, -0.045f, 0.030f);
+      const float apex_yaw = look_back_ ? 0.0f : std::clamp(smooth_lat_g_ * 0.050f, -0.095f, 0.095f);
       std::array<float, 3> look_dir = look_back_ ? mul3(fwd, -1.0f) : fwd;
-      look_dir = normalize3(add3(add3(look_dir, mul3(up, pitch_bob)), mul3(right, apex_yaw)));
-      view.target = add3(view.eye, mul3(look_dir, 20.0f));
-      view.fovy_deg = 54.0f + smooth_speed_fov_ * 0.45f;
+      look_dir = normalize3(add3(add3(look_dir, mul3(up, pitch_inertia)), mul3(right, apex_yaw)));
+      view.target = add3(view.eye, mul3(look_dir, 22.0f));
+      view.fovy_deg = 58.0f + smooth_speed_fov_ * 0.40f;
       view.near_z = 0.08f;
       view.is_cockpit = true;
       break;
@@ -277,14 +286,13 @@ DriveCameraView MultiGameCameraRig::update_and_evaluate(const drive::Vehicle& ve
 CockpitGaugeQuadPose MultiGameCameraRig::compute_cockpit_gauge_quad(const drive::Vehicle& vehicle, float body_lift_y) {
   const drive::Vec3 pos = vehicle.position();
   const drive::Quat rot = vehicle.orientation();
-  const BodyDims dims = clamped_body_dims(vehicle);
 
   // Place the 256x128 (2:1 aspect) interior DigitalGauge cluster directly ahead of the LHD driver's eye,
   // tilted ~14 degrees upward so its face normal points cleanly toward the driver.
   const std::array<float, 3> center_local{
-      -0.22f * dims.width,
-      0.72f * dims.height - 0.16f + body_lift_y,
-      -0.05f * dims.length + 0.68f,
+      -0.34f,
+      0.90f + body_lift_y,
+      0.54f,
   };
 
   constexpr float kHalfW = 0.14f;  // 0.28 m wide

@@ -553,6 +553,142 @@ void test_catalog_and_parameterized_restrictions() {
   CHECK(cat.find_car(10)->performance_index == 605);
   CHECK(!cat.apply_sql_patch("UPDATE NonExistentTable SET X = 1;", "bad_sql", &err));
   CHECK(cat.find_car(10)->performance_index == 605);  // untouched after rollback
+  CHECK(!cat.find_car(10)->has_ratings);
+}
+
+void test_catalog_fh2_physics_and_ratings() {
+  // Synthetic FH2-shaped gamedb.slt with retail ForzaTech units:
+  //   - PerformanceIndex as normalized float in (0.0, 1.5]
+  //   - CurbWeight in hundreds of kg (e.g. 11.9703 -> 1197.03 kg)
+  //   - SimPeakPower in hundreds of watts (e.g. 1453.99 -> 145.399 kW)
+  //   - SimPeakTorque in hundreds of N*m (e.g. 1.76254 -> 176.254 N*m)
+  //   - SimRedlineAngVel in rad/s (e.g. 879.645 -> 8400 RPM)
+  //   - DriveTypeID: 1=FWD, 2=RWD, 3=AWD
+  //   - Autoshow 0-10 ratings, aero drag/downforce, off-road scalers, and stock transmission ratios.
+  const auto fh2_db = build_sqlite_bytes(R"SQL(
+    CREATE TABLE RoadTrips (Id INTEGER PRIMARY KEY);
+    CREATE TABLE Perks (Id INTEGER PRIMARY KEY);
+    CREATE TABLE Data_Car (
+      Id INTEGER PRIMARY KEY, Year INTEGER, MakeID INTEGER, DisplayName TEXT, MediaName TEXT,
+      ClassID INTEGER, BaseCost INTEGER, PerformanceIndex REAL, DriveTypeID INTEGER,
+      CurbWeight REAL, WeightDistribution REAL, NumGears INTEGER,
+      SimPeakPower REAL, SimPeakTorque REAL, SimRedlineAngVel REAL,
+      BodyAeroLongitudinalDrag REAL, BodyAeroForwardDownforceFront REAL, BodyAeroForwardDownforceRear REAL,
+      OffRoadEnginePowerScale REAL, OffRoadFrontWheelGripScale REAL, OffRoadRearWheelGripScale REAL,
+      SimLatGees120MPH REAL, SimTopSpeed REAL,
+      SpeedRating REAL, HandlingRating REAL, AccelerationRating REAL, LaunchRating REAL, BrakingRating REAL
+    );
+    INSERT INTO Data_Car VALUES (
+      101, 2001, 1, 'Integra Type-R', 'ACU_IntegraR_01',
+      3, 18000, 0.589414, 1,
+      11.9703, 0.62, 5,
+      1453.99, 1.76254, 879.645,
+      184.3, 4.0, 8.0,
+      0.86, 0.82, 0.80,
+      0.84, 65.0,
+      5.4, 5.8, 5.2, 5.0, 5.5
+    );
+    INSERT INTO Data_Car VALUES (
+      202, 2014, 2, 'Hypercar S2', 'SYN_HyperS2_14',
+      8, 1200000, 0.960, 2,
+      13.65, 0.43, 7,
+      7080.0, 9.00, 942.4778,
+      210.0, 45.0, 110.0,
+      0.68, 0.65, 0.66,
+      1.48, 104.0,
+      9.6, 9.8, 9.9, 9.4, 9.7
+    );
+    INSERT INTO Data_Car VALUES (
+      303, 2012, 3, 'Rally AWD', 'SYN_RallyAWD_12',
+      5, 42000, 680.0, 3,
+      1480.0, 0.55, 6,
+      2240.0, 4.10, 733.0383,
+      0.36, 10.0, 22.0,
+      0.98, 1.02, 1.00,
+      1.02, 72.0,
+      6.9, 7.1, 7.8, 8.4, 7.2
+    );
+    CREATE TABLE List_UpgradeDrivetrain (Id INTEGER PRIMARY KEY, Ordinal INTEGER, DrivetrainID INTEGER, IsStock INTEGER);
+    INSERT INTO List_UpgradeDrivetrain VALUES (1, 101, 501, 1);
+    CREATE TABLE List_UpgradeDrivetrainTransmission (
+      Id INTEGER PRIMARY KEY, DrivetrainID INTEGER, IsStock INTEGER, NumGears INTEGER, FinalDriveRatio REAL,
+      GearRatio0 REAL, GearRatio1 REAL, GearRatio2 REAL, GearRatio3 REAL, GearRatio4 REAL, GearRatio5 REAL, GearRatio6 REAL
+    );
+    INSERT INTO List_UpgradeDrivetrainTransmission VALUES (1, 501, 1, 6, 4.40, -3.00, 3.23, 2.105, 1.458, 1.107, 0.848, 0.0);
+  )SQL");
+
+  shift::catalog::ForzaSqliteCatalog cat;
+  std::string err;
+  CHECK(cat.open_bytes(fh2_db, "", &err));
+  CHECK(cat.schema_info().detected_profile == "fh2");
+
+  // Normalized PI, CurbWeight, and 0-10 Autoshow ratings on CatalogCar.
+  const auto* integra = cat.find_car(101);
+  CHECK(integra != nullptr);
+  CHECK(integra->performance_index == 589);
+  CHECK(std::fabs(integra->curb_weight - 1197.03) < 0.05);
+  CHECK(integra->has_ratings);
+  CHECK(std::fabs(integra->ratings_0_10[0] - 5.4f) < 1e-4f);
+  CHECK(std::fabs(integra->ratings_0_10[1] - 5.8f) < 1e-4f);
+  CHECK(std::fabs(integra->ratings_0_10[2] - 5.2f) < 1e-4f);
+  CHECK(std::fabs(integra->ratings_0_10[3] - 5.0f) < 1e-4f);
+  CHECK(std::fabs(integra->ratings_0_10[4] - 5.5f) < 1e-4f);
+
+  const auto* rally = cat.find_car(303);
+  CHECK(rally != nullptr);
+  CHECK(rally->performance_index == 680);  // already-integer PI preserved verbatim
+  CHECK(std::fabs(rally->curb_weight - 1480.0) < 0.05);
+
+  // Polymorphic query_car_physics via IRacingCatalog interface.
+  const shift::catalog::IRacingCatalog& icat = cat;
+  const auto p_fwd = icat.query_car_physics(101);
+  CHECK(p_fwd.loaded_from_db);
+  CHECK(p_fwd.car_id == 101);
+  CHECK(p_fwd.drive_type == 0);  // 1 -> FWD
+  CHECK(std::fabs(p_fwd.mass_kg - 1197.03) < 0.05);
+  CHECK(std::fabs(p_fwd.weight_dist_front - 0.62) < 1e-4);
+  CHECK(std::fabs(p_fwd.peak_power_kw - 145.399) < 0.05);
+  CHECK(std::fabs(p_fwd.peak_torque_nm - 176.254) < 0.05);
+  CHECK(std::fabs(p_fwd.redline_rpm - 8400.0) < 1.0);
+  CHECK(std::fabs(p_fwd.rev_limit_rpm - 8750.0) < 1.0);
+  CHECK(p_fwd.num_gears == 5);
+  CHECK(p_fwd.gear_ratios.size() == 5);
+  CHECK(std::fabs(p_fwd.final_drive - 4.40) < 1e-4);
+  CHECK(std::fabs(p_fwd.gear_ratios[0] - 3.23) < 1e-4);
+  CHECK(std::fabs(p_fwd.gear_ratios[4] - 0.848) < 1e-4);
+  CHECK(std::fabs(p_fwd.drag_coeff - 0.32) < 0.02);
+  CHECK(std::fabs(p_fwd.front_downforce_n - 4.0 * 9.80665) < 0.1);
+  CHECK(std::fabs(p_fwd.rear_downforce_n - 8.0 * 9.80665) < 0.1);
+  CHECK(std::fabs(p_fwd.offroad_power_scale - 0.86) < 1e-4);
+  CHECK(std::fabs(p_fwd.offroad_front_grip_scale - 0.82) < 1e-4);
+  CHECK(std::fabs(p_fwd.offroad_rear_grip_scale - 0.80) < 1e-4);
+
+  // S2 RWD hypercar without transmission table row -> synthesized 7-speed ratios & higher grip.
+  const auto p_rwd = icat.query_car_physics(202);
+  CHECK(p_rwd.loaded_from_db);
+  CHECK(p_rwd.drive_type == 1);  // 2 -> RWD
+  CHECK(std::fabs(p_rwd.mass_kg - 1365.0) < 0.05);
+  CHECK(std::fabs(p_rwd.peak_power_kw - 708.0) < 0.1);
+  CHECK(std::fabs(p_rwd.peak_torque_nm - 900.0) < 0.1);
+  CHECK(std::fabs(p_rwd.redline_rpm - 9000.0) < 1.0);
+  CHECK(p_rwd.num_gears == 7 && p_rwd.gear_ratios.size() == 7);
+  for (size_t i = 1; i < p_rwd.gear_ratios.size(); ++i) {
+    CHECK(p_rwd.gear_ratios[i] < p_rwd.gear_ratios[i - 1]);
+  }
+  CHECK(p_rwd.tyre_grip_scale > p_fwd.tyre_grip_scale + 0.15);
+  CHECK(p_rwd.tyre_grip_scale >= 0.94 && p_rwd.tyre_grip_scale <= 1.28);
+
+  // AWD rally car: DriveTypeID 3 -> AWD (2), direct Cd drag, higher off-road grip.
+  const auto p_awd = icat.query_car_physics(303);
+  CHECK(p_awd.loaded_from_db);
+  CHECK(p_awd.drive_type == 2);  // 3 -> AWD
+  CHECK(std::fabs(p_awd.mass_kg - 1480.0) < 0.05);
+  CHECK(std::fabs(p_awd.drag_coeff - 0.36) < 1e-4);
+  CHECK(p_awd.offroad_front_grip_scale > p_rwd.offroad_front_grip_scale);
+  CHECK(p_awd.num_gears == 6 && p_awd.gear_ratios.size() == 6);
+
+  // Missing car ID returns loaded_from_db == false.
+  CHECK(!icat.query_car_physics(99999).loaded_from_db);
 }
 
 void test_pillar1_carbin_fev_xma_mlp_saves_mods() {
@@ -2815,6 +2951,7 @@ int main(int argc, char** argv) {
   test_vfs_layout_and_codecs();
   test_setup_fingerprinting();
   test_catalog_and_parameterized_restrictions();
+  test_catalog_fh2_physics_and_ratings();
   test_pillar1_carbin_fev_xma_mlp_saves_mods();
   test_pillar3_world_backends_and_cartridges();
   test_pillar2_motorsport_physics_tuning_ai_pits();

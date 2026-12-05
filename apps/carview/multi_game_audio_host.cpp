@@ -157,7 +157,9 @@ int score_engine_bank_candidate(std::string_view candidate_label, std::string_vi
     }
     const auto car_tokens = tokenize_identifier(low_car);
     static constexpr const char* kModelHints[] = {
-        "arx", "integra", "huracan", "r8", "fer", "por", "bmw",
+        "arx",     "integra", "huracan", "r8",     "fer",   "por",
+        "bmw",     "lam",     "aud",     "nis",    "sub",   "mit",
+        "mcl",     "che",     "dod",     "viper",  "gtr",   "italia",
     };
     for (const auto& tok : car_tokens) {
       if (tok == "car" || tok == "veh" || tok == "the" || tok == "forza") continue;
@@ -190,9 +192,17 @@ int score_engine_bank_candidate(std::string_view candidate_label, std::string_vi
   if (kw_hits > 0) {
     score += 140 + std::min(kw_hits - 1, 3) * 35;
   }
-  if (low.find("/cars/") != std::string::npos || low.find("/engines/") != std::string::npos ||
-      low.find("/vehicles/") != std::string::npos) {
+  if (low.find("/cars/engines/") != std::string::npos || low.find("cars/engines/") != std::string::npos) {
+    score += 220;
+  } else if (low.find("/cars/exhnoise/") != std::string::npos || low.find("cars/exhnoise/") != std::string::npos) {
+    score += 140;
+  } else if (low.find("/cars/") != std::string::npos || low.find("/engines/") != std::string::npos ||
+             low.find("/vehicles/") != std::string::npos) {
     score += 25;
+  }
+  if (low.find("/superchargers/") != std::string::npos || low.find("/turbo/") != std::string::npos ||
+      low.find("/gearbox/") != std::string::npos || low.find("/transmission/") != std::string::npos) {
+    score -= 120;
   }
   return score;
 }
@@ -275,6 +285,85 @@ bool pcm_has_signal(const std::vector<float>& pcm) {
   return false;
 }
 
+std::string format_track_display_title(const audio::MusicTrackEntry& meta) {
+  if (!meta.artist.empty() && !meta.title.empty()) {
+    return meta.artist + " - " + meta.title;
+  }
+  return meta.title;
+}
+
+std::string default_fh2_dj_speaker(std::string_view station) {
+  const std::string low = lower_ascii(station);
+  if (low.find("pulse") != std::string::npos) return "Amy Simpson";
+  if (low.find("bass") != std::string::npos) return "Scott Tyler";
+  if (low.find("xs") != std::string::npos) return "Rob da Bank";
+  if (low.find("hospital") != std::string::npos) return "Hospital Records";
+  if (low.find("ninja") != std::string::npos) return "Ninja Tune";
+  if (low.find("levante") != std::string::npos) return "Don Thompson";
+  return "Ben & Ashley";
+}
+
+void fold_interleaved_to_stereo(const std::vector<float>& inter, int ch, std::vector<float>& stereo_out) {
+  stereo_out.clear();
+  if (inter.empty() || ch <= 0) return;
+  const size_t frames = inter.size() / static_cast<size_t>(ch);
+  if (frames == 0u) return;
+  if (ch == 2) {
+    stereo_out = inter;
+    return;
+  }
+  stereo_out.resize(frames * 2u);
+  if (ch == 1) {
+    for (size_t i = 0; i < frames; ++i) {
+      stereo_out[i * 2u] = inter[i];
+      stereo_out[i * 2u + 1u] = inter[i];
+    }
+  } else if (ch >= 6) {
+    constexpr float kFold = 0.70710678f;
+    for (size_t i = 0; i < frames; ++i) {
+      const float* f = &inter[i * static_cast<size_t>(ch)];
+      stereo_out[i * 2u] = std::clamp(f[0] + kFold * f[2] + kFold * f[4], -1.0f, 1.0f);
+      stereo_out[i * 2u + 1u] = std::clamp(f[1] + kFold * f[2] + kFold * f[5], -1.0f, 1.0f);
+    }
+  } else {
+    for (size_t i = 0; i < frames; ++i) {
+      const float* f = &inter[i * static_cast<size_t>(ch)];
+      stereo_out[i * 2u] = f[0];
+      stereo_out[i * 2u + 1u] = f[1];
+    }
+  }
+}
+
+bool decode_raw_pcm_to_stereo(const audio::FsbSample& s,
+                              std::span<const uint8_t> payload,
+                              std::vector<float>& stereo_out,
+                              int& out_rate) {
+  stereo_out.clear();
+  out_rate = (s.rate > 0) ? std::clamp<int>(s.rate, 8000, 192000) : MultiGameAudioHost::kSampleRate;
+  const int ch = std::clamp<int>(s.channels ? s.channels : 1, 1, 8);
+  const bool is_8bit = ((s.mode & 0x00000008u) != 0u) && ((s.mode & 0x00000010u) == 0u);
+  if (is_8bit) {
+    const size_t frames = payload.size() / static_cast<size_t>(ch);
+    if (frames == 0u) return false;
+    std::vector<float> inter(frames * static_cast<size_t>(ch));
+    for (size_t i = 0; i < inter.size(); ++i) {
+      inter[i] = (static_cast<float>(payload[i]) - 128.0f) / 128.0f;
+    }
+    fold_interleaved_to_stereo(inter, ch, stereo_out);
+    return !stereo_out.empty();
+  }
+  const size_t frame_bytes = static_cast<size_t>(ch) * 2u;
+  const size_t frames = payload.size() / frame_bytes;
+  if (frames == 0u) return false;
+  std::vector<float> inter(frames * static_cast<size_t>(ch));
+  for (size_t i = 0; i < inter.size(); ++i) {
+    const int16_t v = static_cast<int16_t>(payload[i * 2u] | (payload[i * 2u + 1u] << 8));
+    inter[i] = static_cast<float>(v) / 32768.0f;
+  }
+  fold_interleaved_to_stereo(inter, ch, stereo_out);
+  return !stereo_out.empty();
+}
+
 }  // namespace
 
 MultiGameAudioHost::~MultiGameAudioHost() {
@@ -319,7 +408,16 @@ bool MultiGameAudioHost::init(const shift::vfs::VirtualFileSystem& vfs,
 
   discover_music_tracks(vfs);
   if (!tracks_.empty()) {
-    activate_track(0u);
+    size_t initial_track = 0u;
+    if (!stations_.empty()) {
+      for (size_t i = 0; i < tracks_.size(); ++i) {
+        if (tracks_[i].meta.station == stations_[0]) {
+          initial_track = i;
+          break;
+        }
+      }
+    }
+    activate_track(initial_track);
   } else if (!stations_.empty()) {
     current_station_index_ = 0u;
     mixer_.set_music_pcm(nullptr, kSampleRate, {}, stations_[0]);
@@ -369,6 +467,12 @@ bool MultiGameAudioHost::init(const shift::vfs::VirtualFileSystem& vfs,
 void MultiGameAudioHost::discover_music_tracks(const shift::vfs::VirtualFileSystem& vfs) {
   tracks_.clear();
   stations_.clear();
+  radio_vo_cues_.clear();
+  radio_vo_rr_cursor_ = 0u;
+  cached_radio_fsb_vpath_.clear();
+  cached_radio_fsb_size_ = 0u;
+  cached_radio_fsb_samples_.clear();
+  radio_fsb_headers_loaded_ = false;
   current_track_index_ = 0u;
   current_station_index_ = 0u;
 
@@ -407,46 +511,104 @@ void MultiGameAudioHost::discover_music_tracks(const shift::vfs::VirtualFileSyst
       tracks_.push_back(std::move(tr));
     }
   } else {
-    // FH2 / FH1: scan media/audio/music/*.mp3 or media/audio/radio/* (plus .fsb/.fev metadata).
-    std::vector<std::string> candidates;
-    for (const char* prefix : {"media/audio/music", "media/audio/radio", "audio/music", "audio/radio"}) {
-      auto part = collect_prefix(prefix);
-      candidates.insert(candidates.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
-    }
-
-    std::vector<DiscoveredTrack> mp3_tracks;
-    std::vector<DiscoveredTrack> bank_tracks;
-    for (const auto& vpath : candidates) {
-      if (ends_with_ci(vpath, ".mp3")) {
-        DiscoveredTrack tr{};
-        tr.meta.id = vpath;
-        tr.meta.title = stem_from_vpath(vpath);
-        tr.meta.station = infer_station_name(profile_.game_id, vpath);
-        tr.meta.vfs_path = vpath;
-        tr.meta.is_loose_xma = false;
-        tr.format = TrackFormat::kMp3;
-        mp3_tracks.push_back(std::move(tr));
-      } else if (ends_with_ci(vpath, ".fsb") || ends_with_ci(vpath, ".fev")) {
-        DiscoveredTrack tr{};
-        tr.meta.id = vpath;
-        tr.meta.title = stem_from_vpath(vpath);
-        tr.meta.station = infer_station_name(profile_.game_id, vpath);
-        tr.meta.vfs_path = vpath;
-        tr.meta.is_loose_xma = false;
-        tr.format = TrackFormat::kBankMetadata;
-        bank_tracks.push_back(std::move(tr));
+    // FH2 / FH1: first check retail radio_music.lst + radio_music.fsb (FH2-28 / FH2-29).
+    static constexpr const char* kRadioPrefixes[] = {
+        "media/audio/radio",
+        "audio/radio",
+    };
+    for (const char* rpref : kRadioPrefixes) {
+      const std::string vo_lst_vpath = std::string(rpref) + "/radio_vo_en.lst";
+      if (radio_vo_cues_.empty() && vfs.exists(vo_lst_vpath)) {
+        std::vector<uint8_t> vo_bytes;
+        if (vfs.read_file(vo_lst_vpath, vo_bytes, nullptr) && !vo_bytes.empty()) {
+          const std::string_view vo_text(reinterpret_cast<const char*>(vo_bytes.data()), vo_bytes.size());
+          radio_vo_cues_ = audio::parse_fh2_radio_vo_lst(vo_text);
+        }
       }
     }
 
-    if (!mp3_tracks.empty()) {
-      tracks_ = std::move(mp3_tracks);
-    } else if (!bank_tracks.empty()) {
-      tracks_ = std::move(bank_tracks);
+    for (const char* rpref : kRadioPrefixes) {
+      const std::string lst_vpath = std::string(rpref) + "/radio_music.lst";
+      const std::string fsb_vpath = std::string(rpref) + "/radio_music.fsb";
+      if (!vfs.exists(lst_vpath) || !vfs.exists(fsb_vpath)) continue;
+
+      std::vector<uint8_t> lst_bytes;
+      if (!vfs.read_file(lst_vpath, lst_bytes, nullptr) || lst_bytes.empty()) continue;
+
+      const std::string_view lst_text(reinterpret_cast<const char*>(lst_bytes.data()), lst_bytes.size());
+      auto entries = audio::parse_fh2_radio_music_lst(lst_text);
+      if (entries.empty()) continue;
+
+      tracks_.reserve(entries.size());
+      for (auto& e : entries) {
+        DiscoveredTrack tr{};
+        tr.meta.id = fsb_vpath + "#" + std::to_string(e.fsb_subsound_index);
+        tr.meta.station = std::move(e.station);
+        tr.meta.artist = std::move(e.artist);
+        tr.meta.title = std::move(e.title);
+        tr.meta.vfs_path = fsb_vpath;
+        tr.meta.is_loose_xma = false;
+        tr.format = TrackFormat::kFsb4Subsound;
+        tr.fsb_subsound_index = e.fsb_subsound_index;
+        tracks_.push_back(std::move(tr));
+      }
+      break;
+    }
+
+    if (tracks_.empty()) {
+      // Fallback: scan media/audio/music/*.mp3 or media/audio/radio/* (plus .fsb/.fev metadata).
+      std::vector<std::string> candidates;
+      for (const char* prefix : {"media/audio/music", "media/audio/radio", "audio/music", "audio/radio"}) {
+        auto part = collect_prefix(prefix);
+        candidates.insert(candidates.end(), std::make_move_iterator(part.begin()),
+                          std::make_move_iterator(part.end()));
+      }
+
+      std::vector<DiscoveredTrack> mp3_tracks;
+      std::vector<DiscoveredTrack> bank_tracks;
+      for (const auto& vpath : candidates) {
+        if (ends_with_ci(vpath, ".mp3")) {
+          DiscoveredTrack tr{};
+          tr.meta.id = vpath;
+          tr.meta.title = stem_from_vpath(vpath);
+          tr.meta.station = infer_station_name(profile_.game_id, vpath);
+          tr.meta.vfs_path = vpath;
+          tr.meta.is_loose_xma = false;
+          tr.format = TrackFormat::kMp3;
+          mp3_tracks.push_back(std::move(tr));
+        } else if (ends_with_ci(vpath, ".fsb") || ends_with_ci(vpath, ".fev")) {
+          DiscoveredTrack tr{};
+          tr.meta.id = vpath;
+          tr.meta.title = stem_from_vpath(vpath);
+          tr.meta.station = infer_station_name(profile_.game_id, vpath);
+          tr.meta.vfs_path = vpath;
+          tr.meta.is_loose_xma = false;
+          tr.format = TrackFormat::kBankMetadata;
+          bank_tracks.push_back(std::move(tr));
+        }
+      }
+
+      if (!mp3_tracks.empty()) {
+        tracks_ = std::move(mp3_tracks);
+      } else if (!bank_tracks.empty()) {
+        tracks_ = std::move(bank_tracks);
+      }
     }
   }
 
-  // Build ordered unique station list from discovered tracks (or clean title fallback).
+  // Build ordered unique station list: canonical driving stations first, then menu/other stations.
+  std::unordered_set<std::string> present_stations;
+  for (const auto& tr : tracks_) {
+    if (!tr.meta.station.empty()) {
+      present_stations.insert(tr.meta.station);
+    }
+  }
   std::unordered_set<std::string> seen_stations;
+  for (const auto& canonical : default_fallback_stations(profile_.game_id)) {
+    if (present_stations.count(canonical) != 0u && seen_stations.insert(canonical).second) {
+      stations_.push_back(canonical);
+    }
+  }
   for (const auto& tr : tracks_) {
     if (!tr.meta.station.empty() && seen_stations.insert(tr.meta.station).second) {
       stations_.push_back(tr.meta.station);
@@ -457,9 +619,176 @@ void MultiGameAudioHost::discover_music_tracks(const shift::vfs::VirtualFileSyst
   }
 }
 
+bool MultiGameAudioHost::ensure_radio_fsb_headers_loaded(std::string_view fsb_vpath) {
+  if (!vfs_ || fsb_vpath.empty()) return false;
+  if (radio_fsb_headers_loaded_ && cached_radio_fsb_vpath_ == fsb_vpath) {
+    return !cached_radio_fsb_samples_.empty();
+  }
+
+  cached_radio_fsb_vpath_ = std::string(fsb_vpath);
+  cached_radio_fsb_size_ = 0u;
+  cached_radio_fsb_samples_.clear();
+  radio_fsb_headers_loaded_ = true;
+
+  std::string err;
+  const auto fsz = vfs_->file_size(fsb_vpath);
+  if (fsz && *fsz >= 48ull) {
+    std::vector<uint8_t> head;
+    if (vfs_->read_file_range(fsb_vpath, 0u, 48u, head, &err) && head.size() == 48u &&
+        head[0] == 'F' && head[1] == 'S' && head[2] == 'B' && head[3] == '4') {
+      const uint32_t header_bytes = static_cast<uint32_t>(head[8]) | (static_cast<uint32_t>(head[9]) << 8) |
+                                    (static_cast<uint32_t>(head[10]) << 16) | (static_cast<uint32_t>(head[11]) << 24);
+      constexpr uint32_t kMaxHeaderBytes = 16u * 1024u * 1024u;
+      if (header_bytes <= kMaxHeaderBytes && 48ull + static_cast<uint64_t>(header_bytes) <= *fsz) {
+        std::vector<uint8_t> hdr_buf;
+        if (vfs_->read_file_range(fsb_vpath, 0u, 48u + static_cast<size_t>(header_bytes), hdr_buf, &err) &&
+            hdr_buf.size() == 48u + static_cast<size_t>(header_bytes)) {
+          if (audio::read_fsb4(hdr_buf, cached_radio_fsb_samples_, &err, *fsz) &&
+              !cached_radio_fsb_samples_.empty()) {
+            cached_radio_fsb_size_ = *fsz;
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  // Fallback for mounts without random-access range reads (only when bank fits safely in memory).
+  if (!fsz || *fsz <= 64ull * 1024ull * 1024ull) {
+    std::vector<uint8_t> full;
+    if (vfs_->read_file(fsb_vpath, full, &err) && full.size() >= 48u) {
+      if (audio::read_fsb4(full, cached_radio_fsb_samples_, &err, static_cast<uint64_t>(full.size())) &&
+          !cached_radio_fsb_samples_.empty()) {
+        cached_radio_fsb_size_ = static_cast<uint64_t>(full.size());
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void MultiGameAudioHost::enqueue_station_switch_vo(std::string_view station) {
+  if (radio_vo_cues_.empty() || station.empty()) return;
+
+  // Prefer an authentic station-matching DJ stinger from radio_vo_en.lst, then any station VO cue,
+  // then a Ben & Ashley / Festival VO cue.
+  std::vector<const audio::Fh2RadioLstEntry*> matches;
+  for (const auto& cue : radio_vo_cues_) {
+    if (cue.station == station && cue.is_stinger) matches.push_back(&cue);
+  }
+  if (matches.empty()) {
+    for (const auto& cue : radio_vo_cues_) {
+      if (cue.station == station) matches.push_back(&cue);
+    }
+  }
+  if (matches.empty()) {
+    for (const auto& cue : radio_vo_cues_) {
+      if (!cue.artist.empty() || cue.station == "Horizon Festival") matches.push_back(&cue);
+    }
+  }
+
+  const audio::Fh2RadioLstEntry* chosen =
+      matches.empty() ? &radio_vo_cues_[radio_vo_rr_cursor_ % radio_vo_cues_.size()]
+                      : matches[radio_vo_rr_cursor_ % matches.size()];
+  ++radio_vo_rr_cursor_;
+
+  audio::VoCueRequest req{};
+  req.cue_id = "fh2_radio_vo_" + std::to_string(chosen->fsb_subsound_index);
+  req.speaker = !chosen->artist.empty() ? chosen->artist : default_fh2_dj_speaker(station);
+  req.locale = "en";
+  req.subtitle_text = req.speaker + ": You're listening to " + std::string(station);
+  req.priority = audio::VoPriority::kNavigation;
+  req.duration_s = 2.6;
+  req.duck_music_gain = profile_.vo_duck_gain;
+
+  if (vo_director_.enqueue(req)) {
+    if (const auto* active = vo_director_.active_subtitle()) {
+      last_vo_cue_id_ = active->cue_id;
+      mixer_.trigger_vo_duck(static_cast<float>(active->remaining_s), active->text);
+    }
+  }
+}
+
 void MultiGameAudioHost::ensure_track_decoded(DiscoveredTrack& track) {
   if (track.decode_attempted || !vfs_) return;
   track.decode_attempted = true;
+
+  if (track.format == TrackFormat::kFsb4Subsound) {
+    if (track.fsb_subsound_index < 0) return;
+    if (!ensure_radio_fsb_headers_loaded(track.meta.vfs_path)) return;
+    const size_t idx = static_cast<size_t>(track.fsb_subsound_index);
+    if (idx >= cached_radio_fsb_samples_.size()) return;
+
+    const audio::FsbSample& s = cached_radio_fsb_samples_[idx];
+    if (s.bytes == 0u) return;
+
+    const int max_seconds = headless_ ? 10 : 60;
+    const size_t max_compressed_bytes = headless_ ? (256u * 1024u) : (2u * 1024u * 1024u);
+    size_t read_bytes = std::min<size_t>(static_cast<size_t>(s.bytes), max_compressed_bytes);
+    if (s.xma()) {
+      read_bytes = (read_bytes / 2048u) * 2048u;
+      if (read_bytes < 2048u) return;
+    }
+
+    std::vector<uint8_t> payload;
+    std::string err;
+    if (!vfs_->read_file_range(track.meta.vfs_path, s.offset, read_bytes, payload, &err) ||
+        payload.size() < read_bytes) {
+      // Fallback for mounts without range reads (only for bounded banks).
+      if (cached_radio_fsb_size_ > 64ull * 1024ull * 1024ull) return;
+      std::vector<uint8_t> full;
+      if (!vfs_->read_file(track.meta.vfs_path, full, &err) ||
+          s.offset + static_cast<uint64_t>(read_bytes) > full.size()) {
+        return;
+      }
+      payload.assign(full.begin() + static_cast<std::ptrdiff_t>(s.offset),
+                     full.begin() + static_cast<std::ptrdiff_t>(s.offset + read_bytes));
+    }
+
+    std::vector<float> stereo;
+    int rate = (s.rate > 0) ? std::clamp<int>(s.rate, 8000, 192000) : kSampleRate;
+
+    if (s.xma()) {
+      audio::FsbSample dec_sample = s;
+      if (read_bytes < static_cast<size_t>(s.bytes)) {
+        dec_sample.frames = 0u;
+        dec_sample.xma_block_count = 1u;
+      }
+      std::vector<float> inter;
+      int ch = 0;
+      int dr = 0;
+      if (!audio::decode_xma2_interleaved(dec_sample, payload, inter, ch, dr, &err) || inter.empty()) {
+        return;
+      }
+      rate = (dr > 0) ? dr : rate;
+      fold_interleaved_to_stereo(inter, ch, stereo);
+    } else if ((s.mode & 0x00000200u) != 0u) {
+      int dr = 0;
+      if (!audio::decode_mp3_stereo_interleaved(payload, stereo, dr, &err)) {
+        return;
+      }
+      rate = (dr > 0) ? dr : rate;
+    } else {
+      int dr = 0;
+      if (audio::decode_mp3_stereo_interleaved(payload, stereo, dr, &err) && !stereo.empty()) {
+        rate = (dr > 0) ? dr : rate;
+      } else if (!decode_raw_pcm_to_stereo(s, payload, stereo, rate)) {
+        return;
+      }
+    }
+
+    if (stereo.empty() || rate <= 0) return;
+    const size_t max_stereo_floats = static_cast<size_t>(rate) * static_cast<size_t>(max_seconds) * 2u;
+    if (stereo.size() > max_stereo_floats) {
+      stereo.resize(max_stereo_floats);
+    }
+
+    music_director_.clear_playlist();
+    music_director_.load_pcm_track(track.meta, stereo, 2, rate);
+    track.decoded_pcm = std::make_shared<const std::vector<float>>(std::move(stereo));
+    track.decoded_rate = rate;
+    return;
+  }
 
   if (track.format == TrackFormat::kLooseXma) {
     std::vector<uint8_t> raw;
@@ -525,10 +854,11 @@ void MultiGameAudioHost::activate_track(size_t index) {
   }
 
   ensure_track_decoded(tr);
+  const std::string display_title = format_track_display_title(tr.meta);
   if (tr.decoded_pcm && !tr.decoded_pcm->empty()) {
-    mixer_.set_music_pcm(tr.decoded_pcm, tr.decoded_rate, tr.meta.title, tr.meta.station);
+    mixer_.set_music_pcm(tr.decoded_pcm, tr.decoded_rate, display_title, tr.meta.station);
   } else {
-    mixer_.set_music_pcm(nullptr, kSampleRate, tr.meta.title, tr.meta.station);
+    mixer_.set_music_pcm(nullptr, kSampleRate, display_title, tr.meta.station);
   }
 }
 
@@ -585,13 +915,18 @@ void MultiGameAudioHost::next_station() {
   }
   current_station_index_ = (current_station_index_ + 1u) % stations_.size();
   const std::string& target_station = stations_[current_station_index_];
+  bool activated = false;
   for (size_t i = 0; i < tracks_.size(); ++i) {
     if (tracks_[i].meta.station == target_station) {
       activate_track(i);
-      return;
+      activated = true;
+      break;
     }
   }
-  mixer_.set_music_pcm(nullptr, kSampleRate, {}, target_station);
+  if (!activated) {
+    mixer_.set_music_pcm(nullptr, kSampleRate, {}, target_station);
+  }
+  enqueue_station_switch_vo(target_station);
 }
 
 void MultiGameAudioHost::prev_station() {
@@ -603,13 +938,18 @@ void MultiGameAudioHost::prev_station() {
   }
   current_station_index_ = (current_station_index_ + stations_.size() - 1u) % stations_.size();
   const std::string& target_station = stations_[current_station_index_];
+  bool activated = false;
   for (size_t i = 0; i < tracks_.size(); ++i) {
     if (tracks_[i].meta.station == target_station) {
       activate_track(i);
-      return;
+      activated = true;
+      break;
     }
   }
-  mixer_.set_music_pcm(nullptr, kSampleRate, {}, target_station);
+  if (!activated) {
+    mixer_.set_music_pcm(nullptr, kSampleRate, {}, target_station);
+  }
+  enqueue_station_switch_vo(target_station);
 }
 
 void MultiGameAudioHost::toggle_mute() {
@@ -628,6 +968,10 @@ std::string MultiGameAudioHost::now_playing_label() const {
   if (!tracks_.empty() && current_track_index_ < tracks_.size()) {
     const auto& tr = tracks_[current_track_index_];
     const std::string& st = tr.meta.station.empty() ? std::string("Radio") : tr.meta.station;
+    const std::string track_desc = format_track_display_title(tr.meta);
+    if (!track_desc.empty()) {
+      return st + " - " + track_desc;
+    }
     return st + " - Track " + std::to_string(current_track_index_ + 1u) + "/" + std::to_string(tracks_.size());
   }
   if (!stations_.empty() && current_station_index_ < stations_.size()) {
@@ -660,9 +1004,20 @@ bool MultiGameAudioHost::load_car_engine_bank(std::string_view car_media_name, d
     int score = 0;
   };
 
-  std::vector<std::string> audio_files = vfs_->list_files("media/audio");
-  if (audio_files.empty()) {
-    audio_files = vfs_->list_files("audio");
+  std::vector<std::string> audio_files;
+  std::unordered_set<std::string> seen_audio_paths;
+  auto append_audio_prefix = [&](std::string_view prefix) {
+    for (auto& f : vfs_->list_files(prefix)) {
+      if (seen_audio_paths.insert(f).second) {
+        audio_files.push_back(std::move(f));
+      }
+    }
+  };
+  // Explicitly scan FH2 car engine & exhaust directories first, then broad audio roots.
+  for (const char* pref : {"media/audio/cars/engines", "media/audio/cars/exhnoise",
+                           "audio/cars/engines", "audio/cars/exhnoise",
+                           "media/audio", "audio"}) {
+    append_audio_prefix(pref);
   }
 
   std::vector<BankCandidate> candidates;
@@ -839,6 +1194,13 @@ bool MultiGameAudioHost::load_car_engine_bank(std::string_view car_media_name, d
       loaded_engine_loops_ = bank->on_load_loops.size() + bank->off_load_loops.size();
       engine_bank_ = bank;
       mixer_.set_engine_sample_bank(bank);
+      std::fprintf(stderr,
+                   "carview(audio): loaded engine bank '%s' (%s) -- %zu XMA2 loops (on=%zu off=%zu, shift=%d turbo=%d tyre=%d)\n",
+                   bank->bank_name.c_str(), cand.label.c_str(), loaded_engine_loops_,
+                   bank->on_load_loops.size(), bank->off_load_loops.size(),
+                   bank->gearshift_pcm.empty() ? 0 : 1,
+                   bank->turbo_blowoff_pcm.empty() ? 0 : 1,
+                   bank->tyre_screech_pcm.empty() ? 0 : 1);
       return true;
     }
   }
@@ -892,6 +1254,12 @@ void MultiGameAudioHost::shutdown() {
   loaded_engine_loops_ = 0u;
   tracks_.clear();
   stations_.clear();
+  radio_vo_cues_.clear();
+  radio_vo_rr_cursor_ = 0u;
+  cached_radio_fsb_vpath_.clear();
+  cached_radio_fsb_size_ = 0u;
+  cached_radio_fsb_samples_.clear();
+  radio_fsb_headers_loaded_ = false;
   current_track_index_ = 0u;
   current_station_index_ = 0u;
   last_vo_cue_id_.clear();

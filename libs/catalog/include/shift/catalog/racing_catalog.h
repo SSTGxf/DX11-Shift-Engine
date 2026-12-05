@@ -8,6 +8,7 @@
 // over JSON/XML/binary tables without touching SQLite (FUT-11).
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -52,6 +53,32 @@ struct CatalogCar {
   bool unicorn = false;
   bool has_livery = false;
   bool race_livery = false;
+  std::array<float, 5> ratings_0_10{0.0f, 0.0f, 0.0f, 0.0f, 0.0f};  // Speed, Handling, Accel, Launch, Braking
+  bool has_ratings = false;
+};
+
+struct CatalogCarPhysics {
+  int64_t car_id = 0;
+  double mass_kg = 0.0;
+  double weight_dist_front = 0.52;
+  int32_t drive_type = 1;  // 0=FWD, 1=RWD, 2=AWD
+  double peak_power_kw = 0.0;
+  double peak_torque_nm = 0.0;
+  double idle_rpm = 900.0;
+  double redline_rpm = 7200.0;
+  double rev_limit_rpm = 7550.0;
+  int32_t num_gears = 6;
+  double final_drive = 3.70;
+  std::vector<double> gear_ratios;
+  double drag_coeff = 0.32;
+  double frontal_area_m2 = 2.05;
+  double front_downforce_n = 0.0;
+  double rear_downforce_n = 0.0;
+  double offroad_power_scale = 1.0;
+  double offroad_front_grip_scale = 1.0;
+  double offroad_rear_grip_scale = 1.0;
+  double tyre_grip_scale = 1.0;
+  bool loaded_from_db = false;
 };
 
 struct CatalogTrack {
@@ -108,6 +135,8 @@ class IRacingCatalog {
   virtual const CatalogCar* find_car_by_media(std::string_view media_name) const = 0;
   virtual const CatalogMake* find_make(int64_t id) const = 0;
   virtual const CatalogTrack* find_track(int64_t id) const = 0;
+
+  virtual CatalogCarPhysics query_car_physics(int64_t /*car_id*/) const { return {}; }
 };
 
 // Schema-adaptive SQLite catalog for ForzaTech 360 & XB1 gamedb.slt files.
@@ -155,6 +184,7 @@ class ForzaSqliteCatalog final : public IRacingCatalog {
   const CatalogCar* find_car_by_media(std::string_view media_name) const override;
   const CatalogMake* find_make(int64_t id) const override;
   const CatalogTrack* find_track(int64_t id) const override;
+  CatalogCarPhysics query_car_physics(int64_t car_id) const override;
 
  private:
   struct SqliteState;

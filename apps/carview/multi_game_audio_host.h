@@ -14,6 +14,7 @@
 #include <string_view>
 #include <vector>
 
+#include "audio/fsb4.h"
 #include "audio/live_multi_title_mixer.h"
 #include "audio/multi_title_audio.h"
 #include "shift/vfs/vfs.h"
@@ -72,12 +73,14 @@ class MultiGameAudioHost {
     kNone = 0,
     kLooseXma,
     kMp3,
+    kFsb4Subsound,
     kBankMetadata,
   };
 
   struct DiscoveredTrack {
     audio::MusicTrackEntry meta;
     TrackFormat format = TrackFormat::kNone;
+    int fsb_subsound_index = -1;
     bool decode_attempted = false;
     std::shared_ptr<const std::vector<float>> decoded_pcm;
     int decoded_rate = kSampleRate;
@@ -91,6 +94,8 @@ class MultiGameAudioHost {
   void discover_music_tracks(const shift::vfs::VirtualFileSystem& vfs);
   void activate_track(size_t index);
   void ensure_track_decoded(DiscoveredTrack& track);
+  bool ensure_radio_fsb_headers_loaded(std::string_view fsb_vpath);
+  void enqueue_station_switch_vo(std::string_view station);
 
   audio::AudioTitleProfile profile_{};
   audio::LiveMultiTitleMixer mixer_;
@@ -114,6 +119,14 @@ class MultiGameAudioHost {
 
   std::shared_ptr<const audio::EngineSampleBank> engine_bank_;
   size_t loaded_engine_loops_ = 0;
+
+  // Lazily parsed FH2 radio_music.fsb header index + radio_vo_en.lst DJ stingers.
+  std::string cached_radio_fsb_vpath_;
+  uint64_t cached_radio_fsb_size_ = 0;
+  std::vector<audio::FsbSample> cached_radio_fsb_samples_;
+  bool radio_fsb_headers_loaded_ = false;
+  std::vector<audio::Fh2RadioLstEntry> radio_vo_cues_;
+  size_t radio_vo_rr_cursor_ = 0;
 };
 
 }  // namespace carview

@@ -313,6 +313,294 @@ void populate_procedural_vfx_library(world::ParticleLibrary& lib) {
     d.fade_out_from = 0.40f;
     lib.add_effect(std::move(d));
   }
+
+  // Warm Mediterranean off-road vineyard/dirt/gravel rear-tyre dust roost plume (FH2-07)
+  {
+    world::ParticleEffectDef d{};
+    d.name = "fh2_offroad_dust";
+    d.budget = 220;
+    d.off_axis_var_deg = 26.0f;
+    d.off_plane_var_deg = 28.0f;
+    d.quantity = 34.0f;
+    d.velocity = 3.2f;
+    d.velocity_var = 0.45f;
+    d.life = 1.45f;
+    d.life_var = 0.32f;
+    d.shader_kind = world::ParticleShaderKind::kSoft;
+    d.size_x = 0.44f;
+    d.size_y = 0.44f;
+    d.size_var_x = 0.30f;
+    d.size_var_y = 0.30f;
+    d.grow_for_x = 0.90f;
+    d.grow_for_y = 0.90f;
+    d.max_size_x = 2.35f;
+    d.max_size_y = 2.35f;
+    d.spin_time = 2.4f;
+    d.spin_time_var = 0.45f;
+    d.spin_phase_var = 3.14159f;
+    d.spin_alternate = true;
+    d.motion_influence = 38.0f;
+    d.motion_multiplier = 0.32f;
+    d.gravity_strength = 6.5f;
+    d.friction_strength = 0.92f;
+    d.texture_name.clear();
+    d.additive = false;
+    d.rgb_start = {0.88f, 0.72f, 0.48f, 0.64f};
+    d.rgb_mid = {0.80f, 0.63f, 0.42f, 0.44f};
+    d.rgb_end = {0.68f, 0.54f, 0.36f, 0.0f};
+    d.fade_in_to = 0.10f;
+    d.fade_out_from = 0.46f;
+    d.near_fade = 1.8f;
+    lib.add_effect(std::move(d));
+  }
+}
+
+bool apply_catalog_physics_to_car_params(const shift::catalog::IRacingCatalog& catalog, std::string_view media_name,
+                                         drive::CarParams& params, double& out_offroad_grip, double& out_offroad_power,
+                                         std::string_view badge = "SHIFT", double* out_offroad_front_grip = nullptr,
+                                         double* out_offroad_rear_grip = nullptr) {
+  out_offroad_grip = 1.0;
+  out_offroad_power = 1.0;
+  if (out_offroad_front_grip) *out_offroad_front_grip = 1.0;
+  if (out_offroad_rear_grip) *out_offroad_rear_grip = 1.0;
+
+  const auto* cc = catalog.find_car_by_media(media_name);
+  if (!cc) return false;
+
+  const shift::catalog::CatalogCarPhysics phys = catalog.query_car_physics(cc->id);
+
+  // 1. Mass & front/rear static weight distribution.
+  if (phys.mass_kg > 350.0 && phys.mass_kg < 6000.0) {
+    params.mass = phys.mass_kg;
+  } else if (cc->curb_weight > 500.0 && cc->curb_weight < 5000.0) {
+    params.mass = cc->curb_weight;
+  }
+  if (phys.weight_dist_front > 0.25 && phys.weight_dist_front < 0.75) {
+    const double wf = std::clamp(phys.weight_dist_front, 0.30, 0.70);
+    const double z_front = params.wheel_centres[0].z;
+    const double z_rear = params.wheel_centres[2].z;
+    params.centre_of_mass.z = z_rear + wf * (z_front - z_rear);
+  }
+
+  // 2. Drivetrain layout (0=FWD, 1=RWD, 2=AWD) and center torque split.
+  const char* drive_label = "RWD";
+  if (phys.drive_type == 0) {
+    params.layout = drive::CarParams::Layout::kFront;
+    params.rear_split = 0.0;
+    drive_label = "FWD";
+  } else if (phys.drive_type == 2) {
+    params.layout = drive::CarParams::Layout::kAll;
+    params.rear_split = 0.65;
+    drive_label = "AWD";
+  } else {
+    params.layout = drive::CarParams::Layout::kRear;
+    params.rear_split = 1.0;
+    drive_label = "RWD";
+  }
+
+  // 3. Engine RPM band & rev limiter.
+  if (phys.idle_rpm >= 500.0 && phys.idle_rpm <= 2500.0) {
+    params.idle_rpm = phys.idle_rpm;
+  }
+  if (phys.redline_rpm >= 3800.0 && phys.redline_rpm <= 15000.0) {
+    params.redline_rpm = std::max(params.idle_rpm + 2000.0, phys.redline_rpm);
+  }
+  const double rev_lim =
+      (phys.rev_limit_rpm > params.redline_rpm + 50.0) ? phys.rev_limit_rpm : (params.redline_rpm + 350.0);
+  // Vehicle::rev_cut_rpm() == redline_rpm + 0.5 * (torque_curve_max_rpm - redline_rpm).
+  params.torque_curve_max_rpm = params.redline_rpm + 2.0 * std::clamp(rev_lim - params.redline_rpm, 150.0, 1800.0);
+  params.launch_rpm = std::clamp(params.idle_rpm + 0.45 * (params.redline_rpm - params.idle_rpm), 2400.0, 5800.0);
+
+  // 4. Peak torque & power-matched normalized torque curve.
+  constexpr double kTwoPiOver60 = 2.0 * 3.14159265358979323846 / 60.0;
+  double peak_nm = phys.peak_torque_nm;
+  double peak_kw = phys.peak_power_kw;
+  if (peak_nm <= 40.0 && peak_kw > 20.0) {
+    const double est_omega = std::max(200.0, params.redline_rpm * 0.80 * kTwoPiOver60);
+    peak_nm = (peak_kw * 1000.0) / est_omega;
+  }
+  if (peak_kw <= 20.0 && peak_nm > 40.0) {
+    const double est_omega = std::max(200.0, params.redline_rpm * 0.82 * kTwoPiOver60);
+    peak_kw = (peak_nm * 0.86 * est_omega) / 1000.0;
+  }
+  if (peak_nm > 40.0) {
+    params.torque_scale = std::clamp(peak_nm, 80.0, 2400.0);
+    params.clutch_max_torque = std::max(900.0, params.torque_scale * 2.4);
+    params.engine_braking = std::clamp(params.torque_scale * 0.13, 28.0, 140.0);
+
+    const double peak_power_omega = std::max(200.0, params.redline_rpm * 0.86 * kTwoPiOver60);
+    const double high_rpm_norm =
+        (peak_kw > 20.0) ? std::clamp((peak_kw * 1000.0) / (params.torque_scale * peak_power_omega), 0.56, 1.0) : 0.84;
+    constexpr int kCurveSamples = 17;
+    params.torque_curve.resize(kCurveSamples);
+    params.torque_curve_slots = double(kCurveSamples - 1);
+    const double r_mid = params.idle_rpm + 0.50 * (params.redline_rpm - params.idle_rpm);
+    const double r_hi = params.redline_rpm * 0.86;
+    for (int si = 0; si < kCurveSamples; ++si) {
+      const double r = params.torque_curve_max_rpm * (double(si) / double(kCurveSamples - 1));
+      double n = 0.60;
+      if (r <= params.idle_rpm) {
+        const double u = std::clamp(r / std::max(1.0, params.idle_rpm), 0.0, 1.0);
+        n = 0.55 + 0.17 * u;
+      } else if (r <= r_mid) {
+        const double u = std::clamp((r - params.idle_rpm) / std::max(1.0, r_mid - params.idle_rpm), 0.0, 1.0);
+        n = 0.72 + 0.28 * (u * (2.0 - u));
+      } else if (r <= r_hi) {
+        const double u = std::clamp((r - r_mid) / std::max(1.0, r_hi - r_mid), 0.0, 1.0);
+        n = 1.0 + (high_rpm_norm - 1.0) * (u * u);
+      } else if (r <= params.redline_rpm) {
+        const double u = std::clamp((r - r_hi) / std::max(1.0, params.redline_rpm - r_hi), 0.0, 1.0);
+        n = high_rpm_norm * (1.0 - 0.10 * u);
+      } else {
+        const double u = std::clamp(
+            (r - params.redline_rpm) / std::max(1.0, params.torque_curve_max_rpm - params.redline_rpm), 0.0, 1.0);
+        n = high_rpm_norm * (0.90 - 0.32 * u);
+      }
+      params.torque_curve[size_t(si)] = std::clamp(n, 0.40, 1.0);
+    }
+  }
+
+  // 5. Transmission gear ratios & final drive.
+  if (phys.final_drive > 1.5 && phys.final_drive < 8.0) {
+    params.final_drive = std::clamp(phys.final_drive, 2.0, 6.5);
+  }
+  if (!phys.gear_ratios.empty()) {
+    std::vector<double> ratios;
+    const size_t limit =
+        (phys.num_gears >= 3) ? std::min(size_t(phys.num_gears), phys.gear_ratios.size()) : phys.gear_ratios.size();
+    ratios.reserve(limit);
+    for (size_t gi = 0; gi < limit; ++gi) {
+      const double gr = phys.gear_ratios[gi];
+      if (std::isfinite(gr) && gr > 0.35 && gr < 7.0) {
+        ratios.push_back(gr);
+      }
+    }
+    if (ratios.size() >= 3) {
+      params.gears = std::move(ratios);
+    }
+  }
+
+  // 6. Aerodynamic drag & front/rear downforce.
+  const double cd = (phys.drag_coeff > 0.12 && phys.drag_coeff < 1.4) ? phys.drag_coeff : 0.32;
+  const double area = (phys.frontal_area_m2 > 0.8 && phys.frontal_area_m2 < 5.5) ? phys.frontal_area_m2 : 2.05;
+  const double drag_k = std::clamp(0.5 * 1.225 * cd * area, 0.14, 1.80);
+  params.aero_drag_long = drag_k;
+  params.aero_drag_lat_front = drag_k * 1.35;
+  params.aero_drag_lat_rear = drag_k * 1.35;
+  params.aero_drag_vert = drag_k * 1.90;
+  params.drag_quadratic = drag_k;
+  params.drag_constant = 0.0;
+  constexpr double kRefV2 = 55.5556 * 55.5556;  // N at 200 km/h -> N/(m/s)^2
+  params.aero_df_front = std::clamp(phys.front_downforce_n, 0.0, 5000.0) / kRefV2;
+  params.aero_df_rear = std::clamp(phys.rear_downforce_n, 0.0, 6500.0) / kRefV2;
+
+  // 7. Tyre grip & per-car off-road multipliers.
+  if (phys.tyre_grip_scale > 0.25 && phys.tyre_grip_scale < 2.5) {
+    params.tire_mod_friction_scale = std::clamp(phys.tyre_grip_scale, 0.55, 1.85);
+  }
+  const double of_front =
+      (phys.offroad_front_grip_scale > 0.05) ? std::clamp(phys.offroad_front_grip_scale, 0.35, 1.50) : 1.0;
+  const double of_rear =
+      (phys.offroad_rear_grip_scale > 0.05) ? std::clamp(phys.offroad_rear_grip_scale, 0.35, 1.50) : 1.0;
+  out_offroad_grip = 0.5 * (of_front + of_rear);
+  out_offroad_power = (phys.offroad_power_scale > 0.05) ? std::clamp(phys.offroad_power_scale, 0.45, 1.35) : 1.0;
+  if (out_offroad_front_grip) *out_offroad_front_grip = of_front;
+  if (out_offroad_rear_grip) *out_offroad_rear_grip = of_rear;
+
+  const double logged_kw =
+      (peak_kw > 1.0) ? peak_kw : (params.torque_scale * params.redline_rpm * 0.80 * kTwoPiOver60 / 1000.0);
+  const double logged_nm = (peak_nm > 1.0) ? peak_nm : params.torque_scale;
+  std::printf("[%.*s] car-physics: %.*s mass=%.0fkg drive=%s peak=%.0fkW/%.0fNm redline=%.0frpm gears=%d db=%d\n",
+              int(badge.size()), badge.data(), int(media_name.size()), media_name.data(), params.mass, drive_label,
+              logged_kw, logged_nm, params.redline_rpm, int(params.gears.size()), phys.loaded_from_db ? 1 : 0);
+  return true;
+}
+
+void sync_tuning_defaults_from_car_params(const drive::CarParams& stock, drive::MotorsportTuning& t) {
+  t.final_drive = std::clamp(stock.final_drive, 2.20, 6.10);
+  const size_t n = std::min<size_t>(t.gears.size(), stock.gears.size());
+  for (size_t i = 0; i < n; ++i) {
+    t.gears[i] = std::clamp(stock.gears[i], 0.45, 5.5);
+  }
+  if (stock.layout == drive::CarParams::Layout::kAll) {
+    t.diff_center_split = std::clamp(stock.rear_split, 0.1, 0.9);
+  }
+}
+
+void apply_tuning_and_upgrades_to_car_params(const drive::MotorsportTuning& t, const MultiGameShell* shell,
+                                             const std::vector<double>& stock_gears, drive::CarParams& p) {
+  drive::apply_tuning_to_car_params(t, p);
+  // Preserve 7th/8th+ stock gears on modern supercars (e.g., 7-speed Huracan) after 6-slider tuning apply.
+  if (stock_gears.size() > p.gears.size()) {
+    for (size_t gi = p.gears.size(); gi < stock_gears.size(); ++gi) {
+      p.gears.push_back(stock_gears[gi]);
+    }
+  }
+  if (!shell) return;
+  const int eng_tier = std::clamp(shell->upgrade_tier(0), 0, MultiGameShell::kMaxUpgradeTier);
+  const int exh_tier = std::clamp(shell->upgrade_tier(1), 0, MultiGameShell::kMaxUpgradeTier);
+  const int trb_tier = std::clamp(shell->upgrade_tier(2), 0, MultiGameShell::kMaxUpgradeTier);
+  const int tyr_tier = std::clamp(shell->upgrade_tier(5), 0, MultiGameShell::kMaxUpgradeTier);
+  const int wgt_tier = std::clamp(shell->upgrade_tier(6), 0, MultiGameShell::kMaxUpgradeTier);
+
+  const double power_mult = 1.0 + 0.09 * double(eng_tier) + 0.035 * double(exh_tier) + 0.11 * double(trb_tier);
+  if (power_mult > 1.001) {
+    p.torque_scale = std::clamp(p.torque_scale * power_mult, 80.0, 2800.0);
+    p.clutch_max_torque = std::max(p.clutch_max_torque, p.torque_scale * 2.4);
+  }
+  if (exh_tier > 0) {
+    const double rpm_bump = 150.0 * double(exh_tier);
+    p.redline_rpm = std::min(15000.0, p.redline_rpm + rpm_bump);
+    p.torque_curve_max_rpm = std::max(p.torque_curve_max_rpm + rpm_bump, p.redline_rpm + 400.0);
+  }
+  if (tyr_tier > 0) {
+    p.tire_mod_friction_scale = std::clamp(p.tire_mod_friction_scale * (1.0 + 0.065 * double(tyr_tier)), 0.55, 2.15);
+  }
+  if (wgt_tier > 0) {
+    p.mass = std::max(600.0, p.mass * (1.0 - 0.055 * double(wgt_tier)));
+  }
+}
+
+void classify_offroad_intensity_and_audio_surface(const drive::SurfacePhysicsEntry& surf, float& out_offroad_01,
+                                                  uint8_t& out_audio_surface) {
+  out_offroad_01 = 0.0f;
+  out_audio_surface = 0u;
+  switch (surf.category) {
+    case drive::SurfaceCategory::kVineyard:
+      out_offroad_01 = std::max(surf.dust_weight, 0.90f);
+      out_audio_surface = 1u;
+      break;
+    case drive::SurfaceCategory::kGravelTrap:
+      out_offroad_01 = std::max(surf.dust_weight, 0.92f);
+      out_audio_surface = 1u;
+      break;
+    case drive::SurfaceCategory::kSand:
+      out_offroad_01 = std::max(surf.dust_weight, 0.95f);
+      out_audio_surface = 1u;
+      break;
+    case drive::SurfaceCategory::kDirt:
+      out_offroad_01 = std::max(surf.dust_weight, 0.85f);
+      out_audio_surface = 1u;
+      break;
+    case drive::SurfaceCategory::kGrass:
+      out_offroad_01 = std::max(surf.dust_weight, 0.55f);
+      out_audio_surface = 2u;
+      break;
+    case drive::SurfaceCategory::kWater:
+      out_offroad_01 = 0.50f;
+      out_audio_surface = 5u;
+      break;
+    case drive::SurfaceCategory::kRumbleCurb:
+    case drive::SurfaceCategory::kCobble:
+      out_offroad_01 = 0.0f;
+      out_audio_surface = 3u;
+      break;
+    default:
+      out_offroad_01 = 0.0f;
+      out_audio_surface = 0u;
+      break;
+  }
+  out_offroad_01 = std::clamp(out_offroad_01, 0.0f, 1.0f);
 }
 
 GpuCarPose make_gpu_car_pose(const drive::Vehicle& vehicle, const std::array<float, 3>& paint, size_t asset_index) {
@@ -1463,6 +1751,49 @@ class Fh2RoadAiSystem {
   uint64_t rng_ = 0x464832524F414453ULL;
 };
 
+// Computes nearest oncoming/passing FH2 AI traffic or Drivatar whoosh intensity [0..1]
+// and signed acoustic Doppler pitch shift [-1..+1] (approaching + -> receding -) within 28 m.
+void compute_fh2_traffic_doppler(const Fh2RoadAiSystem& road_ai, const drive::Vec3& player_pos,
+                                 const drive::Vec3& player_vel, float& out_passby_01, float& out_doppler_shift) {
+  out_passby_01 = 0.0f;
+  out_doppler_shift = 0.0f;
+  constexpr double kMaxDistM = 28.0;
+  double best_dist = kMaxDistM;
+
+  auto evaluate_agent = [&](const drive::Vec3& pos, double heading, double speed) {
+    const double dx = pos.x - player_pos.x;
+    const double dy = pos.y - player_pos.y;
+    const double dz = pos.z - player_pos.z;
+    const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dist >= best_dist || dist < 0.25) return;
+
+    const double avx = std::sin(heading) * speed;
+    const double avz = std::cos(heading) * speed;
+    const double rvx = avx - player_vel.x;
+    const double rvy = -player_vel.y;
+    const double rvz = avz - player_vel.z;
+    const double rel_speed = std::sqrt(rvx * rvx + rvy * rvy + rvz * rvz);
+    if (rel_speed < 2.0) return;
+
+    best_dist = dist;
+    const double prox = std::clamp(1.0 - dist / kMaxDistM, 0.0, 1.0);
+    const double prox_curve = prox * std::sqrt(prox);
+    const double spd_w = std::clamp(rel_speed / 36.0, 0.0, 1.0);
+    out_passby_01 = static_cast<float>(std::clamp(prox_curve * (0.25 + 0.75 * spd_w), 0.0, 1.0));
+
+    // Line-of-sight closing speed: positive approaching, negative receding.
+    const double v_closing = -(dx * rvx + dy * rvy + dz * rvz) / std::max(dist, 0.5);
+    out_doppler_shift = static_cast<float>(std::clamp(v_closing / 55.0, -1.0, 1.0));
+  };
+
+  for (const auto& t : road_ai.traffic()) {
+    if (t.active) evaluate_agent(t.position, t.heading, t.speed);
+  }
+  for (const auto& dr : road_ai.drivatars()) {
+    if (dr.active) evaluate_agent(dr.position, dr.heading, dr.speed);
+  }
+}
+
 // Computes the exact logical 720p rect & Vulkan NDC rect for the top-center 4:1 Rearview Mirror RTT.
 // Guarantees pixel-accurate bezel alignment at both 1280x720 and 2560x1440 HiDPI on any aspect ratio.
 void compute_mirror_layout(uint32_t fb_w, uint32_t fb_h, float& out_x0, float& out_y0, float& out_x1, float& out_y1,
@@ -1762,15 +2093,17 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   // Compact bottom-left radio / soundtrack & VO subtitle strip when active.
   const float audio_bar_h = radio_label.empty() ? 0.0f : 28.0f;
   if (!radio_label.empty()) {
-    const float rw = std::min(360.0f, vw * 0.42f);
-    const float ry = vh - pad - audio_bar_h;
-    out_ui.rect(pad, ry, pad + rw, ry + audio_bar_h, ui::rgba(14, 18, 25, 200), 5.0f);
-    out_ui.rect(pad, ry, pad + 4.0f, ry + audio_bar_h, accent, 2.0f);
+    const std::string full_radio = std::string("AUDIO: ") + std::string(radio_label);
     ui::TextStyle rst{};
     rst.font = ui::Font::kB;
     rst.size = 10.5f;
     rst.color = ui::rgba(220, 230, 244, 240);
-    out_ui.text(pad + 12.0f, ry + 7.0f, std::string("AUDIO: ") + std::string(radio_label), rst);
+    const float measured_w = ui::List::measure(full_radio, rst);
+    const float rw = std::clamp(measured_w + 26.0f, 260.0f, vw * 0.56f);
+    const float ry = vh - pad - audio_bar_h;
+    out_ui.rect(pad, ry, pad + rw, ry + audio_bar_h, ui::rgba(14, 18, 25, 200), 5.0f);
+    out_ui.rect(pad, ry, pad + 4.0f, ry + audio_bar_h, accent, 2.0f);
+    out_ui.text(pad + 12.0f, ry + 7.0f, full_radio, rst);
   }
   if (!vo_subtitle.empty()) {
     const float sw = std::min(680.0f, vw - 40.0f);
@@ -2828,19 +3161,33 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     std::printf("[%s] grid-cars: loaded=%zu distinct models\n", badge.c_str(), unique_models.size());
   }
 
-  drive::CarParams base_params{};
-  const double wr = 0.33;
-  base_params.wheel_centres = {drive::Vec3{-0.80, wr, 1.32}, drive::Vec3{0.80, wr, 1.32},
-                               drive::Vec3{-0.82, wr, -1.28}, drive::Vec3{0.82, wr, -1.28}};
-  base_params.tyre_radius = {wr, wr, wr, wr};
-  base_params.centre_of_mass = {0.0, 0.48, 0.04};
-  base_params.physics_hz = handling_policy.substep_hz;
-  if (const auto* cat_car = catalog->find_car_by_media(car_stats.media_name)) {
-    if (cat_car->curb_weight > 500.0 && cat_car->curb_weight < 5000.0) {
-      base_params.mass = cat_car->curb_weight;
-    }
+  auto make_base_car_params_geometry = [&]() {
+    drive::CarParams p{};
+    const double wr = 0.33;
+    p.wheel_centres = {drive::Vec3{-0.80, wr, 1.32}, drive::Vec3{0.80, wr, 1.32}, drive::Vec3{-0.82, wr, -1.28},
+                       drive::Vec3{0.82, wr, -1.28}};
+    p.tyre_radius = {wr, wr, wr, wr};
+    p.centre_of_mass = {0.0, 0.48, 0.04};
+    p.physics_hz = handling_policy.substep_hz;
+    return p;
+  };
+
+  drive::CarParams base_params = make_base_car_params_geometry();
+  double player_offroad_grip = 1.0;
+  double player_offroad_power = 1.0;
+  double player_offroad_front_grip = 1.0;
+  double player_offroad_rear_grip = 1.0;
+  if (catalog) {
+    (void)apply_catalog_physics_to_car_params(*catalog, car_stats.media_name, base_params, player_offroad_grip,
+                                              player_offroad_power, badge, &player_offroad_front_grip,
+                                              &player_offroad_rear_grip);
   }
-  if (is_fm3 || is_fm4) drive::apply_tuning_to_car_params(tuning, base_params);
+  drive::CarParams player_stock_params = base_params;
+  std::vector<double> player_stock_gears = base_params.gears;
+  sync_tuning_defaults_from_car_params(player_stock_params, tuning);
+  if (is_fh2 || is_fm3 || is_fm4) {
+    apply_tuning_and_upgrades_to_car_params(tuning, nullptr, player_stock_gears, base_params);
+  }
 
   race::RaceDirector director;
   std::vector<race::GridSlotPose> grid;
@@ -2890,10 +3237,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>> brains;
   std::vector<std::array<float, 3>> car_paints(total_cars);
 
-  // Load real FM3 Media/Physics/surfaceTypes.xml or FH2 off-road surface physics table (FM3-14, FH2-16).
+  // Load real Media/Physics/surfaceTypes.xml or FH2 off-road surface physics table (FM3-14, FH2-16).
   drive::SurfacePhysicsTable surface_table =
       is_fh2 ? drive::SurfacePhysicsTable::make_fh2_offroad_defaults() : drive::SurfacePhysicsTable::make_fm3_defaults();
-  if (is_fm3 || is_fm4) {
+  if (is_fm3 || is_fm4 || is_fh2) {
     std::vector<uint8_t> surf_xml;
     if (vfs.read_file("media/physics/surfacetypes.xml", surf_xml, nullptr)) {
       drive::SurfacePhysicsTable parsed_surf;
@@ -2907,6 +3254,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       }
     }
   }
+  float player_offroad_intensity = 0.0f;
+  uint8_t player_audio_surface = 0u;
 
   const bool is_multiclass_mode = (lower_ascii(cfg.game_mode) == "multiclass");
   std::vector<int> grid_class_tiers(total_cars, 0);
@@ -3702,15 +4051,23 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         e.display_name = loc.resolve_car_name(c.display_name, c.media_name, raw_mk);
         e.make_name = resolve_make_label(c.make_id, c.media_name);
         e.year = c.year > 1900 ? c.year : 2008;
-        e.base_pi = c.performance_index > 50 ? c.performance_index : (is_active ? 685 : 550);
+        e.base_pi = c.performance_index >= 100
+                        ? std::clamp(int(c.performance_index), 100, 999)
+                        : (c.performance_index > 50 ? c.performance_index : (is_active ? 685 : 550));
         e.current_pi = e.base_pi;
         e.class_letter = MultiGameShell::class_letter_for_pi(game_id, e.current_pi);
         e.price_cr = c.base_cost > 0 ? uint64_t(c.base_cost) : uint64_t(std::max(12000, e.base_pi * 120));
         e.owned = is_active || shell_cars.size() < 4;
-        const float norm_pi = std::clamp(float(e.base_pi) / 999.0f, 0.25f, 0.99f);
-        e.stats_0_10 = {std::clamp(norm_pi * 9.8f, 3.0f, 10.0f), std::clamp(norm_pi * 9.3f + 0.3f, 3.2f, 10.0f),
-                        std::clamp(norm_pi * 9.6f + 0.2f, 3.0f, 10.0f), std::clamp(norm_pi * 9.0f + 0.4f, 3.0f, 10.0f),
-                        std::clamp(norm_pi * 9.1f + 0.5f, 3.2f, 10.0f)};
+        if (c.has_ratings) {
+          for (size_t ri = 0; ri < 5u; ++ri) {
+            e.stats_0_10[ri] = std::clamp(c.ratings_0_10[ri], 0.5f, 10.0f);
+          }
+        } else {
+          const float norm_pi = std::clamp(float(e.base_pi) / 999.0f, 0.25f, 0.99f);
+          e.stats_0_10 = {std::clamp(norm_pi * 9.8f, 3.0f, 10.0f), std::clamp(norm_pi * 9.3f + 0.3f, 3.2f, 10.0f),
+                          std::clamp(norm_pi * 9.6f + 0.2f, 3.0f, 10.0f), std::clamp(norm_pi * 9.0f + 0.4f, 3.0f, 10.0f),
+                          std::clamp(norm_pi * 9.1f + 0.5f, 3.2f, 10.0f)};
+        }
         if (is_active) {
           shell_cars.insert(shell_cars.begin(), std::move(e));
         } else {
@@ -3973,13 +4330,53 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                                       : drive::DamageMods{};
         uint8_t ground_surf_id = 0;
         for (const auto& w : vehicles[i]->wheels()) {
-          if (w.contact && w.surface != 0) {
-            ground_surf_id = w.surface;
+          if (w.contact && w.surface > 0) {
+            ground_surf_id = static_cast<uint8_t>(w.surface);
             break;
           }
         }
-        const drive::SurfacePhysicsEntry surf = surface_table.classify_from_ground_material(ground_surf_id, is_fh2);
-        vehicles[i]->set_damage_mods(drive::surface_to_vehicle_mods(surf, dmods));
+        drive::SurfacePhysicsEntry surf = surface_table.classify_from_ground_material(ground_surf_id, is_fh2);
+        float offroad_01 = 0.0f;
+        uint8_t audio_surf = 0u;
+        classify_offroad_intensity_and_audio_surface(surf, offroad_01, audio_surf);
+
+        // On FH2 open-world terrain, untagged ground triangles far off Anthem.nav roads
+        // represent Mediterranean dirt/vineyard countryside (FH2-07).
+        if (i == 0 && is_fh2 && ground_surf_id == 0 && fh2_session && fh2_session->navigation().ready()) {
+          const drive::Vec3 vp = vehicles[0]->position();
+          const auto rhit = fh2_session->navigation().roads().nearest(vp.x, vp.z, false, 36.0);
+          if (rhit.road < 0 || rhit.distance > 9.0) {
+            const float road_off =
+                (rhit.road < 0) ? 1.0f : std::clamp(float((rhit.distance - 9.0) / 7.0), 0.0f, 1.0f);
+            const drive::SurfacePhysicsEntry off_surf =
+                surface_table.lookup_by_name(road_off > 0.60f ? "Vineyard" : "Dirt");
+            surf.grip_mult = 1.0 + double(road_off) * (off_surf.grip_mult - 1.0);
+            surf.rolling_resistance = 0.015 + double(road_off) * (off_surf.rolling_resistance - 0.015);
+            surf.aero_drag_mult = 1.0 + double(road_off) * (off_surf.aero_drag_mult - 1.0);
+            surf.dust_weight = std::max(surf.dust_weight, road_off * off_surf.dust_weight);
+            surf.category = off_surf.category;
+            offroad_01 = std::max(offroad_01, road_off * std::max(off_surf.dust_weight, 0.85f));
+            audio_surf = 1u;
+          }
+        }
+
+        dmods = drive::surface_to_vehicle_mods(surf, dmods);
+        if (i == 0) {
+          player_offroad_intensity = offroad_01;
+          player_audio_surface = audio_surf;
+          if (offroad_01 > 0.01f) {
+            const double blend = double(offroad_01);
+            const double f_grip = 1.0 + blend * (player_offroad_front_grip - 1.0);
+            const double r_grip = 1.0 + blend * (player_offroad_rear_grip - 1.0);
+            const double p_scale = 1.0 + blend * (player_offroad_power - 1.0);
+            dmods.tyre_grip[0] *= f_grip;
+            dmods.tyre_grip[1] *= f_grip;
+            dmods.tyre_grip[2] *= r_grip;
+            dmods.tyre_grip[3] *= r_grip;
+            dmods.engine_torque *= p_scale;
+          }
+        }
+        vehicles[i]->set_damage_mods(dmods);
       }
       vehicles[i]->step(in, *ground);
       drive::step_consumables(consumables[i], *vehicles[i], tuning, handling_policy, drive::Vehicle::kStep);
@@ -4026,6 +4423,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const std::array<float, 3> surf_n =
           (cup.y >= 0.45) ? std::array<float, 3>{float(cup.x), float(cup.y), float(cup.z)}
                           : std::array<float, 3>{0.0f, 1.0f, 0.0f};
+      const float veh_speed_mps = float(std::fabs(veh.speed()));
       for (size_t wi = 0; wi < 4; ++wi) {
         const auto& w = wheels[wi];
         const double wrad = radii[wi];
@@ -4045,19 +4443,43 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         wv.tyre_width_m = (wi < 2) ? 0.24f : 0.28f;
         wv.slip_combined = float(std::hypot(w.slip_ratio, w.slip_angle));
         wv.wheel_speed_mps = float(std::fabs(w.omega * wrad));
-        const drive::SurfacePhysicsEntry wsurf = surface_table.classify_from_ground_material(w.surface, is_fh2);
+        const uint8_t wsurf_id = (w.surface > 0) ? static_cast<uint8_t>(w.surface) : 0u;
+        const drive::SurfacePhysicsEntry wsurf = surface_table.classify_from_ground_material(wsurf_id, is_fh2);
+        const float wheel_dust_w =
+            (i == 0) ? std::max(wsurf.dust_weight, player_offroad_intensity) : wsurf.dust_weight;
         wv.surface_index = w.surface;
-        wv.surface.skid_r = (wsurf.dust_weight > 0.35f) ? 86u : 22u;
-        wv.surface.skid_g = (wsurf.dust_weight > 0.35f) ? 72u : 22u;
-        wv.surface.skid_b = (wsurf.dust_weight > 0.35f) ? 54u : 24u;
+        wv.surface.skid_r = (wheel_dust_w > 0.35f) ? 86u : 22u;
+        wv.surface.skid_g = (wheel_dust_w > 0.35f) ? 72u : 22u;
+        wv.surface.skid_b = (wheel_dust_w > 0.35f) ? 54u : 24u;
         wv.surface.skid_a = uint8_t(0.85f * 255.0f);
-        wv.surface.skid_texture_index = (wsurf.dust_weight > 0.35f) ? 1 : 0;
+        wv.surface.skid_texture_index = (wheel_dust_w > 0.35f) ? 1 : 0;
         wv.surface.skid_min_intensity = 0.30f;
-        wv.surface.smoke_weight = wsurf.smoke_weight;
-        wv.surface.dust_weight = wsurf.dust_weight;
+        wv.surface.smoke_weight = (wheel_dust_w > 0.35f) ? 0.0f : wsurf.smoke_weight;
+        wv.surface.dust_weight = wheel_dust_w;
 
         vfx_in.wheels[wi] = wv;
         skid_sys.update_vehicle_wheel(i, wi, wv, float(vfx_time));
+
+        // Emit warm Mediterranean off-road dust/dirt roost plumes from rear tyres (FH2-07).
+        if (i == 0 && wi >= 2u && w.contact && player_offroad_intensity > 0.25f && veh_speed_mps > 4.0f) {
+          const float side_sign = (wi == 2u) ? -1.0f : 1.0f;
+          const std::array<float, 3> roost_pos{
+              wv.contact_pos[0] - float(cfwd.x) * 0.24f,
+              wv.contact_pos[1] + 0.14f,
+              wv.contact_pos[2] - float(cfwd.z) * 0.24f,
+          };
+          const std::array<float, 3> roost_dir{
+              -float(cfwd.x) * 0.72f + float(cup.x) * 0.65f + float(cright.x) * (0.20f * side_sign),
+              -float(cfwd.y) * 0.72f + float(cup.y) * 0.65f + float(cright.y) * (0.20f * side_sign),
+              -float(cfwd.z) * 0.72f + float(cup.z) * 0.65f + float(cright.z) * (0.20f * side_sign),
+          };
+          const float spd_scale = std::clamp((veh_speed_mps - 4.0f) / 26.0f, 0.25f, 1.45f);
+          const float slip_boost = 1.0f + std::clamp(wv.slip_combined * 0.45f, 0.0f, 0.85f);
+          const float roost_intensity = std::clamp(player_offroad_intensity * spd_scale * slip_boost, 0.20f, 1.85f);
+          const uint64_t emitter_key = 0x4648324455535400ULL | uint64_t(wi);
+          particle_sys.emit_continuous("fh2_offroad_dust", roost_pos, roost_dir, vfx_in.car_vel,
+                                       float(drive::Vehicle::kStep), roost_intensity, emitter_key, wv.contact_pos[1]);
+        }
       }
       particle_sys.update_vehicle(vfx_in, float(drive::Vehicle::kStep));
     }
@@ -4947,6 +5369,76 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
   }
 
+  auto rebuild_player_vehicle_preserving_pose = [&]() {
+    if (vehicles.empty()) return;
+    const drive::Vec3 cur_pos = vehicles[0]->position();
+    const drive::Quat cur_rot = vehicles[0]->orientation();
+    const drive::Vec3 cur_fwd = drive::rotate(cur_rot, {0.0, 0.0, 1.0});
+    const double cur_heading = std::atan2(cur_fwd.x, cur_fwd.z);
+    const double cur_speed = vehicles[0]->speed();
+    const auto cur_assists = vehicles[0]->assists();
+    vehicles[0] = std::make_unique<drive::Vehicle>(base_params);
+    vehicles[0]->set_assists(cur_assists);
+    if (std::fabs(cur_speed) > 1.0) {
+      vehicles[0]->launch(cur_pos, cur_heading, cur_speed);
+    } else {
+      vehicles[0]->reset(drive::Vec3{cur_pos.x, cur_pos.y + 0.12, cur_pos.z}, cur_heading);
+      vehicles[0]->settle_on_ground(*ground);
+    }
+    if (!consumables.empty()) {
+      drive::init_consumables(consumables[0], base_params, tuning, 55.0);
+    }
+  };
+
+  auto apply_swapped_car_physics = [&](bool apply_shell_upgrades) {
+    base_params = make_base_car_params_geometry();
+    if (catalog) {
+      (void)apply_catalog_physics_to_car_params(*catalog, car_stats.media_name, base_params, player_offroad_grip,
+                                                player_offroad_power, badge, &player_offroad_front_grip,
+                                                &player_offroad_rear_grip);
+    }
+    player_stock_params = base_params;
+    player_stock_gears = base_params.gears;
+    sync_tuning_defaults_from_car_params(player_stock_params, tuning);
+    game_shell.set_tuning(tuning);
+    if (is_fh2 || is_fm3 || is_fm4) {
+      apply_tuning_and_upgrades_to_car_params(tuning, apply_shell_upgrades ? &game_shell : nullptr, player_stock_gears,
+                                               base_params);
+    }
+    rebuild_player_vehicle_preserving_pose();
+  };
+
+  auto build_live_audio_telemetry = [&](bool handbrake_override) -> audio::LiveAudioTelemetry {
+    audio::LiveAudioTelemetry atel{};
+    if (vehicles.empty()) return atel;
+    atel.rpm = vehicles[0]->rpm();
+    atel.redline_rpm = vehicles[0]->params().redline_rpm;
+    atel.throttle = vehicles[0]->applied_throttle();
+    if (autovista_active) {
+      const float rev = autovista.engine_rev_rpm_norm();
+      atel.rpm = 950.0 + double(rev) * std::max(1000.0, atel.redline_rpm - 1150.0);
+      atel.throttle = double(rev);
+    }
+    atel.brake = vehicles[0]->shaped_input().brake;
+    atel.speed_mps = std::fabs(vehicles[0]->speed());
+    atel.collision_impulse = vehicles[0]->body_contact_force();
+    atel.gear = vehicles[0]->gear();
+    atel.surface = player_audio_surface;
+    atel.handbrake = handbrake_override || vehicles[0]->shaped_input().handbrake;
+    atel.active_aero = !field_fx.empty() ? field_fx[0].active_aero_deploy : 0.0f;
+    double max_slip = 0.0;
+    for (const auto& w : vehicles[0]->wheels()) {
+      max_slip = std::max(max_slip, std::hypot(w.slip_ratio, w.slip_angle));
+    }
+    atel.slip_mag = std::min(2.5, max_slip);
+    atel.offroad_surface_01 = std::clamp(player_offroad_intensity, 0.0f, 1.0f);
+    if (is_fh2 && !showroom_mode) {
+      compute_fh2_traffic_doppler(fh2_road_ai, vehicles[0]->position(), vehicles[0]->velocity(),
+                                  atel.traffic_passby_01, atel.traffic_doppler_shift);
+    }
+    return atel;
+  };
+
   auto handle_shell_result = [&](const ShellStepResult& sres) {
     if (sres.swap_car && !sres.selected_car_media.empty()) {
       LoadedCarStats new_stats{};
@@ -4966,6 +5458,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           fm4_career->set_active_car_media(car_stats.media_name);
           sync_fm4_shell_context();
         }
+        apply_swapped_car_physics(/*apply_shell_upgrades=*/true);
         (void)audio_host.load_car_engine_bank(car_stats.media_name, vehicles[0]->params().redline_rpm);
       }
     }
@@ -4989,7 +5482,13 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
     if (sres.apply_tuning) {
       tuning = game_shell.tuning();
-      drive::apply_tuning_to_car_params(tuning, base_params);
+      base_params = player_stock_params;
+      if (is_fh2 || is_fm3 || is_fm4) {
+        apply_tuning_and_upgrades_to_car_params(tuning, &game_shell, player_stock_gears, base_params);
+      } else {
+        drive::apply_tuning_to_car_params(tuning, base_params);
+      }
+      rebuild_player_vehicle_preserving_pose();
     }
     if (sres.apply_custom_livery) {
       cars::LiveryCompositor comp;
@@ -5277,6 +5776,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           player_asset_idx = new_idx;
           if (!car_asset_indices.empty()) car_asset_indices[0] = player_asset_idx;
           if (is_third_party) car_paints[0] = kGridPaints[current_car_swap_idx % kGridPaints.size()];
+          apply_swapped_car_physics(/*apply_shell_upgrades=*/false);
           (void)audio_host.load_car_engine_bank(car_stats.media_name, vehicles[0]->params().redline_rpm);
           std::printf("[%s] hot-swap car -> %s (real_xma_engine=%d bank=%s)\n", badge.c_str(),
                       car_stats.media_name.c_str(), audio_host.using_real_xma_engine() ? 1 : 0,
@@ -5395,25 +5895,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
       // Push live telemetry to the lock-free SDL3 real-time audio mixer.
       {
-        audio::LiveAudioTelemetry atel{};
-        atel.rpm = vehicles[0]->rpm();
-        atel.redline_rpm = vehicles[0]->params().redline_rpm;
-        atel.throttle = vehicles[0]->applied_throttle();
-        if (autovista_active) {
-          const float rev = autovista.engine_rev_rpm_norm();
-          atel.rpm = 950.0 + double(rev) * std::max(1000.0, atel.redline_rpm - 1150.0);
-          atel.throttle = double(rev);
-        }
-        atel.brake = vehicles[0]->shaped_input().brake;
-        atel.speed_mps = std::fabs(vehicles[0]->speed());
-        atel.gear = vehicles[0]->gear();
-        atel.handbrake = actions.drive_input.handbrake;
-        atel.active_aero = field_fx[0].active_aero_deploy;
-        double max_slip = 0.0;
-        for (const auto& w : vehicles[0]->wheels()) {
-          max_slip = std::max(max_slip, std::hypot(w.slip_ratio, w.slip_angle));
-        }
-        atel.slip_mag = std::min(2.5, max_slip);
+        const audio::LiveAudioTelemetry atel = build_live_audio_telemetry(actions.drive_input.handbrake);
         if (atel.gear != prev_gear) {
           audio_host.mixer().trigger_gearshift_pop();
           prev_gear = atel.gear;
@@ -5613,8 +6095,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   const drive::Vec3 start_pos = vehicles[0]->position();
   double peak_kmh = 0.0;
-  std::vector<audio::DrivingAudioFrame> audio_frames;
-  if (!cfg.audio_out.empty()) audio_frames.reserve(size_t(total_steps));
+  std::vector<audio::LiveAudioTelemetry> live_audio_frames;
+  if (!cfg.audio_out.empty()) live_audio_frames.reserve(size_t(total_steps));
 
   for (int step = 1; step <= total_steps; ++step) {
     if (autovista_active) {
@@ -5648,18 +6130,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
     peak_kmh = std::max(peak_kmh, std::fabs(vehicles[0]->speed()) * 3.6);
     if (!cfg.audio_out.empty()) {
-      audio::DrivingAudioFrame af{};
-      af.rpm = vehicles[0]->rpm();
-      af.redline_rpm = vehicles[0]->params().redline_rpm;
-      af.throttle = vehicles[0]->applied_throttle();
-      af.speed_mps = std::fabs(vehicles[0]->speed());
-      af.gear = vehicles[0]->gear();
-      double max_slip = 0.0;
-      for (const auto& w : vehicles[0]->wheels()) {
-        max_slip = std::max(max_slip, std::hypot(w.slip_ratio, w.slip_angle));
-      }
-      af.slip_mag = std::min(2.5, max_slip);
-      audio_frames.push_back(af);
+      live_audio_frames.push_back(build_live_audio_telemetry(/*handbrake_override=*/false));
     }
 
     if (!effective_out.empty() && (step == next_shot_step || (step == total_steps && shots_written == 0))) {
@@ -5852,23 +6323,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
               ui_bridge.cached_texture_count());
 
   // Multi-title WAV audio stem capture (ARCH-30 & ARCH-31), rendering real FSB4/XMA2 per-car engine
-  // loops + tyre/wind + FM3 loose .xma / FH2 MP3 soundtrack through LiveMultiTitleMixer.
-  if (!cfg.audio_out.empty() && !audio_frames.empty()) {
-    std::vector<audio::LiveAudioTelemetry> live_frames;
-    live_frames.reserve(audio_frames.size());
-    for (const auto& af : audio_frames) {
-      audio::LiveAudioTelemetry lt{};
-      lt.rpm = af.rpm;
-      lt.redline_rpm = af.redline_rpm;
-      lt.throttle = af.throttle;
-      lt.speed_mps = af.speed_mps;
-      lt.slip_mag = af.slip_mag;
-      lt.gear = af.gear;
-      live_frames.push_back(lt);
-    }
+  // loops + tyre/wind/off-road gravel + traffic Doppler + FM3 loose .xma / FH2 MP3 soundtrack through LiveMultiTitleMixer.
+  if (!cfg.audio_out.empty() && !live_audio_frames.empty()) {
     audio::MultiTitleAudioStats astats{};
     std::string aerr;
-    if (audio_host.render_wav_capture(cfg.audio_out, live_frames, drive::Vehicle::kStep, &astats, &aerr)) {
+    if (audio_host.render_wav_capture(cfg.audio_out, live_audio_frames, drive::Vehicle::kStep, &astats, &aerr)) {
       std::printf("[%s] audio-wrote %s (%zu frames @ %dHz, rms=%.4f/%.4f, peak=%.4f, music=%d, real_xma_engine=%d, "
                   "bank=%s, loops=%zu)\n",
                   badge.c_str(), cfg.audio_out.string().c_str(), astats.total_frames, astats.sample_rate,

@@ -311,6 +311,264 @@ bool decode_mp3_stereo_interleaved(std::span<const uint8_t> mp3_bytes,
   return true;
 }
 
+namespace {
+
+std::string_view trim_ascii_ws(std::string_view sv) {
+  while (!sv.empty() &&
+         (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+    sv.remove_prefix(1u);
+  }
+  while (!sv.empty() &&
+         (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+    sv.remove_suffix(1u);
+  }
+  return sv;
+}
+
+std::string split_camel_case_token(std::string_view tok) {
+  std::string out;
+  out.reserve(tok.size() + 8u);
+  for (size_t i = 0; i < tok.size(); ++i) {
+    const unsigned char cur = static_cast<unsigned char>(tok[i]);
+    if (i > 0u) {
+      const unsigned char prev = static_cast<unsigned char>(tok[i - 1u]);
+      const bool has_next = (i + 1u < tok.size());
+      const unsigned char next = has_next ? static_cast<unsigned char>(tok[i + 1u]) : 0u;
+      const bool lower_to_upper = (std::islower(prev) != 0) && (std::isupper(cur) != 0);
+      const bool acronym_to_word =
+          (std::isupper(prev) != 0) && (std::isupper(cur) != 0) && has_next && (std::islower(next) != 0);
+      const bool lower_to_digit = (std::islower(prev) != 0) && (std::isdigit(cur) != 0);
+      const bool digit_to_upper = (std::isdigit(prev) != 0) && (std::isupper(cur) != 0);
+      if (lower_to_upper || acronym_to_word || lower_to_digit || digit_to_upper) {
+        out.push_back(' ');
+      }
+    }
+    out.push_back(static_cast<char>(cur));
+  }
+  return out;
+}
+
+std::string map_fh2_station_token(std::string_view token) {
+  const std::string low = lower_ascii(token);
+  if (low == "r1" || low == "pulse" || low == "horizonpulse" || low == "horizon_pulse") {
+    return "Horizon Pulse";
+  }
+  if (low == "r2" || low == "bass" || low == "bassarena" || low == "horizonbassarena" ||
+      low == "horizon_bass_arena") {
+    return "Horizon Bass Arena";
+  }
+  if (low == "r3" || low == "xs" || low == "horizonxs" || low == "horizon_xs") {
+    return "Horizon XS";
+  }
+  if (low == "r4" || low == "hospital" || low == "hospitalrecords" || low == "hospital_records") {
+    return "Hospital Records";
+  }
+  if (low == "r5" || low == "ninja" || low == "ninjatune" || low == "ninja_tune") {
+    return "Ninja Tune";
+  }
+  if (low == "r6" || low == "levante" || low == "levantefm" || low == "levante_fm") {
+    return "Levante FM";
+  }
+  if (low == "innovative" || low == "innovativeleisure" || low == "innovative_leisure") {
+    return "Innovative Leisure";
+  }
+  if (low == "autoshow") return "Festival Autoshow";
+  if (low == "prerace" || low == "pre_race") return "Festival Pre-Race";
+  if (low == "paintshop" || low == "paint_shop") return "Festival Paintshop";
+  return {};
+}
+
+std::string detect_fh2_station_from_path(std::string_view path,
+                                         const std::vector<std::string_view>& stem_tokens,
+                                         std::string_view fallback_station) {
+  // 1. Check directory path segments from innermost parent outward.
+  std::vector<std::string_view> segments;
+  size_t pos = 0;
+  while (pos < path.size()) {
+    size_t sep = path.find_first_of("/\\", pos);
+    if (sep == std::string_view::npos) break;  // final segment is filename
+    if (sep > pos) {
+      segments.push_back(path.substr(pos, sep - pos));
+    }
+    pos = sep + 1u;
+  }
+  for (size_t i = segments.size(); i > 0u; --i) {
+    const std::string mapped = map_fh2_station_token(segments[i - 1u]);
+    if (!mapped.empty()) return mapped;
+  }
+
+  // 2. Fallback: check underscore-delimited filename tokens.
+  for (std::string_view tok : stem_tokens) {
+    const std::string mapped = map_fh2_station_token(tok);
+    if (!mapped.empty()) return mapped;
+  }
+
+  // 3. Substring fallback on full path for compound names (e.g. HorizonPulse / HospitalRecords).
+  const std::string low = lower_ascii(path);
+  if (low.find("horizonpulse") != std::string::npos || low.find("pulse") != std::string::npos) {
+    return "Horizon Pulse";
+  }
+  if (low.find("bassarena") != std::string::npos || low.find("bass") != std::string::npos) {
+    return "Horizon Bass Arena";
+  }
+  if (low.find("horizonxs") != std::string::npos) return "Horizon XS";
+  if (low.find("hospital") != std::string::npos) return "Hospital Records";
+  if (low.find("ninja") != std::string::npos) return "Ninja Tune";
+  if (low.find("levante") != std::string::npos) return "Levante FM";
+  if (low.find("autoshow") != std::string::npos) return "Festival Autoshow";
+  if (low.find("prerace") != std::string::npos) return "Festival Pre-Race";
+  if (low.find("paintshop") != std::string::npos) return "Festival Paintshop";
+  return std::string(fallback_station);
+}
+
+bool is_music_prefix_token(std::string_view low) {
+  static constexpr const char* kPrefixes[] = {
+      "hz2",      "fh2",       "hz1",       "fh1",         "radio",    "music",   "r1",
+      "r2",       "r3",        "r4",        "r5",          "r6",       "pulse",   "bass",
+      "bassarena","xs",        "hospital",  "ninja",       "ninjatune","levante", "levantefm",
+      "autoshow", "prerace",   "paintshop", "festival",    "menu",
+  };
+  for (const char* p : kPrefixes) {
+    if (low == p) return true;
+  }
+  return false;
+}
+
+bool is_music_trailing_tech_token(std::string_view low) {
+  return low == "loop" || low == "48k" || low == "44k" || low == "xma" || low == "stem";
+}
+
+std::vector<std::string_view> split_underscores(std::string_view stem) {
+  std::vector<std::string_view> out;
+  size_t pos = 0;
+  while (pos < stem.size()) {
+    size_t sep = stem.find('_', pos);
+    if (sep == std::string_view::npos) {
+      if (pos < stem.size()) out.push_back(stem.substr(pos));
+      break;
+    }
+    if (sep > pos) out.push_back(stem.substr(pos, sep - pos));
+    pos = sep + 1u;
+  }
+  return out;
+}
+
+std::vector<Fh2RadioLstEntry> parse_fh2_radio_lst_impl(std::string_view lst_text, bool is_vo) {
+  std::vector<Fh2RadioLstEntry> result;
+  if (lst_text.size() >= 3u && static_cast<unsigned char>(lst_text[0]) == 0xEFu &&
+      static_cast<unsigned char>(lst_text[1]) == 0xBBu && static_cast<unsigned char>(lst_text[2]) == 0xBFu) {
+    lst_text.remove_prefix(3u);
+  }
+
+  int subsound_index = 0;
+  size_t pos = 0;
+  while (pos < lst_text.size()) {
+    size_t eol = lst_text.find('\n', pos);
+    std::string_view raw_line =
+        (eol == std::string_view::npos) ? lst_text.substr(pos) : lst_text.substr(pos, eol - pos);
+    pos = (eol == std::string_view::npos) ? lst_text.size() : (eol + 1u);
+
+    raw_line = trim_ascii_ws(raw_line);
+    if (raw_line.empty()) continue;
+
+    const int current_idx = subsound_index++;
+    const size_t comma = raw_line.find(',');
+    const std::string_view path_part =
+        trim_ascii_ws((comma == std::string_view::npos) ? raw_line : raw_line.substr(0u, comma));
+    if (path_part.empty()) continue;
+
+    const size_t slash = path_part.find_last_of("/\\");
+    std::string_view fname = (slash == std::string_view::npos) ? path_part : path_part.substr(slash + 1u);
+    const size_t dot = fname.find_last_of('.');
+    std::string_view stem = (dot == std::string_view::npos) ? fname : fname.substr(0u, dot);
+    const std::string low_stem = lower_ascii(stem);
+    if (low_stem.empty() || low_stem == "blank" || low_stem.rfind("blank_", 0) == 0 ||
+        low_stem.rfind("blank-", 0) == 0) {
+      continue;
+    }
+
+    auto tokens = split_underscores(stem);
+    Fh2RadioLstEntry entry{};
+    entry.fsb_subsound_index = current_idx;
+    entry.raw_path = std::string(path_part);
+    entry.station = detect_fh2_station_from_path(path_part, tokens, is_vo ? "Horizon Festival" : "Horizon Pulse");
+
+    if (is_vo) {
+      entry.is_stinger = (low_stem.find("stinger") != std::string::npos ||
+                          low_stem.find("ident") != std::string::npos ||
+                          low_stem.find("bumper") != std::string::npos ||
+                          low_stem.find("sweeper") != std::string::npos ||
+                          low_stem.find("jingle") != std::string::npos);
+      // Strip leading game/category markers (HZ2/FH2/VO) for a readable VO title.
+      size_t start = 0;
+      while (start + 1u < tokens.size()) {
+        const std::string lt = lower_ascii(tokens[start]);
+        if (lt == "hz2" || lt == "fh2" || lt == "hz1" || lt == "fh1" || lt == "vo" || lt == "en") {
+          ++start;
+        } else {
+          break;
+        }
+      }
+      if (low_stem.find("ben") != std::string::npos && low_stem.find("ashley") != std::string::npos) {
+        entry.artist = "Ben & Ashley";
+      } else if (low_stem.find("ben_") != std::string::npos || low_stem.rfind("ben", 0) == 0) {
+        entry.artist = "Ben";
+      } else if (low_stem.find("ashley") != std::string::npos) {
+        entry.artist = "Ashley";
+      }
+      std::string title;
+      for (size_t i = start; i < tokens.size(); ++i) {
+        if (!title.empty()) title.push_back(' ');
+        title += split_camel_case_token(tokens[i]);
+      }
+      entry.title = title.empty() ? split_camel_case_token(stem) : std::move(title);
+    } else {
+      size_t start = 0;
+      while (start + 1u < tokens.size() && is_music_prefix_token(lower_ascii(tokens[start]))) {
+        ++start;
+      }
+      size_t end = tokens.size();
+      while (end > start + 1u && is_music_trailing_tech_token(lower_ascii(tokens[end - 1u]))) {
+        --end;
+      }
+      const size_t count = end - start;
+      if (count >= 2u) {
+        entry.artist = split_camel_case_token(tokens[start]);
+        std::string title;
+        for (size_t i = start + 1u; i < end; ++i) {
+          if (!title.empty()) title.push_back(' ');
+          title += split_camel_case_token(tokens[i]);
+        }
+        entry.title = std::move(title);
+      } else if (count == 1u) {
+        const std::string_view single = tokens[start];
+        const size_t dash = single.find('-');
+        if (dash != std::string_view::npos && dash > 0u && dash + 1u < single.size()) {
+          entry.artist = split_camel_case_token(trim_ascii_ws(single.substr(0u, dash)));
+          entry.title = split_camel_case_token(trim_ascii_ws(single.substr(dash + 1u)));
+        } else {
+          entry.title = split_camel_case_token(single);
+        }
+      } else {
+        entry.title = split_camel_case_token(stem);
+      }
+    }
+
+    result.push_back(std::move(entry));
+  }
+  return result;
+}
+
+}  // namespace
+
+std::vector<Fh2RadioLstEntry> parse_fh2_radio_music_lst(std::string_view lst_text) {
+  return parse_fh2_radio_lst_impl(lst_text, false);
+}
+
+std::vector<Fh2RadioLstEntry> parse_fh2_radio_vo_lst(std::string_view lst_text) {
+  return parse_fh2_radio_lst_impl(lst_text, true);
+}
+
 LiveMultiTitleMixer::LiveMultiTitleMixer()
     : profile_buf_(ProfileParams{}), telemetry_buf_(LiveAudioTelemetry{}) {
   configure(audio_profile_for_game("fh2"), 48000);
@@ -590,6 +848,9 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
   const double raw_slip = std::clamp(sanitize_double(rt_tel_.slip_mag, 0.0), 0.0, 3.0);
   const double raw_col = std::clamp(sanitize_double(rt_tel_.collision_impulse, 0.0), 0.0, 2.0);
   const float raw_aero = std::clamp(sanitize_float(rt_tel_.active_aero, 0.0f), 0.0f, 1.0f);
+  const float raw_offroad = std::clamp(sanitize_float(rt_tel_.offroad_surface_01, 0.0f), 0.0f, 1.0f);
+  const float raw_traffic_passby = std::clamp(sanitize_float(rt_tel_.traffic_passby_01, 0.0f), 0.0f, 1.0f);
+  const float raw_traffic_doppler = std::clamp(sanitize_float(rt_tel_.traffic_doppler_shift, 0.0f), -1.0f, 1.0f);
 
   if (fresh_tel) {
     if (rt_tel_.gear != prev_gear_) {
@@ -735,6 +996,10 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
   const float kThudLpAlpha = 1.0f - std::exp(static_cast<float>(-kTwoPi * 190.0 * inv_sr));
   const float kPopLpAlpha = 1.0f - std::exp(static_cast<float>(-kTwoPi * 1400.0 * inv_sr));
   const float kReverbAlpha = 1.0f - std::exp(static_cast<float>(-kTwoPi * 360.0 * inv_sr));
+  const float kGravelLpAlpha = 1.0f - std::exp(static_cast<float>(-kTwoPi * 950.0 * inv_sr));
+  const float kGravelHiAlpha = 1.0f - std::exp(static_cast<float>(-kTwoPi * 4800.0 * inv_sr));
+  const float kChassisLpAlpha = 1.0f - std::exp(static_cast<float>(-kTwoPi * 95.0 * inv_sr));
+  const float kPebbleDecay = std::exp(static_cast<float>(-inv_sr / 0.014));
 
   // Title-specific harmonic voicing: FM3 (0x3700) motorsport circuit vs FH2 (0x4000) open-world.
   const double firing_mult = is_fm3_profile ? 2.5 : 2.0;
@@ -789,6 +1054,9 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
     const float prev_aero = smooth_aero_;
     smooth_aero_ += (raw_aero - smooth_aero_) * static_cast<float>(kSmoothMed);
     const float aero_vel = std::fabs(smooth_aero_ - prev_aero) * static_cast<float>(sr);
+    smooth_offroad_ += (raw_offroad - smooth_offroad_) * static_cast<float>(kSmoothMed);
+    smooth_traffic_passby_ += (raw_traffic_passby - smooth_traffic_passby_) * static_cast<float>(kSmoothFast);
+    smooth_traffic_doppler_ += (raw_traffic_doppler - smooth_traffic_doppler_) * static_cast<float>(kSmoothFast);
 
     // --- Engine multi-harmonic synthesis (primary fallback / 15% reinforcement with real bank) ---
     const double fund_hz = (smooth_rpm_ / 60.0) * firing_mult;
@@ -957,6 +1225,70 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
       thud_strength_ = 0.0f;
     }
 
+    // --- Stereo off-road gravel/dirt tyre crunch & chassis rumble (FH2-27) ---
+    float offroad_l = 0.0f;
+    float offroad_r = 0.0f;
+    if (smooth_offroad_ > 0.05f && smooth_speed_ > 2.0) {
+      const float white_r = next_noise(rng_state_);
+      const float spd_env = static_cast<float>(std::clamp((smooth_speed_ - 2.0) / 28.0, 0.0, 1.0));
+      const float intensity = smooth_offroad_ * (0.28f + 0.72f * spd_env);
+
+      // Stereo-decorrelated band-limited gravel spray (~950 Hz .. 4.8 kHz).
+      gravel_lp_l_ += (white - gravel_lp_l_) * kGravelLpAlpha;
+      gravel_lp_r_ += (white_r - gravel_lp_r_) * kGravelLpAlpha;
+      const float hp_l = white - gravel_lp_l_;
+      const float hp_r = white_r - gravel_lp_r_;
+      gravel_hi_l_ += (hp_l - gravel_hi_l_) * kGravelHiAlpha;
+      gravel_hi_r_ += (hp_r - gravel_hi_r_) * kGravelHiAlpha;
+
+      // Sparse impulsive wheel-well pebble impacts scaled by road speed.
+      const float pebble_thresh = 0.94f - 0.07f * spd_env;
+      if (std::fabs(white) > pebble_thresh) {
+        pebble_l_ = std::clamp(pebble_l_ + white * 0.65f, -1.2f, 1.2f);
+      }
+      if (std::fabs(white_r) > pebble_thresh) {
+        pebble_r_ = std::clamp(pebble_r_ + white_r * 0.65f, -1.2f, 1.2f);
+      }
+      pebble_l_ *= kPebbleDecay;
+      pebble_r_ *= kPebbleDecay;
+
+      // Low-frequency dirt/vineyard chassis rumble (~45..95 Hz) + washboard thrum.
+      chassis_lp_ += (0.5f * (white + white_r) - chassis_lp_) * kChassisLpAlpha;
+      phase_gravel_ += kTwoPi * (14.0 + smooth_speed_ * 0.65) * inv_sr;
+      if (phase_gravel_ >= kTwoPi) phase_gravel_ -= kTwoPi;
+      const float chassis_rumble =
+          (chassis_lp_ * 1.45f + 0.18f * static_cast<float>(std::sin(phase_gravel_))) * (0.45f + 0.55f * spd_env);
+
+      offroad_l = (gravel_hi_l_ * 0.22f + pebble_l_ * 0.14f + chassis_rumble * 0.16f) * intensity;
+      offroad_r = (gravel_hi_r_ * 0.22f + pebble_r_ * 0.14f + chassis_rumble * 0.14f) * intensity;
+    }
+
+    // --- Stereo Doppler passing-traffic air whoosh (FH2-27) ---
+    float traffic_l = 0.0f;
+    float traffic_r = 0.0f;
+    if (smooth_traffic_passby_ > 0.05f) {
+      const double d = static_cast<double>(smooth_traffic_doppler_);
+      // Smooth approaching (+) -> receding (-) bandpass sweep (~1020 Hz -> 480 Hz -> 206 Hz).
+      const double doppler_hz = std::clamp(480.0 * (1.0 + 0.85 * d + 0.28 * d * d), 180.0, 1100.0);
+      const float traf_f =
+          std::clamp(static_cast<float>(2.0 * std::sin(0.5 * kTwoPi * doppler_hz * inv_sr)), 0.015f, 0.72f);
+      const float traf_src = next_noise(rng_state_);
+      const float traf_hp = traf_src - traffic_bp_y2_ - 0.58f * traffic_bp_y1_;
+      traffic_bp_y1_ += traf_f * traf_hp;
+      traffic_bp_y2_ += traf_f * traffic_bp_y1_;
+      const float whoosh = std::clamp(traffic_bp_y1_, -1.5f, 1.5f);
+
+      const double hum_hz = std::clamp(145.0 * (1.0 + 0.45 * d), 70.0, 260.0);
+      phase_traffic_ += kTwoPi * hum_hz * inv_sr;
+      if (phase_traffic_ >= kTwoPi) phase_traffic_ -= kTwoPi;
+      const float hum = static_cast<float>(std::sin(phase_traffic_));
+
+      const float pass_sig = (whoosh * 0.24f + hum * 0.055f) * smooth_traffic_passby_;
+      const float pan_r = std::clamp(0.5f + 0.36f * smooth_traffic_doppler_, 0.12f, 0.88f);
+      traffic_l = pass_sig * (1.0f - pan_r) * 1.45f;
+      traffic_r = pass_sig * pan_r * 1.45f;
+    }
+
     // --- VO ducking envelope ---
     float duck_target = 1.0f;
     if (vo_duck_remaining_samples_ > 0u) {
@@ -989,8 +1321,8 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
     // --- Stereo mixdown + subtle cockpit reverb sheen + master soft limiter ---
     const float sfx_center =
         exhaust + intake + whine + pop_sig + turbo_sig + tyre_sig + curb_sig + wind_sig + thud_sig;
-    float dry_l = sfx_center + intake * 0.14f - exhaust * 0.07f + wind_sig * 0.18f;
-    float dry_r = sfx_center - intake * 0.14f + exhaust * 0.07f - wind_sig * 0.18f;
+    float dry_l = sfx_center + intake * 0.14f - exhaust * 0.07f + wind_sig * 0.18f + offroad_l + traffic_l;
+    float dry_r = sfx_center - intake * 0.14f + exhaust * 0.07f - wind_sig * 0.18f + offroad_r + traffic_r;
 
     const float wet = rt_profile_.cockpit_reverb_wet * 0.16f;
     reverb_l_ += (dry_r - reverb_l_) * kReverbAlpha;
@@ -1018,6 +1350,15 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
   wind_lp2_ = flush_denormal(wind_lp2_);
   pop_lp_ = flush_denormal(pop_lp_);
   thud_lp_ = flush_denormal(thud_lp_);
+  gravel_lp_l_ = flush_denormal(gravel_lp_l_);
+  gravel_lp_r_ = flush_denormal(gravel_lp_r_);
+  gravel_hi_l_ = flush_denormal(gravel_hi_l_);
+  gravel_hi_r_ = flush_denormal(gravel_hi_r_);
+  pebble_l_ = flush_denormal(pebble_l_);
+  pebble_r_ = flush_denormal(pebble_r_);
+  chassis_lp_ = flush_denormal(chassis_lp_);
+  traffic_bp_y1_ = flush_denormal(traffic_bp_y1_);
+  traffic_bp_y2_ = flush_denormal(traffic_bp_y2_);
   reverb_l_ = flush_denormal(reverb_l_);
   reverb_r_ = flush_denormal(reverb_r_);
 

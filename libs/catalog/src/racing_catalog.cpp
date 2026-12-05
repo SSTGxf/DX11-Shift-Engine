@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <set>
@@ -48,6 +49,41 @@ int64_t col_i64(sqlite3_stmt* st, int idx, int64_t fallback = 0) {
 double col_f64(sqlite3_stmt* st, int idx, double fallback = 0.0) {
   if (idx < 0 || sqlite3_column_type(st, idx) == SQLITE_NULL) return fallback;
   return sqlite3_column_double(st, idx);
+}
+
+bool col_has_value(sqlite3_stmt* st, int idx) {
+  return idx >= 0 && sqlite3_column_type(st, idx) != SQLITE_NULL;
+}
+
+constexpr double kPi = 3.14159265358979323846;
+
+int32_t normalize_performance_index(double raw) {
+  if (!std::isfinite(raw) || raw <= 0.0) return 0;
+  if (raw <= 1.5) {
+    return std::clamp(static_cast<int32_t>(std::lround(raw * 999.0)), 100, 999);
+  }
+  return static_cast<int32_t>(std::lround(raw));
+}
+
+double normalize_curb_weight_kg(double raw) {
+  if (!std::isfinite(raw) || raw <= 0.0) return 0.0;
+  return (raw > 1.0 && raw < 100.0) ? (raw * 100.0) : raw;
+}
+
+std::vector<double> synthesize_gear_ratios(int32_t num_gears) {
+  switch (std::clamp(num_gears, 4, 8)) {
+    case 4:
+      return {3.25, 1.98, 1.34, 0.96};
+    case 5:
+      return {3.35, 2.05, 1.42, 1.05, 0.82};
+    case 7:
+      return {3.68, 2.42, 1.76, 1.36, 1.08, 0.88, 0.72};
+    case 8:
+      return {4.20, 2.78, 2.00, 1.52, 1.21, 0.98, 0.81, 0.67};
+    case 6:
+    default:
+      return {3.42, 2.18, 1.54, 1.18, 0.94, 0.76};
+  }
 }
 
 std::vector<std::string> list_schema_tables(sqlite3* db, std::string_view schema) {
@@ -422,6 +458,11 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
     const int c_uni = sel.pick({"IsUnicorn"});
     const int c_liv = sel.pick({"HasLivery"});
     const int c_rliv = sel.pick({"HasRaceLivery"});
+    const int c_r_spd = sel.pick({"SpeedRating"});
+    const int c_r_hnd = sel.pick({"HandlingRating"});
+    const int c_r_acc = sel.pick({"AccelerationRating"});
+    const int c_r_lnc = sel.pick({"LaunchRating"});
+    const int c_r_brk = sel.pick({"BrakingRating"});
     if (!sel.selected.empty()) {
       const std::string sql = "SELECT " + sel.select_list() + " FROM " + quote_id(it->second);
       sqlite3_stmt* st = nullptr;
@@ -436,18 +477,32 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
           c.media_name = col_text(st, c_media);
           c.class_id = static_cast<int32_t>(col_i64(st, c_cls));
           c.base_cost = static_cast<int32_t>(col_i64(st, c_cost));
-          c.performance_index = static_cast<int32_t>(col_i64(st, c_pi));
+          c.performance_index = col_has_value(st, c_pi) ? normalize_performance_index(col_f64(st, c_pi)) : 0;
           c.drive_type_id = static_cast<int32_t>(col_i64(st, c_drive));
           c.region_id = static_cast<int32_t>(col_i64(st, c_region));
           c.country_id = static_cast<int32_t>(col_i64(st, c_country));
           c.stock_wheel_id = col_i64(st, c_wheel);
           c.gauge_id = col_i64(st, c_gauge);
-          c.curb_weight = col_f64(st, c_weight);
+          c.curb_weight = normalize_curb_weight_kg(col_f64(st, c_weight));
           c.selectable = col_i64(st, c_sel, 1) != 0;
           c.drivable = col_i64(st, c_drv, 1) != 0;
           c.unicorn = col_i64(st, c_uni, 0) != 0;
           c.has_livery = col_i64(st, c_liv, 0) != 0;
           c.race_livery = col_i64(st, c_rliv, 0) != 0;
+          auto read_rating = [&](int idx, bool& any_valid) -> float {
+            if (!col_has_value(st, idx)) return 0.0f;
+            const double v = col_f64(st, idx);
+            if (!std::isfinite(v)) return 0.0f;
+            any_valid = true;
+            return static_cast<float>(std::clamp(v, 0.0, 10.0));
+          };
+          bool any_rating = false;
+          c.ratings_0_10[0] = read_rating(c_r_spd, any_rating);
+          c.ratings_0_10[1] = read_rating(c_r_hnd, any_rating);
+          c.ratings_0_10[2] = read_rating(c_r_acc, any_rating);
+          c.ratings_0_10[3] = read_rating(c_r_lnc, any_rating);
+          c.ratings_0_10[4] = read_rating(c_r_brk, any_rating);
+          c.has_ratings = any_rating;
           car_by_id_[c.id] = cars_.size();
           if (!c.media_name.empty()) car_by_media_[to_lower_ascii(c.media_name)] = cars_.size();
           cars_.push_back(std::move(c));
@@ -580,6 +635,295 @@ const CatalogMake* ForzaSqliteCatalog::find_make(int64_t id) const {
 const CatalogTrack* ForzaSqliteCatalog::find_track(int64_t id) const {
   auto it = track_by_id_.find(id);
   return it == track_by_id_.end() ? nullptr : &tracks_[it->second];
+}
+
+CatalogCarPhysics ForzaSqliteCatalog::query_car_physics(int64_t car_id) const {
+  CatalogCarPhysics out;
+  if (!state_->db) return out;
+
+  auto table_it = state_->table_exact.find("data_car");
+  auto cols_it = state_->cols_by_table_lower.find("data_car");
+  if (table_it == state_->table_exact.end() || cols_it == state_->cols_by_table_lower.end()) {
+    return out;
+  }
+
+  ColSelector sel(cols_it->second);
+  const int c_id = sel.pick({"Id", "ID"});
+  if (c_id < 0) return out;
+  const std::string id_col = sel.selected[static_cast<size_t>(c_id)];
+
+  const int c_weight = sel.pick({"CurbWeight"});
+  const int c_wdist = sel.pick({"WeightDistribution"});
+  const int c_gears = sel.pick({"NumGears"});
+  const int c_drive = sel.pick({"DriveTypeID"});
+  const int c_power = sel.pick({"SimPeakPower"});
+  const int c_torque = sel.pick({"SimPeakTorque"});
+  const int c_redline = sel.pick({"SimRedlineAngVel"});
+  const int c_peak_ang = sel.pick({"SimPeakAngVel"});
+  const int c_drag = sel.pick({"BodyAeroLongitudinalDrag"});
+  const int c_df_front = sel.pick({"BodyAeroForwardDownforceFront"});
+  const int c_df_rear = sel.pick({"BodyAeroForwardDownforceRear"});
+  const int c_off_pow = sel.pick({"OffRoadEnginePowerScale"});
+  const int c_off_fgrip = sel.pick({"OffRoadFrontWheelGripScale"});
+  const int c_off_rgrip = sel.pick({"OffRoadRearWheelGripScale"});
+  const int c_lat_g = sel.pick({"SimLatGees120MPH"});
+  const int c_top_spd = sel.pick({"SimTopSpeed"});
+  const int c_pi = sel.pick({"PerformanceIndex"});
+
+  const std::string sql =
+      "SELECT " + sel.select_list() + " FROM " + quote_id(table_it->second) + " WHERE " + quote_id(id_col) +
+      " = ? LIMIT 1";
+  sqlite3_stmt* st = nullptr;
+  if (sqlite3_prepare_v2(state_->db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return out;
+  sqlite3_bind_int64(st, 1, car_id);
+  if (sqlite3_step(st) != SQLITE_ROW) {
+    sqlite3_finalize(st);
+    return out;
+  }
+
+  out.car_id = car_id;
+  bool got_core_physics = false;
+
+  if (col_has_value(st, c_weight)) {
+    const double w = col_f64(st, c_weight);
+    if (std::isfinite(w)) {
+      if (w > 1.0 && w < 100.0) {
+        out.mass_kg = w * 100.0;
+        got_core_physics = true;
+      } else if (w >= 300.0) {
+        out.mass_kg = w;
+        got_core_physics = true;
+      }
+    }
+  }
+
+  if (col_has_value(st, c_wdist)) {
+    const double wd = col_f64(st, c_wdist);
+    if (std::isfinite(wd)) {
+      if (wd > 0.20 && wd < 0.85) {
+        out.weight_dist_front = wd;
+      } else if (wd > 20.0 && wd < 85.0) {
+        out.weight_dist_front = wd * 0.01;
+      }
+    }
+  }
+
+  if (col_has_value(st, c_gears)) {
+    const int64_t g = col_i64(st, c_gears);
+    if (g >= 4 && g <= 8) out.num_gears = static_cast<int32_t>(g);
+  }
+
+  if (col_has_value(st, c_drive)) {
+    const int64_t dt = col_i64(st, c_drive);
+    out.drive_type = (dt == 1) ? 0 : ((dt == 3) ? 2 : 1);
+  }
+
+  if (col_has_value(st, c_power)) {
+    const double raw_p = col_f64(st, c_power);
+    if (std::isfinite(raw_p) && raw_p > 0.0) {
+      double kw = raw_p;
+      if (raw_p > 25000.0) {
+        kw = raw_p * 0.001;
+      } else if (raw_p > 20.0) {
+        kw = raw_p * 0.1;
+      }
+      out.peak_power_kw = std::clamp(kw, 45.0, 1200.0);
+      got_core_physics = true;
+    }
+  }
+
+  if (col_has_value(st, c_torque)) {
+    const double raw_t = col_f64(st, c_torque);
+    if (std::isfinite(raw_t) && raw_t > 0.0) {
+      const double nm = (raw_t < 30.0) ? (raw_t * 100.0) : raw_t;
+      out.peak_torque_nm = std::clamp(nm, 80.0, 1800.0);
+    }
+  }
+
+  if (col_has_value(st, c_redline)) {
+    const double raw_r = col_f64(st, c_redline);
+    if (std::isfinite(raw_r) && raw_r > 100.0) {
+      const double rpm = (raw_r < 2000.0) ? (raw_r * 60.0 / (2.0 * kPi)) : raw_r;
+      out.redline_rpm = std::clamp(rpm, 4500.0, 11500.0);
+      out.rev_limit_rpm = out.redline_rpm + 350.0;
+      got_core_physics = true;
+    }
+  } else if (col_has_value(st, c_peak_ang)) {
+    const double raw_p = col_f64(st, c_peak_ang);
+    if (std::isfinite(raw_p) && raw_p > 100.0) {
+      const double peak_rpm = (raw_p < 2000.0) ? (raw_p * 60.0 / (2.0 * kPi)) : raw_p;
+      out.redline_rpm = std::clamp(peak_rpm * 1.12, 4500.0, 11500.0);
+      out.rev_limit_rpm = out.redline_rpm + 350.0;
+      got_core_physics = true;
+    }
+  }
+
+  if (col_has_value(st, c_drag)) {
+    const double raw_drag = col_f64(st, c_drag);
+    if (std::isfinite(raw_drag) && raw_drag > 0.0) {
+      if (raw_drag > 5.0) {
+        // ForzaTech BodyAeroLongitudinalDrag is in kgf at 150 mph (67.056 m/s).
+        constexpr double kAero = 9.80665 / (67.056 * 67.056);
+        const double drag_quad = raw_drag * kAero;
+        const double cd = drag_quad / (0.5 * 1.225 * out.frontal_area_m2);
+        out.drag_coeff = std::clamp(cd, 0.20, 0.75);
+      } else if (raw_drag > 0.10 && raw_drag <= 1.5) {
+        out.drag_coeff = std::clamp(raw_drag, 0.20, 0.75);
+      }
+    }
+  }
+
+  if (col_has_value(st, c_df_front)) {
+    const double raw_df = col_f64(st, c_df_front);
+    if (std::isfinite(raw_df)) {
+      out.front_downforce_n = std::clamp(raw_df * 9.80665, 0.0, 10000.0);
+    }
+  }
+
+  if (col_has_value(st, c_df_rear)) {
+    const double raw_df = col_f64(st, c_df_rear);
+    if (std::isfinite(raw_df)) {
+      out.rear_downforce_n = std::clamp(raw_df * 9.80665, 0.0, 10000.0);
+    }
+  }
+
+  if (col_has_value(st, c_off_pow)) {
+    const double v = col_f64(st, c_off_pow);
+    if (std::isfinite(v) && v > 0.05) out.offroad_power_scale = std::clamp(v, 0.35, 1.50);
+  }
+  if (col_has_value(st, c_off_fgrip)) {
+    const double v = col_f64(st, c_off_fgrip);
+    if (std::isfinite(v) && v > 0.05) out.offroad_front_grip_scale = std::clamp(v, 0.35, 1.50);
+  }
+  if (col_has_value(st, c_off_rgrip)) {
+    const double v = col_f64(st, c_off_rgrip);
+    if (std::isfinite(v) && v > 0.05) out.offroad_rear_grip_scale = std::clamp(v, 0.35, 1.50);
+  }
+
+  const double lat_g = col_has_value(st, c_lat_g) ? col_f64(st, c_lat_g) : 0.0;
+  const int32_t pi = col_has_value(st, c_pi) ? normalize_performance_index(col_f64(st, c_pi)) : 0;
+  if (std::isfinite(lat_g) && lat_g > 0.40 && lat_g < 3.0) {
+    out.tyre_grip_scale = std::clamp(0.94 + (lat_g - 0.75) * 0.40, 0.94, 1.28);
+  } else if (pi > 0) {
+    const double t = std::clamp((static_cast<double>(pi) - 200.0) / 799.0, 0.0, 1.0);
+    out.tyre_grip_scale = std::clamp(0.94 + t * 0.34, 0.94, 1.28);
+  }
+
+  const double raw_top_spd = col_has_value(st, c_top_spd) ? col_f64(st, c_top_spd) : 0.0;
+  sqlite3_finalize(st);
+
+  // Query stock gear ratios and final drive from List_UpgradeDrivetrainTransmission when present.
+  bool loaded_final_drive = false;
+  auto tr_tbl = state_->table_exact.find("list_upgradedrivetraintransmission");
+  auto tr_cols = state_->cols_by_table_lower.find("list_upgradedrivetraintransmission");
+  if (tr_tbl != state_->table_exact.end() && tr_cols != state_->cols_by_table_lower.end()) {
+    int64_t lookup_key = car_id;
+    std::string key_col;
+
+    // Resolve DrivetrainID via List_UpgradeDrivetrain if present.
+    auto dt_tbl = state_->table_exact.find("list_upgradedrivetrain");
+    auto dt_cols = state_->cols_by_table_lower.find("list_upgradedrivetrain");
+    if (dt_tbl != state_->table_exact.end() && dt_cols != state_->cols_by_table_lower.end() &&
+        has_column(tr_tbl->second, "DrivetrainID")) {
+      ColSelector dt_sel(dt_cols->second);
+      const int dt_ord = dt_sel.pick({"Ordinal", "CarID"});
+      const int dt_id = dt_sel.pick({"DrivetrainID"});
+      const int dt_stock = dt_sel.pick({"IsStock"});
+      if (dt_ord >= 0 && dt_id >= 0) {
+        std::string dt_sql = "SELECT " + quote_id(dt_sel.selected[static_cast<size_t>(dt_id)]) + " FROM " +
+                             quote_id(dt_tbl->second) + " WHERE " +
+                             quote_id(dt_sel.selected[static_cast<size_t>(dt_ord)]) + " = ?";
+        if (dt_stock >= 0) {
+          dt_sql += " AND " + quote_id(dt_sel.selected[static_cast<size_t>(dt_stock)]) + " = 1";
+        }
+        dt_sql += " LIMIT 1";
+        sqlite3_stmt* dt_st = nullptr;
+        if (sqlite3_prepare_v2(state_->db, dt_sql.c_str(), -1, &dt_st, nullptr) == SQLITE_OK) {
+          sqlite3_bind_int64(dt_st, 1, car_id);
+          if (sqlite3_step(dt_st) == SQLITE_ROW && sqlite3_column_type(dt_st, 0) != SQLITE_NULL) {
+            lookup_key = sqlite3_column_int64(dt_st, 0);
+            key_col = "DrivetrainID";
+          }
+          sqlite3_finalize(dt_st);
+        }
+      }
+    }
+    if (key_col.empty()) {
+      if (has_column(tr_tbl->second, "Ordinal")) {
+        key_col = "Ordinal";
+      } else if (has_column(tr_tbl->second, "CarID")) {
+        key_col = "CarID";
+      }
+    }
+
+    if (!key_col.empty()) {
+      ColSelector tr_sel(tr_cols->second);
+      const int t_key = tr_sel.pick({key_col});
+      const int t_stock = tr_sel.pick({"IsStock"});
+      const int t_fd = tr_sel.pick({"FinalDriveRatio"});
+      const int t_ng = tr_sel.pick({"NumGears"});
+      const int t_g0 = tr_sel.pick({"GearRatio0"});
+      int t_g[8];
+      for (int i = 0; i < 8; ++i) {
+        const std::string gname = "GearRatio" + std::to_string(i + 1);
+        t_g[i] = tr_sel.pick({gname});
+      }
+      if (t_key >= 0 && !tr_sel.selected.empty()) {
+        std::string tr_sql = "SELECT " + tr_sel.select_list() + " FROM " + quote_id(tr_tbl->second) + " WHERE " +
+                             quote_id(tr_sel.selected[static_cast<size_t>(t_key)]) + " = ?";
+        if (t_stock >= 0) {
+          tr_sql += " AND " + quote_id(tr_sel.selected[static_cast<size_t>(t_stock)]) + " = 1";
+        }
+        tr_sql += " LIMIT 1";
+        sqlite3_stmt* tr_st = nullptr;
+        if (sqlite3_prepare_v2(state_->db, tr_sql.c_str(), -1, &tr_st, nullptr) == SQLITE_OK) {
+          sqlite3_bind_int64(tr_st, 1, lookup_key);
+          if (sqlite3_step(tr_st) == SQLITE_ROW) {
+            if (col_has_value(tr_st, t_fd)) {
+              const double fd = col_f64(tr_st, t_fd);
+              if (std::isfinite(fd) && fd > 1.5 && fd < 7.0) {
+                out.final_drive = fd;
+                loaded_final_drive = true;
+              }
+            }
+            const bool ng_includes_rev = col_has_value(tr_st, t_g0) && col_f64(tr_st, t_g0) < 0.0;
+            const int max_gears = col_has_value(tr_st, t_ng)
+                                      ? std::clamp(static_cast<int>(col_i64(tr_st, t_ng)) - (ng_includes_rev ? 1 : 0),
+                                                   4, 8)
+                                      : 8;
+            std::vector<double> ratios;
+            for (int i = 0; i < max_gears && i < 8; ++i) {
+              if (!col_has_value(tr_st, t_g[i])) continue;
+              const double r = col_f64(tr_st, t_g[i]);
+              if (std::isfinite(r) && r > 0.3 && r < 7.0) ratios.push_back(r);
+            }
+            if (ratios.size() >= 4) {
+              out.gear_ratios = std::move(ratios);
+              out.num_gears = static_cast<int32_t>(out.gear_ratios.size());
+            }
+          }
+          sqlite3_finalize(tr_st);
+        }
+      }
+    }
+  }
+
+  if (out.gear_ratios.empty()) {
+    out.num_gears = std::clamp(out.num_gears, 4, 8);
+    out.gear_ratios = synthesize_gear_ratios(out.num_gears);
+  }
+
+  if (!loaded_final_drive && std::isfinite(raw_top_spd) && raw_top_spd > 25.0 && !out.gear_ratios.empty()) {
+    const double v_top_mps = (raw_top_spd > 140.0) ? (raw_top_spd * 0.44704) : raw_top_spd;
+    const double omega_eng = out.redline_rpm * (2.0 * kPi / 60.0);
+    const double omega_wheel = v_top_mps / 0.33;
+    if (omega_wheel > 1.0 && out.gear_ratios.back() > 0.2) {
+      out.final_drive = std::clamp((omega_eng / omega_wheel) / out.gear_ratios.back(), 2.50, 4.80);
+    }
+  }
+
+  out.loaded_from_db = got_core_physics;
+  return out;
 }
 
 }  // namespace shift::catalog

@@ -681,6 +681,199 @@ void test_render_wav_capture() {
   }
 }
 
+void test_fh2_radio_lst_parsing() {
+  const std::string music_lst =
+      "Z:\\Media\\Src\\Audio\\Radio\\music\\Blank.wav, quality=0, fsound_loop_off\r\n"
+      "Z:\\Media\\Src\\Audio\\Radio\\music\\autoshow\\HZ2_AutoShow_DukeDumont_IGotU.wav, quality=0, fsound_loop_off\r\n"
+      "Z:\\Media\\Src\\Audio\\Radio\\music\\r1\\HZ2_R1_Chvrches_TheMotherWeShare.wav, quality=0, fsound_loop_off\n"
+      "Z:\\Media\\Src\\Audio\\Radio\\music\\r2\\HZ2_R2_EricPrydz_Liberate.wav, quality=0, fsound_loop_off\n"
+      "Z:\\Media\\Src\\Audio\\Radio\\music\\Blank.wav, quality=0, fsound_loop_off\n"
+      "Z:\\Media\\Src\\Audio\\Radio\\music\\r3\\HZ2_R3_TheClash_TrainInVain.wav, quality=0, fsound_loop_off\n"
+      "Z:\\Media\\Src\\Audio\\Radio\\music\\r4\\HZ2_R4_LondonElektricity_JustOneSecond.wav, quality=0, fsound_loop_off\n"
+      "Z:\\Media\\Src\\Audio\\Radio\\music\\r5\\HZ2_R5_DJShadow_SixDays.wav, quality=0, fsound_loop_off\n"
+      "Z:\\Media\\Src\\Audio\\Radio\\music\\r6\\HZ2_R6_Vivaldi_FourSeasonsSpring.wav, quality=0, fsound_loop_off\n"
+      "Z:\\Media\\Src\\Audio\\Radio\\music\\prerace\\HZ2_PreRace_M83_MidnightCity.wav, quality=0, fsound_loop_off\n"
+      "Z:\\Media\\Src\\Audio\\Radio\\music\\paintshop\\HZ2_PaintShop_Phoenix_1901.wav, quality=0, fsound_loop_off\n";
+
+  const auto tracks = audio::parse_fh2_radio_music_lst(music_lst);
+  CHECK(tracks.size() == 9u);
+  if (tracks.size() == 9u) {
+    // Subsound 0 was Blank, so first playable track has exact 0-based FSB index 1.
+    CHECK(tracks[0].fsb_subsound_index == 1);
+    CHECK(tracks[0].station == "Festival Autoshow");
+    CHECK(tracks[0].artist == "Duke Dumont");
+    CHECK(tracks[0].title == "I Got U");
+
+    CHECK(tracks[1].fsb_subsound_index == 2);
+    CHECK(tracks[1].station == "Horizon Pulse");
+    CHECK(tracks[1].artist == "Chvrches");
+    CHECK(tracks[1].title == "The Mother We Share");
+
+    CHECK(tracks[2].fsb_subsound_index == 3);
+    CHECK(tracks[2].station == "Horizon Bass Arena");
+    CHECK(tracks[2].artist == "Eric Prydz");
+    CHECK(tracks[2].title == "Liberate");
+
+    // Subsound 4 was Blank -> r3 jumps cleanly to index 5.
+    CHECK(tracks[3].fsb_subsound_index == 5);
+    CHECK(tracks[3].station == "Horizon XS");
+    CHECK(tracks[3].artist == "The Clash");
+    CHECK(tracks[3].title == "Train In Vain");
+
+    CHECK(tracks[4].fsb_subsound_index == 6);
+    CHECK(tracks[4].station == "Hospital Records");
+    CHECK(tracks[4].artist == "London Elektricity");
+    CHECK(tracks[4].title == "Just One Second");
+
+    CHECK(tracks[5].fsb_subsound_index == 7);
+    CHECK(tracks[5].station == "Ninja Tune");
+    CHECK(tracks[5].artist == "DJ Shadow");
+    CHECK(tracks[5].title == "Six Days");
+
+    CHECK(tracks[6].fsb_subsound_index == 8);
+    CHECK(tracks[6].station == "Levante FM");
+    CHECK(tracks[6].artist == "Vivaldi");
+    CHECK(tracks[6].title == "Four Seasons Spring");
+
+    CHECK(tracks[7].fsb_subsound_index == 9);
+    CHECK(tracks[7].station == "Festival Pre-Race");
+    CHECK(tracks[7].artist == "M83");
+    CHECK(tracks[7].title == "Midnight City");
+
+    CHECK(tracks[8].fsb_subsound_index == 10);
+    CHECK(tracks[8].station == "Festival Paintshop");
+    CHECK(tracks[8].artist == "Phoenix");
+    CHECK(tracks[8].title == "1901");
+  }
+
+  const std::string vo_lst =
+      "r1\\HZ2_VO_Stinger_HorizonPulse_01.wav, quality=0, fsound_loop_off\n"
+      "Blank.wav, quality=0, fsound_loop_off\n"
+      "r2\\HZ2_VO_Stinger_HorizonBassArena_01.wav, quality=0, fsound_loop_off\n"
+      "festival\\HZ2_VO_Ben_RoadTripIntro_01.wav, quality=0, fsound_loop_off\n";
+
+  const auto vo_cues = audio::parse_fh2_radio_vo_lst(vo_lst);
+  CHECK(vo_cues.size() == 3u);
+  if (vo_cues.size() == 3u) {
+    CHECK(vo_cues[0].fsb_subsound_index == 0);
+    CHECK(vo_cues[0].station == "Horizon Pulse");
+    CHECK(vo_cues[0].is_stinger);
+
+    CHECK(vo_cues[1].fsb_subsound_index == 2);
+    CHECK(vo_cues[1].station == "Horizon Bass Arena");
+    CHECK(vo_cues[1].is_stinger);
+
+    CHECK(vo_cues[2].fsb_subsound_index == 3);
+    CHECK(vo_cues[2].artist == "Ben");
+    CHECK(!vo_cues[2].is_stinger);
+  }
+}
+
+void test_fh2_offroad_gravel_and_traffic_doppler() {
+  audio::LiveMultiTitleMixer mixer;
+  mixer.configure(audio::audio_profile_for_game("fh2"), 48000);
+  mixer.set_master_volume(1.0f);
+
+  constexpr size_t kFrames = 4800;  // 100 ms
+  std::vector<float> settle(kFrames * 2u, 0.0f);
+  std::vector<float> buf(kFrames * 2u, 0.0f);
+
+  // Isolate off-road & traffic layers with engine off and no music.
+  audio::LiveAudioTelemetry tel{};
+  tel.rpm = 0.0;
+  tel.throttle = 0.0;
+  tel.speed_mps = 0.0;
+  tel.offroad_surface_01 = 0.0f;
+  tel.traffic_passby_01 = 0.0f;
+  tel.traffic_doppler_shift = 0.0f;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(settle.data(), kFrames);
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+  const auto silent_m = analyze_stereo(buf);
+  CHECK(silent_m.all_finite);
+  CHECK(silent_m.rms < 1.0e-4f);
+
+  // 1. Off-road gravel / dirt tyre crunch + chassis rumble at driving speed.
+  tel.speed_mps = 26.0;
+  tel.offroad_surface_01 = 0.90f;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(settle.data(), kFrames);
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+  const auto gravel_m = analyze_stereo(buf);
+  CHECK(gravel_m.all_finite);
+  CHECK(gravel_m.peak <= 0.985f);
+  CHECK(gravel_m.rms > 0.015f);
+
+  // Confirm stereo decorrelation between L and R gravel spray.
+  double diff_sq = 0.0;
+  for (size_t i = 0; i < kFrames; ++i) {
+    const double d = static_cast<double>(buf[i * 2u] - buf[i * 2u + 1u]);
+    diff_sq += d * d;
+  }
+  const double stereo_diff_rms = std::sqrt(diff_sq / static_cast<double>(kFrames));
+  CHECK(stereo_diff_rms > 0.005);
+
+  // 2. Traffic Doppler pass-by: approaching (+) vs receding (-).
+  tel.offroad_surface_01 = 0.0f;
+  tel.speed_mps = 0.0;
+  tel.traffic_passby_01 = 0.90f;
+  tel.traffic_doppler_shift = 0.85f;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(settle.data(), kFrames);
+  std::vector<float> approach_buf(kFrames * 2u, 0.0f);
+  mixer.render_interleaved_f32(approach_buf.data(), kFrames);
+  const auto app_m = analyze_stereo(approach_buf);
+  CHECK(app_m.all_finite);
+  CHECK(app_m.peak <= 0.985f);
+  CHECK(app_m.rms > 0.015f);
+
+  tel.traffic_doppler_shift = -0.85f;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(settle.data(), kFrames);
+  std::vector<float> recede_buf(kFrames * 2u, 0.0f);
+  mixer.render_interleaved_f32(recede_buf.data(), kFrames);
+  const auto rec_m = analyze_stereo(recede_buf);
+  CHECK(rec_m.all_finite);
+  CHECK(rec_m.peak <= 0.985f);
+  CHECK(rec_m.rms > 0.015f);
+
+  // Approaching traffic has higher Doppler pitch (more zero-crossings) and right-biased pan vs left-biased receding.
+  const int app_zc = count_left_zero_crossings(approach_buf);
+  const int rec_zc = count_left_zero_crossings(recede_buf);
+  CHECK(app_zc > rec_zc);
+
+  auto chan_rms = [](const std::vector<float>& stereo, size_t ch) {
+    double s2 = 0.0;
+    const size_t n = stereo.size() / 2u;
+    for (size_t i = 0; i < n; ++i) {
+      const double v = static_cast<double>(stereo[i * 2u + ch]);
+      s2 += v * v;
+    }
+    return std::sqrt(s2 / static_cast<double>(std::max<size_t>(1u, n)));
+  };
+  CHECK(chan_rms(approach_buf, 1u) > chan_rms(approach_buf, 0u));
+  CHECK(chan_rms(recede_buf, 0u) > chan_rms(recede_buf, 1u));
+
+  // 3. Full combined FH2 stereo mix (engine bank + music + off-road gravel + Doppler traffic) stays bounded.
+  auto bank = make_synthetic_engine_bank("fh2_huracan_v10", true);
+  auto music = make_stereo_sine(48000, 4800, 392.0, 493.88, 0.55f);
+  mixer.set_engine_sample_bank(bank);
+  mixer.set_music_pcm(music, 48000, "Duke Dumont - I Got U", "Horizon Pulse");
+  tel.rpm = 6400.0;
+  tel.throttle = 1.0;
+  tel.speed_mps = 42.0;
+  tel.slip_mag = 0.55;
+  tel.offroad_surface_01 = 0.85f;
+  tel.traffic_passby_01 = 0.85f;
+  tel.traffic_doppler_shift = 0.45f;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+  const auto full_m = analyze_stereo(buf);
+  CHECK(full_m.all_finite);
+  CHECK(full_m.peak <= 0.985f);
+  CHECK(full_m.rms > 0.05f);
+}
+
 }  // namespace
 
 int main() {
@@ -692,6 +885,8 @@ int main() {
   test_engine_sample_bank_lock_free_hotswap();
   test_engine_bank_gearshift_turbo_and_tyre_samples();
   test_render_wav_capture();
+  test_fh2_radio_lst_parsing();
+  test_fh2_offroad_gravel_and_traffic_doppler();
 
   if (g_failures == 0) {
     std::printf("multi_game_audio_tests: ALL PASSED\n");

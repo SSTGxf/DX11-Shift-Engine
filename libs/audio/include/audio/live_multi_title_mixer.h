@@ -38,6 +38,9 @@ struct LiveAudioTelemetry {
   uint8_t surface = 0;  // 0=asphalt, 1=dirt/gravel, 2=grass, 3=curb/cobble, 4=metal/bridge, 5=mud
   bool handbrake = false;
   float active_aero = 0.0f;
+  float offroad_surface_01 = 0.0f;    // [0..1] gravel/dirt/vineyard surface intensity
+  float traffic_passby_01 = 0.0f;     // [0..1] nearby oncoming/passing traffic whoosh intensity
+  float traffic_doppler_shift = 0.0f; // [-1..+1] approaching (+) -> receding (-) pitch shift
 };
 
 static_assert(std::is_trivially_copyable_v<LiveAudioTelemetry>,
@@ -77,6 +80,25 @@ bool decode_mp3_stereo_interleaved(std::span<const uint8_t> mp3_bytes,
                                    std::vector<float>& stereo_out,
                                    int& out_rate,
                                    std::string* error = nullptr);
+
+// Parsed entry from an FH2 FMOD Designer .lst manifest (`radio_music.lst` / `radio_vo_en.lst`).
+// `fsb_subsound_index` preserves the exact 0-based 1:1 subsound index inside the paired .fsb bank.
+struct Fh2RadioLstEntry {
+  int fsb_subsound_index = -1;
+  std::string station;
+  std::string artist;
+  std::string title;
+  std::string raw_path;
+  bool is_stinger = false;
+};
+
+// Parses FH2 `radio_music.lst`, skipping Blank entries while tracking exact 0-based FSB subsound
+// indices, mapping station tokens (`r1`..`r6`, `autoshow`, `prerace`, `paintshop`, etc.), and
+// formatting clean human-readable `artist` + `title` strings from camelCase/underscore filenames.
+std::vector<Fh2RadioLstEntry> parse_fh2_radio_music_lst(std::string_view lst_text);
+
+// Parses FH2 `radio_vo_en.lst` for DJ station ident stingers and Ben/Ashley VO cues.
+std::vector<Fh2RadioLstEntry> parse_fh2_radio_vo_lst(std::string_view lst_text);
 
 // Drives a temporary LiveMultiTitleMixer configured with `profile`, optional
 // `engine_bank`, and optional pre-decoded stereo `music_pcm`, writing a stereo
@@ -235,6 +257,9 @@ class LiveMultiTitleMixer {
   double smooth_speed_ = 0.0;
   double smooth_slip_ = 0.0;
   float smooth_aero_ = 0.0f;
+  float smooth_offroad_ = 0.0f;
+  float smooth_traffic_passby_ = 0.0f;
+  float smooth_traffic_doppler_ = 0.0f;
   float smooth_engine_on_ = 1.0f;
   int prev_gear_ = 1;
   double prev_collision_impulse_ = 0.0;
@@ -248,6 +273,8 @@ class LiveMultiTitleMixer {
   double phase_curb_ = 0.0;
   double phase_aero_ = 0.0;
   double phase_thud_ = 0.0;
+  double phase_gravel_ = 0.0;
+  double phase_traffic_ = 0.0;
 
   float exhaust_lp_ = 0.0f;
   float coast_lp_ = 0.0f;
@@ -257,6 +284,15 @@ class LiveMultiTitleMixer {
   float wind_lp2_ = 0.0f;
   float pop_lp_ = 0.0f;
   float thud_lp_ = 0.0f;
+  float gravel_lp_l_ = 0.0f;
+  float gravel_lp_r_ = 0.0f;
+  float gravel_hi_l_ = 0.0f;
+  float gravel_hi_r_ = 0.0f;
+  float pebble_l_ = 0.0f;
+  float pebble_r_ = 0.0f;
+  float chassis_lp_ = 0.0f;
+  float traffic_bp_y1_ = 0.0f;
+  float traffic_bp_y2_ = 0.0f;
   float reverb_l_ = 0.0f;
   float reverb_r_ = 0.0f;
 
