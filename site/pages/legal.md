@@ -7,15 +7,15 @@ description: Clean-room policy, bring-your-own-disc requirements, automated prov
 
 # Legal
 
-Shift Engine distributes only independently written C++20 source code, shaders, build scripts, tools and documentation. Releases do **not** include *Forza Horizon*, extracted assets, executable modules, title updates, DLC packages, generated translations or any game data.
+Shift Engine distributes only independently written C++20 source code, shaders, build scripts, tools and documentation. Releases do **not** include *Forza Horizon*, *Forza Horizon 2*, *Forza Motorsport 3*, *Forza Motorsport 4*, extracted assets, executable modules, title updates, DLC packages, generated translations or any game data.
 
 ## Bring your own disc
 
-To play, you supply your own lawfully acquired copy of *Forza Horizon* (2012, Xbox 360), extracted to a local folder (`media/` and `default.xex`), plus any Title Update v4 or DLC packages you own.
+To play, you supply your own lawfully acquired Xbox 360 retail `.iso` images or extracted disc folders (*Forza Horizon*, *Forza Horizon 2*, or *Forza Motorsport 3*), plus any Disc 2 Content Install Discs, Title Updates, or DLC STFS packages you own.
 
-- Setup reads and bakes your files locally on your machine.
+- Shift Engine mounts `.iso` images and STFS packages read-only in memory (or builds local derived indexes such as `colorado.index` on your machine) and never modifies your discs.
 - Nothing downloads, uploads, shares or helps locate copyrighted game files.
-- Baked `.shiftbake` files, decoded stock audio banks and `colorado.index` are derived from your disc and must remain on your own devices.
+- Any locally cached indexes, `.shiftbake` files, or decoded audio banks derived from your discs must remain on your own devices.
 
 ## Independent implementation policy
 
@@ -39,8 +39,8 @@ Two automated checks enforce these boundaries:
 
 ## Licence and third-party notices
 
-Independently written code in this repository is licensed under the [GNU General Public License v3.0 or later](https://github.com/arcanite24/shift-engine/blob/main/LICENSE). That licence covers only Shift Engine's own code and grants no rights to *Forza Horizon* or any files you supply.
+Independently written code in this repository is licensed under the [GNU General Public License v3.0 or later](https://github.com/arcanite24/shift-engine/blob/main/LICENSE). That licence covers only Shift Engine's own code and grants no rights to *Forza Horizon*, *Forza Motorsport*, or any files you supply.
 
 Third-party libraries fetched at build time (`libmspack` LGPL-2.1, `SDL3` zlib, `Vulkan-Headers` Apache-2.0/MIT, `volk` MIT, `VulkanMemoryAllocator` MIT, `emdawnwebgpu` BSD-3-Clause, `SQLite` public domain, `stb` MIT/public domain, `dr_libs` MIT-0/public domain) are pinned in `cmake/Dependencies.cmake` and documented in [THIRD_PARTY_NOTICES.md](https://github.com/arcanite24/shift-engine/blob/main/THIRD_PARTY_NOTICES.md).
 
-Microsoft, Xbox, Turn 10 Studios, Playground Games and *Forza Horizon* are the property of their respective owners. Shift Engine is not affiliated with or endorsed by them. This page describes the project's policy and is not legal advice.
+Microsoft, Xbox, Turn 10 Studios, Playground Games, Sumo Digital, *Forza Horizon*, and *Forza Motorsport* are the property of their respective owners. Shift Engine is not affiliated with or endorsed by them. This page describes the project's policy and is not legal advice.

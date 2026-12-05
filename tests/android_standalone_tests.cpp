@@ -33,6 +33,8 @@
 #include "setup/on_device_baker.h"
 #include "setup/stfs.h"
 #include "setup/stream_reader.h"
+#include "setup/title_fingerprint.h"
+#include "setup/title_storage.h"
 #include "setup/xiso.h"
 
 namespace fs = std::filesystem;
@@ -913,12 +915,353 @@ void test_android_setup_pill_layout_contract() {
         ++native_count;
         pos = paren + 1;
       }
-      CHECK(native_count >= 13);
+      CHECK(native_count >= 17);
+
+      // Verify WebGPU multi-game OPFS selector contracts when source tree is accessible.
+      const fs::path web_bridge_h = probe / "apps" / "carview" / "webgpu" / "web_bridge.h";
+      const fs::path web_bridge_cpp = probe / "apps" / "carview" / "webgpu" / "web_bridge.cpp";
+      const fs::path play_js = probe / "site" / "play" / "play.js";
+      const fs::path play_html = probe / "site" / "play" / "index.html";
+      if (fs::is_regular_file(web_bridge_h) && fs::is_regular_file(web_bridge_cpp)) {
+        const std::string wbh = read_text(web_bridge_h);
+        const std::string wbc = read_text(web_bridge_cpp);
+        CHECK(wbh.find("opfs_root_for_title") != std::string::npos);
+        CHECK(wbc.find("#ifndef __EMSCRIPTEN__") != std::string::npos);
+        CHECK(wbc.find("fingerprint_iso") != std::string::npos);
+        CHECK(wbc.find("select_game") != std::string::npos);
+      }
+      if (fs::is_regular_file(play_js) && fs::is_regular_file(play_html)) {
+        const std::string pjs = read_text(play_js);
+        const std::string phtml = read_text(play_html);
+        CHECK(pjs.find("/shift-opfs/games/") != std::string::npos);
+        CHECK(pjs.find("select_game") != std::string::npos);
+        CHECK(phtml.find("data-game-id=\"fh1\"") != std::string::npos);
+        CHECK(phtml.find("data-game-id=\"fh2\"") != std::string::npos);
+        CHECK(phtml.find("data-game-id=\"fm3\"") != std::string::npos);
+        CHECK(phtml.find("data-game-id=\"fm4\"") != std::string::npos);
+      }
       break;
     }
     if (!probe.has_parent_path() || probe.parent_path() == probe) break;
     probe = probe.parent_path();
   }
+}
+
+// ---- Synthetic XEX2 + Multi-Game Title & Storage Tests (ARCH-41, ARCH-42) ---
+
+std::vector<uint8_t> build_synthetic_xex2(uint32_t title_id, uint8_t disc_number = 1, uint8_t disc_count = 1) {
+  std::vector<uint8_t> buf(64, 0);
+  std::memcpy(buf.data(), "XEX2", 4);
+  put_be32(buf, 20, 1u);           // 1 optional header
+  put_be32(buf, 24, 0x00040006u);  // Execution ID key
+  put_be32(buf, 28, 32u);          // offset to 24-byte execution ID payload
+  put_be32(buf, 32, 0x11223344u);  // media_id
+  put_be32(buf, 36, 0x00000001u);  // version
+  put_be32(buf, 40, 0x00000001u);  // base_version
+  put_be32(buf, 44, title_id);     // public Xbox 360 Title ID
+  buf[48] = 0;                     // platform
+  buf[49] = 0;                     // executable_table
+  buf[50] = disc_number;
+  buf[51] = disc_count;
+  return buf;
+}
+
+std::vector<uint8_t> build_synthetic_title_xiso(const std::string& track_folder, uint32_t xex_title_id,
+                                                bool include_xex) {
+  using setup::xiso::kSectorSize;
+  const std::string car_data = "CARZIP-MULTI-TITLE";
+  const std::string db_data = "SQLITE-MULTI-TITLE";
+  const std::string track_data = "TRACK-BIN-PAYLOAD";
+  const std::vector<uint8_t> xex_bytes = include_xex ? build_synthetic_xex2(xex_title_id) : std::vector<uint8_t>{};
+
+  const auto cars_dir = build_gdfx_dir_table({
+      {"hero_car.zip", 40, static_cast<uint32_t>(car_data.size()), false, -1, -1},
+  });
+  const auto db_dir = build_gdfx_dir_table({
+      {"gamedb.slt", 41, static_cast<uint32_t>(db_data.size()), false, -1, -1},
+  });
+  const auto track_sub_dir = build_gdfx_dir_table({
+      {"bin.zip", 42, static_cast<uint32_t>(track_data.size()), false, -1, -1},
+  });
+  const auto tracks_dir = build_gdfx_dir_table({
+      {track_folder, 38, static_cast<uint32_t>(track_sub_dir.size()), true, -1, -1},
+  });
+  const auto media_dir = build_gdfx_dir_table({
+      {"db", 36, static_cast<uint32_t>(db_dir.size()), true, 1, 2},
+      {"cars", 35, static_cast<uint32_t>(cars_dir.size()), true, -1, -1},
+      {"tracks", 37, static_cast<uint32_t>(tracks_dir.size()), true, -1, -1},
+  });
+  std::vector<GdfxNodeSpec> root_nodes = {
+      {"media", 34, static_cast<uint32_t>(media_dir.size()), true, include_xex ? 1 : -1, -1},
+  };
+  if (include_xex) {
+    root_nodes.push_back({"default.xex", 43, static_cast<uint32_t>(xex_bytes.size()), false, -1, -1});
+  }
+  const auto root_dir = build_gdfx_dir_table(root_nodes);
+
+  std::vector<uint8_t> img(45u * kSectorSize, 0);
+  auto write_sector = [&](uint32_t sec, const void* src, size_t len) {
+    if (len > 0) std::memcpy(img.data() + static_cast<size_t>(sec) * kSectorSize, src, len);
+  };
+  std::vector<uint8_t> vd(kSectorSize, 0);
+  std::memcpy(vd.data(), setup::xiso::kGdfxMagic, 20);
+  put_le32(vd, 0x14, 33u);
+  put_le32(vd, 0x18, static_cast<uint32_t>(root_dir.size()));
+  std::memcpy(vd.data() + kSectorSize - 20, setup::xiso::kGdfxMagic, 20);
+  write_sector(32, vd.data(), vd.size());
+  write_sector(33, root_dir.data(), root_dir.size());
+  write_sector(34, media_dir.data(), media_dir.size());
+  write_sector(35, cars_dir.data(), cars_dir.size());
+  write_sector(36, db_dir.data(), db_dir.size());
+  write_sector(37, tracks_dir.data(), tracks_dir.size());
+  write_sector(38, track_sub_dir.data(), track_sub_dir.size());
+  write_sector(40, car_data.data(), car_data.size());
+  write_sector(41, db_data.data(), db_data.size());
+  write_sector(42, track_data.data(), track_data.size());
+  if (include_xex) write_sector(43, xex_bytes.data(), xex_bytes.size());
+  return img;
+}
+
+void test_multi_game_title_detection(const fs::path& tmp) {
+  struct TitleCase {
+    const char* game_id;
+    uint32_t title_id;
+    const char* track_folder;
+    setup::DetectedTitle expected_enum;
+  };
+  const TitleCase cases[] = {
+      {"fh1", 0x4D5309C9u, "colorado", setup::DetectedTitle::kFh1},
+      {"fh2", 0x4D530AA4u, "anthem", setup::DetectedTitle::kFh2},
+      {"fm3", 0x4D53084Du, "lagunaseca", setup::DetectedTitle::kFm3Disc1},
+      {"fm4", 0x4D530910u, "autovista", setup::DetectedTitle::kFm4Disc1},
+  };
+
+  for (const auto& tc : cases) {
+    CHECK(setup::is_supported_game_id(tc.game_id));
+    CHECK(setup::game_id_from_title_id(tc.title_id) == tc.game_id);
+    CHECK(setup::title_id_for_game_id(tc.game_id) == tc.title_id);
+
+    // 1. XEX2 Execution ID parsing.
+    const auto xex_bytes = build_synthetic_xex2(tc.title_id);
+    setup::Xex2ExecutionId xex{};
+    CHECK(setup::parse_xex2_execution_id(xex_bytes, xex));
+    CHECK(xex.title_id == tc.title_id);
+
+    // 2. Extracted directory fingerprinting WITH default.xex.
+    const fs::path dir_xex = tmp / (std::string("dir_xex_") + tc.game_id);
+    write_bytes(dir_xex / "default.xex", xex_bytes);
+    write_bytes(dir_xex / "media" / "db" / "gamedb.slt", {'S', 'Q', 'L'});
+    write_bytes(dir_xex / "media" / "cars" / "hero_car.zip", {'P', 'K', 3, 4});
+    write_bytes(dir_xex / "media" / "tracks" / tc.track_folder / "bin.zip", {'P', 'K', 3, 4});
+
+    const auto fp_xex = setup::fingerprint_directory(dir_xex);
+    CHECK(fp_xex.valid);
+    CHECK(fp_xex.title == tc.expected_enum);
+    CHECK(fp_xex.game_id == tc.game_id);
+    CHECK(fp_xex.title_id == tc.title_id);
+    CHECK(fp_xex.car_zip_count == 1);
+
+    // 3. Extracted directory fingerprinting WITHOUT default.xex (track folder probe only, neutral folder name).
+    const fs::path dir_layout = tmp / (std::string("neutral_disc_") + tc.track_folder);
+    write_bytes(dir_layout / "media" / "db" / "gamedb.slt", {'S', 'Q', 'L'});
+    write_bytes(dir_layout / "media" / "cars" / "hero_car.zip", {'P', 'K', 3, 4});
+    write_bytes(dir_layout / "media" / "tracks" / tc.track_folder / "bin.zip", {'P', 'K', 3, 4});
+
+    const auto fp_layout = setup::fingerprint_directory(dir_layout);
+    CHECK(fp_layout.valid);
+    CHECK(fp_layout.game_id == tc.game_id);
+    CHECK(fp_layout.title == tc.expected_enum);
+
+    // 4. Synthetic ISO fingerprinting (in-memory, path, and POSIX fd).
+    const auto iso_with_xex = build_synthetic_title_xiso(tc.track_folder, tc.title_id, true);
+    auto r_xex = setup::StreamReader::from_memory(iso_with_xex);
+    const auto fp_iso = setup::fingerprint_iso(*r_xex);
+    CHECK(fp_iso.valid);
+    CHECK(fp_iso.game_id == tc.game_id);
+    CHECK(fp_iso.title_id == tc.title_id);
+    CHECK(fp_iso.format_label == "XISO");
+
+    const std::string fp_json = setup::title_fingerprint_to_json(fp_iso);
+    CHECK(fp_json.find(std::string("\"game_id\":\"") + tc.game_id + "\"") != std::string::npos);
+    CHECK(fp_json.find("\"valid\":true") != std::string::npos);
+
+    const auto iso_layout_only = build_synthetic_title_xiso(tc.track_folder, 0u, false);
+    const fs::path iso_path = tmp / (std::string("disc_probe_") + tc.track_folder + ".iso");
+    write_bytes(iso_path, iso_layout_only);
+    const auto fp_iso_path = setup::fingerprint_iso_path(iso_path);
+    CHECK(fp_iso_path.valid);
+    CHECK(fp_iso_path.game_id == tc.game_id);
+
+    const int fd = open_readonly_fd(iso_path);
+    CHECK(fd >= 0);
+    const auto fp_iso_fd = setup::fingerprint_iso_fd(fd, true, iso_path.filename().string());
+    CHECK(fp_iso_fd.valid);
+    CHECK(fp_iso_fd.game_id == tc.game_id);
+  }
+
+  // 5. Filename & path token hints for all 4 titles + unknown fallback.
+  CHECK(setup::detect_title_from_path_hint("Forza Horizon (4D5309C9).iso") == "fh1");
+  CHECK(setup::detect_title_from_path_hint("Forza Horizon 2 (Xbox 360).iso") == "fh2");
+  CHECK(setup::detect_title_from_path_hint("Forza Motorsport 3 Disc 1.iso") == "fm3");
+  CHECK(setup::detect_title_from_path_hint("Forza_Motorsport_4_4D530910.iso") == "fm4");
+  CHECK(setup::detect_title_from_path_hint("discs/media/tracks/colorado/bin.zip") == "fh1");
+  CHECK(setup::detect_title_from_path_hint("discs/media/tracks/anthem/bin.zip") == "fh2");
+  CHECK(setup::detect_title_from_path_hint("discs/media/tracks/lagunaseca/bin.zip") == "fm3");
+  CHECK(setup::detect_title_from_path_hint("discs/media/tracks/autovista/scene.bin") == "fm4");
+  CHECK(setup::detect_title_from_path_hint("mystery_racing_backup.iso").empty());
+  CHECK(setup::normalize_game_id("../evil").empty());
+  CHECK(!setup::is_supported_game_id("unknown_game"));
+
+  // 6. Unknown directory & corrupt ISO fallbacks.
+  const fs::path unknown_dir = tmp / "unknown_empty_disc";
+  write_bytes(unknown_dir / "readme.txt", {'H', 'I'});
+  const auto fp_unk_dir = setup::fingerprint_directory(unknown_dir);
+  CHECK(!fp_unk_dir.valid);
+  CHECK(fp_unk_dir.title == setup::DetectedTitle::kUnknown);
+  CHECK(fp_unk_dir.game_id.empty());
+
+  const std::vector<uint8_t> junk_iso(4096, 0xAAu);
+  auto junk_reader = setup::StreamReader::from_memory(junk_iso);
+  const auto fp_unk_iso = setup::fingerprint_iso(*junk_reader, "unrecognized.iso");
+  CHECK(!fp_unk_iso.valid);
+  CHECK(fp_unk_iso.title == setup::DetectedTitle::kUnknown);
+  CHECK(fp_unk_iso.game_id.empty());
+}
+
+void test_multi_game_isolated_storage_and_opfs(const fs::path& tmp) {
+  const fs::path android_base = tmp / "android_files_root";
+  const char* titles[] = {"fh1", "fh2", "fm3", "fm4"};
+  std::vector<setup::storage::TitleStoragePaths> resolved;
+  resolved.reserve(4);
+
+  for (const char* id : titles) {
+    const fs::path root = setup::storage::resolve_title_storage_root(android_base, id);
+    CHECK(root == android_base / "games" / id);
+
+    const auto paths = setup::storage::resolve_title_storage_paths(android_base, id, false);
+    CHECK(paths.game_id == id);
+    CHECK(paths.root == root);
+    CHECK(paths.saves_dir == root / "saves");
+    CHECK(paths.cache_dir == root / "cache");
+    CHECK(paths.bakes_dir == root / "bakes");
+    CHECK(paths.config_dir == root / "config");
+    CHECK(paths.play_dir == root / "play");
+    CHECK(paths.game_dir == root / "play" / "game");
+    CHECK(paths.state_dir == root / "state");
+    CHECK(!paths.using_legacy_fh1_layout);
+
+    std::string err;
+    CHECK(setup::storage::ensure_title_storage_dirs(paths, &err));
+    CHECK(fs::is_directory(paths.saves_dir));
+    CHECK(fs::is_directory(paths.cache_dir));
+    CHECK(fs::is_directory(paths.bakes_dir));
+    CHECK(fs::is_directory(paths.config_dir));
+
+    // Write title-unique save & cache sentinels to prove complete isolation.
+    const std::string save_tag = std::string("SAVE-") + id;
+    const std::string cache_tag = std::string("CACHE-") + id;
+    write_bytes(paths.saves_dir / "save.txt", {save_tag.begin(), save_tag.end()});
+    write_bytes(paths.cache_dir / "shader.cache", {cache_tag.begin(), cache_tag.end()});
+
+    const std::string json = setup::storage::title_storage_paths_to_json(paths);
+    CHECK(json.find(std::string("\"game_id\":\"") + id + "\"") != std::string::npos);
+    CHECK(json.find("/games/") != std::string::npos);
+
+    resolved.push_back(paths);
+  }
+
+  // Pairwise disjointness: no two titles may ever share root, saves, cache, bakes, config, play, or state!
+  for (size_t i = 0; i < resolved.size(); ++i) {
+    for (size_t j = i + 1; j < resolved.size(); ++j) {
+      CHECK(resolved[i].root != resolved[j].root);
+      CHECK(resolved[i].saves_dir != resolved[j].saves_dir);
+      CHECK(resolved[i].cache_dir != resolved[j].cache_dir);
+      CHECK(resolved[i].bakes_dir != resolved[j].bakes_dir);
+      CHECK(resolved[i].config_dir != resolved[j].config_dir);
+      CHECK(resolved[i].play_dir != resolved[j].play_dir);
+      CHECK(resolved[i].state_dir != resolved[j].state_dir);
+    }
+  }
+  for (const auto& p : resolved) {
+    CHECK(read_text(p.saves_dir / "save.txt") == std::string("SAVE-") + p.game_id);
+    CHECK(read_text(p.cache_dir / "shader.cache") == std::string("CACHE-") + p.game_id);
+  }
+
+  // Traversal / unknown game_id must sanitize cleanly and never escape `<base>/games/`.
+  CHECK(setup::storage::resolve_title_storage_root(android_base, "../../etc") == android_base / "games" / "fh1");
+  CHECK(setup::storage::sanitize_game_id("FM4") == "fm4");
+  CHECK(setup::storage::sanitize_game_id("invalid", "").empty());
+
+  // Legacy FH1 layout compatibility (prefer_legacy_fh1 = true) must preserve existing FH1 installs
+  // while keeping FH2/FM3/FM4 strictly isolated under `<base>/games/<id>/`.
+  const fs::path legacy_base = tmp / "legacy_android_root";
+  write_bytes(legacy_base / "play" / "play.txt", {'g', 'a', 'm', 'e', ' ', 'g', 'a', 'm', 'e', '\n'});
+  write_bytes(legacy_base / "drive" / "save.txt", {'L', 'E', 'G', 'A', 'C', 'Y'});
+  const auto fh1_legacy = setup::storage::resolve_title_storage_paths(legacy_base, "fh1", true);
+  CHECK(fh1_legacy.using_legacy_fh1_layout);
+  CHECK(fh1_legacy.play_dir == legacy_base / "play");
+  CHECK(fh1_legacy.saves_dir == legacy_base / "drive");
+  for (const char* other : {"fh2", "fm3", "fm4"}) {
+    const auto p_other = setup::storage::resolve_title_storage_paths(legacy_base, other, true);
+    CHECK(!p_other.using_legacy_fh1_layout);
+    CHECK(p_other.root == legacy_base / "games" / other);
+    CHECK(p_other.saves_dir == legacy_base / "games" / other / "saves");
+    CHECK(p_other.saves_dir != fh1_legacy.saves_dir);
+    CHECK(p_other.cache_dir != fh1_legacy.cache_dir);
+  }
+
+  // WebGPU OPFS root formatting & per-title OPFS directory isolation (`ARCH-42`).
+  CHECK(setup::storage::opfs_root_for_title("fh1") == "/shift-opfs/games/fh1/");
+  CHECK(setup::storage::opfs_root_for_title("fh2") == "/shift-opfs/games/fh2/");
+  CHECK(setup::storage::opfs_root_for_title("fm3") == "/shift-opfs/games/fm3/");
+  CHECK(setup::storage::opfs_root_for_title("fm4") == "/shift-opfs/games/fm4/");
+  CHECK(setup::storage::opfs_root_for_title("4D530910") == "/shift-opfs/games/fm4/");
+  CHECK(setup::storage::opfs_root_for_title("unknown", "").empty());
+  CHECK(setup::storage::opfs_root_for_title("../../escape") == "/shift-opfs/games/fh1/");
+
+  std::vector<setup::storage::TitleStoragePaths> opfs_paths;
+  for (const char* id : titles) {
+    const auto op = setup::storage::resolve_opfs_title_paths(id);
+    CHECK(op.root.generic_string() == std::string("/shift-opfs/games/") + id);
+    CHECK(op.saves_dir.generic_string() == std::string("/shift-opfs/games/") + id + "/saves");
+    CHECK(op.cache_dir.generic_string() == std::string("/shift-opfs/games/") + id + "/cache");
+    CHECK(op.play_dir.generic_string() == std::string("/shift-opfs/games/") + id + "/play");
+    opfs_paths.push_back(op);
+  }
+  for (size_t i = 0; i < opfs_paths.size(); ++i) {
+    for (size_t j = i + 1; j < opfs_paths.size(); ++j) {
+      CHECK(opfs_paths[i].saves_dir != opfs_paths[j].saves_dir);
+      CHECK(opfs_paths[i].cache_dir != opfs_paths[j].cache_dir);
+      CHECK(opfs_paths[i].play_dir != opfs_paths[j].play_dir);
+    }
+  }
+
+  // Non-FH1 zero-bake on-device setup & inspect_library (FH2 isolated under games/fh2).
+  const auto fh2_paths = resolved[1];
+  write_bytes(fh2_paths.game_dir / "default.xex", build_synthetic_xex2(0x4D530AA4u));
+  write_bytes(fh2_paths.game_dir / "media" / "db" / "gamedb.slt", {'S', 'Q', 'L'});
+  write_bytes(fh2_paths.game_dir / "media" / "cars" / "lam_huracan_14.zip", {'P', 'K', 3, 4});
+  write_bytes(fh2_paths.game_dir / "media" / "tracks" / "anthem" / "bin.zip", {'P', 'K', 3, 4});
+
+  setup::baker::BakeOptions fh2_opts;
+  fh2_opts.game_root = fh2_paths.game_dir;
+  fh2_opts.state_root = fh2_paths.state_dir;
+  fh2_opts.play_dir = fh2_paths.play_dir;
+  fh2_opts.bake_cars = false;
+  fh2_opts.require_world_index = true;  // must succeed for FH2 without requiring colorado/bin.zip!
+  setup::baker::BakeReport fh2_rep;
+  CHECK(setup::baker::run_on_device_bake(fh2_opts, nullptr, nullptr, nullptr, fh2_rep));
+  CHECK(fh2_rep.ok);
+  CHECK(fh2_rep.play_txt_written);
+
+  const auto fh2_st = setup::baker::inspect_library(fh2_paths.play_dir, fh2_paths.state_dir);
+  CHECK(fh2_st.has_game_disc);
+  CHECK(fh2_st.ready_to_play);
+  CHECK(fh2_st.game_id == "fh2");
+  CHECK(fh2_st.disc_car_count == 1);
+  const std::string fh2_json = setup::baker::library_status_to_json(fh2_st);
+  CHECK(fh2_json.find("\"game_id\":\"fh2\"") != std::string::npos);
+  CHECK(fh2_json.find("\"ready_to_play\":true") != std::string::npos);
 }
 
 }  // namespace
@@ -934,6 +1277,8 @@ int main() {
   test_mods_and_turnip_installer(tmp);
   test_baker_state_machine_and_inspect(tmp);
   test_android_setup_pill_layout_contract();
+  test_multi_game_title_detection(tmp);
+  test_multi_game_isolated_storage_and_opfs(tmp);
 
   fs::remove_all(tmp, ec);
   if (g_failures != 0) {

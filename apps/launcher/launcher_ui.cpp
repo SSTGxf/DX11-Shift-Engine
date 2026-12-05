@@ -6,7 +6,6 @@
 #include <cstdio>
 
 #include "launcher_font.h"
-#include "ui4_chrome.h"
 
 namespace launcher {
 namespace {
@@ -128,11 +127,79 @@ void draw_button(ui::List& l, std::vector<HitBox>& hits, const LauncherUiState& 
   if ((border >> 24) > 0) l.frame(x0, y0, x1, y1, border, (bs.selected ? 1.25f : 1.0f) * d, r);
   if (foc) l.frame(x0 - 2.0f * d, y0 - 2.0f * d, x1 + 2.0f * d, y1 + 2.0f * d, kAccent, 1.5f * d, r + 1.5f * d);
 
-  const float font_px = (bs.primary && (y1 - y0) >= 42.0f * d) ? 15.0f * d : 13.0f * d;
-  const float max_w = std::max(12.0f * d, (x1 - x0) - 16.0f * d);
+  const float btn_h = y1 - y0;
+  const float font_px =
+      (bs.primary && btn_h >= 42.0f * d) ? 15.0f * d : (btn_h <= 32.0f * d ? 12.0f * d : 13.0f * d);
+  const float max_w = std::max(12.0f * d, (x1 - x0) - 14.0f * d);
   draw_text(l, 0.5f * (x0 + x1), text_y_center(y0, y1, font_px), label,
             bs.primary || bs.selected || bs.danger ? FontFace::kSemiBold : FontFace::kRegular,
             font_px, fg, ui::Align::kCenter, max_w);
+}
+
+void draw_input_caret(ui::List& l, float x, float y0, float y1, std::string_view text, FontFace face,
+                      float font_px, float max_w, float d) {
+  const float tw = std::min(max_w, measure_text(face, font_px, text));
+  const float cx = x + tw + 1.5f * d;
+  const float cy0 = y0 + 6.0f * d;
+  const float cy1 = y1 - 6.0f * d;
+  if (cy1 > cy0) {
+    l.rect(cx, cy0, cx + std::max(1.2f, 1.5f * d), cy1, kAccent);
+  }
+}
+
+uint32_t accent_color(uint32_t rgba_hex, uint8_t alpha = 255) {
+  return ui::rgba(uint8_t((rgba_hex >> 24) & 0xFFu), uint8_t((rgba_hex >> 16) & 0xFFu),
+                  uint8_t((rgba_hex >> 8) & 0xFFu), alpha);
+}
+
+std::string sanitize_ascii_sep(std::string_view text) {
+  std::string out;
+  out.reserve(text.size() + 8);
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (i + 1 < text.size() && static_cast<unsigned char>(text[i]) == 0xC2u &&
+        static_cast<unsigned char>(text[i + 1]) == 0xB7u) {
+      out += "-";
+      ++i;
+    } else if (text[i] == '|') {
+      out += "-";
+    } else {
+      out.push_back(text[i]);
+    }
+  }
+  return out;
+}
+
+std::string pretty_world_label(std::string_view game_id, std::string_view world) {
+  const std::string w = lower_str(world);
+  if (w == "colorado" || game_id == "fh1") return "Colorado";
+  if (w == "anthem" || game_id == "fh2") return "Southern Europe";
+  if (w == "lagunaseca") return "Laguna Seca";
+  if (w == "bernesealps") return "Bernese Alps";
+  return std::string(world);
+}
+
+std::string tu_chip_label(const GameLibraryEntry& ge) {
+  if (!ge.has_tu()) return "No TU";
+  const std::string fn = lower_str(ge.tu_path.filename().string());
+  if (fn.find("tu2") != std::string::npos) return "TU2";
+  if (fn.find("tu4") != std::string::npos || fn.find("v4") != std::string::npos) return "TU v4";
+  if (fn.find("tu3") != std::string::npos) return "TU3";
+  if (fn.find("tu1") != std::string::npos) return "TU1";
+  return "TU";
+}
+
+float draw_status_chip(ui::List& l, float x, float y, float h, std::string_view text, uint32_t fill,
+                       uint32_t border, uint32_t fg, float max_right, float d) {
+  const float font_px = 10.5f * d;
+  const float tw = measure_text(FontFace::kSemiBold, font_px, text);
+  const float w = std::ceil(tw + 14.0f * d);
+  if (x + w > max_right) return 0.0f;
+  const float r = 4.0f * d;
+  l.rect(x, y, x + w, y + h, fill, r);
+  l.frame(x, y, x + w, y + h, border, 1.0f * d, r);
+  draw_text(l, x + 0.5f * w, text_y_center(y, y + h, font_px), text, FontFace::kSemiBold, font_px, fg,
+            ui::Align::kCenter, std::max(8.0f * d, w - 6.0f * d));
+  return w;
 }
 
 void draw_checkbox(ui::List& l, std::vector<HitBox>& hits, const LauncherUiState& st, const std::string& id,
@@ -185,7 +252,7 @@ void draw_segmented(ui::List& l, std::vector<HitBox>& hits, const LauncherUiStat
       l.rect(sx0, sy0, sx1, sy1, ui::rgba(255, 255, 255, 10), 4.0f * d);
     }
     if (foc) l.frame(sx0, sy0, sx1, sy1, kAccent, 1.3f * d, 4.0f * d);
-    const float font_px = 12.5f * d;
+    const float font_px = ((y1 - y0) <= 28.0f * d) ? 11.5f * d : 12.5f * d;
     draw_text(l, 0.5f * (sx0 + sx1), text_y_center(sy0, sy1, font_px), labels[i],
               active ? FontFace::kSemiBold : FontFace::kRegular, font_px,
               active ? kTextPrimary : (hov ? kTextPrimary : kTextSecondary),
@@ -343,44 +410,285 @@ std::string fmt_credits(int64_t cr) {
 
 // ---- Tab 1: Play -----------------------------------------------------------
 
+void draw_game_library_card(ui::List& l, const LauncherUiState& st, const GameLibraryEntry& ge, float cx0, float cy0,
+                            float cx1, float cy1, float d, std::vector<HitBox>& hits) {
+  const std::string card_id = "game:" + ge.id;
+  const bool selected = (st.game_library.active_game_id() == ge.id);
+  const bool hovered = (st.hovered_id == card_id);
+
+  // Card background and crisp accent frame when selected.
+  l.rect(cx0, cy0, cx1, cy1, selected ? ui::rgba(31, 35, 46) : (hovered ? ui::rgba(30, 34, 44) : kBgCard), 6.0f * d);
+  l.frame(cx0, cy0, cx1, cy1, selected ? accent_color(ge.accent_rgba, 215) : (hovered ? kBorderHover : kBorderCard),
+          (selected ? 1.4f : 1.0f) * d, 6.0f * d);
+
+  // Left vertical accent indicator bar.
+  l.rect(cx0 + 1.5f * d, cy0 + 8.0f * d, cx0 + 4.8f * d, cy1 - 8.0f * d,
+         accent_color(ge.accent_rgba, selected ? 255 : (ge.installed ? 175 : 75)), 1.6f * d);
+
+  // Upper region selects this title as active; bottom row holds the one-click launch buttons.
+  const float btn_y0 = cy1 - 40.0f * d;
+  hits.push_back({card_id, cx0, cy0, cx1, btn_y0 - 2.0f * d, true});
+
+  const float ix0 = cx0 + 14.0f * d;
+  const float ix1 = cx1 - 14.0f * d;
+  const float iw = std::max(80.0f * d, ix1 - ix0);
+
+  // Row 1: Title badge + game display name + right-aligned platform/status pill.
+  const float row1_y = cy0 + 11.0f * d;
+  const float badge_h = 22.0f * d;
+  const float badge_w = 42.0f * d;
+  l.rect(ix0, row1_y, ix0 + badge_w, row1_y + badge_h, accent_color(ge.accent_rgba, ge.installed ? 240 : 120),
+         4.0f * d);
+  draw_text(l, ix0 + 0.5f * badge_w, text_y_center(row1_y, row1_y + badge_h, 11.0f * d), ge.badge,
+            FontFace::kSemiBold, 11.0f * d, ui::rgba(255, 255, 255), ui::Align::kCenter, badge_w - 4.0f * d);
+
+  const std::string status_label = ge.installed ? "X360 Ready" : "Setup Needed";
+  const float status_font = 10.5f * d;
+  const float status_w = std::ceil(measure_text(FontFace::kSemiBold, status_font, status_label) + 16.0f * d);
+  const float sp_x0 = ix1 - status_w;
+  l.rect(sp_x0, row1_y, ix1, row1_y + badge_h, ge.installed ? kGreenSoft : kAmberSoft, 4.0f * d);
+  l.frame(sp_x0, row1_y, ix1, row1_y + badge_h, ge.installed ? kGreen : kAmber, 1.0f * d, 4.0f * d);
+  draw_text(l, 0.5f * (sp_x0 + ix1), text_y_center(row1_y, row1_y + badge_h, status_font), status_label,
+            FontFace::kSemiBold, status_font, ge.installed ? kGreen : kAmber, ui::Align::kCenter,
+            status_w - 6.0f * d);
+
+  const float title_x = ix0 + badge_w + 10.0f * d;
+  const float title_max_w = std::max(48.0f * d, sp_x0 - title_x - 8.0f * d);
+  draw_text(l, title_x, text_y_center(row1_y, row1_y + badge_h, 14.5f * d), ge.display_name, FontFace::kSemiBold,
+            14.5f * d, kTextPrimary, ui::Align::kLeft, title_max_w);
+
+  // Row 2: Release year, mode, and flagship world/track (pure ASCII separators).
+  const float row2_y = cy0 + 38.0f * d;
+  std::string subtitle = std::to_string(ge.release_year) + " - " + ge.world_mode_label;
+  if (!ge.default_world.empty()) {
+    subtitle += " - " + pretty_world_label(ge.id, ge.default_world);
+  }
+  draw_text(l, ix0, row2_y, subtitle, FontFace::kRegular, 11.5f * d, kTextSecondary, ui::Align::kLeft, iw);
+
+  // Row 3: Disc 1 / Disc 2 / TU / DLC availability chips.
+  const float row3_y = cy0 + 58.0f * d;
+  const float chip_h = 20.0f * d;
+  const float chip_gap = 6.0f * d;
+  float chip_x = ix0;
+
+  auto emit_chip = [&](std::string_view label, bool present) {
+    const uint32_t fill = present ? kGreenSoft : kBgInset;
+    const uint32_t border = present ? kGreen : kBorderSubtle;
+    const uint32_t fg = present ? kGreen : kTextMuted;
+    const float w = draw_status_chip(l, chip_x, row3_y, chip_h, label, fill, border, fg, ix1, d);
+    if (w > 0.0f) chip_x += w + chip_gap;
+  };
+
+  emit_chip(ge.installed ? "Disc 1" : "No Disc 1", ge.installed);
+  if (ge.supports_disc2 || ge.has_disc2()) {
+    emit_chip(ge.has_disc2() ? "Disc 2" : "No Disc 2", ge.has_disc2());
+  }
+  emit_chip(tu_chip_label(ge), ge.has_tu());
+  emit_chip(ge.has_dlc() ? "DLC" : "No DLC", ge.has_dlc());
+
+  // Row 4: Profile Import status line.
+  const float row4_y = cy0 + 84.0f * d;
+  l.circle(ix0 + 4.5f * d, row4_y + 7.0f * d, 3.2f * d, ge.profile_imported ? kGreen : kTextMuted);
+  const std::string prof_line = "Profile: " + sanitize_ascii_sep(ge.effective_profile_status());
+  draw_text(l, ix0 + 13.0f * d, row4_y, prof_line, FontFace::kRegular, 11.5f * d,
+            ge.profile_imported ? kTextPrimary : kTextMuted, ui::Align::kLeft, iw - 14.0f * d);
+
+  // Row 5: One-click CAREER MENU (--menu main) & QUICK RACE buttons.
+  const float btn_h = 29.0f * d;
+  const float btn_gap = 8.0f * d;
+  const float btn_w = std::floor((iw - btn_gap) * 0.5f);
+  const float btn_y1 = btn_y0 + btn_h;
+
+  ButtonStyle career_bs;
+  career_bs.primary = selected && ge.installed;
+  career_bs.selected = !selected && ge.installed;
+  career_bs.disabled = !ge.installed;
+  draw_button(l, hits, st, "game_career:" + ge.id, ix0, btn_y0, ix0 + btn_w, btn_y1, "CAREER MENU", d, career_bs);
+
+  ButtonStyle race_bs;
+  race_bs.disabled = !ge.installed;
+  draw_button(l, hits, st, "game_race:" + ge.id, ix0 + btn_w + btn_gap, btn_y0, ix1, btn_y1, "QUICK RACE", d, race_bs);
+}
+
 void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, float x1, float y1, float d,
                    std::vector<HitBox>& hits) {
   const float cw = x1 - x0;
   draw_page_header(l, x0, x1, y0, "Play", d);
 
-  const float top_y = y0 + 46.0f * d;
+  // Header right-aligned library auto-discovery button.
+  const float scan_w = 132.0f * d;
+  draw_button(l, hits, st, "act:scan_library", x1 - scan_w, y0 + 1.0f * d, x1, y0 + 28.0f * d, "Scan Library...", d);
 
-  // 1. Hero Card: Game status, active profile summary, car, and 1-click Play button
-  const float hero_h = 118.0f * d;
-  draw_card(l, x0, top_y, x1, top_y + hero_h, d);
+  // 1. Multi-Game Library Cards (2x2 grid: FH1, FH2, FM3, FM4).
+  const float grid_y = y0 + 44.0f * d;
+  const float col_gap = 12.0f * d;
+  const float row_gap = 10.0f * d;
+  const float card_w = std::floor((cw - col_gap) * 0.5f);
+  const float card_h = 150.0f * d;
 
-  const bool ready = st.play_cfg.is_ready();
-  const float play_w = 176.0f * d;
-  const float play_h = 42.0f * d;
-  const float log_h = 32.0f * d;
-  const float play_x0 = x1 - 24.0f * d - play_w;
-  const float play_y0 = top_y + 18.0f * d;
-  const float log_y0 = play_y0 + play_h + 8.0f * d;
-  const float text_max_w = std::max(200.0f * d, play_x0 - x0 - 44.0f * d);
+  const auto& lib_entries = st.game_library.entries();
+  const int card_count = std::min<int>(4, int(lib_entries.size()));
+  int installed_titles = 0;
+  for (int i = 0; i < card_count; ++i) {
+    const auto& ge = lib_entries[size_t(i)];
+    if (ge.installed) ++installed_titles;
+    const int col = i % 2;
+    const int row = i / 2;
+    const float cx0 = x0 + float(col) * (card_w + col_gap);
+    const float cy0 = grid_y + float(row) * (card_h + row_gap);
+    const float cx1 = (col == 1) ? x1 : (cx0 + card_w);
+    draw_game_library_card(l, st, ge, cx0, cy0, cx1, cy0 + card_h, d, hits);
+  }
+  const float grid_bottom = grid_y + 2.0f * card_h + row_gap;
 
-  draw_text(l, x0 + 24.0f * d, top_y + 16.0f * d, "Forza Horizon", FontFace::kSemiBold, 22.0f * d, kTextPrimary,
-            ui::Align::kLeft, text_max_w);
+  // 2. Compact Display & Performance Card.
+  const float cfg_y = grid_bottom + 10.0f * d;
+#if defined(__APPLE__)
+  const float cfg_h = 172.0f * d;
+#else
+  const float cfg_h = 140.0f * d;
+#endif
+  draw_card(l, x0, cfg_y, x1, cfg_y + cfg_h, d);
 
-  // Readiness line with subtle status dot
-  const float sy = top_y + 50.0f * d;
-  l.circle(x0 + 29.0f * d, sy + 7.5f * d, 4.0f * d, ready ? kGreen : kAmber);
-  const std::string car_info =
-      st.play_cfg.disc_car_count > 0
-          ? (std::to_string(st.play_cfg.disc_car_count) + " cars (direct-from-disc)")
-          : "Direct-from-disc streaming";
-  const std::string ready_str =
-      ready ? ("Ready  \xC2\xB7  " + car_info + "  \xC2\xB7  " +
-               (st.play_cfg.has_colorado_index ? "Colorado world index" : "World index builds on launch"))
-            : "Game files not configured yet  \xC2\xB7  Open Setup to select your disc folder";
-  draw_text(l, x0 + 40.0f * d, sy, ready_str, FontFace::kRegular, 13.0f * d, ready ? kTextPrimary : kAmber,
-            ui::Align::kLeft, text_max_w - 16.0f * d);
+  draw_text(l, x0 + 20.0f * d, cfg_y + 11.0f * d, "Display & Performance", FontFace::kSemiBold, 13.5f * d,
+            kTextPrimary);
+  draw_text(l, x1 - 20.0f * d, cfg_y + 12.0f * d, "Synced with settings.txt", FontFace::kRegular, 11.0f * d,
+            kTextMuted, ui::Align::kRight, cw * 0.45f);
 
-  // Active profile (gamertag, credits, car count) & launch car line
+  const float lbl_w = 82.0f * d;
+  const float right_btn_w = 146.0f * d;
+  const float seg_x0 = x0 + 20.0f * d + lbl_w;
+  const float seg_x1 = x1 - 20.0f * d - right_btn_w - 10.0f * d;
+  const float row_h = 26.0f * d;
+  const float r_gap = 6.0f * d;
+
+  // Row 1: Resolution & Window mode.
+  const float r1_y = cfg_y + 34.0f * d;
+  draw_text(l, x0 + 20.0f * d, text_y_center(r1_y, r1_y + row_h, 12.0f * d), "Resolution", FontFace::kRegular,
+            12.0f * d, kTextSecondary);
+  const char* res_labels[kResolutionPresetCount] = {};
+  for (int ri = 0; ri < kResolutionPresetCount; ++ri) res_labels[ri] = kResolutionPresets[ri].label;
+  static constexpr const char* kResIds[kResolutionPresetCount] = {
+      "res:0", "res:1", "res:2", "res:3", "res:4", "res:5"};
+  draw_segmented(l, hits, st, seg_x0, r1_y, seg_x1, r1_y + row_h, res_labels, kResIds, kResolutionPresetCount,
+                 std::clamp(st.selected_resolution, 0, kResolutionPresetCount - 1), d);
+  draw_button(l, hits, st, "act:fullscreen", seg_x1 + 10.0f * d, r1_y, x1 - 20.0f * d, r1_y + row_h,
+              st.launch_fullscreen ? "Mode: Fullscreen" : "Mode: Windowed", d,
+              {.selected = st.launch_fullscreen});
+
+  // Row 2: Graphics Backend + VSync + FPS Cap on a single balanced row.
+  const float r2_y = r1_y + row_h + r_gap;
+  draw_text(l, x0 + 20.0f * d, text_y_center(r2_y, r2_y + row_h, 12.0f * d), "Backend", FontFace::kRegular,
+            12.0f * d, kTextSecondary);
+  const float rem_w = std::max(240.0f * d, (x1 - 20.0f * d) - seg_x0);
+  const float be_w = std::floor(rem_w * 0.27f);
+  const auto backends = available_backend_choices();
+  const char* be_labels[4] = {};
+  static constexpr const char* kBeIds[4] = {"backend:0", "backend:1", "backend:2", "backend:3"};
+  const int be_count = std::min(int(backends.size()), 4);
+  for (int bi = 0; bi < be_count; ++bi) be_labels[bi] = backends[size_t(bi)].label;
+  draw_segmented(l, hits, st, seg_x0, r2_y, seg_x0 + be_w, r2_y + row_h, be_labels, kBeIds, be_count,
+                 std::clamp(st.selected_backend, 0, std::max(0, be_count - 1)), d);
+
+  const float vs_lbl_x = seg_x0 + be_w + 12.0f * d;
+  const float vs_seg_x0 = vs_lbl_x + 44.0f * d;
+  const float vs_w = std::floor(rem_w * 0.20f);
+  draw_text(l, vs_lbl_x, text_y_center(r2_y, r2_y + row_h, 12.0f * d), "VSync", FontFace::kRegular,
+            12.0f * d, kTextSecondary);
+  const char* vs_labels[kVsyncChoiceCount] = {kVsyncChoices[0].label, kVsyncChoices[1].label, kVsyncChoices[2].label};
+  static constexpr const char* kVsIds[kVsyncChoiceCount] = {"vsync:0", "vsync:1", "vsync:2"};
+  draw_segmented(l, hits, st, vs_seg_x0, r2_y, vs_seg_x0 + vs_w, r2_y + row_h, vs_labels, kVsIds, kVsyncChoiceCount,
+                 std::clamp(st.selected_vsync, 0, kVsyncChoiceCount - 1), d);
+
+  const float fps_lbl_x = vs_seg_x0 + vs_w + 12.0f * d;
+  const float fps_seg_x0 = fps_lbl_x + 30.0f * d;
+  draw_text(l, fps_lbl_x, text_y_center(r2_y, r2_y + row_h, 12.0f * d), "FPS", FontFace::kRegular,
+            12.0f * d, kTextSecondary);
+  const char* fps_labels[kFpsCapChoiceCount] = {};
+  for (int fi = 0; fi < kFpsCapChoiceCount; ++fi) fps_labels[fi] = kFpsCapChoices[fi].label;
+  static constexpr const char* kFpsIds[kFpsCapChoiceCount] = {
+      "fps:0", "fps:1", "fps:2", "fps:3", "fps:4", "fps:5", "fps:6"};
+  draw_segmented(l, hits, st, fps_seg_x0, r2_y, x1 - 20.0f * d, r2_y + row_h, fps_labels, kFpsIds, kFpsCapChoiceCount,
+                 std::clamp(st.selected_fps_cap, 0, kFpsCapChoiceCount - 1), d);
+
+  float last_row_y = r2_y;
+#if defined(__APPLE__)
+  // Row 3 (macOS only): Retina rendering mode.
+  const float r3_y = r2_y + row_h + r_gap;
+  draw_text(l, x0 + 20.0f * d, text_y_center(r3_y, r3_y + row_h, 12.0f * d), "Retina", FontFace::kRegular,
+            12.0f * d, kTextSecondary);
+  static constexpr const char* kRetinaLabels[2] = {"UI Only (Default)", "Full (3D + UI)"};
+  static constexpr const char* kRetinaIds[2] = {"retina:0", "retina:1"};
+  draw_segmented(l, hits, st, seg_x0, r3_y, seg_x1, r3_y + row_h, kRetinaLabels, kRetinaIds, 2,
+                 std::clamp(st.selected_retina, 0, 1), d);
+  draw_text(l, seg_x1 + 10.0f * d, text_y_center(r3_y, r3_y + row_h, 11.5f * d),
+            st.selected_retina == 1 ? "2x 3D + 2x UI" : "1x 3D + 2x UI",
+            FontFace::kMono, 11.5f * d, kTextMuted, ui::Align::kLeft, right_btn_w);
+  last_row_y = r3_y;
+#endif
+
+  // Hardware 1-line summary bar (ASCII-sanitized separators).
+  const float hw_y = last_row_y + row_h + 8.0f * d;
+  const float hw_h = 28.0f * d;
+  draw_inset_box(l, x0 + 20.0f * d, hw_y, x1 - 20.0f * d, hw_y + hw_h, d,
+                 st.hw_rec.warning.empty() ? kBorderSubtle : kAmber);
+  const std::string hw_line = sanitize_ascii_sep(describe_hardware(st.hw_info));
+  const std::string rec_line =
+      st.hw_rec.warning.empty() ? "Configure graphics in-game Settings" : "Driver update recommended";
+  const float rec_w = measure_text(FontFace::kSemiBold, 11.5f * d, rec_line) + 20.0f * d;
+  draw_text(l, x0 + 32.0f * d, text_y_center(hw_y, hw_y + hw_h, 11.5f * d), hw_line, FontFace::kRegular,
+            11.5f * d, kTextPrimary, ui::Align::kLeft, std::max(120.0f * d, cw - 68.0f * d - rec_w));
+  draw_text(l, x1 - 32.0f * d, text_y_center(hw_y, hw_y + hw_h, 11.5f * d), rec_line, FontFace::kSemiBold,
+            11.5f * d, st.hw_rec.warning.empty() ? kGreen : kAmber, ui::Align::kRight);
+
+  // 3. Bottom Two-Column Row: Quick Actions + Library Summary.
+  const float bot_y = cfg_y + cfg_h + 10.0f * d;
+  const float bot_h = std::max(108.0f * d, y1 - bot_y);
+  const float left_w = std::floor((cw - 12.0f * d) * 0.58f);
+  const float left_x1 = x0 + left_w;
+  const float right_x0 = left_x1 + 12.0f * d;
+
+  // Left: Quick Actions
+  draw_card(l, x0, bot_y, left_x1, bot_y + bot_h, d);
+  draw_text(l, x0 + 20.0f * d, bot_y + 12.0f * d, "Quick Actions", FontFace::kSemiBold, 13.5f * d, kTextPrimary);
+
+  const float qb_y = bot_y + 38.0f * d;
+  const float qb_h = 30.0f * d;
+  const float qb_gap = 8.0f * d;
+  const float qb_w = (left_w - 40.0f * d - 3.0f * qb_gap) / 4.0f;
+  draw_button(l, hits, st, "act:play_log", x0 + 20.0f * d, qb_y, x0 + 20.0f * d + qb_w, qb_y + qb_h,
+              "Play + Log", d);
+  draw_button(l, hits, st, "act:open_play", x0 + 20.0f * d + qb_w + qb_gap, qb_y,
+              x0 + 20.0f * d + 2.0f * qb_w + qb_gap, qb_y + qb_h, "Play Folder", d);
+  draw_button(l, hits, st, "act:portable", x0 + 20.0f * d + 2.0f * (qb_w + qb_gap), qb_y,
+              x0 + 20.0f * d + 3.0f * qb_w + 2.0f * qb_gap, qb_y + qb_h,
+              st.paths.portable ? "Portable: On" : "Portable: Off", d, {.selected = st.paths.portable});
+  draw_button(l, hits, st, "act:steam", x0 + 20.0f * d + 3.0f * (qb_w + qb_gap), qb_y,
+              left_x1 - 20.0f * d, qb_y + qb_h, "Add to Steam", d);
+
+  if (!st.paths.path_length_warning.empty()) {
+    draw_wrapped_text(l, x0 + 20.0f * d, qb_y + qb_h + 10.0f * d, left_w - 40.0f * d, 16.0f * d, 2,
+                      st.paths.path_length_warning, FontFace::kRegular, 11.5f * d, kAmber);
+  } else {
+    draw_text(l, x0 + 20.0f * d, qb_y + qb_h + 12.0f * d,
+              st.paths.portable ? "Data is stored in a portable folder beside the launcher."
+                                : "Data is stored in your standard user application folder.",
+              FontFace::kRegular, 11.5f * d, kTextSecondary, ui::Align::kLeft, left_w - 40.0f * d);
+    if (bot_h >= 122.0f * d) {
+      draw_text(l, x0 + 20.0f * d, qb_y + qb_h + 32.0f * d, st.paths.data_root.string(), FontFace::kMono,
+                11.0f * d, kTextMuted, ui::Align::kLeft, left_w - 40.0f * d);
+    }
+  }
+
+  // Right: Library Summary
+  draw_card(l, right_x0, bot_y, x1, bot_y + bot_h, d);
+  draw_text(l, right_x0 + 20.0f * d, bot_y + 12.0f * d, "Library Summary", FontFace::kSemiBold, 13.5f * d,
+            kTextPrimary);
+
+  int enabled_mods = 0;
+  for (const auto& m : st.mods) {
+    if (m.enabled) ++enabled_mods;
+  }
   const SaveProfileEntry* active_prof = nullptr;
   for (const auto& p : st.save_profiles) {
     if (p.active) {
@@ -388,206 +696,30 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
       break;
     }
   }
-  std::string prof_desc;
+  std::string prof_val = "New Career";
   if (active_prof) {
-    prof_desc = active_prof->gamertag;
-    if (active_prof->has_save) {
-      prof_desc += " (" + fmt_credits(active_prof->credits) + " \xC2\xB7 " +
-                   std::to_string(active_prof->garage_cars) + " cars)";
-    } else {
-      prof_desc += " (New Career)";
-    }
-  } else {
-    prof_desc = st.save_iso.profile;
-  }
-  const std::string car_media =
-      (active_prof && active_prof->has_save && !active_prof->current_car.empty()) ? active_prof->current_car
-                                                                                  : st.launch_car;
-  const std::string car_label = carview::ui4::pretty_car_media_name(car_media);
-  std::string meta_str = "Profile: " + prof_desc + "   \xC2\xB7   Car: " + car_label;
-  if (st.save_iso.kind != "own") {
-    meta_str += "   \xC2\xB7   Save: " + st.save_iso.profile;
-  }
-  draw_text(l, x0 + 24.0f * d, top_y + 76.0f * d, meta_str, FontFace::kRegular, 12.5f * d, kTextSecondary,
-            ui::Align::kLeft, text_max_w);
-
-  // Play folder path (quiet monospace)
-  const std::string play_path = st.paths.play_dir.empty() ? "(not set)" : st.paths.play_dir.string();
-  draw_text(l, x0 + 24.0f * d, top_y + 97.0f * d, play_path, FontFace::kMono, 11.0f * d, kTextMuted,
-            ui::Align::kLeft, text_max_w);
-
-  // Primary Play button + Diagnostic Play + Log button
-  draw_button(l, hits, st, "act:play", play_x0, play_y0, play_x0 + play_w, play_y0 + play_h, "Play", d,
-              {.primary = true});
-  draw_button(l, hits, st, "act:play_log", play_x0, log_y0, play_x0 + play_w, log_y0 + log_h, "Play + Log Bugs", d);
-
-  // 2. Display & Performance Card
-  const float cfg_y = top_y + hero_h + 12.0f * d;
-#if defined(__APPLE__)
-  const float cfg_h = 264.0f * d;
-#else
-  const float cfg_h = 226.0f * d;
-#endif
-  draw_card(l, x0, cfg_y, x1, cfg_y + cfg_h, d);
-
-  draw_text(l, x0 + 24.0f * d, cfg_y + 14.0f * d, "Display & Performance", FontFace::kSemiBold, 14.0f * d, kTextPrimary);
-  draw_text(l, x1 - 24.0f * d, cfg_y + 15.0f * d, "Synced with in-game settings.txt", FontFace::kRegular, 11.5f * d,
-            kTextMuted, ui::Align::kRight);
-
-  const float lbl_w = 100.0f * d;
-  const float right_btn_w = 156.0f * d;
-  const float seg_x0 = x0 + 24.0f * d + lbl_w;
-  const float seg_x1 = x1 - 24.0f * d - right_btn_w - 12.0f * d;
-
-  // Row 1: Resolution & Window mode (graphics presets live exclusively in in-game Settings)
-  const float r1_y = cfg_y + 40.0f * d;
-  const float row_h = 30.0f * d;
-  const float row_gap = 8.0f * d;
-  draw_text(l, x0 + 24.0f * d, text_y_center(r1_y, r1_y + row_h, 13.0f * d), "Resolution", FontFace::kRegular,
-            13.0f * d, kTextSecondary);
-  const char* res_labels[kResolutionPresetCount] = {};
-  for (int ri = 0; ri < kResolutionPresetCount; ++ri) res_labels[ri] = kResolutionPresets[ri].label;
-  static constexpr const char* kResIds[kResolutionPresetCount] = {
-      "res:0", "res:1", "res:2", "res:3", "res:4", "res:5"};
-  draw_segmented(l, hits, st, seg_x0, r1_y, seg_x1, r1_y + row_h, res_labels, kResIds, kResolutionPresetCount,
-                 std::clamp(st.selected_resolution, 0, kResolutionPresetCount - 1), d);
-  draw_button(l, hits, st, "act:fullscreen", seg_x1 + 12.0f * d, r1_y, x1 - 24.0f * d, r1_y + row_h,
-              st.launch_fullscreen ? "Mode: Fullscreen" : "Mode: Windowed", d,
-              {.selected = st.launch_fullscreen});
-
-  // Row 2: Graphics Backend (Auto / Vulkan / DirectX 12 on Windows; Auto / Metal 3 / Vulkan on macOS)
-  const float r2_y = r1_y + row_h + row_gap;
-  draw_text(l, x0 + 24.0f * d, text_y_center(r2_y, r2_y + row_h, 13.0f * d), "Backend", FontFace::kRegular,
-            13.0f * d, kTextSecondary);
-  const auto backends = available_backend_choices();
-  const char* be_labels[4] = {};
-  static constexpr const char* kBeIds[4] = {"backend:0", "backend:1", "backend:2", "backend:3"};
-  const int be_count = std::min(int(backends.size()), 4);
-  for (int bi = 0; bi < be_count; ++bi) be_labels[bi] = backends[size_t(bi)].label;
-  draw_segmented(l, hits, st, seg_x0, r2_y, seg_x1, r2_y + row_h, be_labels, kBeIds, be_count,
-                 std::clamp(st.selected_backend, 0, std::max(0, be_count - 1)), d);
-  draw_text(l, seg_x1 + 12.0f * d, text_y_center(r2_y, r2_y + row_h, 12.0f * d),
-            be_count > 0 ? (std::string("RHI: ") + backends[size_t(std::clamp(st.selected_backend, 0, be_count - 1))].label)
-                         : "RHI: Auto",
-            FontFace::kMono, 12.0f * d, kTextMuted, ui::Align::kLeft, right_btn_w);
-
-  // Row 3: VSync + FPS Cap (compact single row, synced with settings.txt)
-  const float r3_y = r2_y + row_h + row_gap;
-  draw_text(l, x0 + 24.0f * d, text_y_center(r3_y, r3_y + row_h, 13.0f * d), "VSync", FontFace::kRegular,
-            13.0f * d, kTextSecondary);
-  const float vsync_w = std::min(220.0f * d, (x1 - 24.0f * d - seg_x0) * 0.30f);
-  const char* vs_labels[kVsyncChoiceCount] = {kVsyncChoices[0].label, kVsyncChoices[1].label, kVsyncChoices[2].label};
-  static constexpr const char* kVsIds[kVsyncChoiceCount] = {"vsync:0", "vsync:1", "vsync:2"};
-  draw_segmented(l, hits, st, seg_x0, r3_y, seg_x0 + vsync_w, r3_y + row_h, vs_labels, kVsIds, kVsyncChoiceCount,
-                 std::clamp(st.selected_vsync, 0, kVsyncChoiceCount - 1), d);
-
-  const float fps_lbl_x = seg_x0 + vsync_w + 18.0f * d;
-  const float fps_seg_x0 = fps_lbl_x + 62.0f * d;
-  draw_text(l, fps_lbl_x, text_y_center(r3_y, r3_y + row_h, 13.0f * d), "FPS Cap", FontFace::kRegular,
-            13.0f * d, kTextSecondary);
-  const char* fps_labels[kFpsCapChoiceCount] = {};
-  for (int fi = 0; fi < kFpsCapChoiceCount; ++fi) fps_labels[fi] = kFpsCapChoices[fi].label;
-  static constexpr const char* kFpsIds[kFpsCapChoiceCount] = {
-      "fps:0", "fps:1", "fps:2", "fps:3", "fps:4", "fps:5", "fps:6"};
-  draw_segmented(l, hits, st, fps_seg_x0, r3_y, x1 - 24.0f * d, r3_y + row_h, fps_labels, kFpsIds, kFpsCapChoiceCount,
-                 std::clamp(st.selected_fps_cap, 0, kFpsCapChoiceCount - 1), d);
-
-  float last_row_y = r3_y;
-#if defined(__APPLE__)
-  // Row 4 (macOS only): Retina rendering mode (default: UI Only at 2x Retina, 3D at 1x logical)
-  const float r4_y = r3_y + row_h + row_gap;
-  draw_text(l, x0 + 24.0f * d, text_y_center(r4_y, r4_y + row_h, 13.0f * d), "Retina", FontFace::kRegular,
-            13.0f * d, kTextSecondary);
-  static constexpr const char* kRetinaLabels[2] = {"UI Only (Default)", "Full (3D + UI)"};
-  static constexpr const char* kRetinaIds[2] = {"retina:0", "retina:1"};
-  draw_segmented(l, hits, st, seg_x0, r4_y, seg_x1, r4_y + row_h, kRetinaLabels, kRetinaIds, 2,
-                 std::clamp(st.selected_retina, 0, 1), d);
-  draw_text(l, seg_x1 + 12.0f * d, text_y_center(r4_y, r4_y + row_h, 11.5f * d),
-            st.selected_retina == 1 ? "2x 3D + 2x UI" : "1x 3D + 2x UI",
-            FontFace::kMono, 11.5f * d, kTextMuted, ui::Align::kLeft, right_btn_w);
-  last_row_y = r4_y;
-#endif
-
-  // Hardware 1-line summary bar
-  const float hw_y = last_row_y + row_h + 12.0f * d;
-  const float hw_h = 36.0f * d;
-  draw_inset_box(l, x0 + 24.0f * d, hw_y, x1 - 24.0f * d, hw_y + hw_h, d,
-                 st.hw_rec.warning.empty() ? kBorderSubtle : kAmber);
-  const std::string hw_line = describe_hardware(st.hw_info);
-  const std::string rec_line =
-      st.hw_rec.warning.empty() ? "Configure graphics in-game Settings" : "Driver update recommended";
-  const float rec_w = measure_text(FontFace::kSemiBold, 12.5f * d, rec_line) + 24.0f * d;
-  draw_text(l, x0 + 38.0f * d, text_y_center(hw_y, hw_y + hw_h, 12.5f * d), hw_line, FontFace::kRegular,
-            12.5f * d, kTextPrimary, ui::Align::kLeft, std::max(120.0f * d, cw - 76.0f * d - rec_w));
-  draw_text(l, x1 - 38.0f * d, text_y_center(hw_y, hw_y + hw_h, 12.5f * d), rec_line, FontFace::kSemiBold,
-            12.5f * d, st.hw_rec.warning.empty() ? kGreen : kAmber, ui::Align::kRight);
-
-  // 3. Bottom Two-Column Row: Quick Actions + Installed Content Summary
-  const float bot_y = cfg_y + cfg_h + 12.0f * d;
-  const float bot_h = std::max(146.0f * d, y1 - bot_y);
-  const float left_w = std::floor((cw - 16.0f * d) * 0.56f);
-  const float left_x1 = x0 + left_w;
-  const float right_x0 = left_x1 + 16.0f * d;
-
-  // Left: Quick Actions
-  draw_card(l, x0, bot_y, left_x1, bot_y + bot_h, d);
-  draw_text(l, x0 + 24.0f * d, bot_y + 18.0f * d, "Quick Actions", FontFace::kSemiBold, 14.0f * d, kTextPrimary);
-
-  const float qb_y = bot_y + 52.0f * d;
-  const float qb_h = 36.0f * d;
-  const float qb_gap = 8.0f * d;
-  const float qb_w = (left_w - 48.0f * d - 3.0f * qb_gap) / 4.0f;
-  draw_button(l, hits, st, "act:open_play", x0 + 24.0f * d, qb_y, x0 + 24.0f * d + qb_w, qb_y + qb_h,
-              "Play Folder", d);
-  draw_button(l, hits, st, "act:open_logs", x0 + 24.0f * d + qb_w + qb_gap, qb_y,
-              x0 + 24.0f * d + 2.0f * qb_w + qb_gap, qb_y + qb_h, "Open Logs", d);
-  draw_button(l, hits, st, "act:portable", x0 + 24.0f * d + 2.0f * (qb_w + qb_gap), qb_y,
-              x0 + 24.0f * d + 3.0f * qb_w + 2.0f * qb_gap, qb_y + qb_h,
-              st.paths.portable ? "Portable: On" : "Portable: Off", d, {.selected = st.paths.portable});
-  draw_button(l, hits, st, "act:steam", x0 + 24.0f * d + 3.0f * (qb_w + qb_gap), qb_y,
-              left_x1 - 24.0f * d, qb_y + qb_h, "Add to Steam", d);
-
-  if (!st.paths.path_length_warning.empty()) {
-    draw_wrapped_text(l, x0 + 24.0f * d, qb_y + qb_h + 16.0f * d, left_w - 48.0f * d, 18.0f * d, 2,
-                      st.paths.path_length_warning, FontFace::kRegular, 12.0f * d, kAmber);
-  } else {
-    draw_text(l, x0 + 24.0f * d, qb_y + qb_h + 18.0f * d,
-              st.paths.portable ? "Data is stored in a portable folder beside the launcher."
-                                : "Data is stored in your standard user application folder.",
-              FontFace::kRegular, 12.5f * d, kTextSecondary, ui::Align::kLeft, left_w - 48.0f * d);
-    draw_text(l, x0 + 24.0f * d, qb_y + qb_h + 40.0f * d, st.paths.data_root.string(), FontFace::kMono,
-              11.5f * d, kTextMuted, ui::Align::kLeft, left_w - 48.0f * d);
+    prof_val = active_prof->gamertag;
+    if (active_prof->has_save) prof_val += " (" + fmt_credits(active_prof->credits) + ")";
   }
 
-  // Right: Installed Content Overview
-  draw_card(l, right_x0, bot_y, x1, bot_y + bot_h, d);
-  draw_text(l, right_x0 + 24.0f * d, bot_y + 18.0f * d, "Library Overview", FontFace::kSemiBold, 14.0f * d,
-            kTextPrimary);
-
-  int enabled_mods = 0;
-  for (const auto& m : st.mods) {
-    if (m.enabled) ++enabled_mods;
-  }
-
-  const float kv_x = right_x0 + 24.0f * d;
-  const float kv_rx = x1 - 24.0f * d;
-  const float kv_y0 = bot_y + 50.0f * d;
-  const float kv_step = 26.0f * d;
-  const float val_max_w = (x1 - right_x0) * 0.55f;
+  const float kv_x = right_x0 + 20.0f * d;
+  const float kv_rx = x1 - 20.0f * d;
+  const float kv_y0 = bot_y + 38.0f * d;
+  const float kv_step = 22.0f * d;
+  const float val_max_w = (x1 - right_x0) * 0.56f;
 
   auto kv_row = [&](int idx, std::string_view k, std::string_view v, uint32_t vc) {
     const float ry = kv_y0 + float(idx) * kv_step;
-    draw_text(l, kv_x, ry, k, FontFace::kRegular, 12.5f * d, kTextSecondary);
-    draw_text(l, kv_rx, ry, v, FontFace::kSemiBold, 12.5f * d, vc, ui::Align::kRight, val_max_w);
+    if (ry + 16.0f * d > bot_y + bot_h - 6.0f * d) return;
+    draw_text(l, kv_x, ry, k, FontFace::kRegular, 12.0f * d, kTextSecondary, ui::Align::kLeft,
+              (x1 - right_x0) * 0.40f);
+    draw_text(l, kv_rx, ry, v, FontFace::kSemiBold, 12.0f * d, vc, ui::Align::kRight, val_max_w);
   };
 
-  kv_row(0, "Title Update v4", st.content_status.has_v4 ? "Installed" : "Not installed",
-         st.content_status.has_v4 ? kGreen : kTextMuted);
-  const std::string dlc_val =
-      std::to_string(st.content_status.dlc_installed_count) + " packs" +
-      (st.content_status.has_udlc ? "  \xC2\xB7  UDLC" : "") +
-      (st.content_status.has_xe ? "  \xC2\xB7  XE" : "");
-  kv_row(1, "DLC & Expansions", dlc_val, kTextPrimary);
+  kv_row(0, "Installed Titles",
+         std::to_string(installed_titles) + " / " + std::to_string(card_count) + " ready",
+         installed_titles > 0 ? kGreen : kAmber);
+  kv_row(1, "Active Profile", prof_val, kTextPrimary);
   kv_row(2, "Mods", std::to_string(enabled_mods) + " of " + std::to_string(st.mods.size()) + " enabled",
          enabled_mods > 0 ? kTextPrimary : kTextMuted);
   kv_row(3, "Android Wi-Fi Sync",
@@ -632,14 +764,15 @@ void draw_setup_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
       path_focused ? kAccent : (st.disc_check.valid ? kGreen : (st.hovered_id == "setup:path" ? kBorderHover : kBorderSubtle));
   draw_inset_box(l, box_x0, row_y, box_x1, row_y + row_h, d, box_border);
 
-  std::string path_disp = st.disc_path_input;
-  if (path_focused) path_disp.push_back('|');
+  const std::string& path_disp = st.disc_path_input;
   const bool empty_disp = st.disc_path_input.empty() && !path_focused;
+  const float path_max_w = std::max(40.0f, box_x1 - box_x0 - 20.0f * d);
   draw_text(l, box_x0 + 10.0f * d, text_y_center(row_y, row_y + row_h, 12.0f * d),
             empty_disp ? "Drop .iso / disc folder, click Browse, or paste path..." : path_disp,
             empty_disp ? FontFace::kRegular : FontFace::kMono, 12.0f * d,
             empty_disp ? kTextMuted : kTextPrimary,
-            ui::Align::kLeft, std::max(40.0f, box_x1 - box_x0 - 20.0f * d));
+            ui::Align::kLeft, path_max_w);
+  if (path_focused) draw_input_caret(l, box_x0 + 10.0f * d, row_y, row_y + row_h, path_disp, FontFace::kMono, 12.0f * d, path_max_w, d);
 
   draw_button(l, hits, st, "setup:verify", box_x1 + 8.0f * d, row_y, box_x1 + 8.0f * d + btn_ver_w, row_y + row_h,
               "Verify", d);
@@ -661,14 +794,15 @@ void draw_setup_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
   hits.push_back({"setup:state_path", box_x0, st_row_y, st_box_x1, st_row_y + row_h, true});
   draw_inset_box(l, box_x0, st_row_y, st_box_x1, st_row_y + row_h, d,
                  st_focused ? kAccent : (st.hovered_id == "setup:state_path" ? kBorderHover : kBorderSubtle));
-  std::string st_disp = st.state_path_input;
-  if (st_focused) st_disp.push_back('|');
+  const std::string& st_disp = st.state_path_input;
   const bool st_empty = st.state_path_input.empty() && !st_focused;
+  const float st_max_w = std::max(40.0f, st_box_x1 - box_x0 - 20.0f * d);
   draw_text(l, box_x0 + 10.0f * d, text_y_center(st_row_y, st_row_y + row_h, 12.0f * d),
             st_empty ? "Default state folder for ISO extract / v4 / DLC / music (Browse... or type path)" : st_disp,
             st_empty ? FontFace::kRegular : FontFace::kMono, 12.0f * d,
             st_empty ? kTextMuted : kTextPrimary,
-            ui::Align::kLeft, std::max(40.0f, st_box_x1 - box_x0 - 20.0f * d));
+            ui::Align::kLeft, st_max_w);
+  if (st_focused) draw_input_caret(l, box_x0 + 10.0f * d, st_row_y, st_row_y + row_h, st_disp, FontFace::kMono, 12.0f * d, st_max_w, d);
   draw_button(l, hits, st, "setup:browse_state", st_box_x1 + 8.0f * d, st_row_y, x1 - 20.0f * d, st_row_y + row_h,
               "Browse...", d);
 
@@ -683,14 +817,15 @@ void draw_setup_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
   hits.push_back({"setup:save_path", box_x0, sv_row_y, sv_box_x1, sv_row_y + row_h, true});
   draw_inset_box(l, box_x0, sv_row_y, sv_box_x1, sv_row_y + row_h, d,
                  sv_focused ? kAccent : (st.hovered_id == "setup:save_path" ? kBorderHover : kBorderSubtle));
-  std::string sv_disp = st.save_import_path;
-  if (sv_focused) sv_disp.push_back('|');
+  const std::string& sv_disp = st.save_import_path;
   const bool sv_empty = st.save_import_path.empty() && !sv_focused;
+  const float sv_max_w = std::max(40.0f, sv_box_x1 - box_x0 - 20.0f * d);
   draw_text(l, box_x0 + 10.0f * d, text_y_center(sv_row_y, sv_row_y + row_h, 12.0f * d),
             sv_empty ? "Optional: save file or profile export folder to pass on launch..." : sv_disp,
             sv_empty ? FontFace::kRegular : FontFace::kMono, 12.0f * d,
             sv_empty ? kTextMuted : kTextPrimary,
-            ui::Align::kLeft, std::max(40.0f, sv_box_x1 - box_x0 - 20.0f * d));
+            ui::Align::kLeft, sv_max_w);
+  if (sv_focused) draw_input_caret(l, box_x0 + 10.0f * d, sv_row_y, sv_row_y + row_h, sv_disp, FontFace::kMono, 12.0f * d, sv_max_w, d);
   draw_button(l, hits, st, "setup:browse_save_file", sv_box_x1 + 8.0f * d, sv_row_y,
               sv_box_x1 + 8.0f * d + br_sv_file_w, sv_row_y + row_h, "Browse...", d);
   draw_button(l, hits, st, "setup:browse_save_folder", sv_box_x1 + 16.0f * d + br_sv_file_w, sv_row_y,
@@ -834,12 +969,13 @@ void draw_saves_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
   hits.push_back({"saves:new_tag", tag_x0, hdr_btn_y0, tag_x1, hdr_btn_y1, true});
   draw_inset_box(l, tag_x0, hdr_btn_y0, tag_x1, hdr_btn_y1, d,
                  tag_foc ? kAccent : (st.hovered_id == "saves:new_tag" ? kBorderHover : kBorderSubtle));
-  std::string tag_disp = st.new_profile_gamertag;
-  if (tag_foc) tag_disp.push_back('|');
+  const std::string& tag_disp = st.new_profile_gamertag;
   const bool tag_empty = st.new_profile_gamertag.empty() && !tag_foc;
+  const float tag_max_w = tag_box_w - 20.0f * d;
   draw_text(l, tag_x0 + 10.0f * d, text_y_center(hdr_btn_y0, hdr_btn_y1, 12.0f * d),
             tag_empty ? "New gamertag..." : tag_disp, FontFace::kRegular, 12.0f * d,
-            tag_empty ? kTextMuted : kTextPrimary, ui::Align::kLeft, tag_box_w - 20.0f * d);
+            tag_empty ? kTextMuted : kTextPrimary, ui::Align::kLeft, tag_max_w);
+  if (tag_foc) draw_input_caret(l, tag_x0 + 10.0f * d, hdr_btn_y0, hdr_btn_y1, tag_disp, FontFace::kRegular, 12.0f * d, tag_max_w, d);
   draw_button(l, hits, st, "saves:new", tag_x1 + 8.0f * d, hdr_btn_y0, x1 - 20.0f * d, hdr_btn_y1, "New Profile", d);
 
   draw_divider(l, x0 + 1.0f * d, top_y + 44.0f * d, x1 - 1.0f * d, d);
@@ -1343,11 +1479,11 @@ void draw_radio_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
     }
     const uint32_t eff_border = focused ? kAccent : (hovered ? kBorderHover : border);
     draw_inset_box(l, x0 + 20.0f * d, fy, box_r, fy + 34.0f * d, d, eff_border);
-    std::string disp(val);
-    if (focused) disp.push_back('|');
-    draw_text(l, x0 + 32.0f * d, text_y_center(fy, fy + 34.0f * d, 12.5f * d), disp,
-              mono ? FontFace::kMono : FontFace::kRegular, 12.5f * d, focused ? kTextPrimary : col, ui::Align::kLeft,
-              std::max(40.0f, box_r - (x0 + 44.0f * d)));
+    const float field_max_w = std::max(40.0f, box_r - (x0 + 44.0f * d));
+    const FontFace fface = mono ? FontFace::kMono : FontFace::kRegular;
+    draw_text(l, x0 + 32.0f * d, text_y_center(fy, fy + 34.0f * d, 12.5f * d), val,
+              fface, 12.5f * d, focused ? kTextPrimary : col, ui::Align::kLeft, field_max_w);
+    if (focused) draw_input_caret(l, x0 + 32.0f * d, fy, fy + 34.0f * d, val, fface, 12.5f * d, field_max_w, d);
     if (browse_id) {
       draw_button(l, hits, st, browse_id, box_r + 8.0f * d, fy, left_x1 - 20.0f * d, fy + 34.0f * d, "Browse...", d);
     }
@@ -1824,7 +1960,48 @@ void populate_demo_state(LauncherUiState& st) {
   st.play_cfg.game_root_valid = true;
   st.play_cfg.has_colorado_index = true;
   st.play_cfg.has_sound_dir = false;
-  st.play_cfg.game_root = "D:/ForzaHorizon/disc";
+  st.play_cfg.game_root = "Games/ForzaHorizon/Disc1";
+
+  // Demo Multi-Game Library (FH1, FH2 + TU2, FM3 Disc 1+2 + DLC, FM4 Disc 1+2 + TU + DLC)
+  st.game_library.init_defaults(st.paths);
+  if (auto* fh1 = st.game_library.find("fh1")) {
+    fh1->disc1_path = "Games/ForzaHorizon/Disc1";
+    fh1->tu_path = "Games/ForzaHorizon/title-update-v4";
+    fh1->dlc_dir = "Games/ForzaHorizon/DLC";
+    fh1->installed = true;
+    fh1->detected_summary = "Forza Horizon [4D5309C9, Folder] - 240 cars";
+    fh1->profile_imported = true;
+    fh1->profile_import_label = "Xbox 360 Profile Imported";
+  }
+  if (auto* fh2 = st.game_library.find("fh2")) {
+    fh2->disc1_path = "Games/ForzaHorizon2/Disc1";
+    fh2->tu_path = "Games/ForzaHorizon2/FH2_TU2.zip";
+    fh2->installed = true;
+    fh2->detected_summary = "Forza Horizon 2 (360) [4D530AA4, Folder] + TU2";
+    fh2->profile_imported = false;
+    fh2->profile_import_label = "Not Imported";
+  }
+  if (auto* fm3 = st.game_library.find("fm3")) {
+    fm3->disc1_path = "Games/ForzaMotorsport3/Disc1";
+    fm3->disc2_path = "Games/ForzaMotorsport3/Disc2";
+    fm3->dlc_dir = "Games/ForzaMotorsport3/DLC";
+    fm3->installed = true;
+    fm3->detected_summary = "Forza Motorsport 3 [4D53084D, Disc 1+2]";
+    fm3->profile_imported = false;
+    fm3->profile_import_label = "Not Imported";
+  }
+  if (auto* fm4 = st.game_library.find("fm4")) {
+    fm4->disc1_path = "Games/ForzaMotorsport4/Disc1";
+    fm4->disc2_path = "Games/ForzaMotorsport4/Disc2";
+    fm4->tu_path = "Games/ForzaMotorsport4/FM4_TU.zip";
+    fm4->dlc_dir = "Games/ForzaMotorsport4/DLC";
+    fm4->installed = true;
+    fm4->detected_summary = "Forza Motorsport 4 [4D530910, Disc 1+2 + TU + DLC]";
+    fm4->profile_imported = true;
+    fm4->profile_import_label = "Xbox 360 Profile Imported";
+  }
+  st.game_library.select_game("fh1");
+  st.banner_notice = "4 racing titles ready - select Career Menu or Quick Race to launch.";
 
   if (!st.hw_info.gpu) {
     GpuInfo g;
@@ -2085,12 +2262,18 @@ void build_launcher_ui(ui::List& l, const LauncherUiState& st, float width, floa
   // Quiet Sidebar Bottom Status
   const float sb_foot_y = height - 62.0f * d;
   draw_divider(l, 16.0f * d, sb_foot_y - 10.0f * d, sidebar_w - 16.0f * d, d);
-  const bool ready = st.play_cfg.is_ready();
+  int ready_titles = 0;
+  for (int gi = 0; gi < show_games; ++gi) {
+    if (lib_entries[size_t(gi)].installed) ++ready_titles;
+  }
+  const bool ready = st.play_cfg.is_ready() || ready_titles > 0;
+  const std::string ready_lbl =
+      ready_titles > 1 ? (std::to_string(ready_titles) + " titles ready") : (ready ? "Game ready" : "Setup required");
   l.circle(24.0f * d, sb_foot_y + 9.0f * d, 3.8f * d, ready ? kGreen : kAmber);
-  draw_text(l, 34.0f * d, sb_foot_y + 1.0f * d, ready ? "Game ready" : "Setup required", FontFace::kSemiBold,
-            12.0f * d, kTextPrimary);
+  draw_text(l, 34.0f * d, sb_foot_y + 1.0f * d, ready_lbl, FontFace::kSemiBold, 12.0f * d, kTextPrimary,
+            ui::Align::kLeft, sidebar_w - 44.0f * d);
   draw_text(l, 34.0f * d, sb_foot_y + 20.0f * d, st.paths.portable ? "Portable mode" : "Standard install",
-            FontFace::kRegular, 11.5f * d, kTextMuted);
+            FontFace::kRegular, 11.5f * d, kTextMuted, ui::Align::kLeft, sidebar_w - 44.0f * d);
 
   // Main Canvas Area
   const float pad_x = 24.0f * d;
@@ -2117,11 +2300,11 @@ void build_launcher_ui(ui::List& l, const LauncherUiState& st, float width, floa
   l.rect(sidebar_w, fy, width, height, ui::rgba(15, 17, 22));
   draw_divider(l, sidebar_w, fy, width, d);
   if (!st.banner_notice.empty()) {
-    draw_text(l, content_x0, text_y_center(fy, height, 11.5f * d), st.banner_notice, FontFace::kRegular,
-              11.5f * d, kTextPrimary, ui::Align::kLeft, (content_x1 - content_x0) * 0.72f);
+    draw_text(l, content_x0, text_y_center(fy, height, 11.5f * d), sanitize_ascii_sep(st.banner_notice),
+              FontFace::kRegular, 11.5f * d, kTextPrimary, ui::Align::kLeft, (content_x1 - content_x0) * 0.72f);
   }
   draw_text(l, content_x1, text_y_center(fy, height, 11.0f * d),
-            "1-9 Tabs  \xC2\xB7  Tab Focus  \xC2\xB7  Enter Activate", FontFace::kRegular, 11.0f * d, kTextMuted,
+            "1-9 Tabs  -  Tab Focus  -  Enter Activate", FontFace::kRegular, 11.0f * d, kTextMuted,
             ui::Align::kRight);
 }
 

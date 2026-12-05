@@ -46,5 +46,15 @@ public final class SetupBridge {
     public static native String nativeImportSaveZipFd(
             int fd, String displayName, String userDir, String stateDir);
 
+    public static native String nativeDetectIsoTitleFd(int fd, String fileName);
+
+    public static native String nativeDetectDirectoryTitle(String dirPath);
+
+    public static native String nativeResolveTitleStorage(
+            String baseRoot, String gameId, boolean preferLegacyFh1);
+
+    public static native String nativeInstallDisc2Directory(
+            String disc2Dir, String playDir, String stateDir, ProgressListener listener);
+
     public static native void nativeCancelSetup();
 }

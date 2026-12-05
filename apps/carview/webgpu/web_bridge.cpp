@@ -1,18 +1,43 @@
 // Standalone browser bridge for Shift Engine WebAssembly + WebGPU (/play):
-//   - Mounts browser Origin Private File System (OPFS) via Emscripten WasmFS at /opfs
+//   - Mounts browser Origin Private File System (OPFS) via Emscripten WasmFS at /shift-opfs
+//   - Isolates per-title storage under /shift-opfs/games/<game_id>/ (fh1, fh2, fm3, fm4)
 //   - Streams 7+ GB Xbox 360 .iso files directly from browser File.slice() via
 //     FileReaderSync inside the engine pthread (zero full-file RAM copies!)
+//   - Auto-fingerprints dropped ISOs (XEX2 Title ID / track layout / Disc 2 STFS)
 //   - Extracts media/ via libs/setup (xiso) and runs zero-bake direct-from-disc
-//     setup (on_device_baker: colorado.index + play.txt) with live progress UI
-//   - Supports optional STFS (TU4 / DLC) and save ZIP import/export
+//     setup (on_device_baker) with live progress UI
+//   - Supports optional STFS (TU / DLC / Disc 2) and save ZIP import/export per title
 //   - Boots carview::run_drive() directly onto the WebGPU OffscreenCanvas
 #include "web_bridge.h"
+
+#include "setup/title_storage.h"
+
+namespace carview {
+
+std::string opfs_root_for_title(std::string_view game_id) {
+  return setup::storage::opfs_root_for_title(game_id);
+}
+
+}  // namespace carview
+
+#ifndef __EMSCRIPTEN__
+
+namespace carview {
+
+int run_web_shell() {
+  return 1;
+}
+
+}  // namespace carview
+
+#else  // __EMSCRIPTEN__
 
 #include <volk.h>
 
 #include <emscripten.h>
 #include <emscripten/wasmfs.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -32,6 +57,7 @@
 #include "setup/on_device_baker.h"
 #include "setup/stfs.h"
 #include "setup/stream_reader.h"
+#include "setup/title_fingerprint.h"
 #include "setup/xiso.h"
 
 namespace carview {
@@ -42,15 +68,33 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr const char* kOpfsRoot = "/opfs";
-constexpr const char* kPlayDir = "/opfs/play";
-constexpr const char* kGameDir = "/opfs/play/game";
-constexpr const char* kStateDir = "/opfs/state";
-constexpr const char* kUserDir = "/opfs/user";
+constexpr std::array<const char*, 4> kSupportedTitles = {"fh1", "fh2", "fm3", "fm4"};
 
+std::string g_active_game_id = "fh1";
 std::atomic<bool> g_cancel{false};
 std::atomic<bool> g_opfs_mounted{false};
 std::atomic<bool> g_opfs_persistent{false};
+
+setup::storage::TitleStoragePaths active_title_paths() {
+  return setup::storage::resolve_opfs_title_paths(g_active_game_id);
+}
+
+void sync_title_env(const setup::storage::TitleStoragePaths& tp) {
+  setup::storage::ensure_title_storage_dirs(tp, nullptr);
+  std::error_code ec;
+  fs::create_directories(tp.saves_dir / "drive", ec);
+  setenv("HOME", tp.saves_dir.c_str(), 1);
+  setenv("SHIFT_STATE_ROOT", tp.state_dir.c_str(), 1);
+  setenv("SHIFT_GAME_ID", tp.game_id.c_str(), 1);
+}
+
+bool select_active_game(std::string_view raw_game_id) {
+  const std::string norm = setup::normalize_game_id(raw_game_id);
+  if (norm.empty()) return false;
+  g_active_game_id = norm;
+  sync_title_env(active_title_paths());
+  return true;
+}
 
 std::string json_escape(std::string_view s) {
   std::string out;
@@ -285,6 +329,7 @@ EM_ASYNC_JS(char*, js_bridge_wait_command, (), {
   globalThis.__shiftActiveFile = msg.file || null;
   const meta = {
     type: String(msg.type || ""),
+    game_id: String(msg.game_id || ""),
     name: String(msg.name || (msg.file ? msg.file.name : "")),
     file_size: msg.file ? Number(msg.file.size) : 0,
     preset: String(msg.preset || "saved"),
@@ -379,8 +424,8 @@ void post_log(const std::string& line) {
   js_bridge_post_json(msg.c_str());
 }
 
-std::string build_saves_json() {
-  const fs::path user_dir(kUserDir);
+std::string build_saves_json(const setup::storage::TitleStoragePaths& tp) {
+  const fs::path& user_dir = tp.saves_dir;
   profile::profiles::Manager pm(user_dir, user_dir / "drive");
   pm.load(nullptr);
   const auto& active = pm.active();
@@ -394,6 +439,26 @@ std::string build_saves_json() {
      << ",\"credits\":" << (has_save ? save.credits : 0)
      << ",\"garage_cars\":" << (has_save ? save.garage.size() : 0)
      << ",\"level\":" << (has_save ? save.level : 0) << "}";
+  return ss.str();
+}
+
+std::string build_titles_summary_json() {
+  std::ostringstream ss;
+  ss << "[";
+  for (size_t i = 0; i < kSupportedTitles.size(); ++i) {
+    if (i > 0) ss << ",";
+    const std::string id(kSupportedTitles[i]);
+    const auto tp = setup::storage::resolve_opfs_title_paths(id);
+    const auto st = setup::baker::inspect_library(tp.play_dir, tp.state_dir);
+    ss << "{\"id\":\"" << id << "\","
+       << "\"name\":\"" << json_escape(setup::title_display_name(id)) << "\","
+       << "\"default_world\":\"" << json_escape(setup::title_default_world(id)) << "\","
+       << "\"opfs_root\":\"" << json_escape(carview::opfs_root_for_title(id)) << "\","
+       << "\"has_disc\":" << (st.has_game_disc ? "true" : "false") << ","
+       << "\"ready\":" << (st.ready_to_play ? "true" : "false") << ","
+       << "\"disc_car_count\":" << st.disc_car_count << "}";
+  }
+  ss << "]";
   return ss.str();
 }
 
@@ -429,41 +494,42 @@ std::string probe_gpu_json() {
 }
 
 void post_status(const char* event_type, const std::string& gpu_json) {
-  const auto st = setup::baker::inspect_library(fs::path(kPlayDir), fs::path(kStateDir));
+  const auto tp = active_title_paths();
+  const auto st = setup::baker::inspect_library(tp.play_dir, tp.state_dir);
   const std::string lib_json = setup::baker::library_status_to_json(st);
-  const std::string save_json = build_saves_json();
+  const std::string save_json = build_saves_json(tp);
+  const std::string titles_json = build_titles_summary_json();
   std::error_code sec;
-  const bool has_settings = fs::is_regular_file(fs::path(kUserDir) / "settings.txt", sec);
+  const bool has_settings = fs::is_regular_file(tp.saves_dir / "settings.txt", sec) ||
+                            fs::is_regular_file(tp.config_dir / "settings.txt", sec);
 
   std::ostringstream ss;
   ss << "{\"type\":\"" << event_type << "\","
+     << "\"active_game_id\":\"" << json_escape(g_active_game_id) << "\","
+     << "\"opfs_root\":\"" << json_escape(carview::opfs_root_for_title(g_active_game_id)) << "\","
      << "\"persistent\":" << (g_opfs_persistent.load() ? "true" : "false") << ","
      << "\"has_settings\":" << (has_settings ? "true" : "false") << ","
      << "\"gpu\":" << gpu_json << ","
      << "\"library\":" << lib_json << ","
-     << "\"saves\":" << save_json << "}";
+     << "\"saves\":" << save_json << ","
+     << "\"titles\":" << titles_json << "}";
   js_bridge_post_json(ss.str().c_str());
 }
 
 void mount_opfs_once() {
   if (g_opfs_mounted.exchange(true)) return;
+  const char* mount_root = setup::storage::kOpfsBaseMount;
   backend_t opfs = wasmfs_create_opfs_backend();
-  if (opfs && wasmfs_create_directory(kOpfsRoot, 0777, opfs) == 0) {
+  if (opfs && wasmfs_create_directory(mount_root, 0777, opfs) == 0) {
     g_opfs_persistent.store(true);
-    std::printf("web: mounted persistent OPFS backend at %s\n", kOpfsRoot);
+    std::printf("web: mounted persistent OPFS backend at %s\n", mount_root);
   } else {
     backend_t mem = wasmfs_create_memory_backend();
-    wasmfs_create_directory(kOpfsRoot, 0777, mem);
+    wasmfs_create_directory(mount_root, 0777, mem);
     g_opfs_persistent.store(false);
-    std::fprintf(stderr, "web: OPFS unavailable, using volatile memory filesystem at %s\n", kOpfsRoot);
+    std::fprintf(stderr, "web: OPFS unavailable, using volatile memory filesystem at %s\n", mount_root);
   }
-  std::error_code ec;
-  fs::create_directories(kPlayDir, ec);
-  fs::create_directories(kGameDir, ec);
-  fs::create_directories(kStateDir, ec);
-  fs::create_directories(kUserDir, ec);
-  setenv("HOME", kUserDir, 1);
-  setenv("SHIFT_STATE_ROOT", kStateDir, 1);
+  sync_title_env(active_title_paths());
 }
 
 std::unique_ptr<setup::StreamReader> make_active_file_reader(uint64_t file_size) {
@@ -495,16 +561,28 @@ void handle_import_iso(const std::string& name, uint64_t file_size, bool media_o
   js_bridge_clear_cancelled();
 
   post_log("Opening Xbox 360 ISO stream: " + name + " (" + std::to_string(file_size / (1024ull * 1024ull)) + " MiB)");
-  post_progress("extract", 0.0f, "Inspecting ISO partition", name, 0, file_size);
+  post_progress("extract", 0.0f, "Inspecting ISO partition & title", name, 0, file_size);
 
   auto reader = make_active_file_reader(file_size);
+
+  // Fingerprint the dropped ISO before extracting so FH1, FH2, FM3, and FM4
+  // always land in their own isolated /shift-opfs/games/<game_id>/ storage root.
+  const setup::TitleFingerprint fp = setup::fingerprint_iso(*reader, name);
+  if (!fp.game_id.empty()) {
+    select_active_game(fp.game_id);
+    post_log("Detected title: " + fp.summary + " -> " + carview::opfs_root_for_title(g_active_game_id));
+  }
+  const auto tp = active_title_paths();
+  sync_title_env(tp);
+
   setup::xiso::ExtractOptions xopts;
-  xopts.media_only = media_only;
+  xopts.media_only = fp.is_content_install_disc ? false : media_only;
   xopts.skip_xex = true;
   xopts.overwrite_existing = false;  // Resumable if browser tab was previously interrupted!
   xopts.chunk_bytes = 4 * 1024 * 1024;
   xopts.writer_threads = 2;  // Parallel OPFS writers while pthread streams ISO sequentially.
 
+  const fs::path extract_dest = fp.is_content_install_disc ? (tp.play_dir / "disc2") : tp.game_dir;
   auto last_emit = std::chrono::steady_clock::now();
   setup::xiso::ExtractReport xrep;
   auto xcb = [&](const setup::xiso::Progress& p) {
@@ -513,17 +591,20 @@ void handle_import_iso(const std::string& name, uint64_t file_size, bool media_o
     const float frac = p.bytes_total > 0 ? float(double(p.bytes_done) / double(p.bytes_total)) : 0.0f;
     if (frac <= 0.0f || frac >= 1.0f || (now - last_emit) >= std::chrono::milliseconds(90)) {
       last_emit = now;
-      post_progress("extract", frac * 0.85f, "Extracting game files from ISO", p.current_file, p.bytes_done,
-                    p.bytes_total);
+      post_progress("extract", frac * 0.85f,
+                    fp.is_content_install_disc ? "Extracting Disc 2 content packages" : "Extracting game files from ISO",
+                    p.current_file, p.bytes_done, p.bytes_total);
     }
   };
 
-  const bool xok = setup::xiso::extract_iso(*reader, fs::path(kGameDir), xopts, xcb, &g_cancel, xrep);
+  const bool xok = setup::xiso::extract_iso(*reader, extract_dest, xopts, xcb, &g_cancel, xrep);
   js_release_active_file();
 
   if (!xok) {
     std::ostringstream ss;
     ss << "{\"type\":\"import_done\",\"ok\":false,\"cancelled\":" << (xrep.cancelled ? "true" : "false")
+       << ",\"game_id\":\"" << json_escape(g_active_game_id) << "\""
+       << ",\"opfs_root\":\"" << json_escape(carview::opfs_root_for_title(g_active_game_id)) << "\""
        << ",\"error\":\"" << json_escape(xrep.error) << "\"}";
     js_bridge_post_json(ss.str().c_str());
     post_status("status", gpu_json);
@@ -533,16 +614,42 @@ void handle_import_iso(const std::string& name, uint64_t file_size, bool media_o
   post_log("Extracted " + std::to_string(xrep.files_extracted) + " files (" + xrep.partition.format_label +
            ", skipped " + std::to_string(xrep.files_skipped) + " existing)");
 
-  // Immediately run zero-bake direct-from-disc setup (builds Colorado world index + play.txt).
+  if (fp.is_content_install_disc) {
+    setup::stfs::InstallTargets d2_targets{tp.play_dir, tp.state_dir, name};
+    auto d2_cb = [&](const setup::stfs::Progress& p) {
+      if (js_bridge_poll_cancelled()) g_cancel.store(true);
+      const float frac = p.bytes_total > 0 ? float(double(p.bytes_done) / double(p.bytes_total)) : 0.0f;
+      post_progress("stfs", 0.85f + frac * 0.15f, "Installing Disc 2 STFS packages", p.current_file, p.bytes_done,
+                    p.bytes_total);
+    };
+    const auto d2_rep = setup::install_disc2_directory(extract_dest, d2_targets, d2_cb, &g_cancel);
+    std::ostringstream ss;
+    ss << "{\"type\":\"import_done\","
+       << "\"ok\":" << (d2_rep.ok ? "true" : "false") << ","
+       << "\"cancelled\":false,"
+       << "\"game_id\":\"" << json_escape(g_active_game_id) << "\","
+       << "\"display_name\":\"" << json_escape(fp.display_name) << "\","
+       << "\"opfs_root\":\"" << json_escape(carview::opfs_root_for_title(g_active_game_id)) << "\","
+       << "\"is_content_install_disc\":true,"
+       << "\"format\":\"" << json_escape(xrep.partition.format_label) << "\","
+       << "\"files_extracted\":" << xrep.files_extracted << ","
+       << "\"world_index_ready\":true,"
+       << "\"error\":\"" << json_escape(d2_rep.error) << "\"}";
+    js_bridge_post_json(ss.str().c_str());
+    post_status("status", gpu_json);
+    return;
+  }
+
+  // Run zero-bake direct-from-disc setup (builds world index for FH1 + play.txt for all titles).
   setup::baker::BakeOptions bopts;
-  bopts.game_root = fs::path(kGameDir);
-  bopts.state_root = fs::path(kStateDir);
-  bopts.play_dir = fs::path(kPlayDir);
+  bopts.game_root = tp.game_dir;
+  bopts.state_root = tp.state_dir;
+  bopts.play_dir = tp.play_dir;
   bopts.mode = setup::baker::BakeMode::kFastStart;
   bopts.resume = true;
   bopts.bake_cars = false;    // Zero-bake direct-from-disc: cars load directly from extracted media/!
   bopts.bake_sounds = false;  // In-process XMA2 decodes on-the-fly in WASM!
-  bopts.require_world_index = true;
+  bopts.require_world_index = (g_active_game_id == "fh1");
 
   setup::baker::BakeReport brep;
   auto bcb = [&](const setup::baker::BakeProgress& p) {
@@ -557,6 +664,10 @@ void handle_import_iso(const std::string& name, uint64_t file_size, bool media_o
   ss << "{\"type\":\"import_done\","
      << "\"ok\":" << (bok ? "true" : "false") << ","
      << "\"cancelled\":" << (brep.cancelled ? "true" : "false") << ","
+     << "\"game_id\":\"" << json_escape(g_active_game_id) << "\","
+     << "\"display_name\":\"" << json_escape(fp.display_name.empty() ? setup::title_display_name(g_active_game_id) : fp.display_name) << "\","
+     << "\"opfs_root\":\"" << json_escape(carview::opfs_root_for_title(g_active_game_id)) << "\","
+     << "\"is_content_install_disc\":false,"
      << "\"format\":\"" << json_escape(xrep.partition.format_label) << "\","
      << "\"files_extracted\":" << xrep.files_extracted << ","
      << "\"world_index_ready\":" << (brep.world_index_ready ? "true" : "false") << ","
@@ -569,11 +680,13 @@ void handle_import_stfs(const std::string& name, uint64_t file_size, const std::
   g_cancel.store(false);
   js_bridge_clear_cancelled();
 
-  post_log("Installing STFS package: " + name);
+  const auto tp = active_title_paths();
+  sync_title_env(tp);
+  post_log("Installing STFS package for " + g_active_game_id + ": " + name);
   auto reader = make_active_file_reader(file_size);
   setup::stfs::InstallTargets targets;
-  targets.play_dir = fs::path(kPlayDir);
-  targets.state_dir = fs::path(kStateDir);
+  targets.play_dir = tp.play_dir;
+  targets.state_dir = tp.state_dir;
   targets.suggested_name = name;
 
   setup::stfs::InstallReport rep;
@@ -587,6 +700,7 @@ void handle_import_stfs(const std::string& name, uint64_t file_size, const std::
 
   std::ostringstream ss;
   ss << "{\"type\":\"stfs_done\",\"ok\":" << (ok ? "true" : "false")
+     << ",\"game_id\":\"" << json_escape(g_active_game_id) << "\""
      << ",\"display_name\":\"" << json_escape(rep.display_name) << "\""
      << ",\"kind\":\"" << setup::stfs::package_kind_name(rep.kind) << "\""
      << ",\"files_extracted\":" << rep.files_extracted
@@ -614,8 +728,10 @@ void handle_import_save_zip(const std::string& name, uint64_t file_size, const s
     return;
   }
 
+  const auto tp = active_title_paths();
+  sync_title_env(tp);
   std::error_code ec;
-  const fs::path tmp_dir = fs::path(kUserDir) / ".tmp_save_import";
+  const fs::path tmp_dir = tp.saves_dir / ".tmp_save_import";
   fs::remove_all(tmp_dir, ec);
   fs::create_directories(tmp_dir, ec);
   const std::string safe_name = fs::path(name).filename().string();
@@ -625,22 +741,23 @@ void handle_import_save_zip(const std::string& name, uint64_t file_size, const s
     out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
   }
 
-  profile::profiles::Manager pm(fs::path(kUserDir), fs::path(kUserDir) / "drive");
+  profile::profiles::Manager pm(tp.saves_dir, tp.saves_dir / "drive");
   pm.load(nullptr);
   const auto& active = pm.active();
 
   profile::import::Options opts;
   opts.save_dir = active.save_dir;
   opts.replace_existing = true;
-  opts.v4_available = fs::is_regular_file(fs::path(kStateDir) / "title-update-v4" / "media.zip", ec);
+  opts.v4_available = fs::is_regular_file(tp.state_dir / "title-update-v4" / "media.zip", ec);
   opts.backups.save_dir = active.save_dir;
-  opts.backups.backups_dir = fs::path(kUserDir) / "backups" / "saves";
+  opts.backups.backups_dir = tp.saves_dir / "backups" / "saves";
 
   const auto res = profile::import::run(tmp_zip, opts);
   fs::remove_all(tmp_dir, ec);
 
   std::ostringstream ss;
   ss << "{\"type\":\"save_import_done\",\"ok\":" << (res.ok ? "true" : "false")
+     << ",\"game_id\":\"" << json_escape(g_active_game_id) << "\""
      << ",\"credits\":" << res.credits
      << ",\"garage_cars\":" << res.garage_cars
      << ",\"car\":\"" << json_escape(res.car) << "\""
@@ -650,7 +767,8 @@ void handle_import_save_zip(const std::string& name, uint64_t file_size, const s
 }
 
 void handle_export_save() {
-  profile::profiles::Manager pm(fs::path(kUserDir), fs::path(kUserDir) / "drive");
+  const auto tp = active_title_paths();
+  profile::profiles::Manager pm(tp.saves_dir, tp.saves_dir / "drive");
   pm.load(nullptr);
   const fs::path sp = pm.active().save_dir / "save.txt";
   std::ifstream in(sp, std::ios::binary);
@@ -659,22 +777,24 @@ void handle_export_save() {
     return;
   }
   std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const std::string filename = "shift-engine-" + g_active_game_id + "-save.txt";
   const std::string msg =
-      "{\"type\":\"save_export\",\"ok\":true,\"filename\":\"shift-engine-save.txt\",\"content\":\"" +
-      json_escape(content) + "\"}";
+      "{\"type\":\"save_export\",\"ok\":true,\"game_id\":\"" + json_escape(g_active_game_id) +
+      "\",\"filename\":\"" + json_escape(filename) + "\",\"content\":\"" + json_escape(content) + "\"}";
   js_bridge_post_json(msg.c_str());
 }
 
 void handle_clear_storage(bool keep_saves, const std::string& gpu_json) {
+  const auto tp = active_title_paths();
   std::error_code ec;
-  fs::remove_all(kPlayDir, ec);
-  fs::remove_all(kStateDir, ec);
-  if (!keep_saves) fs::remove_all(kUserDir, ec);
-  fs::create_directories(kPlayDir, ec);
-  fs::create_directories(kGameDir, ec);
-  fs::create_directories(kStateDir, ec);
-  fs::create_directories(kUserDir, ec);
-  post_log(keep_saves ? "Cleared game files from browser OPFS (saves kept)" : "Cleared all browser OPFS storage");
+  fs::remove_all(tp.play_dir, ec);
+  fs::remove_all(tp.state_dir, ec);
+  fs::remove_all(tp.cache_dir, ec);
+  fs::remove_all(tp.bakes_dir, ec);
+  if (!keep_saves) fs::remove_all(tp.saves_dir, ec);
+  sync_title_env(tp);
+  post_log(keep_saves ? ("Cleared " + g_active_game_id + " game files from browser OPFS (saves kept)")
+                      : ("Cleared all " + g_active_game_id + " browser OPFS storage"));
   post_status("status", gpu_json);
 }
 
@@ -701,7 +821,16 @@ int run_web_shell() {
     std::free(raw);
 
     const std::string type = json_get_str(cmd, "type");
+    const std::string req_game_id = json_get_str(cmd, "game_id");
+    if (!req_game_id.empty()) {
+      select_active_game(req_game_id);
+    }
+
     if (type == "inspect") {
+      post_status("status", gpu_json);
+    } else if (type == "select_game") {
+      post_log("Selected title: " + std::string(setup::title_display_name(g_active_game_id)) + " (" +
+               carview::opfs_root_for_title(g_active_game_id) + ")");
       post_status("status", gpu_json);
     } else if (type == "import_iso") {
       const std::string name = json_get_str(cmd, "name");
@@ -729,6 +858,8 @@ int run_web_shell() {
       const std::string aa = json_get_str(cmd, "aa");
       const bool skip_title = json_get_bool(cmd, "skip_title", false);
 
+      const auto tp = active_title_paths();
+      sync_title_env(tp);
       shift_wgpu_set_canvas_size(w, h);
       shift_wgpu_set_tab_hidden(0);
       js_bridge_post_json("{\"type\":\"launching\"}");
@@ -739,9 +870,21 @@ int run_web_shell() {
       std::vector<std::string> args = {
           "carview",
           "--drive",
+          "--game",
+          g_active_game_id,
           "--play",
-          kPlayDir,
+          tp.play_dir.generic_string(),
       };
+      if (g_active_game_id != "fh1") {
+        args.push_back("--game-dir");
+        args.push_back(tp.game_dir.generic_string());
+      }
+      {
+        profile::profiles::Manager pm(tp.saves_dir, tp.saves_dir / "drive");
+        pm.load(nullptr);
+        args.push_back("--save");
+        args.push_back((pm.active().save_dir / "save.txt").generic_string());
+      }
       if (!preset.empty() && preset != "saved") {
         args.push_back("--preset");
         args.push_back(preset);
@@ -796,3 +939,5 @@ int run_web_shell() {
 }
 
 }  // namespace carview
+
+#endif  // __EMSCRIPTEN__

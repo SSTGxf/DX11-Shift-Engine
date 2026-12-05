@@ -1693,6 +1693,218 @@ void test_multi_game_library() {
   std::printf("  [ok] multi-game launcher library (ARCH-40: FH1/FH2/FM3/FM4/ARC, Disc1+2, launch args)\n");
 }
 
+void test_multi_game_auto_discovery() {
+  const auto root = make_temp_dir("shift_launcher_multigame_discover_test");
+  const auto scan_root = root / "library_scan";
+  std::error_code ec;
+
+  // 1. Synthetic FH1 tree (media/tracks/colorado/bin.zip + gamedb.slt + car zip)
+  write_binary_file(scan_root / "FH1" / "media" / "tracks" / "colorado" / "bin.zip", {'P', 'K', 3, 4});
+  write_binary_file(scan_root / "FH1" / "media" / "db" / "gamedb.slt", {'S', 'Q', 'L'});
+  write_binary_file(scan_root / "FH1" / "media" / "cars" / "nis_skyline.zip", {'P', 'K', 3, 4});
+
+  // 2. Synthetic FH2 tree (media/tracks/anthem/bin.zip + gamedb.slt + car zip) + TU2 .zip
+  write_binary_file(scan_root / "FH2" / "media" / "tracks" / "anthem" / "bin.zip", {'P', 'K', 3, 4});
+  write_binary_file(scan_root / "FH2" / "media" / "db" / "gamedb.slt", {'S', 'Q', 'L'});
+  write_binary_file(scan_root / "FH2" / "media" / "cars" / "fer_250gto.zip", {'P', 'K', 3, 4});
+  const auto fh2_tu2 = scan_root / "FH2" / "FH2_TU2.zip";
+  write_stored_zip_local(fh2_tu2, {{"Media/db/tu2_patch.bin", {'T', 'U', '2'}}});
+
+  // 3. Synthetic FM3 tree (Disc 1 + Disc 2 Content Install with real FM3 STFS)
+  write_binary_file(scan_root / "FM3_Disc1" / "Media" / "DigitalGauges" / "hud.bin", {'D', 'G'});
+  write_binary_file(scan_root / "FM3_Disc1" / "Media" / "Tracks" / "LagunaSeca" / "track.bin", {'T', 'R'});
+  write_binary_file(scan_root / "FM3_Disc1" / "Media" / "db" / "gamedb.slt", {'S', 'Q', 'L'});
+  write_binary_file(scan_root / "FM3_Disc1" / "Media" / "Cars" / "peu_206.zip", {'P', 'K', 3, 4});
+  auto fm3_d2_stfs = build_synthetic_stfs(
+      "LIVE", setup::stfs::kContentTypeMarketplace, "FM3 Disc 2 Cars", 0x31, true,
+      {{"Media", -1, true, true, {}, {}}, {"carpack.bin", 0, false, true, {1}, {1, 2, 3}}});
+  put_be32(fm3_d2_stfs, 0x0360, setup::stfs::kFm3TitleId);
+  write_binary_file(scan_root / "FM3_Disc2" / "Content" / "0000000000000000" / "4D53084D" / "00000002" / "fm3_d2_pkg",
+                    fm3_d2_stfs);
+
+  // 4. Synthetic FM4 tree (Disc 1 + Disc 2 + TU STFS + separate DLC STFS dir)
+  write_binary_file(scan_root / "FM4_Disc1" / "Media" / "Tracks" / "BerneseAlps" / "track.bin", {'T', 'R'});
+  write_binary_file(scan_root / "FM4_Disc1" / "Media" / "db" / "gamedb.slt", {'S', 'Q', 'L'});
+  write_binary_file(scan_root / "FM4_Disc1" / "Media" / "Cars" / "fer_458.zip", {'P', 'K', 3, 4});
+  auto fm4_d2_stfs = build_synthetic_stfs(
+      "LIVE", setup::stfs::kContentTypeMarketplace, "FM4 Disc 2 Content", 0x41, true,
+      {{"Media", -1, true, true, {}, {}}, {"d2pack.bin", 0, false, true, {1}, {4, 5, 6}}});
+  put_be32(fm4_d2_stfs, 0x0360, setup::stfs::kFm4TitleId);
+  write_binary_file(scan_root / "FM4_Disc2" / "Content" / "0000000000000000" / "4D530910" / "00000002" / "fm4_d2_pkg",
+                    fm4_d2_stfs);
+
+  auto fm4_tu_stfs = build_synthetic_stfs(
+      "LIVE", setup::stfs::kContentTypeTitleUpdate, "FM4 Title Update", 0x42, true,
+      {{"default.xexp", -1, false, true, {1}, {7, 8, 9}}});
+  put_be32(fm4_tu_stfs, 0x0360, setup::stfs::kFm4TitleId);
+  const auto fm4_tu_path = scan_root / "FM4_TU" / "tu_4d530910";
+  write_binary_file(fm4_tu_path, fm4_tu_stfs);
+
+  auto fm4_dlc_stfs = build_synthetic_stfs(
+      "LIVE", setup::stfs::kContentTypeMarketplace, "FM4 Porsche Pack", 0x43, true,
+      {{"Media", -1, true, true, {}, {}}, {"porsche.bin", 0, false, true, {1}, {9, 8, 7}}});
+  put_be32(fm4_dlc_stfs, 0x0360, setup::stfs::kFm4TitleId);
+  const auto fm4_dlc_dir = scan_root / "FM4_DLC";
+  write_binary_file(fm4_dlc_dir / "fm4_porsche_pack", fm4_dlc_stfs);
+
+  const launcher::LauncherPaths paths = launcher::resolve_launcher_paths(root, true);
+  launcher::GameLibrary lib;
+  lib.init_defaults(paths);
+  const auto report = lib.discover_in_folder(scan_root);
+  assert(report.titles_found == 4);
+  assert(report.disc2_found == 2);
+  assert(report.tu_found == 2);
+  assert(report.dlc_dirs_found >= 1);
+
+  const auto* fh1 = lib.find("fh1");
+  const auto* fh2 = lib.find("fh2");
+  const auto* fm3 = lib.find("fm3");
+  const auto* fm4 = lib.find("fm4");
+  assert(fh1 && fh1->installed && fh1->disc1_path == scan_root / "FH1");
+  assert(fh2 && fh2->installed && fh2->disc1_path == scan_root / "FH2");
+  assert(fh2->tu_path == fh2_tu2);
+  assert(fm3 && fm3->installed && fm3->disc1_path == scan_root / "FM3_Disc1");
+  assert(fm3->disc2_path == scan_root / "FM3_Disc2");
+  assert(fm4 && fm4->installed && fm4->disc1_path == scan_root / "FM4_Disc1");
+  assert(fm4->disc2_path == scan_root / "FM4_Disc2");
+  assert(fm4->tu_path == fm4_tu_path);
+  assert(fm4->dlc_dir == fm4_dlc_dir);
+
+  // Also verify Disc 2 .iso auto-discovery (synthetic named ISO alongside FM3 Disc 1).
+  const auto iso_scan = root / "iso_scan";
+  write_binary_file(iso_scan / "FM3_Disc1" / "Media" / "DigitalGauges" / "hud.bin", {'D', 'G'});
+  write_binary_file(iso_scan / "FM3_Disc1" / "Media" / "Tracks" / "LagunaSeca" / "track.bin", {'T', 'R'});
+  write_binary_file(iso_scan / "FM3_Disc1" / "Media" / "db" / "gamedb.slt", {'S', 'Q', 'L'});
+  write_binary_file(iso_scan / "FM3_Disc2.iso", {'I', 'S', 'O'});
+  launcher::GameLibrary iso_lib;
+  iso_lib.init_defaults(paths);
+  const auto iso_rep = iso_lib.discover_in_folder(iso_scan);
+  assert(iso_rep.titles_found == 1);
+  assert(iso_rep.disc2_found == 1);
+  const auto* iso_fm3 = iso_lib.find("fm3");
+  assert(iso_fm3 && iso_fm3->disc2_path == iso_scan / "FM3_Disc2.iso");
+
+  std::filesystem::remove_all(root, ec);
+  std::printf("  [ok] multi-game auto-discovery (FH1, FH2+TU2, FM3 D1+D2/ISO, FM4 D1+D2+TU+DLC)\n");
+}
+
+void test_multi_game_ini_launch_and_profiles() {
+  const auto root = make_temp_dir("shift_launcher_multigame_ini_launch_test");
+  std::error_code ec;
+  const launcher::LauncherPaths paths = launcher::resolve_launcher_paths(root, true);
+
+  launcher::GameLibrary lib;
+  lib.init_defaults(paths);
+  assert(lib.select_game("fm4"));
+  auto* fm4_mut = lib.find("fm4");
+  assert(fm4_mut != nullptr);
+  fm4_mut->disc1_path = root / "FM4_D1";
+  fm4_mut->disc2_path = root / "FM4_D2";
+  fm4_mut->tu_path = root / "FM4_TU.zip";
+  fm4_mut->dlc_dir = root / "FM4_DLC";
+  fm4_mut->installed = true;
+  assert(lib.set_profile_import_status("fm4", true));
+  assert(lib.set_profile_import_status("fh2", false));
+
+  // Save/load round-trip of disc2_path, tu_path, dlc_dir, profile_imported, and profile_import_label.
+  const auto ini_path = paths.data_root / "games_library.ini";
+  std::string err;
+  assert(lib.save(ini_path, &err));
+
+  launcher::GameLibrary reloaded;
+  reloaded.init_defaults(paths);
+  assert(reloaded.load(ini_path));
+  assert(reloaded.active_game_id() == "fm4");
+  const auto* fm4 = reloaded.find("fm4");
+  const auto* fh2 = reloaded.find("fh2");
+  assert(fm4 != nullptr && fh2 != nullptr);
+  assert(fm4->disc1_path == root / "FM4_D1");
+  assert(fm4->disc2_path == root / "FM4_D2");
+  assert(fm4->tu_path == root / "FM4_TU.zip");
+  assert(fm4->dlc_dir == root / "FM4_DLC");
+  assert(fm4->profile_imported);
+  assert(fm4->effective_profile_status() == "Xbox 360 Profile Imported");
+  assert(launcher::format_profile_import_status(fm4->to_game_entry()) == "Xbox 360 Profile Imported");
+  assert(!fh2->profile_imported);
+  assert(launcher::format_profile_import_status(fh2->to_game_entry()) == "Not Imported");
+
+  // Backwards compatibility: loading a legacy games_library.ini with only disc1/disc2 keys still works.
+  const auto legacy_ini = root / "legacy_games_library.ini";
+  {
+    std::ofstream f(legacy_ini, std::ios::binary | std::ios::trunc);
+    f << "active=fh2\n[fh2]\ndisc1=" << (root / "legacy_fh2").string() << "\ninstalled=1\n";
+  }
+  launcher::GameLibrary legacy_lib;
+  legacy_lib.init_defaults(paths);
+  assert(legacy_lib.load(legacy_ini));
+  assert(legacy_lib.active_game_id() == "fh2");
+  const auto* leg_fh2 = legacy_lib.find("fh2");
+  assert(leg_fh2 && leg_fh2->installed && leg_fh2->disc1_path == root / "legacy_fh2");
+  assert(!leg_fh2->profile_imported && leg_fh2->effective_profile_status() == "Not Imported");
+
+  // Launch command builder: Career Menu (--menu main) vs Quick Race (direct live race).
+  auto has_pair = [](const std::vector<std::string>& args, std::string_view k, std::string_view v) {
+    for (size_t i = 0; i + 1 < args.size(); ++i) {
+      if (args[i] == k && args[i + 1] == v) return true;
+    }
+    return false;
+  };
+  auto has_flag = [](const std::vector<std::string>& args, std::string_view k) {
+    return std::find(args.begin(), args.end(), k) != args.end();
+  };
+
+  launcher::GameLaunchOptions career_opts;
+  career_opts.mode = launcher::LaunchMode::kCareerMenu;
+  career_opts.backend = "dx12";
+  const auto career_args = launcher::build_game_launch_args(paths, fm4->to_game_entry(), career_opts);
+  assert(has_pair(career_args, "--game", "fm4"));
+  assert(has_pair(career_args, "--game-dir", (root / "FM4_D1").string()));
+  assert(has_pair(career_args, "--disc2", (root / "FM4_D2").string()));
+  assert(has_pair(career_args, "--tu", (root / "FM4_TU.zip").string()));
+  assert(has_pair(career_args, "--dlc-dir", (root / "FM4_DLC").string()));
+  assert(has_pair(career_args, "--menu", "main"));
+  assert(has_pair(career_args, "--backend", "dx12"));
+
+  launcher::GameLaunchOptions race_opts;
+  race_opts.mode = launcher::LaunchMode::kQuickRace;
+  race_opts.ai_count = 11;
+  const auto race_args = launcher::build_game_launch_args(paths, fm4->to_game_entry(), race_opts);
+  assert(has_pair(race_args, "--game", "fm4"));
+  assert(has_pair(race_args, "--game-dir", (root / "FM4_D1").string()));
+  assert(has_pair(race_args, "--disc2", (root / "FM4_D2").string()));
+  assert(has_pair(race_args, "--tu", (root / "FM4_TU.zip").string()));
+  assert(has_pair(race_args, "--dlc-dir", (root / "FM4_DLC").string()));
+  assert(!has_flag(race_args, "--menu"));
+  assert(has_pair(race_args, "--world", "BerneseAlps"));
+  assert(has_pair(race_args, "--ai-count", "11"));
+
+  // GameLibrary::build_launch_args also forwards Career Menu mode and companion content args.
+  launcher::MultiGameLaunchOptions lib_career_opts;
+  lib_career_opts.mode = launcher::LaunchMode::kCareerMenu;
+  const auto lib_career_args = launcher::GameLibrary::build_launch_args(paths, *fm4, lib_career_opts);
+  assert(has_pair(lib_career_args, "--menu", "main"));
+  assert(has_pair(lib_career_args, "--disc2", (root / "FM4_D2").string()));
+  assert(has_pair(lib_career_args, "--tu", (root / "FM4_TU.zip").string()));
+  assert(has_pair(lib_career_args, "--dlc-dir", (root / "FM4_DLC").string()));
+
+  // Profile Import auto-detection on per-game isolated state root.
+  const auto fm3_state = launcher::GameLibrary::resolve_game_state_root(paths, "fm3");
+  std::string detected_lbl;
+  assert(!launcher::detect_game_profile_imported(paths, "fm3", fm3_state, &detected_lbl));
+  assert(detected_lbl == "Not Imported");
+  write_binary_file(fm3_state / "ForzaProfile.body", {'F', 'P', 'B'});
+  assert(launcher::detect_game_profile_imported(paths, "fm3", fm3_state, &detected_lbl));
+  assert(detected_lbl == "Xbox 360 Profile Imported");
+
+  reloaded.refresh_profile_import_statuses(paths);
+  const auto* fm3_after = reloaded.find("fm3");
+  assert(fm3_after && fm3_after->profile_imported &&
+         fm3_after->effective_profile_status() == "Xbox 360 Profile Imported");
+
+  std::filesystem::remove_all(root, ec);
+  std::printf("  [ok] games_library.ini round-trip, Career Menu vs Quick Race args & profile import status\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1717,6 +1929,8 @@ int main() {
   test_radio_wheel_updater();
   test_wifi_sync_server_and_qr();
   test_multi_game_library();
+  test_multi_game_auto_discovery();
+  test_multi_game_ini_launch_and_profiles();
   std::printf("launcher_tests: all passed.\n");
   return 0;
 }

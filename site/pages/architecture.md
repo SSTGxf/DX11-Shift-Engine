@@ -2,12 +2,12 @@
 title: Architecture
 section: Technical
 order: 1
-description: Shift Engine's C++20 library layering, headless-first design, threading model, frame lifecycle, and how to link and embed engine libraries.
+description: Shift Engine's multi-game C++20 library layering (IGameModule, shift_vfs, shift_catalog, shift_ui), headless-first design, threading model, and game cartridges.
 ---
 
 # Architecture & libraries
 
-Shift Engine is a strictly acyclic stack of C++20 libraries under `libs/` feeding thin application hosts under `apps/`. Every domain library (`fh1data`, `shift_data`, `shift_cars`, `shift_drive`, `shift_audio`, `shift_world`, `shift_traffic`, `shift_garage`, `shift_freeroam`, `shift_race`, `shift_profile`, `shift_setup`) is **headless-first**: zero Vulkan, DirectX 12, Metal, or SDL3 dependencies.
+Shift Engine is a strictly acyclic stack of racing-focused C++20 libraries under `libs/` and isolated per-title game cartridges under `games/` (`fh1`, `fh2`, `fm3`, `demo_arcade`) feeding thin application hosts under `apps/`. Every domain library (`shift_core`, `shift_vfs`, `shift_catalog`, `shift_ui`, `fh1data` / `shift_forzatech360`, `shift_data`, `shift_cars`, `shift_drive`, `shift_audio`, `shift_world`, `shift_traffic`, `shift_garage`, `shift_freeroam`, `shift_race`, `shift_profile`, `shift_setup`) is **headless-first**: zero Vulkan, DirectX 12, Metal, or SDL3 dependencies.
 
 {{diagram:arch-layers|6-tier C++20 library dependency DAG. Lower tiers never depend on higher tiers, and everything inside the dashed boundary builds and tests headlessly.}}
 
@@ -68,14 +68,19 @@ With a local disc mounted, `drive::params_from_physics()` loads per-car tables f
 
 | Target | Path | Role |
 | --- | --- | --- |
-| `fh1data` / `shift_data` | `libs/fh1data`, `libs/data` | Format readers (ZIP/LZX, `.xds`, `.carbin`, `HEXY`/`.pvsz`, UI4, VFont/CJK, SPA) and read-only `gamedb.slt` rules. |
-| `shift_cars` | `libs/cars` | Disc + TU v4 + DLC resolver, direct-from-disc & `.shiftbake` car loader, `mods.toml` overlay. |
-| `shift_drive` | `libs/drive` | 360 Hz vehicle physics, tyres, 4×4 LSD/AWD, BVH4/BVH8 collision, voxel damage, AI, cameras, FFB, UDP telemetry. |
-| `shift_audio` | `libs/audio` | Lock-free 48 kHz RT audio thread, in-process XMA2/FSB4, engine DSP, FEV1, 3D acoustics, radio, VO. |
-| `shift_world` / `traffic` / `garage` | `libs/world`, `traffic`, `garage` | Colorado cell streaming, collision, 24h sky, VFX, road graph & traffic AI, upgrades/tuning/PI solver. |
-| `shift_freeroam` / `race` / `profile` | `libs/freeroam`, `race`, `profile` | Collectibles, barn finds, 1000 Club, race events, Horizon Rally, atomic saves, PinyonShift/Xenia import. |
-| `shift_rhi` / `shift_setup` | `libs/rhi`, `libs/setup` | Multi-API RHI (Vulkan 1.3, DX12, Metal 3) + clean-room GDFX/ISO, STFS, mod, and Turnip installers. |
-| `carview` / `shift-launcher` | `apps/carview`, `apps/launcher` | Main runtime (`carview_render` + `carview_hud` + `carview`), native GUI launcher, and CLI tools. |
+| `shift_core` | `libs/core` | `IGameModule` cartridge interface, `GameDescriptor`, `TitleRegistry` (`fh1`/`fh2`/`fm3`/`fm4`/`demo_arcade`), per-title state path routing. |
+| `shift_vfs` | `libs/vfs` | Layered zero-extraction VFS (`DirectoryMount`, `XisoMount`, `StfsMount`, `NestedZipMount`, `StreamingZipArchive`, `MemoryMount`) and archive/texture codec registries. |
+| `shift_catalog` | `libs/catalog` | Schema-adaptive `IRacingCatalog` / `ForzaSqliteCatalog` (FH1 221, FH2 260, FM3 177 tables + Disc 2 `_merge.slt`/`.sql`), `StringTableResolver` retail `.str` localization. |
+| `shift_ui` / `shift_ui_anark` | `libs/ui` | Backend-neutral `IUiRuntime`, multi-version Anark UI4 runtime, `AspectLayout`, `PromptGlyphMapper`, `HdrUiCalibration`, rich `.str` markup and CJK bitmap fonts. |
+| `fh1data` (`shift_forzatech360`) / `shift_data` | `libs/fh1data`, `libs/data` | ForzaTech 360 format readers (ZIP/LZX, `.xds`, `.carbin` `0x0D`–`0x11`, `FPVS`/`HEXY`/`.pvsz`, monolithic `.col`, `.crowd`, `.fcx`/`.fcr`, UI4, VFont/CJK, SPA) and parameterized event restriction rules. |
+| `shift_cars` | `libs/cars` | Multi-title asset resolver, direct-from-disc & `.shiftbake` car loader, `LiveryCompositor` (1,000-layer vinyl/paint baker), title-scoped `mods.toml` overlay. |
+| `shift_drive` | `libs/drive` | 360 Hz vehicle physics, pluggable `HandlingPolicyKind`, FM3 `surfaceTypes.xml` (53 surfaces) & FH2 off-road profiles, tyre thermal/wear/fuel, `PitStopController`, BVH4/BVH8 collision, voxel damage, AI, cameras, FFB, UDP telemetry. |
+| `shift_audio` | `libs/audio` | Lock-free 48 kHz RT audio thread, multi-version `FEV1` (`0x3700`/`0x4000`), in-process `FSB4`/XMA2 & loose `.xma`, engine DSP, 3D acoustics, radio, VO, and clean-room Bink 1 (`.bik`) / WMV9 (`.wmv`) decoders. |
+| `shift_world` / `traffic` / `garage` | `libs/world`, `traffic`, `garage` | Unified `IWorldBackend` (`OpenWorldBackend` for FH1/FH2 120 m streaming + `CircuitTrackBackend` for FM3), `ISkyLightingModel`, VFX/skidmarks, road graph & traffic AI, upgrades/tuning/PI solver. |
+| `shift_freeroam` / `race` / `profile` | `libs/freeroam`, `race`, `profile` | Open-world activities, `RaceDirector` (8 modes), `IRacingLineProvider` (`OWTM` + `MLPDataStart`), multi-class AI, per-title atomic saves (`games/<id>/`), `IProfileImporter`. |
+| `shift_rhi` / `shift_setup` | `libs/rhi`, `libs/setup` | Multi-API RHI (Vulkan 1.3, DX12, Metal 3) + XEX2 title fingerprinting, GDFX/ISO, STFS Disc 2/TU, mod, and Turnip installers. |
+| `games/*` | `games/fh1`, `fh2`, `fm3`, `demo_arcade` | Isolated per-title modules (career directors, hubs/road trips/showcases/seasons, manifests, save importers) with zero cross-game dependencies. |
+| `carview` / `shift-launcher` | `apps/carview`, `apps/launcher` | Unified runtime (`carview_render`, `carview_hud`, `MultiGameGpuHost`, `MultiGameShell`, `MultiGameAudioHost`, `Ui4GpuBridge`), multi-game GUI launcher, and CLI tools. |
 
 <div class="visually-hidden" data-agent-text="architecture-details">
 Thread ownership:

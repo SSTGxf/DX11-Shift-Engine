@@ -20,6 +20,8 @@
 #include "setup/mod_installer.h"
 #include "setup/on_device_baker.h"
 #include "setup/stfs.h"
+#include "setup/title_fingerprint.h"
+#include "setup/title_storage.h"
 #include "setup/xiso.h"
 
 namespace {
@@ -526,6 +528,65 @@ JNIEXPORT jstring JNICALL Java_net_shiftengine_drive_SetupBridge_nativeImportSav
      << "\"signs\":" << res.signs << ","
      << "\"car\":\"" << json_escape(res.car) << "\","
      << "\"error\":\"" << json_escape(res.error) << "\""
+     << "}";
+  return env->NewStringUTF(ss.str().c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_net_shiftengine_drive_SetupBridge_nativeDetectIsoTitleFd(JNIEnv* env, jclass, jint fd,
+                                                                                        jstring file_name_j) {
+  const std::string file_name = from_jstring(env, file_name_j);
+  const auto fp = setup::fingerprint_iso_fd(static_cast<int>(fd), true, file_name);
+  const std::string json = setup::title_fingerprint_to_json(fp);
+  return env->NewStringUTF(json.c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_net_shiftengine_drive_SetupBridge_nativeDetectDirectoryTitle(JNIEnv* env, jclass,
+                                                                                          jstring dir_path_j) {
+  const auto fp = setup::fingerprint_directory(std::filesystem::path(from_jstring(env, dir_path_j)));
+  const std::string json = setup::title_fingerprint_to_json(fp);
+  return env->NewStringUTF(json.c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_net_shiftengine_drive_SetupBridge_nativeResolveTitleStorage(
+    JNIEnv* env, jclass, jstring base_root_j, jstring game_id_j, jboolean prefer_legacy_fh1) {
+  const auto paths = setup::storage::resolve_title_storage_paths(
+      std::filesystem::path(from_jstring(env, base_root_j)), from_jstring(env, game_id_j),
+      prefer_legacy_fh1 == JNI_TRUE);
+  const std::string json = setup::storage::title_storage_paths_to_json(paths);
+  return env->NewStringUTF(json.c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_net_shiftengine_drive_SetupBridge_nativeInstallDisc2Directory(
+    JNIEnv* env, jclass, jstring disc2_dir_j, jstring play_dir_j, jstring state_dir_j, jobject listener) {
+  g_cancel_flag.store(false, std::memory_order_relaxed);
+  JniProgressDispatcher disp(env, listener);
+
+  setup::stfs::InstallTargets targets;
+  targets.play_dir = std::filesystem::path(from_jstring(env, play_dir_j));
+  targets.state_dir = std::filesystem::path(from_jstring(env, state_dir_j));
+
+  auto cb = [&](const setup::stfs::Progress& p) {
+    const float frac =
+        p.bytes_total > 0 ? static_cast<float>(static_cast<double>(p.bytes_done) / static_cast<double>(p.bytes_total))
+                          : 0.0f;
+    disp.progress(0, 1, frac, "Installing Disc 2 content", p.current_file);
+  };
+
+  const std::filesystem::path disc2_dir(from_jstring(env, disc2_dir_j));
+  disp.log("Scanning Disc 2 content directory: " + disc2_dir.generic_string());
+  const auto rep = setup::install_disc2_directory(disc2_dir, targets, cb, &g_cancel_flag);
+  if (rep.ok) {
+    disp.log("Installed " + std::to_string(rep.packages_installed) + " Disc 2 content package(s)");
+  } else {
+    disp.log("Disc 2 install error: " + rep.error);
+  }
+
+  std::ostringstream ss;
+  ss << "{"
+     << "\"ok\":" << (rep.ok ? "true" : "false") << ","
+     << "\"packages_found\":" << rep.packages_found << ","
+     << "\"packages_installed\":" << rep.packages_installed << ","
+     << "\"error\":\"" << json_escape(rep.error) << "\""
      << "}";
   return env->NewStringUTF(ss.str().c_str());
 }

@@ -87,6 +87,10 @@ struct BakeReport {
 struct LibraryStatus {
   bool has_game_disc = false;
   std::filesystem::path game_root;
+  std::string game_id;
+  std::string title_display_name;
+  uint32_t title_id = 0;
+  bool is_content_install_disc = false;
   size_t disc_car_count = 0;
   bool has_play_txt = false;
   bool has_shared_bake = false;

@@ -19,8 +19,8 @@ Shift Engine's vehicle model lives in `libs/drive` (`namespace drive`) — a sta
 
 <div class="cards">
   <div class="card">
-    <p class="card-title">Suspension &amp; procedural surfaces</p>
-    <p>Preloaded raycast corners with 5-pass wall/curb filtering, asymmetric bump/rebound dampers, closing-speed bumpstops, anti-roll bars, 9 procedural <code>SurfaceTypes.xml</code> Bumpiness noise modes, and 3-tap soft-ground Springiness.</p>
+    <p class="card-title">Suspension &amp; multi-title surfaces</p>
+    <p>Preloaded raycast corners with 5-pass wall/curb filtering, asymmetric bump/rebound dampers, closing-speed bumpstops, anti-roll bars, FH1 procedural <code>SurfaceTypes.xml</code> Bumpiness/Springiness, FM3 retail <code>Media/Physics/surfaceTypes.xml</code> (53 surfaces incl. rumble curbs &amp; gravel traps), and FH2 cross-country off-road surface profiles.</p>
   </div>
   <div class="card">
     <p class="card-title">Two-load combined-slip tyres</p>
@@ -44,14 +44,15 @@ Shift Engine's vehicle model lives in `libs/drive` (`namespace drive`) — a sta
   </div>
 </div>
 
-## AI drivers, wheels & UDP telemetry
+## AI drivers, motorsport simulation, wheels & UDP telemetry
 
 | Module | Header | Key capabilities |
 | --- | --- | --- |
-| **AI speed & steering planner** | `drive/ai_driver.h` | Data-oriented SoA `O(1)` updates; 40-bin `AiCapacity` fixed-point tables from each car's actual physics; 20-bin empirical `AiYawGain`; 3D curvature/bank/grade friction-circle braking planner; live **AI Rubberbanding** toggle & strength/catchup/slowdown (`0%–150%`). |
+| **Motorsport consumables & pits** | `drive/motorsport_sim.h`, `drive/surface_types.h` | Pluggable `HandlingPolicyKind` (`kForzaHorizon`, `kMotorsport360Hz`, `kMotorsportPirelli`, `kArcadeSimcade`); 3-zone Inner/Mid/Outer tyre thermal model, dynamic PSI, progressive wear, fuel burn, brake rotor heat/glow; `PitStopController` (60 km/h pit limiter, `.pit` spline autopilot, timed tyre/fuel/repair service); FM3 `surfaceTypes.xml` (53 surfaces) and FH2 off-road profiles. |
+| **AI speed & multi-class planner** | `drive/ai_driver.h`, `race/race_director.h` | Data-oriented SoA `O(1)` updates; 40-bin `AiCapacity` tables & 20-bin `AiYawGain`; `IRacingLineProvider` (`OWTM` `.owt` and `MLPDataStart` `.geo`/`.irt`/`.seg`/`.pit`); multi-class LMP1/GT2 pace scaling, blue-flag off-line yielding and overtaking lane selection; live **AI Rubberbanding** toggle & strength/catchup/slowdown (`0%–150%`). |
 | **Separate USB wheels & FFB** | `drive/wheel_ffb.h` | Multi-USB wheel base + separate pedals + H-shifter (`1–7+R`) + analog handbrake, `270°–1080°` linear mode, physics-driven DirectInput FFB (inertia, friction, damper, aligning torque, road/engine rumble split), and `ffb-trace.csv` recorder. |
 | **Forza UDP Telemetry Out** | `drive/telemetry_udp.h` | Streams **FM7 Data Out Dash** (`311 B`) or **FH4/5 Horizon** (`324 B`) little-endian UDP packets (default `127.0.0.1:5300`) for SimHub & motion rigs, with `0.5 s` pause auto-muting (`IsRaceOn = 0`). |
-| **Rewind & replays** | `drive/rewind.h`, `drive/replay.h` | Rolling ring-buffer snapshots preserving pose, wheel spin/compression, boost/clutch, all 21 damage channels, and voxel impact history. |
+| **Rewind & replays** | `drive/rewind.h`, `drive/replay.h` | Rolling ring-buffer snapshots (`15 s @ 20 Hz` multi-car rewind in FH2/FM3) preserving pose, wheel spin/compression, boost/clutch, all 21 damage channels, and voxel impact history. |
 
 <div class="visually-hidden" data-agent-text="physics-full-reference">
 Exact physics equations & constants in libs/drive:

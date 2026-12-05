@@ -20,6 +20,7 @@
 #include "cars/physics.h"
 #include "cars/sources.h"
 #include "cars/util.h"
+#include "setup/title_fingerprint.h"
 #include "setup/xiso.h"
 #include "world/world.h"
 
@@ -357,6 +358,25 @@ bool run_on_device_bake(const BakeOptions& opts, const ProgressCallback& progres
 
   emit_progress(Stage::kInspect, 0, 1, 0.02f, "Inspecting game disc", opts.game_root.string());
   emit_log("Discovering game files under " + opts.game_root.string());
+
+  const TitleFingerprint fp = setup::fingerprint_directory(opts.game_root);
+  if (!opts.bake_cars && fp.valid && !fp.game_id.empty() && fp.game_id != "fh1" && !fp.is_content_install_disc) {
+    emit_log("Detected " + fp.display_name + " (" + fp.game_id + ") — zero-bake multi-game setup");
+    emit_progress(Stage::kFinalize, 0, 1, 0.90f, "Finalizing play folder", "play.txt");
+    std::string ferr;
+    if (!write_play_txt(opts.play_dir, opts.game_root, &ferr)) {
+      report.error = "failed writing play.txt: " + ferr;
+      return false;
+    }
+    report.cars_total_available = fp.car_zip_count;
+    report.play_txt_written = true;
+    report.world_index_ready = true;
+    report.elapsed_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    report.ok = true;
+    emit_progress(Stage::kDone, 1, 1, 1.0f, "Setup complete",
+                  fp.display_name + " ready (" + std::to_string(fp.car_zip_count) + " cars)");
+    return true;
+  }
 
   cars::Install install;
   cars::Database db;
@@ -720,8 +740,13 @@ LibraryStatus inspect_library(const fs::path& play_dir, const fs::path& state_di
   }
 
   const auto disc = xiso::inspect_disc_directory(candidate_game);
+  const TitleFingerprint fp = setup::fingerprint_directory(candidate_game);
   st.game_root = disc.resolved_root.empty() ? candidate_game : disc.resolved_root;
-  st.disc_car_count = disc.car_zip_count;
+  st.game_id = fp.game_id;
+  st.title_display_name = fp.display_name;
+  st.title_id = fp.title_id;
+  st.is_content_install_disc = fp.is_content_install_disc;
+  st.disc_car_count = disc.car_zip_count > 0 ? disc.car_zip_count : fp.car_zip_count;
 
   const fs::path bake_dir = play_dir / "bake";
   st.has_shared_bake = is_non_empty_file(bake_dir / "shared.shiftbake");
@@ -739,10 +764,21 @@ LibraryStatus inspect_library(const fs::path& play_dir, const fs::path& state_di
     st.full_roster_complete = rec.complete && st.baked_car_count >= rec.total_available_cars && rec.total_available_cars > 0;
   }
 
-  const bool has_core_game = disc.has_colorado_bin && disc.has_gamedb;
-  const bool has_baked_cars = st.baked_car_count > 0;
-  st.has_game_disc = disc.valid || (has_core_game && has_baked_cars);
-  st.ready_to_play = st.has_play_txt && has_core_game && (st.disc_car_count > 0 || has_baked_cars) && st.has_world_index;
+  const bool is_non_fh1_title = !fp.game_id.empty() && fp.game_id != "fh1";
+  if (is_non_fh1_title) {
+    st.has_game_disc = fp.valid;
+    st.ready_to_play = st.has_play_txt && fp.valid && !fp.is_content_install_disc;
+  } else {
+    const bool has_core_game = disc.has_colorado_bin && disc.has_gamedb;
+    const bool has_baked_cars = st.baked_car_count > 0;
+    st.has_game_disc = disc.valid || (has_core_game && has_baked_cars);
+    st.ready_to_play = st.has_play_txt && has_core_game && (st.disc_car_count > 0 || has_baked_cars) && st.has_world_index;
+    if (st.game_id.empty() && st.has_game_disc) {
+      st.game_id = "fh1";
+      st.title_display_name = "Forza Horizon (Xbox 360)";
+      st.title_id = setup::title_id_for_game_id("fh1");
+    }
+  }
 
   if (!state_dir.empty()) {
     st.has_v4 = is_non_empty_file(state_dir / "title-update-v4" / "media.zip");
@@ -760,7 +796,10 @@ LibraryStatus inspect_library(const fs::path& play_dir, const fs::path& state_di
   }
 
   if (st.ready_to_play) {
-    if (st.disc_car_count > 0 && st.baked_car_count > 0) {
+    if (is_non_fh1_title) {
+      st.summary = (st.title_display_name.empty() ? st.game_id : st.title_display_name) + " ready (" +
+                   std::to_string(st.disc_car_count) + " cars direct from disc)";
+    } else if (st.disc_car_count > 0 && st.baked_car_count > 0) {
       st.summary = "Ready to play (" + std::to_string(st.disc_car_count) + " cars on disc, " +
                    std::to_string(st.baked_car_count) + " baked)";
     } else if (st.baked_car_count > 0) {
@@ -771,7 +810,7 @@ LibraryStatus inspect_library(const fs::path& play_dir, const fs::path& state_di
   } else if (st.has_game_disc) {
     st.summary = "Game disc extracted (" + std::to_string(st.disc_car_count) + " cars) — ready to index";
   } else {
-    st.summary = "Select your Forza Horizon .iso or extracted folder to begin";
+    st.summary = "Select your Xbox 360 Forza .iso or extracted folder to begin";
   }
   return st;
 }
@@ -781,6 +820,10 @@ std::string library_status_to_json(const LibraryStatus& st) {
   ss << "{"
      << "\"has_game_disc\":" << (st.has_game_disc ? "true" : "false") << ","
      << "\"game_root\":\"" << json_escape(st.game_root.generic_string()) << "\","
+     << "\"game_id\":\"" << json_escape(st.game_id) << "\","
+     << "\"title_display_name\":\"" << json_escape(st.title_display_name) << "\","
+     << "\"title_id\":" << st.title_id << ","
+     << "\"is_content_install_disc\":" << (st.is_content_install_disc ? "true" : "false") << ","
      << "\"disc_car_count\":" << st.disc_car_count << ","
      << "\"has_play_txt\":" << (st.has_play_txt ? "true" : "false") << ","
      << "\"has_shared_bake\":" << (st.has_shared_bake ? "true" : "false") << ","

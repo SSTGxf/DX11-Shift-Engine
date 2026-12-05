@@ -114,6 +114,7 @@ public class SetupActivity extends Activity {
     private final Map<String, String> mSettings = new LinkedHashMap<>();
 
     private int mActiveTab = TAB_PLAY;
+    private String mActiveGameId = "fh1";
     private boolean mIsLandscapeLayout = true;
     private boolean mLaunchingDrive = false;
 
@@ -156,6 +157,9 @@ public class SetupActivity extends Activity {
     private final FrameLayout[] mTabContainers = new FrameLayout[TAB_NAMES.length];
 
     // Tab 1: Play widgets
+    private TextView mHeroEyebrowText;
+    private TextView mHeroGameTitleText;
+    private SegmentedControl mPlayGameSeg;
     private View mHeroStatusDot;
     private TextView mHeroStatusText;
     private TextView mHeroProfileText;
@@ -258,6 +262,7 @@ public class SetupActivity extends Activity {
         if (getWindow() != null) {
             getWindow().setBackgroundDrawable(new ColorDrawable(COL_CANVAS));
         }
+        mActiveGameId = LauncherSettingsStore.getActiveGameId(this);
         configureProcessEnv();
         if (maybeForwardBenchIntent(getIntent())) return;
         ensureDirectories();
@@ -392,6 +397,7 @@ public class SetupActivity extends Activity {
                 cache.mkdirs();
                 Os.setenv("TMPDIR", cache.getAbsolutePath(), true);
             }
+            Os.setenv("SHIFT_GAME_ID", mActiveGameId, true);
             Os.setenv("SHIFT_SETTINGS", LauncherSettingsStore.settingsFile(getFilesRoot()).getAbsolutePath(), true);
             Os.setenv("SHIFT_PLAY_DIR", getPlayDir().getAbsolutePath(), true);
             Os.setenv("SHIFT_STATE_ROOT", getStateDir().getAbsolutePath(), true);
@@ -448,7 +454,7 @@ public class SetupActivity extends Activity {
     }
 
     private File getPlayDir() {
-        return new File(getPlayStorageRoot(), "play");
+        return LauncherSettingsStore.resolveTitlePlayDir(getPlayStorageRoot(), getFilesRoot(), mActiveGameId);
     }
 
     private File getGameDir() {
@@ -456,7 +462,11 @@ public class SetupActivity extends Activity {
     }
 
     private File getStateDir() {
-        return new File(getFilesRoot(), "state");
+        return LauncherSettingsStore.resolveTitleStateDir(getFilesRoot(), getPlayStorageRoot(), mActiveGameId);
+    }
+
+    private File getSavesRootDir() {
+        return LauncherSettingsStore.resolveTitleSavesRoot(getFilesRoot(), getPlayStorageRoot(), mActiveGameId);
     }
 
     private File getModsDir() {
@@ -464,7 +474,7 @@ public class SetupActivity extends Activity {
     }
 
     private File getDriversDir() {
-        return new File(getStateDir(), "drivers");
+        return new File(new File(getFilesRoot(), "state"), "drivers");
     }
 
     private File getSettingsFile() {
@@ -477,7 +487,43 @@ public class SetupActivity extends Activity {
         getStateDir().mkdirs();
         getModsDir().mkdirs();
         getDriversDir().mkdirs();
-        new File(getFilesRoot(), "drive").mkdirs();
+        File savesRoot = getSavesRootDir();
+        if (savesRoot != null) {
+            savesRoot.mkdirs();
+            new File(savesRoot, "drive").mkdirs();
+        }
+        File titleCache = LauncherSettingsStore.resolveTitleCacheDir(getFilesRoot(), mActiveGameId);
+        if (titleCache != null) titleCache.mkdirs();
+        File titleBakes = LauncherSettingsStore.resolveTitleBakesDir(getPlayStorageRoot(), mActiveGameId);
+        if (titleBakes != null) titleBakes.mkdirs();
+        File titleConfig = LauncherSettingsStore.resolveTitleConfigDir(getFilesRoot(), mActiveGameId);
+        if (titleConfig != null) titleConfig.mkdirs();
+    }
+
+    private void selectActiveGame(String gameId) {
+        String norm = LauncherSettingsStore.normalizeGameId(gameId);
+        if (norm.equals(mActiveGameId)) return;
+        mActiveGameId = norm;
+        LauncherSettingsStore.setActiveGameId(this, mActiveGameId);
+        ensureDirectories();
+        configureProcessEnv();
+        syncActiveGameUi();
+        appendSetupLog("Switched active title to " + LauncherSettingsStore.getGameDisplayName(mActiveGameId)
+                + " (" + mActiveGameId + ")");
+        refreshAllAsync();
+    }
+
+    private void syncActiveGameUi() {
+        if (mHeroEyebrowText != null) {
+            mHeroEyebrowText.setText(LauncherSettingsStore.getGameSubtitle(mActiveGameId));
+        }
+        if (mHeroGameTitleText != null) {
+            mHeroGameTitleText.setText(LauncherSettingsStore.getGameDisplayName(mActiveGameId));
+        }
+        if (mPlayGameSeg != null) {
+            int idx = LauncherSettingsStore.indexOfValue(LauncherSettingsStore.GAME_IDS, mActiveGameId, 0);
+            setSegmentedIndex(mPlayGameSeg, idx);
+        }
     }
 
     private void loadSettingsFromDisk() {
@@ -1155,21 +1201,31 @@ public class SetupActivity extends Activity {
         hlp.bottomMargin = dp(12);
         hero.setLayoutParams(hlp);
 
-        TextView eyebrow = makeSectionEyebrow("SHIFT DRIVE  •  COLORADO");
-        eyebrow.setTextColor(COL_ACCENT_FOCUS);
-        hero.addView(eyebrow);
+        mHeroEyebrowText = makeSectionEyebrow(LauncherSettingsStore.getGameSubtitle(mActiveGameId));
+        mHeroEyebrowText.setTextColor(COL_ACCENT_FOCUS);
+        hero.addView(mHeroEyebrowText);
 
-        TextView gameTitle = new TextView(this);
-        gameTitle.setText("Forza Horizon");
-        gameTitle.setTextColor(COL_TEXT_PRIMARY);
-        gameTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f);
-        gameTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        mHeroGameTitleText = new TextView(this);
+        mHeroGameTitleText.setText(LauncherSettingsStore.getGameDisplayName(mActiveGameId));
+        mHeroGameTitleText.setTextColor(COL_TEXT_PRIMARY);
+        mHeroGameTitleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f);
+        mHeroGameTitleText.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams gtlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         gtlp.topMargin = dp(2);
         gtlp.bottomMargin = dp(8);
-        gameTitle.setLayoutParams(gtlp);
-        hero.addView(gameTitle);
+        mHeroGameTitleText.setLayoutParams(gtlp);
+        hero.addView(mHeroGameTitleText);
+
+        mPlayGameSeg = addSegmentedSettingRow(
+                hero, "Active Title (Isolated Per-Title Storage)",
+                LauncherSettingsStore.GAME_BADGES, LauncherSettingsStore.GAME_IDS,
+                (i, val) -> {
+                    if (!mBusy.get()) selectActiveGame(val);
+                });
+        setSegmentedIndex(
+                mPlayGameSeg,
+                LauncherSettingsStore.indexOfValue(LauncherSettingsStore.GAME_IDS, mActiveGameId, 0));
 
         LinearLayout statusRow = makeHRow();
         mHeroStatusDot = new View(this);
@@ -2015,6 +2071,33 @@ public class SetupActivity extends Activity {
         mExecutor.execute(() -> {
             try {
                 if (mPendingIsoUri != null) {
+                    // Auto-detect title (FH1/FH2/FM3/FM4) from XEX2 Title ID / layout before extracting
+                    // so every game lands in its own isolated storage root.
+                    boolean isDisc2Content = false;
+                    try {
+                        ParcelFileDescriptor probePfd = getContentResolver().openFileDescriptor(mPendingIsoUri, "r");
+                        if (probePfd != null) {
+                            int probeFd = probePfd.detachFd();
+                            String fpJson = SetupBridge.nativeDetectIsoTitleFd(
+                                    probeFd, mPendingIsoName != null ? mPendingIsoName : "");
+                            JSONObject fp = new JSONObject(fpJson);
+                            String detectedId = fp.optString("game_id", "");
+                            isDisc2Content = fp.optBoolean("is_content_install_disc", false);
+                            if (!detectedId.isEmpty()) {
+                                String normId = LauncherSettingsStore.normalizeGameId(detectedId);
+                                if (!normId.equals(mActiveGameId)) {
+                                    mActiveGameId = normId;
+                                    LauncherSettingsStore.setActiveGameId(SetupActivity.this, mActiveGameId);
+                                    ensureDirectories();
+                                    configureProcessEnv();
+                                    runOnUiThread(this::syncActiveGameUi);
+                                }
+                                appendSetupLog("Detected title: " + fp.optString("summary", detectedId));
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+
                     appendSetupLog("Extracting ISO: " + mPendingIsoName);
                     ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(mPendingIsoUri, "r");
                     if (pfd == null) {
@@ -2023,6 +2106,33 @@ public class SetupActivity extends Activity {
                         return;
                     }
                     int fd = pfd.detachFd();
+                    if (isDisc2Content) {
+                        File disc2Dir = new File(getPlayDir(), "disc2");
+                        disc2Dir.mkdirs();
+                        String resJson = SetupBridge.nativeExtractIsoFd(
+                                fd, disc2Dir.getAbsolutePath(), false, true, mBridgeListener);
+                        JSONObject res = new JSONObject(resJson);
+                        if (!res.optBoolean("ok", false)) {
+                            String err = res.optString("error", "Disc 2 extraction failed");
+                            runOnUiThread(() -> updateSetupProgressUi(0f, "Disc 2 extraction stopped", err));
+                            return;
+                        }
+                        String d2Json = SetupBridge.nativeInstallDisc2Directory(
+                                disc2Dir.getAbsolutePath(), getPlayDir().getAbsolutePath(),
+                                getStateDir().getAbsolutePath(), mBridgeListener);
+                        JSONObject d2 = new JSONObject(d2Json);
+                        mPendingIsoUri = null;
+                        mPendingIsoName = null;
+                        if (d2.optBoolean("ok", false)) {
+                            int n = d2.optInt("packages_installed", 0);
+                            runOnUiThread(() -> updateSetupProgressUi(1f, "Disc 2 installed",
+                                    n + " content package(s) installed"));
+                        } else {
+                            String err = d2.optString("error", "Disc 2 install failed");
+                            runOnUiThread(() -> updateSetupProgressUi(0f, "Disc 2 install stopped", err));
+                        }
+                        return;
+                    }
                     String resJson = SetupBridge.nativeExtractIsoFd(
                             fd, getGameDir().getAbsolutePath(), true, true, mBridgeListener);
                     JSONObject res = new JSONObject(resJson);
@@ -2035,7 +2145,8 @@ public class SetupActivity extends Activity {
                     mPendingIsoName = null;
                 }
 
-                appendSetupLog("Building Colorado world index & play.txt (zero-bake direct-from-disc)...");
+                appendSetupLog("Finalizing " + LauncherSettingsStore.getGameDisplayName(mActiveGameId)
+                        + " setup (zero-bake direct-from-disc)...");
                 String bakeJson = SetupBridge.nativeRunOnDeviceBake(
                         getGameDir().getAbsolutePath(),
                         getStateDir().getAbsolutePath(),
@@ -2258,7 +2369,7 @@ public class SetupActivity extends Activity {
         setBusyState(true);
         mExecutor.execute(() -> {
             try {
-                String json = SetupBridge.nativeBackupSave(getFilesRoot().getAbsolutePath());
+                String json = SetupBridge.nativeBackupSave(getSavesRootDir().getAbsolutePath());
                 JSONObject obj = new JSONObject(json);
                 final boolean ok = obj.optBoolean("ok", false);
                 final boolean skipped = obj.optBoolean("skipped", false);
@@ -2288,7 +2399,7 @@ public class SetupActivity extends Activity {
                 }
                 int fd = pfd.detachFd();
                 String json = SetupBridge.nativeImportSaveZipFd(
-                        fd, name, getFilesRoot().getAbsolutePath(), getStateDir().getAbsolutePath());
+                        fd, name, getSavesRootDir().getAbsolutePath(), getStateDir().getAbsolutePath());
                 JSONObject obj = new JSONObject(json);
                 if (obj.optBoolean("ok", false)) {
                     long credits = obj.optLong("credits", 0L);
@@ -2488,12 +2599,13 @@ public class SetupActivity extends Activity {
     private void refreshSavesAsync() {
         mExecutor.execute(() -> {
             JSONObject obj = null;
+            File savesRoot = getSavesRootDir();
             try {
-                String json = SetupBridge.nativeInspectSaves(getFilesRoot().getAbsolutePath());
+                String json = SetupBridge.nativeInspectSaves(savesRoot.getAbsolutePath());
                 obj = new JSONObject(json);
             } catch (Throwable ignored) {
                 // Graceful fallback parser if JNI library is unavailable
-                File saveTxt = LauncherSettingsStore.resolveActiveSaveFile(getFilesRoot());
+                File saveTxt = LauncherSettingsStore.resolveActiveSaveFile(savesRoot);
                 LauncherSettingsStore.FallbackSaveInfo fb = LauncherSettingsStore.parseSaveFileFallback(saveTxt);
                 try {
                     obj = new JSONObject();
@@ -2916,6 +3028,7 @@ public class SetupActivity extends Activity {
         Runnable doLaunch = () -> {
             Intent drive = new Intent(SetupActivity.this, DriveActivity.class);
             drive.putExtra(DriveActivity.EXTRA_FORCE_PLAY, true);
+            drive.putExtra(DriveActivity.EXTRA_GAME_ID, mActiveGameId);
             drive.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             startActivity(drive);
             LauncherSettingsStore.applyCrossFadeTransition(SetupActivity.this, false);

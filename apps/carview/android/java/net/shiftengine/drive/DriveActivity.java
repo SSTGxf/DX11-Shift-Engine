@@ -50,6 +50,7 @@ public class DriveActivity extends SDLActivity {
     public static final String EXTRA_DRIVER_OVERRIDE = "net.shiftengine.drive.DRIVER_OVERRIDE";
     public static final String EXTRA_TU_DEBUG = "net.shiftengine.drive.TU_DEBUG";
     public static final String EXTRA_ENV_OVERRIDES = "net.shiftengine.drive.ENV_OVERRIDES";
+    public static final String EXTRA_GAME_ID = "net.shiftengine.drive.GAME_ID";
 
     private static final int COL_BG_OBSIDIAN = Color.parseColor("#0E1015");
     private static final int COL_PILL_BG = Color.parseColor("#D8161922");
@@ -83,17 +84,26 @@ public class DriveActivity extends SDLActivity {
 
     @Override
     protected String[] getArguments() {
-        File root = getFilesRoot();
+        String gameId = getActiveGameId();
+        File savesRoot = getSavesRootDirectory();
         File play = getPlayDirectory();
         File mods = getModsDirectory();
         if (play != null && mods != null) {
             List<String> args = new ArrayList<>();
+            if (!"fh1".equals(gameId)) {
+                args.add("--game");
+                args.add(gameId);
+                File gameDir = resolveGameRootFromPlayTxt(play, new File(play, "play.txt"));
+                if (gameDir == null) gameDir = new File(play, "game");
+                args.add("--game-dir");
+                args.add(gameDir.getAbsolutePath());
+            }
             args.add("--play");
             args.add(play.getAbsolutePath());
             args.add("--mods");
             args.add(mods.getAbsolutePath());
-            if (root != null) {
-                File saveFile = LauncherSettingsStore.resolveActiveSaveFile(root);
+            if (savesRoot != null) {
+                File saveFile = LauncherSettingsStore.resolveActiveSaveFile(savesRoot);
                 if (saveFile != null) {
                     File parent = saveFile.getParentFile();
                     if (parent != null) parent.mkdirs();
@@ -237,10 +247,13 @@ public class DriveActivity extends SDLActivity {
 
     private void configureEnvironment() {
         try {
+            String gameId = getActiveGameId();
             File root = getFilesRoot();
             File play = getPlayDirectory();
             File state = getStateDirectory();
+            File savesRoot = getSavesRootDirectory();
             File cache = getCacheDir();
+            Os.setenv("SHIFT_GAME_ID", gameId, true);
             if (cache != null) {
                 cache.mkdirs();
                 Os.setenv("TMPDIR", cache.getAbsolutePath(), true);
@@ -256,9 +269,16 @@ public class DriveActivity extends SDLActivity {
             }
             if (root != null) {
                 root.mkdirs();
-                new File(root, "drive").mkdirs();
+                File titleCache = LauncherSettingsStore.resolveTitleCacheDir(root, gameId);
+                if (titleCache != null) titleCache.mkdirs();
+                File titleConfig = LauncherSettingsStore.resolveTitleConfigDir(root, gameId);
+                if (titleConfig != null) titleConfig.mkdirs();
                 File settingsFile = LauncherSettingsStore.settingsFile(root);
                 Os.setenv("SHIFT_SETTINGS", settingsFile.getAbsolutePath(), true);
+            }
+            if (savesRoot != null) {
+                savesRoot.mkdirs();
+                new File(savesRoot, "drive").mkdirs();
             }
             if (play != null) {
                 play.mkdirs();
@@ -355,9 +375,12 @@ public class DriveActivity extends SDLActivity {
                 if (explicit.isFile()) extSource = explicit;
             }
             if (extSource == null) {
-                File state = getStateDirectory();
-                if (state != null) {
-                    File extDrivers = new File(state, "drivers");
+                File[] driverDirs = new File[] {
+                        getStateDirectory() != null ? new File(getStateDirectory(), "drivers") : null,
+                        getFilesRoot() != null ? new File(getFilesRoot(), "state/drivers") : null
+                };
+                for (File extDrivers : driverDirs) {
+                    if (extDrivers == null || extSource != null) continue;
                     File preferred = new File(extDrivers, "turnip/libvulkan_freedreno.so");
                     if (preferred.isFile()) {
                         extSource = preferred;
@@ -658,18 +681,35 @@ public class DriveActivity extends SDLActivity {
         }
     }
 
+    public String getActiveGameId() {
+        Intent launch = getIntent();
+        if (launch != null) {
+            String extra = launch.getStringExtra(EXTRA_GAME_ID);
+            if (extra == null) extra = launch.getStringExtra("game");
+            if (extra != null && !extra.trim().isEmpty()) {
+                return LauncherSettingsStore.normalizeGameId(extra);
+            }
+        }
+        return LauncherSettingsStore.getActiveGameId(this);
+    }
+
     public File getFilesRoot() {
         return LauncherSettingsStore.getInternalFilesRoot(this);
     }
 
     public File getPlayDirectory() {
-        File root = LauncherSettingsStore.resolvePlayStorageRoot(this);
-        return root != null ? new File(root, "play") : null;
+        File playStorageRoot = LauncherSettingsStore.resolvePlayStorageRoot(this);
+        return LauncherSettingsStore.resolveTitlePlayDir(playStorageRoot, getFilesRoot(), getActiveGameId());
     }
 
     public File getStateDirectory() {
-        File root = getFilesRoot();
-        return root != null ? new File(root, "state") : null;
+        File playStorageRoot = LauncherSettingsStore.resolvePlayStorageRoot(this);
+        return LauncherSettingsStore.resolveTitleStateDir(getFilesRoot(), playStorageRoot, getActiveGameId());
+    }
+
+    public File getSavesRootDirectory() {
+        File playStorageRoot = LauncherSettingsStore.resolvePlayStorageRoot(this);
+        return LauncherSettingsStore.resolveTitleSavesRoot(getFilesRoot(), playStorageRoot, getActiveGameId());
     }
 
     public File getModsDirectory() {
@@ -681,9 +721,14 @@ public class DriveActivity extends SDLActivity {
         File play = getPlayDirectory();
         if (play == null) return false;
         File playTxt = new File(play, "play.txt");
-        File worldIndex = new File(play, "world/colorado.index");
-        if (!playTxt.isFile() || !worldIndex.isFile() || worldIndex.length() <= 0) {
+        if (!playTxt.isFile()) {
             return false;
+        }
+        if ("fh1".equals(getActiveGameId())) {
+            File worldIndex = new File(play, "world/colorado.index");
+            if (!worldIndex.isFile() || worldIndex.length() <= 0) {
+                return false;
+            }
         }
         File gameRoot = resolveGameRootFromPlayTxt(play, playTxt);
         if (gameRoot == null) return false;

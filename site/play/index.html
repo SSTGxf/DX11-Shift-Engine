@@ -21,6 +21,7 @@
       <div class="hud-left">
         <span class="brand-mark"></span>
         <span class="hud-title">Shift Engine</span>
+        <span id="hud-game-tag" class="pill pill-mono">FH1</span>
         <span id="hud-gpu-tag" class="pill pill-mono">WebGPU</span>
       </div>
       <div class="hud-right">
@@ -51,10 +52,10 @@
       <section class="hero">
         <div class="hero-copy">
           <p class="eyebrow">Standalone WebAssembly + WebGPU</p>
-          <h1>Drive Colorado in your browser.</h1>
+          <h1>Drive in your browser.</h1>
           <p class="lead">
             The full C++20 Shift Engine compiled to WebAssembly SIMD128 with multithreaded streaming and a native WebGPU renderer.
-            Drop your own Xbox 360 <em>Forza Horizon</em> <code>.iso</code> — streamed locally into your browser's OPFS storage with zero uploads.
+            Drop your own Xbox 360 <em>Forza Horizon</em>, <em>Forza Horizon 2</em>, <em>Forza Motorsport 3</em>, or <em>Forza Motorsport 4</em> <code>.iso</code> — auto-detected and isolated per title in browser OPFS with zero uploads.
           </p>
         </div>
 
@@ -85,6 +86,34 @@
       <div class="workspace">
         <!-- Left: ISO Import / Ready Card -->
         <section class="panel panel-main">
+          <!-- Multi-game title selector (isolated /shift-opfs/games/<id>/ storage per title) -->
+          <div id="title-selector" class="title-selector" role="tablist" aria-label="Select racing title">
+            <button class="title-tab active" type="button" role="tab" aria-selected="true" data-game-id="fh1">
+              <span class="title-dot" id="dot-fh1" aria-hidden="true"></span>
+              <span class="title-tab-code">FH1</span>
+              <span class="title-tab-name">Forza Horizon</span>
+            </button>
+            <button class="title-tab" type="button" role="tab" aria-selected="false" data-game-id="fh2">
+              <span class="title-dot" id="dot-fh2" aria-hidden="true"></span>
+              <span class="title-tab-code">FH2</span>
+              <span class="title-tab-name">Horizon 2</span>
+            </button>
+            <button class="title-tab" type="button" role="tab" aria-selected="false" data-game-id="fm3">
+              <span class="title-dot" id="dot-fm3" aria-hidden="true"></span>
+              <span class="title-tab-code">FM3</span>
+              <span class="title-tab-name">Motorsport 3</span>
+            </button>
+            <button class="title-tab" type="button" role="tab" aria-selected="false" data-game-id="fm4">
+              <span class="title-dot" id="dot-fm4" aria-hidden="true"></span>
+              <span class="title-tab-code">FM4</span>
+              <span class="title-tab-name">Motorsport 4</span>
+            </button>
+          </div>
+          <div class="opfs-path-row">
+            <span class="stat-k">Isolated OPFS Root</span>
+            <code id="opfs-path-label" class="mono">/shift-opfs/games/fh1/</code>
+          </div>
+
           <div class="panel-head">
             <h2 id="main-heading">1. Import your disc image</h2>
             <span id="lib-badge" class="pill">Initializing engine…</span>
@@ -127,7 +156,7 @@
               </svg>
             </div>
             <p class="drop-title">Drop your Xbox 360 <code>.iso</code> here, or click to browse</p>
-            <p class="drop-hint">Supports XGD3, XGD2, and trimmed XISO images. Streamed directly in 4 MB chunks — never loaded into RAM and never sent over the network.</p>
+            <p class="drop-hint">Auto-detects FH1, FH2, FM3, and FM4 (Disc 1 or Disc 2) across XGD3, XGD2, and trimmed XISO images. Streamed directly in 4 MB chunks into isolated per-title OPFS storage — never sent over the network.</p>
           </div>
 
           <!-- Progress panel -->

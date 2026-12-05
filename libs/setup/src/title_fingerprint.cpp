@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fstream>
 #include <set>
+#include <sstream>
 
 #include "setup/xiso.h"
 #include "shift/game_module.h"
@@ -50,6 +51,7 @@ struct LayoutSignals {
   bool has_laguna_seca = false;
   bool has_bernese_alps = false;
   bool has_top_gear = false;
+  bool has_autovista = false;
   bool has_content_dir = false;
   bool has_fm3_content_tid = false;
   bool has_fm4_content_tid = false;
@@ -58,7 +60,59 @@ struct LayoutSignals {
   size_t stfs_packages = 0;
 };
 
-void classify_signals(const LayoutSignals& sig, const Xex2ExecutionId* xex, TitleFingerprint& fp) {
+std::string json_escape(std::string_view s) {
+  std::string out;
+  out.reserve(s.size() + 8);
+  for (char c : s) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (static_cast<unsigned char>(c) >= 0x20u) out.push_back(c);
+        break;
+    }
+  }
+  return out;
+}
+
+std::vector<std::string> tokenize_alnum_lower(std::string_view text) {
+  std::vector<std::string> tokens;
+  std::string cur;
+  for (unsigned char ch : text) {
+    if (std::isalnum(ch)) {
+      cur.push_back(static_cast<char>(std::tolower(ch)));
+    } else if (!cur.empty()) {
+      tokens.push_back(std::move(cur));
+      cur.clear();
+    }
+  }
+  if (!cur.empty()) tokens.push_back(std::move(cur));
+  return tokens;
+}
+
+bool has_token(const std::vector<std::string>& toks, std::string_view tok) {
+  return std::find(toks.begin(), toks.end(), tok) != toks.end();
+}
+
+bool has_token_seq(const std::vector<std::string>& toks, std::string_view a, std::string_view b) {
+  for (size_t i = 0; i + 1 < toks.size(); ++i) {
+    if (toks[i] == a && toks[i + 1] == b) return true;
+  }
+  return false;
+}
+
+bool has_token_seq3(const std::vector<std::string>& toks, std::string_view a, std::string_view b, std::string_view c) {
+  for (size_t i = 0; i + 2 < toks.size(); ++i) {
+    if (toks[i] == a && toks[i + 1] == b && toks[i + 2] == c) return true;
+  }
+  return false;
+}
+
+void classify_signals(const LayoutSignals& sig, const Xex2ExecutionId* xex, std::string_view hint_game_id,
+                      TitleFingerprint& fp) {
   fp.has_gamedb = sig.has_gamedb;
   fp.has_digital_gauges = sig.has_digital_gauges;
   fp.car_zip_count = sig.car_zips;
@@ -91,7 +145,7 @@ void classify_signals(const LayoutSignals& sig, const Xex2ExecutionId* xex, Titl
     fp.display_name = "Forza Horizon 2 Presents Fast & Furious (Xbox 360)";
     fp.valid = sig.has_gamedb || sig.car_zips > 0;
   } else if (fp.title_id == shift::kTitleIdFm4 || sig.has_fm4_content_tid || sig.has_bernese_alps ||
-             sig.has_top_gear) {
+             sig.has_top_gear || sig.has_autovista) {
     fp.game_id = "fm4";
     fp.title_id = shift::kTitleIdFm4;
     if (sig.has_fm4_content_tid || (fp.disc_number == 2 && !sig.has_gamedb) ||
@@ -107,10 +161,10 @@ void classify_signals(const LayoutSignals& sig, const Xex2ExecutionId* xex, Titl
       fp.display_name = "Forza Motorsport 4 (Disc 1 Play Disc)";
       fp.disc_number = 1;
       fp.disc_count = 2;
-      fp.valid = sig.has_gamedb && (sig.car_zips > 0 || !sig.tracks.empty());
+      fp.valid = sig.has_gamedb && (sig.car_zips > 0 || !sig.tracks.empty() || sig.has_autovista);
     }
   } else if (fp.title_id == shift::kTitleIdFm3 || sig.has_fm3_content_tid ||
-             (sig.has_digital_gauges && (sig.has_amalfi_gp || sig.has_laguna_seca))) {
+             sig.has_amalfi_gp || sig.has_laguna_seca) {
     fp.game_id = "fm3";
     fp.title_id = shift::kTitleIdFm3;
     if (sig.has_fm3_content_tid || (fp.disc_number == 2 && !sig.has_gamedb) ||
@@ -127,6 +181,38 @@ void classify_signals(const LayoutSignals& sig, const Xex2ExecutionId* xex, Titl
       fp.disc_number = 1;
       fp.disc_count = 2;
       fp.valid = sig.has_gamedb && (sig.car_zips > 0 || !sig.tracks.empty());
+    }
+  } else if (!hint_game_id.empty() && sig.has_gamedb && (sig.car_zips > 0 || !sig.tracks.empty())) {
+    // Fallback to filename/folder hint only when real game disc content exists
+    // (gamedb.slt + cars or tracks) and neither XEX2 nor track layout identified it.
+    if (hint_game_id == "fh1") {
+      fp.title = DetectedTitle::kFh1;
+      fp.game_id = "fh1";
+      fp.display_name = "Forza Horizon (Xbox 360)";
+      fp.title_id = shift::kTitleIdFh1;
+      fp.valid = true;
+    } else if (hint_game_id == "fh2") {
+      fp.title = DetectedTitle::kFh2;
+      fp.game_id = "fh2";
+      fp.display_name = "Forza Horizon 2 (Xbox 360)";
+      fp.title_id = shift::kTitleIdFh2;
+      fp.valid = true;
+    } else if (hint_game_id == "fm3") {
+      fp.title = DetectedTitle::kFm3Disc1;
+      fp.game_id = "fm3";
+      fp.display_name = "Forza Motorsport 3 (Disc 1 Play Disc)";
+      fp.title_id = shift::kTitleIdFm3;
+      fp.disc_number = 1;
+      fp.disc_count = 2;
+      fp.valid = true;
+    } else if (hint_game_id == "fm4") {
+      fp.title = DetectedTitle::kFm4Disc1;
+      fp.game_id = "fm4";
+      fp.display_name = "Forza Motorsport 4 (Disc 1 Play Disc)";
+      fp.title_id = shift::kTitleIdFm4;
+      fp.disc_number = 1;
+      fp.disc_count = 2;
+      fp.valid = true;
     }
   }
 
@@ -152,13 +238,24 @@ void observe_rel_path(std::string_view rel_raw, bool is_dir, LayoutSignals& sig)
   while (!p.empty() && p.front() == '/') p.erase(p.begin());
 
   if (p == "media/db/gamedb.slt" || p == "db/gamedb.slt") sig.has_gamedb = true;
-  if (p == "media/tracks/colorado/bin.zip" || p == "tracks/colorado/bin.zip") sig.has_colorado = true;
-  if (p == "media/tracks/anthem/bin.zip" || p == "tracks/anthem/bin.zip") sig.has_anthem = true;
+  if (p == "media/tracks/colorado" || p.rfind("media/tracks/colorado/", 0) == 0 ||
+      p == "tracks/colorado" || p.rfind("tracks/colorado/", 0) == 0) {
+    sig.has_colorado = true;
+  }
+  if (p == "media/tracks/anthem" || p.rfind("media/tracks/anthem/", 0) == 0 ||
+      p == "tracks/anthem" || p.rfind("tracks/anthem/", 0) == 0) {
+    sig.has_anthem = true;
+  }
   if (p.rfind("media/digitalgauges/", 0) == 0 || p.rfind("digitalgauges/", 0) == 0) sig.has_digital_gauges = true;
-  if (p.find("tracks/amalfigp/") != std::string::npos) sig.has_amalfi_gp = true;
-  if (p.find("tracks/lagunaseca/") != std::string::npos) sig.has_laguna_seca = true;
-  if (p.find("tracks/bernesealps/") != std::string::npos) sig.has_bernese_alps = true;
-  if (p.find("tracks/topgear/") != std::string::npos) sig.has_top_gear = true;
+  if (p == "media/tracks/amalfigp" || p.find("tracks/amalfigp/") != std::string::npos) sig.has_amalfi_gp = true;
+  if (p == "media/tracks/lagunaseca" || p.find("tracks/lagunaseca/") != std::string::npos) sig.has_laguna_seca = true;
+  if (p == "media/tracks/bernesealps" || p.find("tracks/bernesealps/") != std::string::npos) sig.has_bernese_alps = true;
+  if (p == "media/tracks/topgear" || p.find("tracks/topgear/") != std::string::npos) sig.has_top_gear = true;
+  if (p == "media/tracks/autovista" || p.find("tracks/autovista/") != std::string::npos ||
+      p == "media/autovista" || p.rfind("media/autovista/", 0) == 0 ||
+      p == "autovista" || p.rfind("autovista/", 0) == 0) {
+    sig.has_autovista = true;
+  }
 
   if (p.rfind("content/0000000000000000/", 0) == 0) {
     sig.has_content_dir = true;
@@ -279,11 +376,12 @@ TitleFingerprint fingerprint_directory(const fs::path& game_root) {
     observe_rel_path(rel.generic_string(), it->is_directory(fec), sig);
   }
 
-  classify_signals(sig, have_xex ? &xex : nullptr, fp);
+  const std::string hint = detect_title_from_path_hint(game_root);
+  classify_signals(sig, have_xex ? &xex : nullptr, hint, fp);
   return fp;
 }
 
-TitleFingerprint fingerprint_iso(const StreamReader& reader) {
+TitleFingerprint fingerprint_iso(const StreamReader& reader, std::string_view hint_name) {
   TitleFingerprint fp;
   xiso::PartitionInfo part;
   std::string err;
@@ -314,7 +412,8 @@ TitleFingerprint fingerprint_iso(const StreamReader& reader) {
     }
   }
 
-  classify_signals(sig, have_xex ? &xex : nullptr, fp);
+  const std::string hint = hint_name.empty() ? std::string{} : detect_title_from_path_hint(fs::path(hint_name));
+  classify_signals(sig, have_xex ? &xex : nullptr, hint, fp);
   return fp;
 }
 
@@ -327,7 +426,158 @@ TitleFingerprint fingerprint_iso_path(const fs::path& iso_path) {
     fp.summary = err.empty() ? ("Cannot open " + iso_path.string()) : err;
     return fp;
   }
-  return fingerprint_iso(*reader);
+  return fingerprint_iso(*reader, iso_path.filename().string());
+}
+
+TitleFingerprint fingerprint_iso_fd(int fd, bool take_ownership, std::string_view hint_name) {
+  std::string err;
+  auto reader = StreamReader::from_fd(fd, take_ownership, &err);
+  if (!reader) {
+    TitleFingerprint fp;
+    fp.format_label = "ISO";
+    fp.summary = err.empty() ? "Cannot open ISO file descriptor" : err;
+    return fp;
+  }
+  return fingerprint_iso(*reader, hint_name);
+}
+
+std::string normalize_game_id(std::string_view raw) {
+  std::string s;
+  s.reserve(raw.size());
+  for (unsigned char c : raw) {
+    if (std::isspace(c)) continue;
+    s.push_back(static_cast<char>(std::tolower(c)));
+  }
+  if (s.empty()) return {};
+  if (s == "fh1" || s == "horizon1" || s == "forza-horizon" || s == "forza_horizon" ||
+      s == "forza-horizon-1" || s == "forza_horizon_1" || s == "colorado" || s == "4d5309c9") {
+    return "fh1";
+  }
+  if (s == "fh2" || s == "fh2_ff" || s == "horizon2" || s == "forza-horizon-2" || s == "forza_horizon_2" ||
+      s == "anthem" || s == "4d530aa4" || s == "4d530abe") {
+    return "fh2";
+  }
+  if (s == "fm3" || s == "fm3_disc1" || s == "fm3_disc2" || s == "motorsport3" ||
+      s == "forza-motorsport-3" || s == "forza_motorsport_3" || s == "4d53084d") {
+    return "fm3";
+  }
+  if (s == "fm4" || s == "fm4_disc1" || s == "fm4_disc2" || s == "motorsport4" ||
+      s == "forza-motorsport-4" || s == "forza_motorsport_4" || s == "4d530910") {
+    return "fm4";
+  }
+  return {};
+}
+
+bool is_supported_game_id(std::string_view game_id) {
+  return !normalize_game_id(game_id).empty();
+}
+
+std::string game_id_from_title_id(uint32_t title_id) {
+  switch (title_id) {
+    case shift::kTitleIdFh1: return "fh1";
+    case shift::kTitleIdFh2:
+    case shift::kTitleIdFh2FastFurious: return "fh2";
+    case shift::kTitleIdFm3: return "fm3";
+    case shift::kTitleIdFm4: return "fm4";
+    default: return {};
+  }
+}
+
+uint32_t title_id_for_game_id(std::string_view game_id) {
+  const std::string id = normalize_game_id(game_id);
+  if (id == "fh1") return shift::kTitleIdFh1;
+  if (id == "fh2") return shift::kTitleIdFh2;
+  if (id == "fm3") return shift::kTitleIdFm3;
+  if (id == "fm4") return shift::kTitleIdFm4;
+  return 0u;
+}
+
+const char* title_display_name(std::string_view game_id) {
+  const std::string id = normalize_game_id(game_id);
+  if (id == "fh1") return "Forza Horizon";
+  if (id == "fh2") return "Forza Horizon 2";
+  if (id == "fm3") return "Forza Motorsport 3";
+  if (id == "fm4") return "Forza Motorsport 4";
+  return "Unknown Title";
+}
+
+const char* title_default_world(std::string_view game_id) {
+  const std::string id = normalize_game_id(game_id);
+  if (id == "fh1") return "colorado";
+  if (id == "fh2") return "anthem";
+  if (id == "fm3") return "lagunaseca";
+  if (id == "fm4") return "bernesealps";
+  return "";
+}
+
+std::string detect_title_from_path_hint(const fs::path& path) {
+  if (path.empty()) return {};
+  std::string norm = to_lower_ascii(path.generic_string());
+  for (char& c : norm) {
+    if (c == '\\') c = '/';
+  }
+
+  // 1. Public Xbox 360 Title IDs embedded in path or filename.
+  if (norm.find("4d5309c9") != std::string::npos) return "fh1";
+  if (norm.find("4d530aa4") != std::string::npos || norm.find("4d530abe") != std::string::npos) return "fh2";
+  if (norm.find("4d530910") != std::string::npos) return "fm4";
+  if (norm.find("4d53084d") != std::string::npos) return "fm3";
+
+  // 2. Canonical track/feature directory paths (FM4 checked before FM3 because FM4 also contains Laguna Seca).
+  if (norm.find("tracks/colorado") != std::string::npos) return "fh1";
+  if (norm.find("tracks/anthem") != std::string::npos) return "fh2";
+  if (norm.find("tracks/autovista") != std::string::npos || norm.find("tracks/bernesealps") != std::string::npos ||
+      norm.find("tracks/topgear") != std::string::npos) {
+    return "fm4";
+  }
+  if (norm.find("tracks/lagunaseca") != std::string::npos || norm.find("tracks/amalfigp") != std::string::npos) {
+    return "fm3";
+  }
+
+  // 3. Tokenized filename / parent directory probes (order matters: check FH2 before generic "Forza Horizon").
+  const auto toks = tokenize_alnum_lower(norm);
+  if (has_token(toks, "fh2") || has_token(toks, "horizon2") ||
+      has_token_seq3(toks, "forza", "horizon", "2") || has_token_seq(toks, "horizon", "2")) {
+    return "fh2";
+  }
+  if (has_token(toks, "fm4") || has_token(toks, "motorsport4") ||
+      has_token_seq3(toks, "forza", "motorsport", "4") || has_token_seq(toks, "motorsport", "4")) {
+    return "fm4";
+  }
+  if (has_token(toks, "fm3") || has_token(toks, "motorsport3") ||
+      has_token_seq3(toks, "forza", "motorsport", "3") || has_token_seq(toks, "motorsport", "3")) {
+    return "fm3";
+  }
+  if (has_token(toks, "fh1") || has_token(toks, "horizon1") ||
+      has_token_seq3(toks, "forza", "horizon", "1") || has_token_seq(toks, "horizon", "1") ||
+      has_token_seq(toks, "forza", "horizon")) {
+    return "fh1";
+  }
+  return {};
+}
+
+std::string title_fingerprint_to_json(const TitleFingerprint& fp) {
+  char tid_hex[16]{};
+  std::snprintf(tid_hex, sizeof(tid_hex), "%08X", fp.title_id);
+  std::ostringstream ss;
+  ss << "{"
+     << "\"valid\":" << (fp.valid ? "true" : "false") << ","
+     << "\"title\":\"" << to_string(fp.title) << "\","
+     << "\"game_id\":\"" << json_escape(fp.game_id) << "\","
+     << "\"display_name\":\"" << json_escape(fp.display_name) << "\","
+     << "\"format_label\":\"" << json_escape(fp.format_label) << "\","
+     << "\"title_id\":\"" << tid_hex << "\","
+     << "\"title_id_u32\":" << fp.title_id << ","
+     << "\"disc_number\":" << static_cast<unsigned>(fp.disc_number) << ","
+     << "\"disc_count\":" << static_cast<unsigned>(fp.disc_count) << ","
+     << "\"is_content_install_disc\":" << (fp.is_content_install_disc ? "true" : "false") << ","
+     << "\"has_gamedb\":" << (fp.has_gamedb ? "true" : "false") << ","
+     << "\"car_zip_count\":" << fp.car_zip_count << ","
+     << "\"track_count\":" << fp.track_count << ","
+     << "\"stfs_package_count\":" << fp.stfs_package_count << ","
+     << "\"summary\":\"" << json_escape(fp.summary) << "\""
+     << "}";
+  return ss.str();
 }
 
 Disc2InstallReport install_disc2_directory(const fs::path& disc2_root, const stfs::InstallTargets& targets,

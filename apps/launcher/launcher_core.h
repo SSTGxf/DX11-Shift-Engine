@@ -67,6 +67,71 @@ bool read_play_config(const std::filesystem::path& play_dir, PlayConfig& out);
 bool write_play_config(const std::filesystem::path& play_dir, const std::filesystem::path& game_root,
                        const std::filesystem::path& state_root = {}, std::string* error = nullptr);
 
+// ---- 1b. Multi-Game Launch Command Builder & Profile Import Status ---------
+
+enum class LaunchMode : uint8_t {
+  kQuickRace = 0,   // Direct live driving / quick race launch
+  kCareerMenu = 1,  // Launch directly into Career / Main Menu (--menu main)
+};
+
+struct GameEntry {
+  std::string id;                // "fh1", "fh2", "fm3", "fm4", "demo_arcade"
+  std::string badge;             // "FH1", "FH2", "FM3", "FM4", "ARC"
+  std::string display_name;
+  std::filesystem::path disc1_path;
+  std::filesystem::path disc2_path;
+  std::filesystem::path tu_path;
+  std::filesystem::path dlc_dir;
+  std::filesystem::path state_root;
+  std::string default_world;
+  std::string default_car;
+  bool installed = false;
+  bool profile_imported = false;
+  std::string profile_import_label = "Not Imported";
+
+  bool has_disc2() const { return !disc2_path.empty(); }
+  bool has_tu() const { return !tu_path.empty(); }
+  bool has_dlc() const { return !dlc_dir.empty(); }
+  std::string effective_profile_status() const {
+    if (!profile_import_label.empty()) return profile_import_label;
+    return profile_imported ? "Xbox 360 Profile Imported" : "Not Imported";
+  }
+};
+
+struct GameLaunchOptions {
+  LaunchMode mode = LaunchMode::kQuickRace;
+  std::string preset;                    // optional; empty respects settings.txt
+  std::string backend = "auto";
+  int width = 0;                         // < 0 -> "native", > 0 -> WxH, 0 -> Auto
+  int height = 0;
+  bool fullscreen = false;
+  bool explicit_window_mode = false;     // when true, emits --fullscreen or --no-fullscreen
+  std::string vsync;                     // optional ("fifo", "mailbox", "immediate")
+  std::string fps_cap;                   // optional ("60", "display", "120", ...)
+  std::string retina_mode;               // optional macOS ("ui-only", "full")
+  std::string profile_name;              // optional --profile <name>
+  std::filesystem::path save_import_path;        // optional --import-profile / --save
+  std::filesystem::path diagnostic_session_dir;  // optional --record-session <dir>
+  std::string world_override;
+  std::string car_override;
+  int ai_count = 0;
+  std::string extra_args;
+};
+
+// Returns human-readable Profile Import status text for a title
+// (e.g. "Xbox 360 Profile Imported" or "Not Imported").
+std::string format_profile_import_status(const GameEntry& entry);
+
+// Probes a title's isolated state root (and FH1 save profiles) for an imported Xbox 360 profile.
+bool detect_game_profile_imported(const LauncherPaths& paths, std::string_view game_id,
+                                  const std::filesystem::path& state_root = {},
+                                  std::string* out_label = nullptr);
+
+// Builds carview launch arguments for either Career Menu (`--menu main`) or Quick Race,
+// passing `--game <id>`, `--game-dir <path>`, and optional `--disc2`, `--tu`, `--dlc-dir`.
+std::vector<std::string> build_game_launch_args(const LauncherPaths& paths, const GameEntry& entry,
+                                                const GameLaunchOptions& opts = {});
+
 // ---- 2. Setup & Disc Verification ------------------------------------------
 
 struct DiscCheckItem {

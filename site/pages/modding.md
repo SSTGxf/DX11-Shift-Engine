@@ -23,7 +23,7 @@ You can install `.zip` or folder mods, toggle them on or off, reorder priority a
 
 ## `mod.toml` and `mod.txt`
 
-Shift Engine supports `mod.toml` for structured metadata, configurable options, dependencies, conflicts and save-isolation rules:
+Shift Engine supports `mod.toml` for structured metadata, optional per-title scoping (`game_id = "fh1" | "fh2" | "fm3"`), configurable options, dependencies, conflicts and save-isolation rules:
 
 ```toml
 name = "asphalt_refresh"
@@ -31,6 +31,7 @@ title = "Colorado Asphalt Refresh"
 version = "1.0.0"
 author = "Mod Author"
 description = "Higher-resolution road surface textures."
+game_id = "fh1"
 shares_save = true
 
 [options.texture_tier]
@@ -39,7 +40,7 @@ default = "4K"
 choices = ["2K", "4K"]
 ```
 
-Legacy `mod.txt` manifests remain supported and are synchronized by `shift-launcher` for load order and enabled state:
+When `game_id` is set, the mod overlay activates only for that title and never leaks across games. Legacy `mod.txt` manifests remain supported (defaulting to `fh1` when `game_id` is omitted) and are synchronized by `shift-launcher` for load order and enabled state:
 
 ```text
 title Heavy R34
@@ -68,17 +69,17 @@ The **Radio** tab in `shift-launcher` builds a self-contained radio mod targetin
 
 ## Save isolation and sync
 
-Shift Engine separates saves by mod impact so experimental or gameplay-altering mods do not corrupt your career progress:
+Shift Engine isolates saves both by **title** (`games/<id>/saves/default`, with automatic legacy fallback for existing FH1 saves) and by **mod impact** so titles and experimental mods do not overwrite each other's career progress:
 
 - **Visual, texture and radio mods (`shares_save = true`):** Share your standard career profile (`user`) and can be toggled on or off freely.
 - **Database and gameplay mods (`db/` or `sql/` patches, `shares_save = false`):** Automatically route to an isolated `user-modded` save copy.
 - **Total conversions (`profile = "user-xe"`):** Keep a dedicated profile directory.
 
-### Backups, Xenia import and LAN sync
+### Backups, legacy profile import and LAN sync
 
-- **Atomic saves and per-profile backups:** Profile, garage and achievement writes are staged atomically and backed up per profile (`backups/saves-<profile>`) before overwrites, with recursive profile duplication and 2-step restore/delete confirmation in the launcher and in-game Save Sync screen.
-- **Xenia save import:** `profile-import` (and the launcher's import action) reads your existing Xbox 360 / Xenia `ForzaProfile` save tree and converts progress, garage cars, signs and unlocks into Shift Engine's native profile format.
-- **LAN sync:** `shift-launcher` can sync baked assets, enabled mods, custom radio stations and saves to Android devices over your local Wi-Fi network without cloud services or USB cables.
+- **Atomic saves and per-profile backups:** Profile, garage, tuning, livery and achievement writes are staged atomically and backed up per profile (`backups/saves-<profile>`) before overwrites, with recursive profile duplication and 2-step restore/delete confirmation in the launcher and in-game Save Sync screen.
+- **Legacy profile import (`IProfileImporter`):** `profile-import` and the built-in title importers read existing Xbox 360 / Xenia `ForzaProfile` trees (FH1), plaintext FH2 profiles (`LavenderShiftProfileImporter`), and FM3 `ForzaProfile.body` + `PlayerDatabase.sqlite` saves (`Fm3ProfileImporter`) read-only into Shift Engine's per-title save format.
+- **LAN sync:** `shift-launcher` can sync FH1 assets, enabled mods, custom radio stations and saves to Android devices over your local Wi-Fi network without cloud services or USB cables.
 
 ## Sharing mods cleanly
 

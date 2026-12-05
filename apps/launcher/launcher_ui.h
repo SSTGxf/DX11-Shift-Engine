@@ -152,6 +152,8 @@ struct LauncherUiState {
   // Active wheel axis / H-shifter capture target ("steer", "throttle", "brake",
   // "clutch", "handbrake", "gear:0".."gear:6", or empty when idle)
   std::string wheel_bind_target;
+
+  std::vector<GameEntry> game_entries() const { return game_library.game_entries(); }
 };
 
 // Populates realistic showcase data for headless --demo screenshot verification.

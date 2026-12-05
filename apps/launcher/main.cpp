@@ -78,8 +78,8 @@ void upload_launcher_ui_atlas(carview::Renderer& renderer, bool full) {
 void print_usage() {
   std::printf(
       "shift-launcher: Shift Engine launcher\n"
-      "  shift-launcher [--portable] [--game <dir>] [--tab play|setup|saves|content|mods|radio|controls|updates|android]\n"
-      "  shift-launcher --screenshot <out.png> [--game <dir>] [--tab <name>] [--width 1280] [--height 720] [--scale 1.0] [--demo]\n");
+      "  shift-launcher [--portable] [--game <dir>] [--scan-dir <dir>] [--tab play|setup|saves|content|mods|radio|controls|updates|android]\n"
+      "  shift-launcher --screenshot <out.png> [--game <dir>] [--scan-dir <dir>] [--tab <name>] [--width 1280] [--height 720] [--scale 1.0] [--demo]\n");
 }
 
 class LauncherUiAudio {
@@ -180,6 +180,7 @@ void pop_utf8_char(std::string& s) {
 enum class DialogKind {
   kBrowseIso,
   kBrowseFolder,
+  kScanLibrary,
   kBrowseStateRoot,
   kBrowseSaveFile,
   kBrowseSaveFolder,
@@ -431,6 +432,25 @@ void refresh_all(launcher::LauncherUiState& st, const std::vector<std::filesyste
   if (st.selected_pinyon_source >= int(st.pinyon_sources.size())) {
     st.selected_pinyon_source = std::max(0, int(st.pinyon_sources.size()) - 1);
   }
+  st.game_library.init_defaults(st.paths);
+  if (!st.paths.data_root.empty()) {
+    (void)st.game_library.load(st.paths.data_root / "games_library.ini");
+  }
+  if (auto* fh1 = st.game_library.find("fh1")) {
+    if (fh1->disc1_path.empty() && st.play_cfg.game_root_valid && !st.play_cfg.game_root.empty()) {
+      fh1->disc1_path = st.play_cfg.game_root;
+      fh1->installed = true;
+    }
+    if (fh1->tu_path.empty() && st.content_status.has_v4 && !st.paths.state_dir.empty()) {
+      std::error_code tec;
+      const auto v4_dir = st.paths.state_dir / "title-update-v4";
+      if (std::filesystem::exists(v4_dir, tec)) fh1->tu_path = v4_dir;
+    }
+    if (fh1->dlc_dir.empty() && st.content_status.dlc_installed_count > 0 && !st.paths.state_dir.empty()) {
+      fh1->dlc_dir = st.paths.state_dir;
+    }
+  }
+  st.game_library.refresh_profile_import_statuses(st.paths, st.save_profiles);
   const auto ips = launcher::discover_local_lan_ips();
   if (!ips.empty()) st.sync_lan_ip = ips.front();
   st.sync_manifest = launcher::build_wifi_sync_manifest(
@@ -439,14 +459,34 @@ void refresh_all(launcher::LauncherUiState& st, const std::vector<std::filesyste
       "http://" + st.sync_lan_ip + ":" + std::to_string(st.sync_port) + "/" + st.sync_manifest.token);
 }
 
-bool launch_carview(const launcher::LauncherUiState& st, std::string& notice, bool diagnostic_log = false) {
+bool launch_carview(const launcher::LauncherUiState& st, std::string& notice, bool diagnostic_log = false,
+                    std::string_view game_id_override = {},
+                    launcher::LaunchMode launch_mode = launcher::LaunchMode::kQuickRace) {
   if (st.paths.carview_bin.empty()) {
     notice = "carview binary not found beside shift-launcher.";
     return false;
   }
-  // Do not pass --preset on CLI so carview respects the player's saved in-game preset and custom
-  // overrides in SHIFT_SETTINGS (or defaults cleanly to retail).
-  std::vector<std::string> args = {st.paths.carview_bin.string(), "--drive"};
+
+  const launcher::GameLibraryEntry* lib_entry =
+      game_id_override.empty() ? st.game_library.active_entry() : st.game_library.find(game_id_override);
+  launcher::GameEntry target;
+  if (lib_entry) {
+    target = lib_entry->to_game_entry();
+  } else {
+    target.id = "fh1";
+    target.badge = "FH1";
+    target.display_name = "Forza Horizon";
+    target.disc1_path = st.play_cfg.game_root;
+    target.state_root = st.paths.state_dir;
+    target.installed = st.play_cfg.is_ready();
+  }
+  if (target.id == "fh1" && target.disc1_path.empty() && st.play_cfg.game_root_valid) {
+    target.disc1_path = st.play_cfg.game_root;
+  }
+
+  launcher::GameLaunchOptions lopts;
+  lopts.mode = launch_mode;
+  // Leave lopts.preset empty so carview respects the player's saved in-game preset in SHIFT_SETTINGS.
   std::filesystem::path session_dir;
   std::filesystem::path console_log_file;
   if (diagnostic_log) {
@@ -456,39 +496,26 @@ bool launch_carview(const launcher::LauncherUiState& st, std::string& notice, bo
       notice = derr.empty() ? "Failed to create diagnostic log folder." : derr;
       return false;
     }
-    args.push_back("--record-session");
-    args.push_back(session_dir.string());
+    lopts.diagnostic_session_dir = session_dir;
     console_log_file = session_dir / "console.log";
   }
-  if (!st.paths.play_dir.empty()) {
-    args.push_back("--play");
-    args.push_back(st.paths.play_dir.string());
-  }
-  const auto& res = launcher::kResolutionPresets[std::clamp(st.selected_resolution, 0, launcher::kResolutionPresetCount - 1)];
-  if (res.width < 0 || res.height < 0) {
-    args.push_back("--size");
-    args.push_back("native");
-  } else if (res.width > 0 && res.height > 0) {
-    args.push_back("--size");
-    args.push_back(std::to_string(res.width) + "x" + std::to_string(res.height));
-  }
-  args.push_back(st.launch_fullscreen ? "--fullscreen" : "--no-fullscreen");
-  args.push_back("--vsync");
-  args.push_back(launcher::vsync_name_for_index(st.selected_vsync));
-  args.push_back("--fps-cap");
-  args.push_back(launcher::fps_cap_name_for_index(st.selected_fps_cap));
+
+  const auto& res =
+      launcher::kResolutionPresets[std::clamp(st.selected_resolution, 0, launcher::kResolutionPresetCount - 1)];
+  lopts.width = res.width;
+  lopts.height = res.height;
+  lopts.fullscreen = st.launch_fullscreen;
+  lopts.explicit_window_mode = true;
+  lopts.vsync = launcher::vsync_name_for_index(st.selected_vsync);
+  lopts.fps_cap = launcher::fps_cap_name_for_index(st.selected_fps_cap);
 #if defined(__APPLE__)
-  args.push_back("--retina");
-  args.push_back(st.selected_retina == 1 ? "full" : "ui-only");
+  lopts.retina_mode = st.selected_retina == 1 ? "full" : "ui-only";
 #endif
   {
     const auto backends = launcher::available_backend_choices();
     if (!backends.empty()) {
       const auto& choice = backends[size_t(std::clamp(st.selected_backend, 0, int(backends.size()) - 1))];
-      if (std::strcmp(choice.id, "auto") != 0) {
-        args.push_back("--backend");
-        args.push_back(choice.id);
-      }
+      lopts.backend = choice.id;
     }
   }
   {
@@ -500,38 +527,28 @@ bool launch_carview(const launcher::LauncherUiState& st, std::string& notice, bo
       }
     }
     if (active_profile.empty()) active_profile = launcher::load_profile_setting(st.paths.settings_file);
-    if (!active_profile.empty()) {
-      args.push_back("--profile");
-      args.push_back(active_profile);
-    }
+    lopts.profile_name = active_profile;
   }
   if (!st.save_import_path.empty()) {
-    std::error_code ec;
-    const std::filesystem::path sp(st.save_import_path);
-    if (std::filesystem::is_directory(sp, ec)) {
-      args.push_back("--import-profile");
-      args.push_back(sp.string());
-    } else if (std::filesystem::is_regular_file(sp, ec)) {
-      args.push_back("--save");
-      args.push_back(sp.string());
-    }
+    lopts.save_import_path = std::filesystem::path(st.save_import_path);
   }
-  if (!st.launch_car.empty()) {
-    args.push_back("--car");
-    args.push_back(st.launch_car);
+  if (launch_mode == launcher::LaunchMode::kQuickRace && target.id == "fh1" && !st.launch_car.empty()) {
+    lopts.car_override = st.launch_car;
   }
-  if (!st.extra_args.empty()) {
-    const auto extra = launcher::split_command_args(st.extra_args);
-    args.insert(args.end(), extra.begin(), extra.end());
-  }
+  lopts.extra_args = st.extra_args;
+
+  const std::vector<std::string> args = launcher::build_game_launch_args(st.paths, target, lopts);
 
   std::vector<std::pair<std::string, std::string>> env;
   if (!st.paths.settings_file.empty()) {
     env.emplace_back("SHIFT_SETTINGS", st.paths.settings_file.string());
   }
   const std::string cleaned_state = clean_pasted_path(st.state_path_input);
-  const std::filesystem::path effective_state =
+  std::filesystem::path effective_state =
       !cleaned_state.empty() ? std::filesystem::path(cleaned_state) : st.paths.state_dir;
+  if (target.id != "fh1" && !target.state_root.empty()) {
+    effective_state = target.state_root;
+  }
   if (!effective_state.empty()) {
     env.emplace_back("SHIFT_STATE_ROOT", effective_state.string());
   }
@@ -550,7 +567,8 @@ bool launch_carview(const launcher::LauncherUiState& st, std::string& notice, bo
              " (F11 / Back+RB to bookmark bugs).";
 #endif
   } else {
-    notice = "Launched carview.";
+    const char* mode_lbl = (launch_mode == launcher::LaunchMode::kCareerMenu) ? "Career Menu" : "Quick Race";
+    notice = "Launched " + (target.display_name.empty() ? target.id : target.display_name) + " (" + mode_lbl + ").";
   }
   return true;
 }
@@ -613,6 +631,7 @@ int main(int argc, char** argv) {
   bool demo_mode = false;
   std::filesystem::path screenshot_out;
   std::filesystem::path game_root_override;
+  std::filesystem::path scan_dir_override;
   launcher::LauncherTab start_tab = launcher::LauncherTab::kPlay;
   uint32_t width = 1280;
   uint32_t height = 720;
@@ -629,6 +648,8 @@ int main(int argc, char** argv) {
       demo_mode = true;
     } else if (a == "--game" && i + 1 < argc) {
       game_root_override = argv[++i];
+    } else if (a == "--scan-dir" && i + 1 < argc) {
+      scan_dir_override = argv[++i];
     } else if (a == "--screenshot" && i + 1 < argc) {
       screenshot_out = argv[++i];
     } else if (a == "--tab" && i + 1 < argc) {
@@ -658,11 +679,23 @@ int main(int argc, char** argv) {
   state.hw_rec = launcher::recommend_preset(state.hw_info);
   refresh_all(state);
   if (demo_mode) launcher::populate_demo_state(state);
+  if (!scan_dir_override.empty()) {
+    const auto rep = state.game_library.discover_in_folder(scan_dir_override);
+    state.game_library.refresh_profile_import_statuses(state.paths, state.save_profiles);
+    if (!demo_mode && !state.paths.data_root.empty()) {
+      (void)state.game_library.save(state.paths.data_root / "games_library.ini");
+    }
+    state.banner_notice = rep.summary;
+  }
   if (!game_root_override.empty()) {
     state.disc_path_input = game_root_override.string();
     const auto extract_dir =
         launcher::resolve_iso_extract_dir(state.paths, state.paths.play_dir, state.paths.state_dir);
     state.disc_check = launcher::verify_disc_folder(game_root_override, extract_dir);
+    if (!state.game_library.configure_source("", game_root_override).empty() && !demo_mode &&
+        !state.paths.data_root.empty()) {
+      (void)state.game_library.save(state.paths.data_root / "games_library.ini");
+    }
     state.banner_notice = state.disc_check.summary;
   }
 
@@ -891,7 +924,20 @@ int main(int argc, char** argv) {
     const auto extract_dir =
         launcher::resolve_iso_extract_dir(state.paths, state.paths.play_dir, state.paths.state_dir);
     state.disc_check = launcher::verify_disc_folder(state.disc_path_input, extract_dir);
-    state.banner_notice = state.disc_check.summary;
+    const std::string matched = state.game_library.configure_source("", state.disc_path_input);
+    if (!matched.empty()) {
+      state.game_library.select_game(matched);
+      if (!state.paths.data_root.empty()) {
+        (void)state.game_library.save(state.paths.data_root / "games_library.ini");
+      }
+      if (const auto* ge = state.game_library.find(matched); ge && !ge->detected_summary.empty()) {
+        state.banner_notice = ge->detected_summary;
+      } else {
+        state.banner_notice = state.disc_check.summary;
+      }
+    } else {
+      state.banner_notice = state.disc_check.summary;
+    }
     state.active_tab = launcher::LauncherTab::kSetup;
   };
 
@@ -992,7 +1038,8 @@ int main(int argc, char** argv) {
 
   auto handle_click = [&](const std::string& id) {
     const bool is_primary_act = (id == "act:play" || id == "act:play_log" || id == "setup:run" || id == "wheel:save" ||
-                                 id == "radio:build" || id == "upd:apply");
+                                 id == "radio:build" || id == "upd:apply" || id.rfind("game_career:", 0) == 0 ||
+                                 id.rfind("game_race:", 0) == 0);
     if (id != "setup:toggle_sounds") {
       if (is_primary_act) ui_audio.play_confirm(state.launcher_sounds_enabled);
       else ui_audio.play_click(state.launcher_sounds_enabled);
@@ -1021,6 +1068,22 @@ int main(int argc, char** argv) {
         record_sync_mtimes();
         state.banner_notice = std::string("Graphics backend set to ") + choice.label + ".";
       }
+    } else if (id.rfind("game_career:", 0) == 0) {
+      const std::string gid = id.substr(12);
+      if (state.game_library.select_game(gid)) {
+        if (!state.paths.data_root.empty()) {
+          (void)state.game_library.save(state.paths.data_root / "games_library.ini");
+        }
+        launch_carview(state, state.banner_notice, false, gid, launcher::LaunchMode::kCareerMenu);
+      }
+    } else if (id.rfind("game_race:", 0) == 0) {
+      const std::string gid = id.substr(10);
+      if (state.game_library.select_game(gid)) {
+        if (!state.paths.data_root.empty()) {
+          (void)state.game_library.save(state.paths.data_root / "games_library.ini");
+        }
+        launch_carview(state, state.banner_notice, false, gid, launcher::LaunchMode::kQuickRace);
+      }
     } else if (id.rfind("game:", 0) == 0) {
       const std::string gid = id.substr(5);
       if (state.game_library.select_game(gid)) {
@@ -1032,6 +1095,9 @@ int main(int argc, char** argv) {
           (void)state.game_library.save(state.paths.data_root / "games_library.ini");
         }
       }
+    } else if (id == "act:scan_library") {
+      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kScanLibrary};
+      SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, nullptr, false);
     } else if (id.rfind("vsync:", 0) == 0) {
       state.selected_vsync = std::clamp(std::atoi(id.c_str() + 6), 0, launcher::kVsyncChoiceCount - 1);
       const auto& vc = launcher::kVsyncChoices[state.selected_vsync];
@@ -1269,6 +1335,10 @@ int main(int argc, char** argv) {
         std::string summary, err;
         if (launcher::import_pinyon_save(state.paths, src.path, target_name, as_new, !as_new, &summary, &err)) {
           state.save_profiles = launcher::scan_save_profiles(state.paths);
+          state.game_library.refresh_profile_import_statuses(state.paths, state.save_profiles);
+          if (!state.paths.data_root.empty()) {
+            (void)state.game_library.save(state.paths.data_root / "games_library.ini");
+          }
           record_sync_mtimes();
           state.saves_status = summary;
           state.banner_notice = summary;
@@ -1920,6 +1990,13 @@ int main(int argc, char** argv) {
       if (dr.cancelled || dr.paths.empty()) continue;
       if (dr.kind == DialogKind::kBrowseIso || dr.kind == DialogKind::kBrowseFolder) {
         apply_disc_source(dr.paths.front());
+      } else if (dr.kind == DialogKind::kScanLibrary) {
+        const auto rep = state.game_library.discover_in_folder(dr.paths.front());
+        state.game_library.refresh_profile_import_statuses(state.paths, state.save_profiles);
+        if (!state.paths.data_root.empty()) {
+          (void)state.game_library.save(state.paths.data_root / "games_library.ini");
+        }
+        state.banner_notice = rep.summary;
       } else if (dr.kind == DialogKind::kBrowseStateRoot) {
         apply_state_root(dr.paths.front());
       } else if (dr.kind == DialogKind::kBrowseSaveFile || dr.kind == DialogKind::kBrowseSaveFolder) {

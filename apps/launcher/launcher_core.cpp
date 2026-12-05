@@ -574,6 +574,183 @@ bool write_play_config(const std::filesystem::path& play_dir, const std::filesys
   return bool(out);
 }
 
+// ---- 1b. Multi-Game Launch Command Builder & Profile Import Status ---------
+
+std::string format_profile_import_status(const GameEntry& entry) {
+  return entry.effective_profile_status();
+}
+
+bool detect_game_profile_imported(const LauncherPaths& paths, std::string_view game_id,
+                                  const std::filesystem::path& state_root, std::string* out_label) {
+  const std::string id = lower_ascii(game_id);
+  std::error_code ec;
+
+  auto check_save_file = [&](const std::filesystem::path& save_path) -> bool {
+    if (!std::filesystem::is_regular_file(save_path, ec)) return false;
+    drive::DriveSave ds;
+    if (drive::read_save(save_path, ds, nullptr) && ds.owned_garage) return true;
+    return false;
+  };
+
+  auto check_root = [&](const std::filesystem::path& root) -> bool {
+    if (root.empty() || !std::filesystem::exists(root, ec)) return false;
+    const std::filesystem::path markers[] = {
+        root / "ForzaProfile.body",
+        root / "profile" / "ForzaProfile.body",
+        root / "user" / "ForzaProfile.body",
+        root / "drive" / "ForzaProfile.body",
+        root / "profile_imported.txt",
+        root / "xbox360_profile.imported",
+    };
+    for (const auto& m : markers) {
+      if (std::filesystem::is_regular_file(m, ec)) return true;
+    }
+    if (check_save_file(root / "save.txt")) return true;
+    if (check_save_file(root / "drive" / "save.txt")) return true;
+    return false;
+  };
+
+  bool imported = false;
+  if (!state_root.empty()) {
+    imported = check_root(state_root);
+  }
+  if (!imported) {
+    if (id.empty() || id == "fh1") {
+      if (check_root(paths.drive_dir) || check_root(paths.state_dir)) {
+        imported = true;
+      } else if (!paths.data_root.empty()) {
+        for (const auto& prof : scan_save_profiles(paths)) {
+          if (prof.imported_career) {
+            imported = true;
+            break;
+          }
+        }
+      }
+    } else if (!paths.data_root.empty()) {
+      imported = check_root(paths.data_root / "games" / id);
+    }
+  }
+
+  if (out_label) {
+    *out_label = imported ? "Xbox 360 Profile Imported" : "Not Imported";
+  }
+  return imported;
+}
+
+std::vector<std::string> build_game_launch_args(const LauncherPaths& paths, const GameEntry& entry,
+                                                const GameLaunchOptions& opts) {
+  std::vector<std::string> args;
+  args.push_back(paths.carview_bin.empty() ? "carview" : paths.carview_bin.string());
+
+  if (!entry.id.empty()) {
+    args.push_back("--game");
+    args.push_back(entry.id);
+  }
+  if (!entry.disc1_path.empty()) {
+    args.push_back("--game-dir");
+    args.push_back(entry.disc1_path.string());
+  } else if ((entry.id.empty() || entry.id == "fh1") && !paths.play_dir.empty()) {
+    args.push_back("--play");
+    args.push_back(paths.play_dir.string());
+  }
+  if (!entry.disc2_path.empty()) {
+    args.push_back("--disc2");
+    args.push_back(entry.disc2_path.string());
+  }
+  if (!entry.tu_path.empty()) {
+    args.push_back("--tu");
+    args.push_back(entry.tu_path.string());
+  }
+  if (!entry.dlc_dir.empty()) {
+    args.push_back("--dlc-dir");
+    args.push_back(entry.dlc_dir.string());
+  }
+
+  if (opts.mode == LaunchMode::kCareerMenu) {
+    args.push_back("--menu");
+    args.push_back("main");
+    if (!opts.world_override.empty()) {
+      args.push_back("--world");
+      args.push_back(opts.world_override);
+    }
+    if (!opts.car_override.empty()) {
+      args.push_back("--car");
+      args.push_back(opts.car_override);
+    }
+  } else {
+    const std::string world = opts.world_override.empty() ? entry.default_world : opts.world_override;
+    if (!world.empty() && (entry.id != "fh1" || !opts.world_override.empty())) {
+      args.push_back("--world");
+      args.push_back(world);
+    }
+    const std::string car = opts.car_override.empty() ? entry.default_car : opts.car_override;
+    if (!car.empty()) {
+      args.push_back("--car");
+      args.push_back(car);
+    }
+    if (opts.ai_count > 0) {
+      args.push_back("--ai-count");
+      args.push_back(std::to_string(opts.ai_count));
+    }
+  }
+
+  if (!opts.diagnostic_session_dir.empty()) {
+    args.push_back("--record-session");
+    args.push_back(opts.diagnostic_session_dir.string());
+  }
+  if (!opts.preset.empty()) {
+    args.push_back("--preset");
+    args.push_back(opts.preset);
+  }
+  if (!opts.backend.empty() && opts.backend != "auto") {
+    args.push_back("--backend");
+    args.push_back(opts.backend);
+  }
+  if (opts.width < 0 || opts.height < 0) {
+    args.push_back("--size");
+    args.push_back("native");
+  } else if (opts.width > 0 && opts.height > 0) {
+    args.push_back("--size");
+    args.push_back(std::to_string(opts.width) + "x" + std::to_string(opts.height));
+  }
+  if (opts.fullscreen) {
+    args.push_back("--fullscreen");
+  } else if (opts.explicit_window_mode) {
+    args.push_back("--no-fullscreen");
+  }
+  if (!opts.vsync.empty()) {
+    args.push_back("--vsync");
+    args.push_back(opts.vsync);
+  }
+  if (!opts.fps_cap.empty()) {
+    args.push_back("--fps-cap");
+    args.push_back(opts.fps_cap);
+  }
+  if (!opts.retina_mode.empty()) {
+    args.push_back("--retina");
+    args.push_back(opts.retina_mode);
+  }
+  if (!opts.profile_name.empty()) {
+    args.push_back("--profile");
+    args.push_back(opts.profile_name);
+  }
+  if (!opts.save_import_path.empty()) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(opts.save_import_path, ec)) {
+      args.push_back("--import-profile");
+      args.push_back(opts.save_import_path.string());
+    } else if (std::filesystem::is_regular_file(opts.save_import_path, ec)) {
+      args.push_back("--save");
+      args.push_back(opts.save_import_path.string());
+    }
+  }
+  if (!opts.extra_args.empty()) {
+    const auto extra = split_command_args(opts.extra_args);
+    args.insert(args.end(), extra.begin(), extra.end());
+  }
+  return args;
+}
+
 // ---- 2. Setup & Disc Verification ------------------------------------------
 
 namespace {

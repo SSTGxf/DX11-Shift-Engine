@@ -2,12 +2,12 @@
 title: Renderer & shaders
 section: Technical
 order: 3
-description: Visual and technical guide to Shift Engine's multi-API RHI (Vulkan 1.3, DirectX 12, Metal 3, WebGPU), 10-stage HDR frame pipeline, WorldGpu culling, CSM shadows, sky/terrain/water shaders, and shader toolchain.
+description: Visual and technical guide to Shift Engine's multi-API RHI (Vulkan 1.3, DirectX 12, Metal 3 / MoltenVK, WebGPU), 10-stage HDR frame pipeline, WorldGpu culling, 3-cascade CSM shadows, Rearview Mirror RTT, DigitalGauges, XPR cubemaps, and shader toolchain.
 ---
 
 # Renderer, RHI & shaders
 
-Shift Engine renders Colorado and every vehicle on one unified reverse-Z HDR pipeline spanning **Vulkan 1.3**, **DirectX 12**, **Metal 3 (MoltenVK + Apple MetalFX)**, and **WebGPU (42 WGSL shaders)**. Optional heavy targets allocate lazily only when enabled by the active preset.
+Shift Engine renders open worlds (FH1 Colorado, FH2 Southern Europe `Anthem`), closed circuits (FM3 Disc 1 + Disc 2 tracks), showrooms, and every vehicle on one unified reverse-Z HDR pipeline spanning **Vulkan 1.3**, **DirectX 12**, **Metal 3 (MoltenVK + Apple MetalFX)**, and **WebGPU (42 WGSL shaders)**. Optional heavy targets allocate lazily only when enabled by the active preset.
 
 {{diagram:render-pipeline|10-stage HDR frame pipeline inside Renderer::draw_frame() and the four compiled RHI/shader targets.}}
 
@@ -23,12 +23,12 @@ Shift Engine renders Colorado and every vehicle on one unified reverse-Z HDR pip
     <p>Persistent world/tree arenas culled by compute frustum + Hi-Z occlusion using split bindless (<code>1× sampler + 4096 images</code>), transient on-chip MSAA for tile GPUs, persistent <code>VkPipelineCache</code>, and zero-stall retirement rings.</p>
   </div>
   <div class="card">
-    <p class="card-title">24h Sky, Terrain, Water &amp; Shadows</p>
-    <p>Calibrated <code>TimeOfDayA</code> (110 curves, 16 zones, 22 retail 16³ LUTs, 9,096 stars), terrain/road blending, grass shells, <code>LAKE_*</code> water, vegetation-only <code>kAnimTreeSway</code>, and live <strong>Shadow Draw Distance</strong> (Low..Extended) including Far tree shadows.</p>
+    <p class="card-title">Pluggable Sky, XPR IBL &amp; 3-Cascade CSM</p>
+    <p><code>ISkyLightingModel</code> spans calibrated volumetric 24h sky (<code>realtimesky.zip</code> for FH1/FH2), FM3 baked track SH lighting (<code>TrackSettings.xml</code>), and FM4 multi-TOD seams, paired with decoded <code>staticCarCubemap.xpr</code> (<code>2_10_10_10</code> / BCn) reflections and 2048×2048 3-cascade stabilized D32 CSM sun shadows.</p>
   </div>
   <div class="card">
-    <p class="card-title">Modern post &amp; optional RT/PT</p>
-    <p>Lazy-allocated XeGTAO, SSCS, Hi-Z SSR, volumetric shafts, McGuire motion blur, optional Vulkan RT/PT (ReSTIR DI + SVGF), CAS/FSR1/TAAU/MetalFX, VRS, and per-monitor HDR10/scRGB output.</p>
+    <p class="card-title">Cockpit Mirror RTT, <code>DigitalGauges</code> &amp; Livery</p>
+    <p>Live 512×128 GPU Rearview Mirror RTT (horizontally mirrored with bezel in Cockpit/Hood/Bumper views), live 3D in-cockpit <code>DigitalGauges</code> (<code>DigitalGaugeRttHost</code>), real-time 1,024² 1,000-layer <code>LiveryCompositor</code> rebakes, lazy XeGTAO/Hi-Z SSR/RT, and per-monitor HDR10/scRGB.</p>
   </div>
 </div>
 

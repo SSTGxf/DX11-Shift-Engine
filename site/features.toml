@@ -10,9 +10,15 @@ platforms = ["Windows", "Linux and Steam Deck", "macOS", "Android", "Web (WebGPU
 
 [[original]]
 feature = "Engine"
-link = "performance.md#architecture"
+link = "architecture.md"
 xbox = "PowerPC game executable on Xbox 360"
-shift = "Clean-room C++20 native engine (Vulkan 1.3, Metal 3, DirectX 12, WebGPU); reads your `.iso` or extracted disc directly without emulation or binary translation"
+shift = "Clean-room C++20 multi-game racing engine (Vulkan 1.3, Metal 3 / MoltenVK, DirectX 12, WebGPU); mounts retail XGD3/XGD2/XISO `.iso`, STFS Disc 2 / Title Updates (`--disc2`, `--tu`), or extracted discs directly with zero extraction and no emulation or binary translation"
+
+[[original]]
+feature = "Supported titles"
+link = "features.md#multi-game-support"
+xbox = "Single title per disc and executable"
+shift = "Playable `fh1` (*Forza Horizon* + TU4 / Rally / 1000 Club), `fh2` (*Forza Horizon 2* 360 + TU2, 6 hubs), and `fm3` (*Forza Motorsport 3* Disc 1 + Disc 2); `fm4` bring-up descriptor registered; synthetic `demo_arcade` non-Forza cartridge"
 
 [[original]]
 feature = "Resolution and scaling"
@@ -24,61 +30,61 @@ shift = "Native 720p through 4K+, uniform 4:3 / 16:10 / 16:9 / ultrawide / portr
 feature = "Frame rate"
 link = "performance.md#measured-numbers"
 xbox = "30 fps"
-shift = "Uncapped or paced 60 / 120+ fps; 120 Hz car physics decoupled from display refresh"
+shift = "Uncapped or paced 60 / 120+ fps; 120 Hz / 360 Hz vehicle physics decoupled from display refresh"
 
 [[original]]
 feature = "Rendering"
-link = "performance.md#architecture"
+link = "rendering.md"
 xbox = "Fixed Xbox 360 Xenos pipeline"
-shift = "GPU-driven world culling, 4-tier World PVS/LOD, Hi-Z occlusion, calibrated 24-hour sky/TOD, terrain/water/grass shaders, cascaded shadows with configurable draw distance, dynamic cubemaps, 3-band cockpit mirrors, live MSAA up to 4x, XeGTAO, Hi-Z SSR, volumetric shafts, McGuire motion blur, optional Vulkan RT/PT, retail 16³ 3D LUTs, per-monitor HDR10"
+shift = "GPU-driven world culling, 4-tier World PVS/LOD, Hi-Z occlusion, volumetric 24-hour sky/TOD, terrain/water/grass shaders, 3-cascade CSM shadows with configurable draw distance, decoded XPR cubemap reflections, live 512×128 GPU Rearview Mirror RTT & 3D in-cockpit `DigitalGauges`, live MSAA up to 4x, XeGTAO, Hi-Z SSR, volumetric shafts, McGuire motion blur, optional Vulkan RT/PT, retail 16³ 3D LUTs, per-monitor HDR10"
 
 [[original]]
 feature = "Driving, damage and AI"
 link = "features.md#driving-physics-and-assists"
 xbox = "Automatic / Manual / Manual+Clutch, ABS, TCS, STM, rewind, racing line, fixed rubberbanding"
-shift = "Per-car physics streamed from disc, soft-body vehicle damage & glass cracks, Automatic / Manual / Manual+Clutch, ABS, TCS, STM, steering assist, 3D driving line, rewind buffer, and live AI rubberbanding toggle & strength/catchup/slowdown tuning"
+shift = "Per-car disc physics, FM3 `surfaceTypes.xml` (53 surfaces) & FH2 off-road surface profiles, soft-body voxel damage & glass cracks, 360 Hz tyre thermal/wear/fuel & Pit Stops, ABS/TCS/STM/steering assist, 3D braking line, Rewind, multi-class LMP1/GT2 blue-flag AI, and live AI rubberbanding tuning"
 
 [[original]]
-feature = "Audio and radio"
+feature = "Audio, radio and FMV"
 link = "features.md#audio-and-radio"
-xbox = "FMOD engine synthesis, 3 radio stations, DJs, race voiceover"
-shift = "Allocation-free RT audio thread, in-process XMA2 decoding, retail-matched low-mid engine punch DSP, FEV1 envelopes, 12-slot overrun/backfire pools, 3D spatial acoustics, 3 radio stations via `dr_mp3` with ident-aware DJ scheduling, custom radio builder"
+xbox = "FMOD Ex engine synthesis, radio/soundtrack, DJs, voiceover, Bink / WMV9 movies"
+shift = "Allocation-free RT audio thread, multi-version `FEV1` (`0x3700`/`0x4000`), in-process `FSB4`/XMA2 engine loops & loose `.xma` soundtrack, retail-matched low-mid engine punch DSP, 3D spatial acoustics, `dr_mp3` radio stations with DJ scheduling, custom radio builder, plus clean-room Bink 1 (`.bik`) & WMV9 (`.wmv`) intro decoders"
 
 [[original]]
-feature = "World and career"
+feature = "Worlds, circuits and career"
 link = "features.md#colorado-world-career-and-dlc"
-xbox = "Colorado open world, wristbands, outposts, street races, showcases, barn finds"
-shift = "Streamed Colorado world with traffic, day/night cycle, smashables, discount signs, barn finds, wristbands, outposts, street races, showcases, Horizon Rally and 1000 Club (with your v4 TU)"
+xbox = "Title-specific open world or circuit roster on console storage"
+shift = "FH1 Colorado open world (career, Rally, 1000 Club); FH2 continuous 120 m Southern Europe (`Anthem`) streaming across 6 hubs, TU2 overlay & 5 `.fcx` Showcases; FM3 Disc 1 + Disc 2 circuit tracks (Fujimi Kaido, Le Mans, Laguna Seca, Maple Valley, etc.), Season Play, Photo Mode & Replay Director"
 
 [[original]]
 feature = "User interface"
 link = "features.md#ui4-interface-and-overlays"
-xbox = "Anark UI4 `.bgf`/`.bsg`/`.fbf` tilted scenes and vector fonts"
-shift = "Reads `.bgf` scenes, `.xds` artwork, 2-texture masks and 11 vector fonts (up to 192 px 4K buckets); Metric/Imperial unit parity; live settings (<kbd>F6</kbd>), achievements (<kbd>F7</kbd>), trainer (<kbd>F10</kbd>), 12-phase hitch profiler (<kbd>F3</kbd>)"
+xbox = "Anark UI4 `.bgf`/`.bsg`/`.fbf` scenes, `.dt` vector fonts and `.str` localization"
+shift = "Anark UI4 scene parser across titles, retail disc `.str` localization (`StringTableResolver`: 100% FM3 & FH2 car/track resolution), interactive `MultiGameShell` (Main Menu, Event/Hub Picker with live hot-reload, Garage, Upgrade & Tuning Shop, 1,000-layer Paint & Vinyl Livery Editor, Pre-Race, 3-2-1-GO → Post-Race Rewards), 3D `DigitalGauges`, live settings (<kbd>F6</kbd>), achievements (<kbd>F7</kbd>), trainer (<kbd>F10</kbd>), and profiler (<kbd>F3</kbd>)"
 
 [[original]]
 feature = "Input and devices"
 link = "features.md#controllers-wheels-dualsense-and-head-tracking"
 xbox = "Xbox 360 controller and licensed 360 wheels"
-shift = "SDL3 gamepads (Xbox / PlayStation / Nintendo Switch glyphs), keyboard with live rebinding, multi-USB Separate Wheels & H-shifters with FFB, DualSense adaptive triggers/lightbar, multi-touch HUD, OpenTrack, UDP telemetry"
+shift = "SDL3 gamepads (Xbox / PlayStation / Nintendo Switch glyphs), keyboard & mouse with live rebinding, multi-USB Separate Wheels & H-shifters with FFB, DualSense adaptive triggers/lightbar, multi-touch HUD, OpenTrack, UDP telemetry"
 
 [[original]]
 feature = "Mods and saves"
 link = "modding.md"
 xbox = "None; console storage only"
-shift = "Unified `mods.toml` / `mod.toml` / `mod.txt` overlay, DB patches, live texture reload, async custom radio builder, save isolation, atomic saves & per-profile backups, Xenia import and LAN sync"
+shift = "Title-scoped `mods.toml` / `mod.toml` / `mod.txt` overlay (`game_id`), DB patches, live texture reload, async custom radio builder, per-title save isolation (`games/<id>/`), atomic saves & backups, Xenia / legacy profile import and LAN sync"
 
 [[original]]
 feature = "Loading and car switches"
 link = "performance.md#measured-numbers"
 xbox = "Full scene reload between cars and events"
-shift = "Persistent `VkPipelineCache`, parallel startup (~3.7 s warm on desktop), in-place hot car swap (~0.21 s)"
+shift = "Persistent `VkPipelineCache`, parallel startup (~3.7 s warm on desktop), in-place hot car swap (~0.21 s), and live circuit/hub hot-reload from `MultiGameShell`"
 
 # Platform matrix
 
 [[platform]]
 feature = "Renderer"
-link = "performance.md#architecture"
+link = "rendering.md"
 cells = [
   "yes: Vulkan 1.3 / DirectX 12 (optional RT/PT)",
   "yes: Vulkan 1.3 (RADV or NVIDIA, optional RT/PT)",
@@ -88,13 +94,24 @@ cells = [
 ]
 
 [[platform]]
+feature = "Multi-game titles (FH1, FH2, FM3)"
+link = "features.md#multi-game-support"
+cells = [
+  "yes: FH1, FH2 (ISO + TU2), FM3 (Disc 1 + Disc 2) via launcher or CLI",
+  "yes: FH1, FH2 (ISO + TU2), FM3 (Disc 1 + Disc 2) via launcher or CLI",
+  "yes: FH1, FH2 (ISO + TU2), FM3 (Disc 1 + Disc 2) over MoltenVK Metal",
+  "partly: FH1 playable on-device; multi-game Android SetupActivity in progress",
+  "partly: FH1 playable in `/play/` OPFS; multi-game ISO routing in progress",
+]
+
+[[platform]]
 feature = "GUI launcher (`shift-launcher`)"
 link = "install.md#using-the-launcher"
 cells = [
-  "yes: portable `.zip`",
-  "yes: `.zip` with Add to Steam",
-  "partly: unsigned `Shift Engine.app` (approve once in System Settings)",
-  "yes: built-in on-device `SetupActivity` (ISO/STFS/mods/saves) + LAN Wi-Fi Sync",
+  "yes: portable `.zip` with multi-game library rail (`FH1`/`FH2`/`FM3`/`FM4`)",
+  "yes: `.zip` with multi-game library rail & Add to Steam",
+  "partly: unsigned `Shift Engine.app` with multi-game rail (approve once in System Settings)",
+  "yes: built-in on-device `SetupActivity` (FH1 ISO/STFS/mods/saves) + LAN Wi-Fi Sync",
   "yes: standalone `/play/` web app with client-side `.iso` import into OPFS",
 ]
 
@@ -113,9 +130,9 @@ cells = [
 feature = "Controllers and input"
 link = "features.md#controllers-wheels-dualsense-and-head-tracking"
 cells = [
-  "yes: Xbox/PS/Switch gamepads, keyboard, Separate USB wheels & FFB, DualSense, OpenTrack",
-  "yes: Xbox/PS/Switch gamepads, Steam Input, keyboard, Separate USB wheels & FFB",
-  "yes: Xbox/PS/Switch gamepads, wheels, keyboard (`Cmd` shortcuts)",
+  "yes: Xbox/PS/Switch gamepads, keyboard, mouse, Separate USB wheels & FFB, DualSense, OpenTrack",
+  "yes: Xbox/PS/Switch gamepads, Steam Input, keyboard, mouse, Separate USB wheels & FFB",
+  "yes: Xbox/PS/Switch gamepads, wheels, keyboard (`Cmd` shortcuts), mouse",
   "yes: Bluetooth/USB/built-in gamepads and multi-touch HUD (thumbstick, tilt, pinch-zoom)",
   "yes: browser Gamepad API (with rumble relay), keyboard and mouse via SDL3",
 ]
@@ -132,14 +149,14 @@ cells = [
 ]
 
 [[platform]]
-feature = "DLC, Title Update v4, Rally and 1000 Club"
-link = "features.md#colorado-world-career-and-dlc"
+feature = "Disc 2, Title Updates and DLC"
+link = "features.md#multi-game-support"
 cells = [
-  "yes: imported in launcher or CLI",
-  "yes: imported in launcher or CLI",
-  "yes: imported in launcher or CLI",
-  "yes: imported on-device in Android setup or via LAN Wi-Fi Sync",
-  "yes: STFS package import directly in `/play/`",
+  "yes: FH1 TU4/DLC, FH2 TU2 (`--tu`), FM3 Disc 2 STFS (`--disc2`) in launcher or CLI",
+  "yes: FH1 TU4/DLC, FH2 TU2 (`--tu`), FM3 Disc 2 STFS (`--disc2`) in launcher or CLI",
+  "yes: FH1 TU4/DLC, FH2 TU2 (`--tu`), FM3 Disc 2 STFS (`--disc2`) in launcher or CLI",
+  "yes: FH1 TU4/DLC imported on-device in Android setup or via LAN Wi-Fi Sync",
+  "yes: FH1 STFS package import directly in `/play/`",
 ]
 
 [[platform]]

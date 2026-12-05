@@ -3,6 +3,7 @@ add_library(shift_setup STATIC
   src/xiso.cpp
   src/stfs.cpp
   src/title_fingerprint.cpp
+  src/title_storage.cpp
   src/mod_installer.cpp
   src/on_device_baker.cpp)
 

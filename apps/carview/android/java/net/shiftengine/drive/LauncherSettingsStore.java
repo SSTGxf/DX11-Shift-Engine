@@ -51,8 +51,21 @@ public final class LauncherSettingsStore {
     public static final String[] DRIVER_LABELS = { "Auto", "Turnip", "System" };
     public static final String[] DRIVER_VALUES = { "auto", "turnip", "system" };
 
+    public static final String[] GAME_IDS = { "fh1", "fh2", "fm3", "fm4" };
+    public static final String[] GAME_BADGES = { "FH1", "FH2", "FM3", "FM4" };
+    public static final String[] GAME_TITLES = {
+            "Forza Horizon", "Forza Horizon 2", "Forza Motorsport 3", "Forza Motorsport 4"
+    };
+    public static final String[] GAME_SUBTITLES = {
+            "SHIFT DRIVE  •  COLORADO",
+            "SHIFT DRIVE  •  SOUTHERN EUROPE",
+            "SHIFT DRIVE  •  CIRCUIT RACING",
+            "SHIFT DRIVE  •  AUTOVISTA & CIRCUIT"
+    };
+
     private static final String PREFS_NAME = "shift_launcher_prefs";
     private static final String PREF_PLAY_STORAGE_ROOT = "play_storage_root";
+    private static final String PREF_ACTIVE_GAME_ID = "active_game_id";
     private static final long MIN_SD_PARTITION_BYTES = 1024L * 1024L * 1024L; // Ignore < 1 GiB boot partitions (e.g. FAT boot)
 
     public static final class StorageOption {
@@ -113,7 +126,7 @@ public final class LauncherSettingsStore {
                 if (!d.isDirectory()) continue;
                 StatFs sf = new StatFs(d.getAbsolutePath());
                 long total = sf.getTotalBytes();
-                boolean hasPlay = new File(d, "play/play.txt").isFile();
+                boolean hasPlay = hasAnyPlayData(d);
                 if (total < MIN_SD_PARTITION_BYTES && !hasPlay) continue;
                 validSd.add(d);
             } catch (Throwable ignored) {
@@ -131,7 +144,7 @@ public final class LauncherSettingsStore {
                 free = sf.getAvailableBytes();
             } catch (Throwable ignored) {
             }
-            boolean hasPlay = new File(d0, "play/play.txt").isFile();
+            boolean hasPlay = hasAnyPlayData(d0);
             out.add(new StorageOption(
                     d0,
                     "Internal (" + formatCompactBytes(free) + ")",
@@ -147,7 +160,7 @@ public final class LauncherSettingsStore {
                 free = sf.getAvailableBytes();
             } catch (Throwable ignored) {
             }
-            boolean hasPlay = new File(sd, "play/play.txt").isFile();
+            boolean hasPlay = hasAnyPlayData(sd);
             String volTag = extractVolumeTag(sd.getAbsolutePath());
             String shortName = (sdCount > 1 && !volTag.isEmpty()) ? ("SD " + volTag) : "SD Card";
             out.add(new StorageOption(
@@ -194,6 +207,126 @@ public final class LauncherSettingsStore {
             prefs.edit().putString(PREF_PLAY_STORAGE_ROOT, rootDir.getAbsolutePath()).apply();
         } catch (Throwable ignored) {
         }
+    }
+
+    public static String normalizeGameId(String raw) {
+        if (raw == null) return "fh1";
+        String id = raw.trim().toLowerCase(Locale.ROOT);
+        if ("fh2".equals(id) || "fh2_ff".equals(id) || "horizon2".equals(id) || "4d530aa4".equals(id)) return "fh2";
+        if ("fm3".equals(id) || "fm3_disc1".equals(id) || "fm3_disc2".equals(id) || "4d53084d".equals(id)) return "fm3";
+        if ("fm4".equals(id) || "fm4_disc1".equals(id) || "fm4_disc2".equals(id) || "4d530910".equals(id)) return "fm4";
+        return "fh1";
+    }
+
+    public static String getActiveGameId(Context ctx) {
+        if (ctx == null) return "fh1";
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            return normalizeGameId(prefs.getString(PREF_ACTIVE_GAME_ID, "fh1"));
+        } catch (Throwable ignored) {
+            return "fh1";
+        }
+    }
+
+    public static void setActiveGameId(Context ctx, String gameId) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putString(PREF_ACTIVE_GAME_ID, normalizeGameId(gameId)).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static String getGameDisplayName(String gameId) {
+        String id = normalizeGameId(gameId);
+        for (int i = 0; i < GAME_IDS.length; ++i) {
+            if (GAME_IDS[i].equals(id)) return GAME_TITLES[i];
+        }
+        return GAME_TITLES[0];
+    }
+
+    public static String getGameSubtitle(String gameId) {
+        String id = normalizeGameId(gameId);
+        for (int i = 0; i < GAME_IDS.length; ++i) {
+            if (GAME_IDS[i].equals(id)) return GAME_SUBTITLES[i];
+        }
+        return GAME_SUBTITLES[0];
+    }
+
+    // Isolated per-title storage root: <baseRoot>/games/<gameId>
+    public static File resolveTitleStorageRoot(File baseRoot, String gameId) {
+        if (baseRoot == null) return null;
+        return new File(new File(baseRoot, "games"), normalizeGameId(gameId));
+    }
+
+    // Preserves pre-multi-game FH1 layouts (<root>/play, <root>/state, <root>/drive)
+    // when games/fh1 has not been created yet. Non-FH1 titles are always strictly isolated.
+    public static boolean usesLegacyFh1Layout(File filesRoot, File playStorageRoot, String gameId) {
+        if (!"fh1".equals(normalizeGameId(gameId))) return false;
+        if (filesRoot != null && resolveTitleStorageRoot(filesRoot, "fh1").exists()) return false;
+        if (playStorageRoot != null && resolveTitleStorageRoot(playStorageRoot, "fh1").exists()) return false;
+        if (playStorageRoot != null) {
+            if (new File(playStorageRoot, "play/play.txt").isFile()
+                    || new File(playStorageRoot, "play/game/media").isDirectory()) {
+                return true;
+            }
+        }
+        if (filesRoot != null) {
+            if (new File(filesRoot, "drive/save.txt").isFile()
+                    || new File(filesRoot, "state/title-update-v4").isDirectory()
+                    || new File(filesRoot, "state/mods").isDirectory()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static File resolveTitlePlayDir(File playStorageRoot, File filesRoot, String gameId) {
+        if (playStorageRoot == null) return null;
+        if (usesLegacyFh1Layout(filesRoot, playStorageRoot, gameId)) {
+            return new File(playStorageRoot, "play");
+        }
+        return new File(resolveTitleStorageRoot(playStorageRoot, gameId), "play");
+    }
+
+    public static File resolveTitleStateDir(File filesRoot, File playStorageRoot, String gameId) {
+        if (filesRoot == null) return null;
+        if (usesLegacyFh1Layout(filesRoot, playStorageRoot, gameId)) {
+            return new File(filesRoot, "state");
+        }
+        return new File(resolveTitleStorageRoot(filesRoot, gameId), "state");
+    }
+
+    public static File resolveTitleSavesRoot(File filesRoot, File playStorageRoot, String gameId) {
+        if (filesRoot == null) return null;
+        if (usesLegacyFh1Layout(filesRoot, playStorageRoot, gameId)) {
+            return filesRoot;
+        }
+        return new File(resolveTitleStorageRoot(filesRoot, gameId), "saves");
+    }
+
+    public static File resolveTitleCacheDir(File filesRoot, String gameId) {
+        File titleRoot = resolveTitleStorageRoot(filesRoot, gameId);
+        return titleRoot != null ? new File(titleRoot, "cache") : null;
+    }
+
+    public static File resolveTitleBakesDir(File playStorageRoot, String gameId) {
+        File titleRoot = resolveTitleStorageRoot(playStorageRoot, gameId);
+        return titleRoot != null ? new File(titleRoot, "bakes") : null;
+    }
+
+    public static File resolveTitleConfigDir(File filesRoot, String gameId) {
+        File titleRoot = resolveTitleStorageRoot(filesRoot, gameId);
+        return titleRoot != null ? new File(titleRoot, "config") : null;
+    }
+
+    private static boolean hasAnyPlayData(File root) {
+        if (root == null) return false;
+        if (new File(root, "play/play.txt").isFile()) return true;
+        for (String id : GAME_IDS) {
+            if (new File(new File(new File(root, "games"), id), "play/play.txt").isFile()) return true;
+        }
+        return false;
     }
 
     private LauncherSettingsStore() {}

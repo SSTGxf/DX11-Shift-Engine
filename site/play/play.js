@@ -8,12 +8,15 @@ const ui = {
   stage: $("stage"),
   canvas: $("canvas"),
   launcher: $("launcher"),
+  hudGameTag: $("hud-game-tag"),
   hudGpuTag: $("hud-gpu-tag"),
   capGpu: $("cap-gpu"),
   capCoi: $("cap-coi"),
   capStorage: $("cap-storage"),
   capPad: $("cap-pad"),
   alertBox: $("alert-box"),
+  titleSelector: $("title-selector"),
+  opfsPathLabel: $("opfs-path-label"),
   mainHeading: $("main-heading"),
   libBadge: $("lib-badge"),
   readyBox: $("ready-box"),
@@ -50,12 +53,90 @@ const ui = {
   btnCloseControls: $("btn-close-controls"),
 };
 
+const TITLES = {
+  fh1: { id: "fh1", badge: "FH1", name: "Forza Horizon", world: "Colorado" },
+  fh2: { id: "fh2", badge: "FH2", name: "Forza Horizon 2", world: "Southern Europe" },
+  fm3: { id: "fm3", badge: "FM3", name: "Forza Motorsport 3", world: "Circuit Racing" },
+  fm4: { id: "fm4", badge: "FM4", name: "Forza Motorsport 4", world: "Autovista & Circuit" },
+};
+const ACTIVE_GAME_STORAGE_KEY = "shift_play_active_game";
+
+function normalizeGameId(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "fh2" || s === "fh2_ff" || s === "4d530aa4" || s === "4d530abe") return "fh2";
+  if (s === "fm3" || s === "fm3_disc1" || s === "fm3_disc2" || s === "4d53084d") return "fm3";
+  if (s === "fm4" || s === "fm4_disc1" || s === "fm4_disc2" || s === "4d530910") return "fm4";
+  return "fh1";
+}
+
+function opfsRootForTitle(gameId) {
+  return `/shift-opfs/games/${normalizeGameId(gameId)}/`;
+}
+
+function detectTitleFromFilename(name) {
+  const s = String(name || "").toLowerCase();
+  if (s.includes("4d530aa4") || s.includes("4d530abe") || /\b(fh2|horizon[\s._-]*2)\b/.test(s)) return "fh2";
+  if (s.includes("4d530910") || /\b(fm4|motorsport[\s._-]*4)\b/.test(s)) return "fm4";
+  if (s.includes("4d53084d") || /\b(fm3|motorsport[\s._-]*3)\b/.test(s)) return "fm3";
+  if (s.includes("4d5309c9") || /\b(fh1|horizon[\s._-]*1|forza[\s._-]*horizon)\b/.test(s)) return "fh1";
+  return "";
+}
+
+function loadSavedGameId() {
+  try {
+    const saved = localStorage.getItem(ACTIVE_GAME_STORAGE_KEY);
+    return saved ? normalizeGameId(saved) : "fh1";
+  } catch {
+    return "fh1";
+  }
+}
+
 const channel = new BroadcastChannel("shift-engine-bridge");
 let wasmModule = null;
 let engineReady = false;
 let busy = false;
 let inGame = false;
 let importStartTime = 0;
+let activeGameId = loadSavedGameId();
+let initialTitleSynced = false;
+
+function updateTitleSelectorUi(titlesList) {
+  const meta = TITLES[activeGameId] || TITLES.fh1;
+  if (ui.opfsPathLabel) {
+    ui.opfsPathLabel.textContent = opfsRootForTitle(activeGameId);
+  }
+  if (ui.hudGameTag) {
+    ui.hudGameTag.textContent = meta.badge;
+  }
+  if (ui.titleSelector) {
+    for (const btn of ui.titleSelector.querySelectorAll(".title-tab")) {
+      const id = btn.dataset.gameId;
+      const isSelected = id === activeGameId;
+      btn.classList.toggle("active", isSelected);
+      btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+    }
+  }
+  if (Array.isArray(titlesList)) {
+    for (const t of titlesList) {
+      const dot = $(`dot-${t.id}`);
+      if (!dot) continue;
+      dot.classList.toggle("ready", Boolean(t.ready));
+      dot.classList.toggle("partial", !t.ready && Boolean(t.has_disc));
+    }
+  }
+}
+
+function selectTitle(gameId, notifyEngine = true) {
+  const nextId = normalizeGameId(gameId);
+  activeGameId = nextId;
+  try {
+    localStorage.setItem(ACTIVE_GAME_STORAGE_KEY, activeGameId);
+  } catch {}
+  updateTitleSelectorUi();
+  if (notifyEngine && engineReady && !busy) {
+    channel.postMessage({ type: "select_game", game_id: activeGameId });
+  }
+}
 
 function appendLog(line) {
   const ts = new Date().toLocaleTimeString([], { hour12: false });
@@ -270,6 +351,20 @@ for (const sel of [ui.optPreset, ui.optScale, ui.optMsaa]) {
 
 function applyStatus(msg) {
   engineReady = true;
+  if (msg.active_game_id) {
+    if (msg.type === "ready" && !initialTitleSynced && activeGameId !== normalizeGameId(msg.active_game_id)) {
+      initialTitleSynced = true;
+      channel.postMessage({ type: "select_game", game_id: activeGameId });
+    } else {
+      initialTitleSynced = true;
+      activeGameId = normalizeGameId(msg.active_game_id);
+      try {
+        localStorage.setItem(ACTIVE_GAME_STORAGE_KEY, activeGameId);
+      } catch {}
+    }
+  }
+  updateTitleSelectorUi(msg.titles);
+
   if (msg.gpu) {
     if (msg.gpu.supported) {
       const label = msg.gpu.adapter || "WebGPU";
@@ -301,6 +396,7 @@ function applyStatus(msg) {
   const lib = msg.library || {};
   const saves = msg.saves || {};
   const ready = Boolean(lib.ready_to_play);
+  const titleMeta = TITLES[activeGameId] || TITLES.fh1;
 
   ui.btnStfs.disabled = !lib.has_game_disc;
   ui.btnImportSave.disabled = false;
@@ -308,19 +404,20 @@ function applyStatus(msg) {
   ui.btnClear.disabled = !lib.has_game_disc && !lib.has_world_index;
 
   if (ready) {
-    ui.mainHeading.textContent = "Ready to Drive";
-    ui.libBadge.textContent = lib.has_v4 ? "Ready · TU4" : "Ready · OPFS";
+    ui.mainHeading.textContent = `Ready to Drive · ${titleMeta.badge}`;
+    ui.libBadge.textContent = lib.has_v4 ? `${titleMeta.badge} · Ready · TU4` : `${titleMeta.badge} · Ready · OPFS`;
     ui.libBadge.className = "pill ok";
     ui.readyBox.classList.remove("hidden");
     ui.dropzone.classList.add("hidden");
+    ui.readyDisc.textContent = lib.title_display_name || `${titleMeta.name} (${titleMeta.world})`;
     ui.readyCars.textContent = lib.disc_car_count ? `${lib.disc_car_count} cars (direct-from-disc)` : "All disc cars";
     ui.readySave.textContent = saves.has_save
       ? `${saves.credits.toLocaleString()} CR · ${saves.garage_cars} car(s)`
       : "New Career";
     ui.btnPlay.disabled = !msg.gpu?.supported || busy;
   } else {
-    ui.mainHeading.textContent = "1. Import your disc image";
-    ui.libBadge.textContent = lib.has_game_disc ? "Indexing required" : "No disc imported";
+    ui.mainHeading.textContent = `1. Import ${titleMeta.name} disc image`;
+    ui.libBadge.textContent = lib.has_game_disc ? `${titleMeta.badge} · Indexing required` : `${titleMeta.badge} · No disc imported`;
     ui.libBadge.className = "pill";
     ui.readyBox.classList.add("hidden");
     ui.dropzone.classList.remove("hidden");
@@ -356,9 +453,14 @@ channel.onmessage = (ev) => {
   } else if (msg.type === "import_done") {
     busy = false;
     ui.progressBox.classList.add("hidden");
+    if (msg.game_id) {
+      selectTitle(msg.game_id, false);
+    }
     if (msg.ok) {
       hideAlert();
-      appendLog(`ISO import complete (${msg.format}, ${msg.files_extracted} files extracted, world index ready).`);
+      const titleLabel = msg.display_name || (TITLES[activeGameId]?.name ?? activeGameId);
+      const rootLabel = msg.opfs_root || opfsRootForTitle(activeGameId);
+      appendLog(`ISO import complete for ${titleLabel} (${msg.format}, ${msg.files_extracted} files -> ${rootLabel}).`);
     } else if (msg.cancelled) {
       showAlert("ISO import was cancelled. Previously extracted files were kept so you can resume anytime.");
     } else {
@@ -439,6 +541,11 @@ channel.onmessage = (ev) => {
 function startIsoImport(file) {
   if (!file || busy || !engineReady) return;
   hideAlert();
+  const guessedTitle = detectTitleFromFilename(file.name);
+  if (guessedTitle && guessedTitle !== activeGameId) {
+    selectTitle(guessedTitle, false);
+    appendLog(`Detected title hint from filename: ${TITLES[activeGameId].name} (${opfsRootForTitle(activeGameId)})`);
+  }
   busy = true;
   importStartTime = performance.now();
   ui.progressBox.classList.remove("hidden");
@@ -447,8 +554,18 @@ function startIsoImport(file) {
   ui.progressFill.style.width = "0%";
   ui.progressDetail.textContent = file.name;
   ui.progressSpeed.textContent = "";
-  channel.postMessage({ type: "import_iso", file, name: file.name, media_only: true });
+  channel.postMessage({ type: "import_iso", game_id: activeGameId, file, name: file.name, media_only: true });
 }
+
+if (ui.titleSelector) {
+  for (const btn of ui.titleSelector.querySelectorAll(".title-tab")) {
+    btn.addEventListener("click", () => {
+      if (busy) return;
+      selectTitle(btn.dataset.gameId, true);
+    });
+  }
+}
+updateTitleSelectorUi();
 
 // Dropzone interactions
 ui.dropzone.addEventListener("click", () => ui.isoInput.click());
@@ -490,7 +607,7 @@ ui.stfsInput.addEventListener("change", () => {
   if (!file || busy || !engineReady) return;
   busy = true;
   importStartTime = performance.now();
-  channel.postMessage({ type: "import_stfs", file, name: file.name });
+  channel.postMessage({ type: "import_stfs", game_id: activeGameId, file, name: file.name });
 });
 
 ui.btnImportSave.addEventListener("click", () => ui.saveInput.click());
@@ -499,12 +616,13 @@ ui.saveInput.addEventListener("change", () => {
   ui.saveInput.value = "";
   if (!file || busy || !engineReady) return;
   busy = true;
-  channel.postMessage({ type: "import_save_zip", file, name: file.name });
+  channel.postMessage({ type: "import_save_zip", game_id: activeGameId, file, name: file.name });
 });
-ui.btnExportSave.addEventListener("click", () => channel.postMessage({ type: "export_save" }));
+ui.btnExportSave.addEventListener("click", () => channel.postMessage({ type: "export_save", game_id: activeGameId }));
 ui.btnClear.addEventListener("click", () => {
-  if (!confirm("Clear extracted game files from browser storage? Your career save will be kept.")) return;
-  channel.postMessage({ type: "clear_storage", keep_saves: true });
+  const meta = TITLES[activeGameId] || TITLES.fh1;
+  if (!confirm(`Clear extracted ${meta.name} game files from ${opfsRootForTitle(activeGameId)}? Your career save and other titles will be kept.`)) return;
+  channel.postMessage({ type: "clear_storage", game_id: activeGameId, keep_saves: true });
 });
 
 ui.btnPlay.addEventListener("click", () => {
@@ -526,6 +644,7 @@ ui.btnPlay.addEventListener("click", () => {
   syncGamepadsToWorker();
   channel.postMessage({
     type: "launch",
+    game_id: activeGameId,
     preset: ui.optPreset.value,
     resolution: ui.optScale.value,
     aa: ui.optMsaa.value,

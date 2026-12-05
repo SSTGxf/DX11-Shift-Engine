@@ -2,7 +2,7 @@
 title: Install
 section: Start
 order: 2
-description: How to install and set up Shift Engine on Windows, Linux, the Steam Deck, macOS (Apple Silicon) and Android using your own disc files.
+description: How to install and set up Shift Engine on Windows, Linux, the Steam Deck, macOS (Apple Silicon), Android and WebGPU using your own retail Xbox 360 discs (FH1, FH2, FM3).
 ---
 
 # Install
@@ -11,18 +11,46 @@ Release archives contain only Shift Engine's own programs: `shift-launcher`, `ca
 
 ## What you need
 
-- **Your own retail `.iso` image (XGD3, XGD2, or trimmed XISO) or extracted disc folder** containing `media/` and `default.xex`. Optionally, your Title Update v4 and Xbox 360 DLC packages (STFS containers or extracted offer folders). Shift Engine never downloads game files and never writes to your disc folder.
-- **Minimal local index space (~500 MB):** Setup builds the compact Colorado world index (`colorado.index`) and streams vehicles directly from your disc without a multi-gigabyte car bake. (Optional offline `carbake` / `soundbake` require up to ~8 GB if you choose to run them.)
+- **Your own retail `.iso` image (XGD3, XGD2, or trimmed XISO) or extracted disc folder** for *Forza Horizon* (`fh1`), *Forza Horizon 2* (`fh2`, Xbox 360), or *Forza Motorsport 3* (`fm3`). Optional overlays: FH1 Title Update v4 and DLC STFS packages, FH2 Title Update v2 (`--tu`), and FM3 Disc 2 Content Install Disc STFS (`--disc2`). Shift Engine never downloads game files and never writes to your disc files.
+- **Zero-extraction streaming & minimal local footprint:** FH2 and FM3 mount `.iso` images and Disc 2 / TU2 STFS packages directly without extracting gigabytes to disk. FH1 builds a compact Colorado world index (`colorado.index`, ~500 MB) and streams cars directly from disc (optional offline `carbake` / `soundbake` require up to ~8 GB only if you choose to run them).
 - **Optional FFmpeg** on `PATH` if you want to build custom radio stations in the launcher or run the optional offline `soundbake` tool (stock disc XMA2 engine audio decodes in-process).
 
 ## Using the launcher
 
 Every desktop release includes `shift-launcher`, a native SDL3 and Vulkan GUI launcher with no Python or Qt dependency:
 
-- **Setup & disc check:** Pick or drag your `.iso` image or extracted disc folder onto the **Setup** tab. The launcher verifies required archives (`media/tracks/colorado/bin.zip`, `media/db/gamedb.slt` SHA-256, `media/cars/`), writes `play.txt`, and builds `colorado.index` — no multi-gigabyte car bake needed.
+- **Multi-game library rail (`FH1` / `FH2` / `FM3` / `FM4`):** Switch titles from the launcher sidebar (`games_library.ini`). Each title keeps an isolated state root under `games/<id>/` (with automatic legacy fallback for existing FH1 setups) and auto-fingerprints XEX2 Execution IDs on dragged `.iso` images, Disc 1/Disc 2 folders, and STFS updates.
+- **Setup & disc check:** Pick or drag your `.iso` image or extracted disc folder onto the **Setup** tab. For FH1, the launcher verifies required archives (`media/tracks/colorado/bin.zip`, `media/db/gamedb.slt` SHA-256, `media/cars/`), writes `play.txt`, and builds `colorado.index` — no multi-gigabyte car bake needed.
 - **Bidirectional graphics & settings sync:** Configure your graphics preset, resolution, window mode, backend, VSync, and FPS cap on the **Play** tab or live in-game (<kbd>F6</kbd>, defaulting to `retail` 1:1 Xbox 360 parity); both stay bidirectionally in sync via `settings.txt`.
 - **Portable Mode:** Place an empty `portable.txt` next to `shift-launcher` (or next to `Shift Engine.app` on macOS), or toggle Portable Mode in the launcher (verified before switching), to keep `play/`, saves, `mods/`, `state/` and `settings.txt` inside a local `data/` directory beside the binary.
-- **Content, mods, radio, wheels, backups & sync:** Import your own DLC and Title Update v4 packages, manage mods via unified `mods.toml`, run async background Custom Radio transcoding and GitHub release update checks, bind combined or Separate USB wheels/pedals/H-shifters, manage per-profile save backups (`backups/saves-<profile>`) or read-only **PinyonShift** / Xenia save imports, and sync files to Android over your local Wi-Fi network.
+- **Content, mods, radio, wheels, backups & sync:** Import your own DLC, Disc 2, and Title Update packages, manage title-scoped mods via unified `mods.toml`, run async background Custom Radio transcoding and GitHub release update checks, bind combined or Separate USB wheels/pedals/H-shifters, manage per-profile save backups (`backups/saves-<profile>`) or read-only legacy save imports, and sync FH1 files to Android over your local Wi-Fi network.
+
+## Launching multi-game titles from CLI
+
+On Windows, Linux / Steam Deck, and macOS, you can also launch any registered title directly via `carview`:
+
+```sh
+# List all registered game modules and their bring-up status
+carview --list-games
+
+# Forza Horizon 2 (Xbox 360) directly from XGD3 ISO + Title Update v2
+carview --game fh2 --game-dir /path/to/fh2.iso --tu /path/to/fh2_tu2.zip --hub Nice
+
+# Forza Horizon 2 Showcase event driven by disc .fcx recordings
+carview --game fh2 --game-dir /path/to/fh2.iso --mode showcase --showcase jet
+
+# Forza Motorsport 3 directly from Disc 1 ISO + zero-extraction Disc 2 STFS
+carview --game fm3 --game-dir /path/to/fm3_disc1.iso --disc2 /path/to/fm3_disc2.iso --world FujimiKaido
+
+# Forza Motorsport 3 multi-class LMP1/GT2 race at Le Mans or Showroom / Livery mode
+carview --game fm3 --game-dir /path/to/fm3_disc1.iso --world LeMans --mode multiclass
+carview --game fm3 --game-dir /path/to/fm3_disc1.iso --showroom UITrack
+
+# Synthetic non-Forza reference cartridge (no retail disc required)
+carview --game demo_arcade
+```
+
+Pass `--play-intro` to test clean-room Bink 1 (`.bik`, FM3) or WMV9 (`.wmv`, FH1/FH2) intro playback.
 
 ## Windows
 

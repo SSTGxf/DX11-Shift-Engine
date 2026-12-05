@@ -112,12 +112,14 @@ python tools/check-shader-portability.py
 
 ## Tests and packaging
 
-- **Unit tests (no game files required):** `ctest --test-dir build -LE corpus --output-on-failure` runs all 81 synthetic-byte test suites.
-- **Corpus tests (optional, uses your local disc):** Set `SHIFT_GAME_ROOT` (and optionally `SHIFT_STATE_ROOT`) and run `ctest --test-dir build -L corpus --output-on-failure`.
+- **Unit tests (no game files required):** `ctest --test-dir build -LE corpus --output-on-failure` runs all 90 synthetic-byte test suites (including multi-game architecture, UI4 runtime, `MultiGameShell`, localization, livery, audio/FMV, and `demo_arcade` coverage).
+- **Corpus tests (optional, uses your local discs):** Set `SHIFT_FH1_ROOT` (or `SHIFT_GAME_ROOT`), `SHIFT_FH2_ISO`, and/or `SHIFT_FM3_ROOT` (plus optional `SHIFT_STATE_ROOT`) and run `ctest --test-dir build -L corpus --output-on-failure`. Any unset title skips cleanly with exit code `77`.
 - **Clean-room and tool checks:**
 
 ```sh
 python tools/check-provenance.py
+python tools/check-shader-portability.py --check-manifest
+python tools/ui-parity-diff.py --self-test
 python tools/benchmark.py --self-test
 python tools/android-apk.py --validate-only
 python site/build.py

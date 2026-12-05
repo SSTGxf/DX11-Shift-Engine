@@ -1,4 +1,4 @@
-// Multi-title Xbox 360 disc, ISO, and Disc 2 Content Install fingerprinting (ARCH-07).
+// Multi-title Xbox 360 disc, ISO, and Disc 2 Content Install fingerprinting (ARCH-07, ARCH-41).
 #pragma once
 
 #include <atomic>
@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "setup/stfs.h"
@@ -69,8 +70,27 @@ bool parse_xex2_execution_id(std::span<const uint8_t> xex_bytes, Xex2ExecutionId
 TitleFingerprint fingerprint_directory(const std::filesystem::path& game_root);
 
 // Fingerprints an Xbox 360 .iso image directly without extracting.
-TitleFingerprint fingerprint_iso(const StreamReader& reader);
+// Optional `hint_name` (e.g. browser/SAF filename) is used only as a fallback when
+// neither XEX2 Execution ID nor track layout signatures identify the title.
+TitleFingerprint fingerprint_iso(const StreamReader& reader, std::string_view hint_name = {});
 TitleFingerprint fingerprint_iso_path(const std::filesystem::path& iso_path);
+TitleFingerprint fingerprint_iso_fd(int fd, bool take_ownership, std::string_view hint_name = {});
+
+// Clean-room multi-game title helpers (FH1, FH2, FM3, FM4).
+std::string normalize_game_id(std::string_view raw);
+bool is_supported_game_id(std::string_view game_id);
+std::string game_id_from_title_id(uint32_t title_id);
+uint32_t title_id_for_game_id(std::string_view game_id);
+const char* title_display_name(std::string_view game_id);
+const char* title_default_world(std::string_view game_id);
+
+// Probes a file/folder path or filename for public Title IDs (`4D5309C9`, `4D530AA4`,
+// `4D53084D`, `4D530910`), known track directories (`media/tracks/colorado`, `anthem`,
+// `lagunaseca`, `autovista`), or title name tokens. Returns canonical slug or "".
+std::string detect_title_from_path_hint(const std::filesystem::path& path);
+
+// Serializes a TitleFingerprint to a compact JSON object for JNI / WebGPU bridges.
+std::string title_fingerprint_to_json(const TitleFingerprint& fp);
 
 // Installs all STFS packages under an extracted Disc 2 Content Install Disc folder.
 Disc2InstallReport install_disc2_directory(const std::filesystem::path& disc2_root,

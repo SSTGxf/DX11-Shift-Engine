@@ -2,12 +2,12 @@
 title: Audio & UI4
 section: Technical
 order: 5
-description: Visual and technical guide to Shift Engine's lock-free 48 kHz real-time audio engine (XMA2, engine DSP, FEV1, 3D acoustics, radio) and Anark UI4 scene / 4K vector font renderer.
+description: Visual and technical guide to Shift Engine's lock-free 48 kHz real-time audio engine (FEV1 0x3700/0x4000, FSB4/XMA2, Bink 1 & WMV9 decoders) and multi-game Anark UI4, MultiGameShell, .str localization, and DigitalGauges.
 ---
 
 # Real-time audio & UI4
 
-Both real-time audio (`libs/audio`) and UI4 scene rendering (`libs/fh1data` + `apps/carview/ui.h`) are strictly decoupled from platform I/O, enabling deterministic offline verification (`--audio-out`, `--menu-png`) alongside live gameplay.
+Both real-time audio (`libs/audio`) and UI rendering (`libs/ui`, `libs/fh1data`, `apps/carview/ui.h`, `apps/carview/multi_game_shell.h`) are strictly decoupled from platform I/O, enabling deterministic offline verification (`--audio-out`, `--menu-png`) alongside live gameplay across FH1, FH2, and FM3.
 
 {{diagram:audio-ui-arch|Left: lock-free 48 kHz audio render thread with TripleBuffer/SPSC queues and off-thread XMA2 decoders. Right: 4K UI4 texture atlas band partitioning feeding the single-pass 96-byte instanced GPU renderer.}}
 
@@ -15,20 +15,20 @@ Both real-time audio (`libs/audio`) and UI4 scene rendering (`libs/fh1data` + `a
 
 <div class="cards">
   <div class="card">
-    <p class="card-title">In-process XMA2 &amp; engine punch DSP</p>
-    <p>Decodes FSB4/XMA2 banks off-thread (bundled FFmpeg XMA2 decoder, zero CLI dependency), crossfades RPM/load/throttle XML loops, and applies retail-matched <strong>100–250 Hz low-mid punch DSP</strong> plus per-car AI/traffic engine players.</p>
+    <p class="card-title">Multi-version <code>FEV1</code>, <code>FSB4</code>/XMA2 &amp; FMV decoders</p>
+    <p>Parses <code>FEV1</code> <code>0x3500</code>/<code>0x3700</code> (FM3) and <code>0x4000</code> (FH1/FH2), decodes retail <code>FSB4</code>/XMA2 engine loops and FM3 loose <code>.xma</code> music off-thread (bundled FFmpeg XMA2 decoder, zero CLI dependency), applies retail-matched <strong>100–250 Hz low-mid punch DSP</strong>, and includes clean-room Bink 1 (<code>.bik</code>) &amp; WMV9 (<code>.wmv</code>) intro decoders.</p>
   </div>
   <div class="card">
     <p class="card-title">FEV1 envelopes, acoustics &amp; radio</p>
-    <p>Evaluates FEV1 DSP (Lowpass, Tremolo, Flange, SpeakerLevel, Compressor), 39 mix snapshots, 12-slot burble/backfire pools (synced to exhaust flames), 615-pair surface collisions, 3D <code>AMB_Quads</code> (64 m hash, Doppler, tunnels), and all 3 disc radio stations via <code>dr_mp3</code>.</p>
+    <p>Evaluates FEV1 DSP (Lowpass, Tremolo, Flange, SpeakerLevel, Compressor), 39 mix snapshots, 12-slot burble/backfire pools (synced to exhaust flames), 615-pair surface collisions, 3D <code>AMB_Quads</code> (64 m hash, Doppler, tunnels), and FH1/FH2 disc radio stations via <code>dr_mp3</code> with VO ducking.</p>
   </div>
   <div class="card">
-    <p class="card-title">Anark UI4 scenes &amp; 11 vector fonts</p>
-    <p>Parses <code>.bgf</code>/<code>.bsg</code>/<code>.fbf</code> hierarchies (<code>SUPER_STACKER</code> lists, 9-slice <code>BigPane01</code>, dual-texture masks), all 11 retail vector fonts (<code>A..E</code>, <code>SYM</code>, <code>DG1..DG5</code>), CJK bitmap fonts, and a pre-baked <code>512×512</code> stroke SDF atlas.</p>
+    <p class="card-title">Anark UI4, <code>.str</code> localization &amp; <code>DigitalGauges</code></p>
+    <p><code>AnarkUiRuntime</code> (<code>libs/ui</code>) parses <code>.bgf</code>/<code>.bsg</code>/<code>.fbf</code> hierarchies across FH1, FH2, and FM3 (including 151+ FM3 <code>DigitalGauges</code> rendered live onto 3D cockpit LCD quads via <code>DigitalGaugeRttHost</code>), 45 <code>.dt</code> Loop-Blinn vector fonts, 18 CJK bitmap fonts, and <code>StringTableResolver</code> retail <code>.str</code> tables (100% FM3 &amp; FH2 car/track resolution).</p>
   </div>
   <div class="card">
-    <p class="card-title">4K atlas bands &amp; multi-aspect hit-testing</p>
-    <p>Dedicated glyph rows (<code>0..1023</code>, up to 192 px buckets with active-frame eviction guard) prevent thumbnail streaming from ever blurring menu text. Scales uniformly across 4:3, 16:10, 16:9, ultrawide, and portrait with exact inverse hit-testing.</p>
+    <p class="card-title"><code>MultiGameShell</code> &amp; 4K multi-aspect atlas</p>
+    <p>Interactive FH2/FM3 shell (Main Menu, Event/Hub Picker with live hot-reload, Garage, Upgrade &amp; Tuning Shop, 1,000-layer Paint &amp; Vinyl Livery Editor, Pre-Race, 3-2-1-GO → Post-Race Rewards) backed by <code>AspectLayout</code> (4:3, 16:10, 16:9, ultrawide, portrait), <code>PromptGlyphMapper</code>, and 4K glyph atlas rows (<code>0..1023</code>, up to 192 px buckets).</p>
   </div>
 </div>
 

@@ -2,12 +2,12 @@
 title: Formats & streaming
 section: Technical
 order: 4
-description: Visual and technical guide to Shift Engine's zero-bake disc streaming, .iso/STFS containers, gamedb.slt, .xds textures, .carbin models, and Colorado HEXY/.pvsz world visibility tables.
+description: Visual and technical guide to Shift Engine's zero-extraction XGD3 ISO and STFS VFS mounting, multi-title ForzaTech 360 parsers (.carbin, .xds, FPVS, HEXY, monolithic .col, .str, .fcx, .crowd), and disc streaming.
 ---
 
 # Asset formats & disc streaming
 
-Shift Engine parses retail Xbox 360 *Forza Horizon* containers and asset formats directly using clean-room binary readers under `libs/fh1data`, `libs/data`, `libs/cars`, and `libs/setup`. Vehicles stream directly from disc and stock XMA2 audio decodes in-process, reducing initial setup to a compact `colorado.index` (~500 MB local footprint).
+Shift Engine parses retail Xbox 360 ForzaTech containers and asset formats directly across *Forza Horizon*, *Forza Horizon 2*, and *Forza Motorsport 3* using clean-room binary readers under `libs/vfs`, `libs/catalog`, `libs/fh1data` (`shift_forzatech360`), `libs/cars`, and `libs/setup`. FH2 and FM3 stream directly from XGD3 `.iso` images and Disc 2 / Title Update STFS containers with zero extraction, while FH1 builds a compact `colorado.index` (~500 MB) and streams vehicles and XMA2 audio directly from disc.
 
 {{diagram:streaming-pvs|Left: four-layer asset overlay stack from mods down to direct retail disc streaming. Right: Colorado's flat-top odd-q HEXY hex grid, 7-zone active ring, and 4-tier D3D FLOAT16 LOD bands.}}
 
@@ -15,30 +15,31 @@ Shift Engine parses retail Xbox 360 *Forza Horizon* containers and asset formats
 
 <div class="cards">
   <div class="card">
-    <p class="card-title">Disc, STFS &amp; archive containers</p>
-    <p>Clean-room GDFX/XISO reader (4 MB streaming chunks on desktop, Android, and WebGPU OPFS), STFS (<code>CON</code>/<code>LIVE</code>/<code>PIRS</code>) extractor, concurrent FH1 ZIP/LZX (<code>libmspack</code>), and read-only SQLite <code>gamedb.slt</code> with in-memory TU v4 / DLC / mod patches.</p>
+    <p class="card-title">Zero-extraction ISO, STFS &amp; nested ZIP VFS</p>
+    <p><code>shift_vfs</code> layers <code>XisoMount</code>, <code>StreamingZipArchive</code> (ForzaTech <code>0x1123</code> direct-offset streaming over multi-GB <code>bin.zip</code>), <code>StfsMount</code> + <code>NestedZipMount</code> for FM3 Disc 2 (<code>--disc2</code>) and FH2 TU2 (<code>--tu</code>), concurrent ZIP/XMem LZX (<code>libmspack</code>), and schema-adaptive <code>ForzaSqliteCatalog</code> across FH1 (221), FH2 (260), and FM3 (177 tables + Disc 2 <code>_merge.slt</code>/<code>.sql</code>).</p>
   </div>
   <div class="card">
-    <p class="card-title">Textures (<code>.xds</code>) &amp; Xenos detiling</p>
-    <p>Decodes BC1/BC2/BC3, <code>DXN</code>/<code>CTX1</code> normal maps, RGBA8/RGB565/L8/RGBA16F, and 16³ 3D LUTs with CPU worker or GPU compute (<code>rhi/xenos_detile_gpu.h</code>) macro/micro detiling and exact sRGB vs. linear handling.</p>
+    <p class="card-title">Textures (<code>.xds</code>), XPR cubemaps &amp; <code>.str</code> tables</p>
+    <p>Decodes BC1/BC2/BC3, <code>DXN</code>/<code>CTX1</code> normal maps, <code>staticCarCubemap.xpr</code> (<code>2_10_10_10</code>/DXT1–5), RGBA8/RGB565/L8/RGBA16F, and 16³ 3D LUTs via CPU or GPU Xenos detiling; <code>StringTableResolver</code> parses retail <code>.str</code> tables with 100% FM3 &amp; FH2 car and track name resolution.</p>
   </div>
   <div class="card">
-    <p class="card-title">Vehicles (<code>.carbin</code>) &amp; damage tail</p>
-    <p>Streams LOD0–LOD5 hierarchies, suspension/wheel hardpoints, rotors/calipers, cockpit needles, lamps, paint/livery UVs, and per-vertex deformation offsets bound to <code>drive::VoxelDamageGrid</code> (mirroring Z from <code>-Z</code> to <code>+Z</code> forward on upload).</p>
+    <p class="card-title">Multi-version vehicles (<code>.carbin</code> <code>0x0D</code>–<code>0x11</code>)</p>
+    <p>Streams FM3 (<code>0x0D</code>/<code>0x0B</code>, 16B/40B vertices) and FH1/FH2 (<code>0x11</code>/<code>0x10</code>) LOD hierarchies, wheel/suspension hardpoints, rotors/calipers, cockpit needles, active aero, paint/livery UVs, and per-vertex deformation offsets bound to <code>drive::VoxelDamageGrid</code>.</p>
   </div>
   <div class="card">
-    <p class="card-title">Colorado PVS &amp; cached BVH4</p>
-    <p>Parses <code>Colorado_00.hex</code> (<code>"HEXY"</code> v101, 100 m radius, 1,434 zones), <code>PVSZLookup_00.dat</code>, and 11-section <code>.pvsz</code> files with Xbox 360 D3D <code>FLOAT16</code> LOD distances; persists pre-built SIMD BVH4 collision blobs in <code>NativeCache</code>.</p>
+    <p class="card-title">Open worlds, circuits, AI &amp; recordings</p>
+    <p>Parses FH1/FH2 <code>FPVS</code> (<code>0x32</code>/<code>0x33</code>), <code>HEXY</code> (<code>0x65</code>, continuous 120 m Anthem streaming across 6 hubs), <code>.pvsz</code>/<code>.fiz</code>, and 273 FH2 <code>.fcx</code>/<code>.fcr</code> Showcase recordings; plus FM3 <code>FPVS 0x18</code>, monolithic circuit <code>.col</code>, <code>MLPDataStart</code> (<code>.geo</code>/<code>.irt</code>/<code>.seg</code>/<code>.pit</code>), <code>carperfpred.bin</code>, and <code>.crowd</code> spectators.</p>
   </div>
 </div>
 
 ## Validating parsers locally
 
-Unit tests run on synthetic bytes in CI; optional corpus tests validate every format parser against your own local disc (auto-skipping with exit code `77` when `SHIFT_GAME_ROOT` is unset):
+Unit tests run on synthetic bytes in CI; optional corpus tests validate every format parser against your own local discs (auto-skipping with exit code `77` when unset):
 
 ```sh
 ctest --test-dir build -LE corpus --output-on-failure
-SHIFT_GAME_ROOT=/path/to/fh1/disc ctest --test-dir build -L corpus --output-on-failure
+SHIFT_FH1_ROOT=/path/to/fh1/disc SHIFT_FH2_ISO=/path/to/fh2.iso SHIFT_FM3_ROOT=/path/to/fm3/disc1 \
+  ctest --test-dir build -L corpus --output-on-failure
 ```
 
 <div class="visually-hidden" data-agent-text="formats-details">
