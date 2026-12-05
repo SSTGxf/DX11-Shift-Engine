@@ -2570,24 +2570,34 @@ bool MultiGameUi4Host::render_fh2_retail_tachometer(Renderer* renderer, Ui4GpuBr
 
 namespace {
 
+// Southern Europe (Anthem) world bounds from retail MapProfileFullscreen.xml:
+// <Tiles horizontal="5" vertical="3"/>, <Size value="12000"/>, <Offset x="-7000" y="0" z="-11000"/>
+// matching the 5x3 Horizon.zip high-res tile grid aspect ratio (5120x3072 = 5:3):
+//   west = -7000, width = 12000 * (5 / 3) = 20000 (east = +13000)
+//   south = -11000, height = 12000 (north = -11000 + 12000 = +1000)
+constexpr double kFh2MapWest = -7000.0;
+constexpr double kFh2MapWidth = 20000.0;   // east = +13000.0
+constexpr double kFh2MapNorth = 1000.0;    // south = -11000.0
+constexpr double kFh2MapHeight = 12000.0;  // 20000 / 12000 == 5/3
+
 struct Fh2MapHubInfo {
   const char* name;
   const char* region;
   const char* status;
-  float u;
-  float v;
+  double wx;
+  double wz;
   bool is_festival;
 };
 
 // Authentic Southern Europe (French Riviera / Provence -> Italian Riviera / Tuscany) 6 FH2 hubs,
-// calibrated to the exact city & Horizon Festival landmarks baked into Map/background/low-0-0.xds.
+// using their real Anthem world coordinates projected through fh2_map_world_to_uv().
 constexpr std::array<Fh2MapHubInfo, 6> kFh2MapHubs = {{
-    {"Sisteron", "PROVENCE ALPS", "CHAMPIONSHIP HUB - 4 STAGES", 0.17f, 0.34f, false},
-    {"Saint-Martin", "FRENCH RIVIERA", "ROAD TRIP HUB - 4 STAGES", 0.42f, 0.27f, false},
-    {"Nice", "COTE D'AZUR", "CHAMPIONSHIP HUB - 4 STAGES", 0.34f, 0.55f, false},
-    {"Castelletto", "ITALIAN RIVIERA", "HORIZON FESTIVAL - 6 EVENTS", 0.64f, 0.60f, true},
-    {"San Giovanni", "SAN GIOVANNI HILLS", "CHAMPIONSHIP HUB - 4 STAGES", 0.54f, 0.42f, false},
-    {"Montellino", "TUSCAN HILLS", "CHAMPIONSHIP HUB - 4 STAGES", 0.80f, 0.36f, false},
+    {"Sisteron", "PROVENCE ALPS", "CHAMPIONSHIP HUB - 4 STAGES", -4150.0, -1727.4, false},
+    {"Saint-Martin", "FRENCH RIVIERA", "ROAD TRIP HUB - 4 STAGES", 1965.0, -3075.0, false},
+    {"Nice", "COTE D'AZUR", "CHAMPIONSHIP HUB - 4 STAGES", -344.9, -5813.2, false},
+    {"Castelletto", "ITALIAN RIVIERA", "HORIZON FESTIVAL - 6 EVENTS", 9544.5, -7944.3, true},
+    {"San Giovanni", "SAN GIOVANNI HILLS", "CHAMPIONSHIP HUB - 4 STAGES", 5221.8, -3423.0, false},
+    {"Montellino", "TUSCAN HILLS", "CHAMPIONSHIP HUB - 4 STAGES", 8845.0, -2810.0, false},
 }};
 
 bool clip_segment_to_rect(float& x0, float& y0, float& x1, float& y1,
@@ -2635,6 +2645,20 @@ std::string format_grouped_credits(int64_t value) {
 }
 
 }  // namespace
+
+bool fh2_map_world_to_uv(double wx, double wz, float& out_u, float& out_v) {
+  if (!std::isfinite(wx) || !std::isfinite(wz)) return false;
+  out_u = float((wx - kFh2MapWest) / kFh2MapWidth);
+  out_v = float((kFh2MapNorth - wz) / kFh2MapHeight);
+  return true;
+}
+
+bool fh2_map_uv_to_world(float u, float v, double& out_wx, double& out_wz) {
+  if (!std::isfinite(u) || !std::isfinite(v)) return false;
+  out_wx = kFh2MapWest + double(u) * kFh2MapWidth;
+  out_wz = kFh2MapNorth - double(v) * kFh2MapHeight;
+  return true;
+}
 
 const char* MultiGameUi4Host::fh2_map_hub_name(int idx) {
   constexpr int kCount = int(kFh2MapHubs.size());
@@ -2726,11 +2750,19 @@ bool MultiGameUi4Host::render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& br
   const float pan_v = std::clamp(fh2_map_state_.pan_v, -0.35f, 0.35f);
   const int filter_mode = fh2_map_state_.filter_mode;
 
+  // Compute calibrated UV for each hub using the shared Anthem world-to-UV projection.
+  std::array<std::array<float, 2>, 6> hub_uv{};
+  for (size_t i = 0; i < kFh2MapHubs.size(); ++i) {
+    float hu = 0.5f, hv = 0.5f;
+    (void)fh2_map_world_to_uv(kFh2MapHubs[i].wx, kFh2MapHubs[i].wz, hu, hv);
+    hub_uv[i] = {std::clamp(hu, 0.02f, 0.98f), std::clamp(hv, 0.02f, 0.98f)};
+  }
+
   // Aspect-preserving UV crop window centered on selected destination hub + pan offset, clamped cleanly to [0..1].
   const float half_u = 0.5f / zoom;
   const float half_v = 0.5f / zoom;
-  const float center_u = std::clamp(kFh2MapHubs[selected_idx].u + pan_u, half_u, 1.0f - half_u);
-  const float center_v = std::clamp(kFh2MapHubs[selected_idx].v + pan_v, half_v, 1.0f - half_v);
+  const float center_u = std::clamp(hub_uv[selected_idx][0] + pan_u, half_u, 1.0f - half_u);
+  const float center_v = std::clamp(hub_uv[selected_idx][1] + pan_v, half_v, 1.0f - half_v);
   const float vis_u0 = center_u - half_u;
   const float vis_u1 = center_u + half_u;
   const float vis_v0 = center_v - half_v;
@@ -2812,7 +2844,7 @@ bool MultiGameUi4Host::render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& br
         const auto [a, b] = kRoutes[ei];
         if (a != size_t(u) && b != size_t(u)) continue;
         const size_t v = (a == size_t(u)) ? b : a;
-        const float w = std::hypot(kFh2MapHubs[a].u - kFh2MapHubs[b].u, kFh2MapHubs[a].v - kFh2MapHubs[b].v);
+        const float w = std::hypot(hub_uv[a][0] - hub_uv[b][0], hub_uv[a][1] - hub_uv[b][1]);
         if (dist[size_t(u)] + w < dist[v]) {
           dist[v] = dist[size_t(u)] + w;
           prev_node[v] = u;
@@ -2833,8 +2865,8 @@ bool MultiGameUi4Host::render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& br
       const bool is_gps = gps_route_edge[ei];
       if ((pass == 0 && is_gps) || (pass == 1 && !is_gps)) continue;
       const auto [a, b] = kRoutes[ei];
-      const auto pa = map_pt(kFh2MapHubs[a].u, kFh2MapHubs[a].v);
-      const auto pb = map_pt(kFh2MapHubs[b].u, kFh2MapHubs[b].v);
+      const auto pa = map_pt(hub_uv[a][0], hub_uv[a][1]);
+      const auto pb = map_pt(hub_uv[b][0], hub_uv[b][1]);
       float x0 = pa[0], y0 = pa[1], x1 = pb[0], y1 = pb[1];
       if (!clip_segment_to_rect(x0, y0, x1, y1, mx0 + 2.0f * sc, my0 + 2.0f * sc,
                                 mx1 - 2.0f * sc, my1 - 2.0f * sc)) {
@@ -2910,7 +2942,7 @@ bool MultiGameUi4Host::render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& br
   // Selected Destination Hub states, clipped cleanly to the map viewport.
   for (size_t i = 0; i < kFh2MapHubs.size(); ++i) {
     const auto& hub = kFh2MapHubs[i];
-    const auto p = map_pt(hub.u, hub.v);
+    const auto p = map_pt(hub_uv[i][0], hub_uv[i][1]);
     if (!in_map(p, 12.0f * sc)) continue;
 
     const bool is_active = (i == active_idx);
@@ -2991,9 +3023,14 @@ bool MultiGameUi4Host::render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& br
     }
   }
 
-  // Player position glowing gold chevron (anchored around active hub with bounded world-meter offset).
-  const float pu = std::clamp(kFh2MapHubs[active_idx].u + player_x * 0.000045f, 0.06f, 0.94f);
-  const float pv = std::clamp(kFh2MapHubs[active_idx].v + player_z * 0.000045f, 0.06f, 0.94f);
+  // Player position glowing gold chevron using the unified Anthem world-to-UV projection.
+  float pu = hub_uv[active_idx][0];
+  float pv = hub_uv[active_idx][1];
+  if (std::fabs(player_x) > 1e-2f || std::fabs(player_z) > 1e-2f) {
+    (void)fh2_map_world_to_uv(double(player_x), double(player_z), pu, pv);
+  }
+  pu = std::clamp(pu, 0.02f, 0.98f);
+  pv = std::clamp(pv, 0.02f, 0.98f);
   const auto pp = map_pt(pu, pv);
   if (in_map(pp, 10.0f * sc)) {
     out_ui.circle(pp[0], pp[1], (11.0f + 3.0f * pulse) * sc, ui::rgba(255, 198, 42, 85));

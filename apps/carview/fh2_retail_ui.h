@@ -21,7 +21,21 @@
 #include "ui.h"
 #include "ui4_gpu_bridge.h"
 
+namespace traffic {
+class Roads;
+}  // namespace traffic
+
 namespace carview {
+
+// HitZone group IDs emitted by FH2 retail Anark UI4 screens (paired with ui::kHitRow..kHitCancel).
+inline constexpr uint16_t kFh2HitWheelspin = 10;
+inline constexpr uint16_t kFh2HitFilter = 11;
+inline constexpr uint16_t kFh2HitMapHub = 12;
+inline constexpr uint16_t kFh2HitHelpBtn = 13;
+
+// Southern Europe Anthem world (wx, wz) <-> Horizon.zip map UV [0..1] calibration.
+bool fh2_map_world_to_uv(double wx, double wz, float& out_u, float& out_v);
+bool fh2_map_uv_to_world(float u, float v, double& out_wx, double& out_wz);
 
 struct Fh2RetailUiBridge;
 
@@ -106,12 +120,41 @@ struct Fh2RetailHudInput {
   std::array<float, 3> camera_eye{0.0f, 0.0f, 0.0f};
   std::vector<Fh2RetailNameTag> drivatars;
 
-  // Minimap spline & cars
+  // Minimap spline, road network, GPS route & cars
   const race::IRacingLineProvider* minimap_line = nullptr;
+  const traffic::Roads* nav_roads = nullptr;
+  std::vector<std::array<double, 2>> gps_route;
   std::vector<Fh2RetailMinimapCar> minimap_cars;
   double player_x = 0.0;
   double player_z = 0.0;
   double player_heading_rad = 0.0;
+
+  // Extended Wave B retail HUD state (skill song, flash, toasts, radio, VO, mode banner, mirror, loc)
+  bool skill_song_active = false;
+  float speed_trap_flash_alpha = 0.0f;
+  bool show_skill_banked = false;
+  std::string skill_banked_title;
+  std::string skill_banked_detail;
+  float skill_banked_alpha = 0.0f;
+  bool show_fast_travel = false;
+  std::string fast_travel_title;
+  std::string fast_travel_detail;
+  float fast_travel_alpha = 0.0f;
+  bool show_radio_toast = false;
+  std::string radio_station;
+  std::string radio_track;
+  float radio_toast_alpha = 0.0f;
+  std::string vo_subtitle;
+  bool show_mode_banner = false;
+  bool mode_banner_top_right = false;
+  std::string mode_banner_title;
+  std::string mode_banner_detail;
+  float mode_banner_progress = -1.0f;
+  uint32_t mode_banner_accent = 0;
+  bool show_mirror_bezel = false;
+  std::string lang = "EN";
+  const shift::vfs::VirtualFileSystem* vfs = nullptr;
+  const shift::catalog::StringTableResolver* loc = nullptr;
 };
 
 // Renders FH2's authentic 947_HUD driving HUD (GAUGE_ANALOG with clean RPM/redline arcs,
@@ -119,6 +162,14 @@ struct Fh2RetailHudInput {
 // CombinedNotification, I_321_Go, retail circular minimap, and Drivatar nameplates).
 // Zero developer telemetry chrome.
 bool draw_fh2_retail_hud(ui::List& out_ui, const Fh2RetailHudInput& in, uint32_t fb_w, uint32_t fb_h);
+
+struct Fh2RetailMapPoi {
+  double x = 0.0;
+  double z = 0.0;
+  uint8_t kind = 0;  // 0=hub, 1=speed_trap, 2=barn, 3=board_xp, 4=board_ft, 5=bucket_list, 6=festival
+  bool completed = false;
+  std::string label;
+};
 
 struct Fh2RetailMenuContext {
   std::string hub_name = "Nice";
@@ -130,13 +181,22 @@ struct Fh2RetailMenuContext {
   int driver_level = 1;
   int wristband_tier = 1;
   int hubs_unlocked = 1;
+  int hubs_total = 6;
   int boards_smashed = 0;
+  int boards_total = 150;
   int barns_found = 0;
+  int barns_total = 10;
   int championships_won = 0;
+  int championships_total = 28;
   int speed_traps_cleared = 0;
+  int speed_traps_total = 28;
   int skill_points_avail = 2;
+  int pending_wheelspins = 0;
+  std::string last_wheelspin_label;
   int pause_tab = 0;
   int pause_tile = 0;
+  int loading_tip_index = 0;
+  int loading_bg_index = 0;
   double anim_time = 0.0;
   bool fast_travel_free = false;
   int64_t fast_travel_cost_cr = 10000;
@@ -153,6 +213,11 @@ struct Fh2RetailMenuContext {
   int64_t post_race_xp_award = 0;
   int post_race_place = 1;
   double post_race_time_s = 0.0;
+  const PostRaceSummary* post_race = nullptr;
+  const traffic::Roads* nav_roads = nullptr;
+  std::vector<std::array<double, 2>> gps_route;
+  std::vector<Fh2RetailMapPoi> map_pois;
+  std::string lang = "EN";
   const shift::vfs::VirtualFileSystem* vfs = nullptr;
   const shift::catalog::StringTableResolver* loc = nullptr;
 };

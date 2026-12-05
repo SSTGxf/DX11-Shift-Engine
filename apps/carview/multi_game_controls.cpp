@@ -204,8 +204,9 @@ std::string MultiGameInputHost::gamepad_name() const {
   return {};
 }
 
-void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActions& actions, bool shell_open) {
-  if (!shell_open) {
+void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActions& actions,
+                                      bool menu_or_overlay_open) {
+  if (!menu_or_overlay_open) {
     stick_nav_x_ = 0;
     stick_nav_y_ = 0;
     last_hat_value_ = SDL_HAT_CENTERED;
@@ -236,7 +237,7 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
       break;
 
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-      if (shell_open) {
+      if (menu_or_overlay_open) {
         switch (ev.gbutton.button) {
           case SDL_GAMEPAD_BUTTON_DPAD_UP:
             actions.shell_nav = 1;  // kUp
@@ -263,13 +264,22 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
           case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:  // LB
             actions.shell_nav = 8;  // kTabPrev
             break;
+          case SDL_GAMEPAD_BUTTON_WEST:  // X / Square
+            actions.shell_nav = 9;  // kSecondary
+            break;
+          case SDL_GAMEPAD_BUTTON_NORTH:  // Y / Triangle
+            actions.shell_nav = 10;  // kFilter
+            break;
           default:
             break;
         }
       } else {
         switch (ev.gbutton.button) {
-          case SDL_GAMEPAD_BUTTON_NORTH:  // Y
+          case SDL_GAMEPAD_BUTTON_DPAD_UP:
             actions.cycle_camera = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_WEST:  // X tap: Head-to-Head challenge / Event Activate
+            actions.activate_or_h2h = true;
             break;
           case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
             actions.next_radio = true;
@@ -299,7 +309,7 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
       break;
 
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-      if (shell_open) {
+      if (menu_or_overlay_open) {
         constexpr float kEngage = 0.55f;
         constexpr float kRelease = 0.30f;
         const float v = normalize_signed_axis(ev.gaxis.value);
@@ -328,7 +338,7 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
       break;
 
     case SDL_EVENT_JOYSTICK_HAT_MOTION:
-      if (shell_open && !SDL_IsGamepad(ev.jhat.which)) {
+      if (menu_or_overlay_open && !SDL_IsGamepad(ev.jhat.which)) {
         const uint8_t cur_hat = ev.jhat.value;
         const uint8_t newly_pressed = static_cast<uint8_t>(cur_hat & static_cast<uint8_t>(~last_hat_value_));
         last_hat_value_ = cur_hat;
@@ -374,80 +384,97 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
         case SDL_SCANCODE_TAB:
           actions.shell_nav = ((ev.key.mod & SDL_KMOD_SHIFT) != 0) ? 8 : 7;
           break;
+        case SDL_SCANCODE_X:
+          if (menu_or_overlay_open) {
+            actions.shell_nav = 9;  // kSecondary
+          } else {
+            actions.activate_or_h2h = true;
+          }
+          break;
+        case SDL_SCANCODE_Y:
+          if (menu_or_overlay_open) {
+            actions.shell_nav = 10;  // kFilter
+          }
+          break;
         case SDL_SCANCODE_F9:
           actions.toggle_mute = true;
           break;
         case SDL_SCANCODE_F5:
-          actions.request_pit = true;
+          if (!menu_or_overlay_open) actions.request_pit = true;
           break;
         case SDL_SCANCODE_F6:
-          actions.toggle_photo_mode = true;
+          if (!menu_or_overlay_open) actions.toggle_photo_mode = true;
           break;
         case SDL_SCANCODE_F7:
-          actions.toggle_replay = true;
+          if (!menu_or_overlay_open) actions.toggle_replay = true;
           break;
         case SDL_SCANCODE_L:
-          actions.cycle_braking_line = true;
+          if (!menu_or_overlay_open) actions.cycle_braking_line = true;
           break;
         case SDL_SCANCODE_F:
-          actions.photo_cycle_preset = true;
+          if (!menu_or_overlay_open) actions.photo_cycle_preset = true;
           break;
         case SDL_SCANCODE_RETURN:
-          actions.photo_capture = true;
+          if (!menu_or_overlay_open) actions.photo_capture = true;
           actions.shell_nav = 5;
           break;
         case SDL_SCANCODE_C:
-          actions.cycle_camera = true;
+          if (!menu_or_overlay_open) actions.cycle_camera = true;
           break;
         case SDL_SCANCODE_1:
-          actions.direct_camera = 0;
+          if (!menu_or_overlay_open) actions.direct_camera = 0;
           break;
         case SDL_SCANCODE_2:
-          actions.direct_camera = 1;
+          if (!menu_or_overlay_open) actions.direct_camera = 1;
           break;
         case SDL_SCANCODE_3:
-          actions.direct_camera = 2;
+          if (!menu_or_overlay_open) actions.direct_camera = 2;
           break;
         case SDL_SCANCODE_4:
-          actions.direct_camera = 3;
+          if (!menu_or_overlay_open) actions.direct_camera = 3;
           break;
         case SDL_SCANCODE_5:
-          actions.direct_camera = 4;
+          if (!menu_or_overlay_open) actions.direct_camera = 4;
           break;
         case SDL_SCANCODE_6:
-          actions.direct_camera = 5;
+          if (!menu_or_overlay_open) actions.direct_camera = 5;
           break;
         case SDL_SCANCODE_T:
-          actions.cycle_telemetry = true;
+          if (!menu_or_overlay_open) actions.cycle_telemetry = true;
           break;
         case SDL_SCANCODE_R:
-          actions.next_radio = true;
+          if (!menu_or_overlay_open) actions.next_radio = true;
+          break;
+        case SDL_SCANCODE_COMMA:
+          if (!menu_or_overlay_open) actions.prev_radio = true;
+          break;
+        case SDL_SCANCODE_PERIOD:
+          if (!menu_or_overlay_open) actions.next_radio = true;
           break;
         case SDL_SCANCODE_M:
           if ((ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT)) != 0) {
             actions.toggle_mute = true;
           } else {
             actions.toggle_map_season = true;
-            actions.toggle_mute = true;
           }
           break;
         case SDL_SCANCODE_LEFTBRACKET:
-          actions.hot_swap_car_delta -= 1;
+          if (!menu_or_overlay_open) actions.hot_swap_car_delta -= 1;
           break;
         case SDL_SCANCODE_RIGHTBRACKET:
-          actions.hot_swap_car_delta += 1;
+          if (!menu_or_overlay_open) actions.hot_swap_car_delta += 1;
           break;
         case SDL_SCANCODE_P:
-          actions.hot_swap_track_delta -= 1;
+          if (!menu_or_overlay_open) actions.hot_swap_track_delta -= 1;
           break;
         case SDL_SCANCODE_N:
-          actions.hot_swap_track_delta += 1;
+          if (!menu_or_overlay_open) actions.hot_swap_track_delta += 1;
           break;
         case SDL_SCANCODE_Q:
-          actions.drive_input.shift = -1;
+          if (!menu_or_overlay_open) actions.drive_input.shift = -1;
           break;
         case SDL_SCANCODE_E:
-          actions.drive_input.shift = +1;
+          if (!menu_or_overlay_open) actions.drive_input.shift = +1;
           break;
         case SDL_SCANCODE_PAUSE:
           actions.toggle_pause = true;
@@ -459,7 +486,7 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
 
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
       if (ev.button.which != SDL_TOUCH_MOUSEID) {
-        if (shell_open) {
+        if (menu_or_overlay_open) {
           mouse_dragging_ = false;
           if (ev.button.button == SDL_BUTTON_LEFT) {
             actions.mouse_x = ev.button.x;
@@ -481,7 +508,7 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
 
     case SDL_EVENT_MOUSE_MOTION:
       if (ev.motion.which != SDL_TOUCH_MOUSEID) {
-        if (shell_open) {
+        if (menu_or_overlay_open) {
           mouse_dragging_ = false;
           actions.mouse_x = ev.motion.x;
           actions.mouse_y = ev.motion.y;
@@ -524,7 +551,7 @@ void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameCo
   if (key_down(SDL_SCANCODE_SPACE)) kb_handbrake = true;
   if (key_down(SDL_SCANCODE_LSHIFT) || key_down(SDL_SCANCODE_RSHIFT)) kb_clutch = 1.0;
   if (key_down(SDL_SCANCODE_V)) actions.look_back = true;
-  if (key_down(SDL_SCANCODE_BACKSPACE)) actions.rewind_hold = true;
+  if (key_down(SDL_SCANCODE_BACKSPACE) || key_down(SDL_SCANCODE_Y)) actions.rewind_hold = true;
 
   double pad_throttle = 0.0;
   double pad_brake = 0.0;
@@ -556,6 +583,9 @@ void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameCo
     }
     if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST)) {
       pad_clutch = 1.0;
+    }
+    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_NORTH)) {
+      actions.rewind_hold = true;
     }
     if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) {
       actions.look_back = true;

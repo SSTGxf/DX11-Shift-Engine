@@ -29,6 +29,7 @@ enum class ShellScreen : uint8_t {
   kLiveryEditor = 7,
   kPerks = 8,
   kStarterCar = 9,
+  kWheelspin = 10,
 };
 
 struct ShellCarEntry {
@@ -91,6 +92,15 @@ struct Fh2BarnFindRow {
   float restore_pct = 0.0f;
 };
 
+struct ShellFh2PerkEntry {
+  int id = 0;
+  int row = 0;
+  int col = 0;
+  int cost_sp = 1;
+  std::string title;
+  std::string desc;
+};
+
 enum class ShellNavInput : uint8_t {
   kNone = 0,
   kUp,
@@ -101,6 +111,8 @@ enum class ShellNavInput : uint8_t {
   kBack,
   kTabNext,
   kTabPrev,
+  kSecondary,  // Gamepad X / Keyboard X (Restart race, Showroom turntable, etc.)
+  kFilter,     // Gamepad Y / Keyboard Y (Filter make, Wheelspin, etc.)
 };
 
 struct ShellContext {
@@ -144,6 +156,9 @@ struct ShellStepResult {
   int64_t launch_fh2_id = -1;       // championship id, hub index (0..5), or bucket list id (1..30)
   std::string starter_car_media;    // chosen starter car media_name from ShellScreen::kStarterCar
   int claim_barn_find_idx = -1;     // >= 0 when player claims a restored Barn Find in Garage/Events
+  bool restart_race = false;        // true when user selects Restart from Post-Race
+  bool open_photo_mode = false;     // true when user selects Photo Mode from FH2 Pause/Main Menu
+  bool open_controls = false;       // true when user selects Controls from FH2 Pause/Main Menu
 };
 
 struct PostRaceSummary {
@@ -243,9 +258,12 @@ class MultiGameShell {
   const std::vector<Fh2StarterOption>& fh2_starter_options() const { return fh2_starter_options_; }
   void set_fh2_barn_finds(std::vector<Fh2BarnFindRow> barns);
   const std::vector<Fh2BarnFindRow>& fh2_barn_finds() const { return fh2_barn_finds_; }
+  void set_fh2_perks(std::vector<ShellFh2PerkEntry> perks);
+  const std::vector<ShellFh2PerkEntry>& fh2_perks() const { return fh2_perks_; }
   void set_tuning(const drive::MotorsportTuning& tuning);
   void set_assists(const DrivingAssistsConfig& assists);
   void set_post_race(const PostRaceSummary& summary);
+  const PostRaceSummary& post_race() const { return post_race_; }
   void set_context(const ShellContext& ctx);
   const ShellContext& context() const { return context_; }
   bool is_fm4() const;
@@ -275,7 +293,18 @@ class MultiGameShell {
   size_t prerace_cursor() const { return prerace_cursor_; }
   size_t perk_cursor() const { return perk_cursor_; }
   size_t starter_cursor() const { return starter_cursor_; }
+  void set_main_cursor(size_t idx);
+  void set_event_cursor(size_t idx);
+  void set_garage_cursor(size_t idx);
+  void set_upgrade_cursor(size_t idx);
+  void set_tuning_cursor(size_t idx);
+  void set_prerace_cursor(size_t idx);
   void set_perk_cursor(size_t idx);
+  void set_starter_cursor(size_t idx);
+  int fh2_pause_tab() const { return fh2_pause_tab_; }
+  void set_fh2_pause_tab(int tab);
+  int garage_tab() const { return garage_tab_; }
+  std::vector<size_t> visible_garage_indices() const;
   std::string garage_make_filter() const;
   void cycle_garage_make_filter(int delta = 1);
 
@@ -306,6 +335,9 @@ class MultiGameShell {
   void set_livery_tab(int tab);
   size_t livery_layer_count() const { return livery_doc_.layers.size(); }
   size_t livery_layer_cursor() const { return livery_layer_cursor_; }
+  size_t livery_paint_row() const { return livery_paint_row_; }
+  size_t livery_vinyl_row() const { return livery_vinyl_row_; }
+  size_t livery_preset_idx() const { return livery_preset_idx_; }
   size_t livery_finish_style() const { return livery_finish_idx_; }
   size_t livery_paint_swatch() const { return livery_swatch_idx_; }
   size_t livery_shape_index() const { return livery_shape_idx_; }
@@ -338,7 +370,6 @@ class MultiGameShell {
   uint32_t card_bg_top() const;
   uint32_t card_bg_bottom() const;
   uint32_t card_border_color() const;
-  std::vector<size_t> visible_garage_indices() const;
   void rebuild_garage_makes();
   void clamp_cursors();
   void recompute_car_performance(size_t car_idx);
@@ -388,6 +419,8 @@ class MultiGameShell {
   std::vector<Fh2CareerEventRow> fh2_career_events_;
   std::vector<Fh2StarterOption> fh2_starter_options_;
   std::vector<Fh2BarnFindRow> fh2_barn_finds_;
+  std::vector<ShellFh2PerkEntry> fh2_perks_;
+  int fh2_pause_tab_ = 0;  // 0=HOME, 1=MAP, 2=CARS, 3=SOCIAL, 4=PROGRESS, 5=OPTIONS
 
   drive::MotorsportTuning tuning_{};
   DrivingAssistsConfig assists_{};

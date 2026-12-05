@@ -99,6 +99,10 @@ class Ui4GpuBridge {
   std::vector<std::string> mfr_logo_members_;
 };
 
+// Southern Europe Anthem world (wx, wz) <-> Horizon.zip map UV [0..1] calibration.
+bool fh2_map_world_to_uv(double wx, double wz, float& out_u, float& out_v);
+bool fh2_map_uv_to_world(float u, float v, double& out_wx, double& out_wz);
+
 // Multi-game disc UI4 screen slots (FH2-29/30/31, FM3-34/35).
 enum class MultiGameUiScreen : uint8_t {
   kHud = 0,

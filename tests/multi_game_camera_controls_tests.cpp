@@ -117,19 +117,59 @@ int main() {
   input.handle_event(ev, act);
   check(act.next_radio, "R triggers next radio");
 
-  ev.key.scancode = SDL_SCANCODE_M;
+  ev.key.scancode = SDL_SCANCODE_COMMA;
+  ev.key.mod = 0;
   input.handle_event(ev, act);
-  check(act.toggle_mute, "M toggles mute");
+  check(act.prev_radio, "comma triggers prev radio");
+
+  ev.key.scancode = SDL_SCANCODE_PERIOD;
+  act.next_radio = false;
+  input.handle_event(ev, act);
+  check(act.next_radio, "period triggers next radio");
+
+  ev.key.scancode = SDL_SCANCODE_M;
+  ev.key.mod = 0;
+  act.toggle_mute = false;
+  act.toggle_map_season = false;
+  input.handle_event(ev, act);
+  check(act.toggle_map_season && !act.toggle_mute, "plain M toggles map without muting audio");
+
+  ev.key.scancode = SDL_SCANCODE_M;
+  ev.key.mod = SDL_KMOD_LCTRL;
+  act.toggle_mute = false;
+  input.handle_event(ev, act);
+  check(act.toggle_mute, "Ctrl+M toggles mute");
+  ev.key.mod = 0;
 
   ev.key.scancode = SDL_SCANCODE_RIGHTBRACKET;
   input.handle_event(ev, act);
   check(act.hot_swap_car_delta == 1, "] increments car hot-swap");
 
   ev.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
-  ev.gbutton.button = SDL_GAMEPAD_BUTTON_NORTH;
+  ev.gbutton.button = SDL_GAMEPAD_BUTTON_DPAD_UP;
   act.cycle_camera = false;
   input.handle_event(ev, act);
-  check(act.cycle_camera, "gamepad Y/North cycles camera");
+  check(act.cycle_camera, "gamepad DPAD_UP cycles camera");
+
+  ev.gbutton.button = SDL_GAMEPAD_BUTTON_WEST;
+  act.activate_or_h2h = false;
+  input.handle_event(ev, act);
+  check(act.activate_or_h2h, "gamepad X/West triggers activate/H2H");
+
+  // Menu/overlay mode: X -> kSecondary(9), Y -> kFilter(10), driving shortcuts blocked.
+  MultiGameControlActions menu_act{};
+  ev.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+  ev.gbutton.button = SDL_GAMEPAD_BUTTON_WEST;
+  input.handle_event(ev, menu_act, true);
+  check(menu_act.shell_nav == 9, "menu gamepad X emits kSecondary(9)");
+  ev.gbutton.button = SDL_GAMEPAD_BUTTON_NORTH;
+  input.handle_event(ev, menu_act, true);
+  check(menu_act.shell_nav == 10, "menu gamepad Y emits kFilter(10)");
+  ev.type = SDL_EVENT_KEY_DOWN;
+  ev.key.scancode = SDL_SCANCODE_C;
+  ev.key.mod = 0;
+  input.handle_event(ev, menu_act, true);
+  check(!menu_act.cycle_camera, "menu mode suppresses driving camera hotkey");
 
   // 3. 6-camera rig across all modes + look-back + cockpit 3D DigitalGauge quad.
   drive::CarParams params{};

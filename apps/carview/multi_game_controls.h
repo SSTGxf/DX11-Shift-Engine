@@ -39,11 +39,12 @@ struct MultiGameControlActions {
   bool photo_capture = false;     // Space/Enter in Photo Mode: capture HUD-free PNG
   bool photo_cycle_preset = false;  // F in Photo Mode: cycle color grade preset
   bool toggle_shell = false;      // F1: toggle interactive career/garage/upgrade/tuning shell
-  uint8_t shell_nav = 0;          // maps cleanly to ShellNavInput (1=Up,2=Down,3=Left,4=Right,5=Confirm,6=Back,7=TabNext,8=TabPrev)
-  float mouse_x = -1.0f;          // pointer X in window/framebuffer pixels when shell is open
-  float mouse_y = -1.0f;          // pointer Y in window/framebuffer pixels when shell is open
-  bool mouse_moved = false;       // true when SDL_EVENT_MOUSE_MOTION occurred while shell is open
-  bool mouse_clicked = false;     // true when left mouse button pressed while shell is open
+  bool activate_or_h2h = false;   // X / Gamepad West (driving): Head-to-Head challenge / Event Activate / GPS
+  uint8_t shell_nav = 0;          // maps cleanly to ShellNavInput (1=Up,2=Down,3=Left,4=Right,5=Confirm,6=Back,7=TabNext,8=TabPrev,9=Secondary,10=Filter)
+  float mouse_x = -1.0f;          // pointer X in window/framebuffer pixels when menu or overlay is open
+  float mouse_y = -1.0f;          // pointer Y in window/framebuffer pixels when menu or overlay is open
+  bool mouse_moved = false;       // true when SDL_EVENT_MOUSE_MOTION occurred while menu or overlay is open
+  bool mouse_clicked = false;     // true when left mouse button pressed while menu or overlay is open
 };
 
 // Pure headless-testable analog steering shaper (no SDL window/device required).
@@ -63,10 +64,10 @@ class MultiGameInputHost {
   // Closes all open gamepads/joysticks and clears internal transient state.
   void shutdown();
 
-  // Handles discrete SDL3 events (gamepad hotplug/buttons, keyboard shortcuts, mouse orbit/zoom or shell pointer).
-  // When `shell_open` is true, routes gamepad D-pad/stick/face/shoulder/Start to `actions.shell_nav`
-  // and mouse motion/left-click to `actions.mouse_*` without clobbering driving or camera orbit controls.
-  void handle_event(const SDL_Event& ev, MultiGameControlActions& actions, bool shell_open = false);
+  // Handles discrete SDL3 events (gamepad hotplug/buttons, keyboard shortcuts, mouse orbit/zoom or menu pointer).
+  // When `menu_or_overlay_open` is true, routes gamepad D-pad/stick/face/shoulder/Start to `actions.shell_nav`
+  // and mouse motion/left-click to `actions.mouse_*` without mutating driving or camera orbit controls.
+  void handle_event(const SDL_Event& ev, MultiGameControlActions& actions, bool menu_or_overlay_open = false);
 
   // Samples continuous keyboard, gamepad, and steering wheel axes/buttons and merges into `actions`.
   void sample_continuous(double vehicle_speed_mps, MultiGameControlActions& actions);

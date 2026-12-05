@@ -74,6 +74,71 @@ constexpr std::array<MenuItemSpec, 10> kFh2MainMenu = {{
     {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
 }};
 
+constexpr std::array<const char*, 6> kFh2PauseTabNames = {
+    "HOME", "MAP", "CARS", "SOCIAL", "PROGRESS", "OPTIONS",
+};
+
+constexpr std::array<MenuItemSpec, 6> kFh2PauseTabMap = {{
+    {"WORLD MAP", "SOUTHERN EUROPE MAP, EVENTS & FAST TRAVEL"},
+    {"ROAD TRIP", "DRIVE ACROSS 6 SOUTHERN EUROPE HUBS"},
+    {"CAREER EVENTS", "CHAMPIONSHIPS, ROAD TRIPS & SHOWCASES"},
+    {"BUCKET LISTS", "COMPLETE SIGNATURE OPEN-ROAD CHALLENGES"},
+    {"SHOWCASES", "SPECIAL HORIZON SHOWCASE RIVAL EVENTS"},
+    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
+}};
+
+constexpr std::array<MenuItemSpec, 6> kFh2PauseTabCars = {{
+    {"GARAGE", "YOUR HORIZON COLLECTION - SWAP LIVE CAR"},
+    {"AUTOSHOW", "FESTIVAL SHOWROOM - BROWSE & BUY NEW CARS"},
+    {"UPGRADE & TUNING", "PERFORMANCE PARTS & LIVE HANDLING SETUP"},
+    {"PAINT & LIVERY", "CUSTOM PAINT, VINYL SHAPES & LIVERIES"},
+    {"SHOWROOM TURNTABLE", "INSPECT YOUR CAR IN 360-DEGREE SHOWROOM VIEW"},
+    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
+}};
+
+constexpr std::array<MenuItemSpec, 5> kFh2PauseTabSocial = {{
+    {"CAR MEET", "VISIT ROADSIDE SHOWCASE CAR MEET & SHOWDOWNS"},
+    {"SHOWCASES", "SPECIAL HORIZON SHOWCASE RIVAL EVENTS"},
+    {"PHOTO MODE", "FREE CAMERA & EDITORIAL COLOR GRADING"},
+    {"CAREER EVENTS", "CHAMPIONSHIPS, ROAD TRIPS & SHOWCASES"},
+    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
+}};
+
+constexpr std::array<MenuItemSpec, 6> kFh2PauseTabProgress = {{
+    {"PERKS", "5X5 SKILL PERKS GRID & FESTIVAL MODIFIERS"},
+    {"HORIZON WHEELSPIN", "SPIN FOR CREDITS JACKPOTS & PRIZE CARS"},
+    {"BUCKET LISTS", "COMPLETE SIGNATURE OPEN-ROAD CHALLENGES"},
+    {"CAREER EVENTS", "CHAMPIONSHIPS, ROAD TRIPS & SHOWCASES"},
+    {"SHOWCASES", "SPECIAL HORIZON SHOWCASE RIVAL EVENTS"},
+    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
+}};
+
+constexpr std::array<MenuItemSpec, 5> kFh2PauseTabOptions = {{
+    {"CONTROLS", "GAMEPAD, STEERING WHEEL & KEYBOARD LAYOUT"},
+    {"DIFFICULTY & ASSISTS", "CONFIGURE ABS, TCS, STM & BRAKING LINE"},
+    {"PHOTO MODE", "FREE CAMERA & EDITORIAL COLOR GRADING"},
+    {"TUNING SETUP", "FINE-TUNE TYRES, GEARING, AERO & DIFF"},
+    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
+}};
+
+std::pair<const MenuItemSpec*, size_t> fh2_pause_tab_items(int tab) {
+  switch (std::clamp(tab, 0, 5)) {
+    case 1:
+      return {kFh2PauseTabMap.data(), kFh2PauseTabMap.size()};
+    case 2:
+      return {kFh2PauseTabCars.data(), kFh2PauseTabCars.size()};
+    case 3:
+      return {kFh2PauseTabSocial.data(), kFh2PauseTabSocial.size()};
+    case 4:
+      return {kFh2PauseTabProgress.data(), kFh2PauseTabProgress.size()};
+    case 5:
+      return {kFh2PauseTabOptions.data(), kFh2PauseTabOptions.size()};
+    case 0:
+    default:
+      return {kFh2MainMenu.data(), kFh2MainMenu.size()};
+  }
+}
+
 struct Fh2PerkSpec {
   const char* title;
   const char* effect_desc;
@@ -113,18 +178,66 @@ constexpr std::array<Fh2PerkSpec, MultiGameShell::kFh2PerkCount> kFh2Perks = {{
     {"HORIZON FINALE", "MASTER HORIZON DRIVER STATUS - MAXIMUM FESTIVAL REWARDS", 3},
 }};
 
+struct ResolvedFh2Perk {
+  int id = 0;
+  int row = 0;
+  int col = 0;
+  int cost_sp = 1;
+  std::string title;
+  std::string desc;
+};
+
+ResolvedFh2Perk resolve_fh2_perk_at(const std::vector<ShellFh2PerkEntry>& perks, size_t idx) {
+  const size_t clamped = std::min<size_t>(idx, MultiGameShell::kFh2PerkCount - 1u);
+  const int target_r = static_cast<int>(clamped / 5u);
+  const int target_c = static_cast<int>(clamped % 5u);
+  if (!perks.empty()) {
+    for (const auto& p : perks) {
+      if (p.row == target_r && p.col == target_c) {
+        return ResolvedFh2Perk{p.id, p.row, p.col, std::max(1, p.cost_sp), p.title, p.desc};
+      }
+    }
+    if (clamped < perks.size()) {
+      const auto& p = perks[clamped];
+      return ResolvedFh2Perk{p.id, target_r, target_c, std::max(1, p.cost_sp), p.title, p.desc};
+    }
+  }
+  const auto& fb = kFh2Perks[clamped];
+  return ResolvedFh2Perk{static_cast<int>(clamped), target_r, target_c, fb.cost_sp, fb.title, fb.effect_desc};
+}
+
+int fh2_perk_id_at(const std::vector<ShellFh2PerkEntry>& perks, size_t idx) {
+  const size_t clamped = std::min<size_t>(idx, MultiGameShell::kFh2PerkCount - 1u);
+  const int target_r = static_cast<int>(clamped / 5u);
+  const int target_c = static_cast<int>(clamped % 5u);
+  if (!perks.empty()) {
+    for (const auto& p : perks) {
+      if (p.row == target_r && p.col == target_c) return p.id;
+    }
+    if (clamped < perks.size()) return perks[clamped].id;
+  }
+  return static_cast<int>(clamped);
+}
+
+bool fh2_perk_unlocked_id(uint32_t mask, int perk_id) {
+  return perk_id >= 0 && perk_id < static_cast<int>(MultiGameShell::kFh2PerkCount) &&
+         ((mask & (1u << static_cast<uint32_t>(perk_id))) != 0u);
+}
+
 bool fh2_perk_unlocked(uint32_t mask, size_t idx) {
   return idx < MultiGameShell::kFh2PerkCount && ((mask & (1u << idx)) != 0u);
 }
 
-bool fh2_perk_adjacent_to_unlocked(uint32_t mask, size_t idx) {
-  if (idx >= MultiGameShell::kFh2PerkCount || fh2_perk_unlocked(mask, idx)) return false;
+bool fh2_perk_adjacent_to_unlocked_grid(const std::vector<ShellFh2PerkEntry>& perks, uint32_t mask, size_t idx) {
+  if (idx >= MultiGameShell::kFh2PerkCount) return false;
+  const int self_id = fh2_perk_id_at(perks, idx);
+  if (fh2_perk_unlocked_id(mask, self_id)) return false;
   const size_t r = idx / 5u;
   const size_t c = idx % 5u;
-  if (r > 0 && fh2_perk_unlocked(mask, (r - 1u) * 5u + c)) return true;
-  if (r + 1u < 5u && fh2_perk_unlocked(mask, (r + 1u) * 5u + c)) return true;
-  if (c > 0 && fh2_perk_unlocked(mask, r * 5u + (c - 1u))) return true;
-  if (c + 1u < 5u && fh2_perk_unlocked(mask, r * 5u + (c + 1u))) return true;
+  if (r > 0 && fh2_perk_unlocked_id(mask, fh2_perk_id_at(perks, (r - 1u) * 5u + c))) return true;
+  if (r + 1u < 5u && fh2_perk_unlocked_id(mask, fh2_perk_id_at(perks, (r + 1u) * 5u + c))) return true;
+  if (c > 0 && fh2_perk_unlocked_id(mask, fh2_perk_id_at(perks, r * 5u + (c - 1u)))) return true;
+  if (c + 1u < 5u && fh2_perk_unlocked_id(mask, fh2_perk_id_at(perks, r * 5u + (c + 1u)))) return true;
   return false;
 }
 
@@ -1073,6 +1186,8 @@ void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start
   fh2_career_events_.clear();
   fh2_starter_options_.clear();
   fh2_barn_finds_.clear();
+  fh2_perks_.clear();
+  fh2_pause_tab_ = 0;
   title_logo_uv_ = {0.0f, 0.0f, 0.0f, 0.0f};
   title_logo_aspect_ = 2.4f;
   has_title_logo_ = false;
@@ -1162,6 +1277,13 @@ void MultiGameShell::set_fh2_barn_finds(std::vector<Fh2BarnFindRow> barns) {
   fh2_barn_finds_ = std::move(barns);
   for (auto& b : fh2_barn_finds_) {
     if (!std::isfinite(b.restore_pct)) b.restore_pct = 0.0f;
+  }
+}
+
+void MultiGameShell::set_fh2_perks(std::vector<ShellFh2PerkEntry> perks) {
+  fh2_perks_ = std::move(perks);
+  for (auto& p : fh2_perks_) {
+    p.cost_sp = std::max(1, p.cost_sp);
   }
 }
 
@@ -1282,9 +1404,8 @@ ShellScreen MultiGameShell::parse_screen_arg(std::string_view s) {
     return ShellScreen::kPostRace;
   if (key == "livery" || key == "paint" || key == "vinyl" || key == "editor" || key == "liveryeditor")
     return ShellScreen::kLiveryEditor;
-  if (key == "perks" || key == "perk" || key == "skills" || key == "skill" || key == "wheelspin" ||
-      key == "wheelspins")
-    return ShellScreen::kPerks;
+  if (key == "perks" || key == "perk" || key == "skills" || key == "skill") return ShellScreen::kPerks;
+  if (key == "wheelspin" || key == "wheelspins" || key == "spin") return ShellScreen::kWheelspin;
   if (key == "starter" || key == "startercar" || key == "starter_car" || key == "starter-car" || key == "firstcar")
     return ShellScreen::kStarterCar;
   return ShellScreen::kHidden;
@@ -1312,6 +1433,8 @@ const char* MultiGameShell::screen_name(ShellScreen s) {
       return "PERKS";
     case ShellScreen::kStarterCar:
       return "STARTER CAR";
+    case ShellScreen::kWheelspin:
+      return "WHEELSPIN";
   }
   return "HIDDEN";
 }
@@ -1425,8 +1548,52 @@ void MultiGameShell::set_garage_buy_mode(bool buy_mode) {
   clamp_cursors();
 }
 
+void MultiGameShell::set_main_cursor(size_t idx) {
+  main_cursor_ = idx;
+  clamp_cursors();
+}
+
+void MultiGameShell::set_event_cursor(size_t idx) {
+  event_cursor_ = idx;
+  clamp_cursors();
+}
+
+void MultiGameShell::set_garage_cursor(size_t idx) {
+  garage_cursor_ = idx;
+  clamp_cursors();
+}
+
+void MultiGameShell::set_upgrade_cursor(size_t idx) {
+  upgrade_cursor_ = idx;
+  clamp_cursors();
+}
+
+void MultiGameShell::set_tuning_cursor(size_t idx) {
+  tuning_cursor_ = idx;
+  clamp_cursors();
+}
+
+void MultiGameShell::set_prerace_cursor(size_t idx) {
+  prerace_cursor_ = idx;
+  clamp_cursors();
+}
+
 void MultiGameShell::set_perk_cursor(size_t idx) {
   perk_cursor_ = std::min<size_t>(idx, kFh2PerkCount - 1u);
+}
+
+void MultiGameShell::set_starter_cursor(size_t idx) {
+  starter_cursor_ = idx;
+  clamp_cursors();
+}
+
+void MultiGameShell::set_fh2_pause_tab(int tab) {
+  const int clamped = std::clamp(tab, 0, 5);
+  if (fh2_pause_tab_ != clamped) {
+    fh2_pause_tab_ = clamped;
+    main_cursor_ = 0;
+  }
+  clamp_cursors();
 }
 
 std::string MultiGameShell::garage_make_filter() const {
@@ -1596,7 +1763,8 @@ std::vector<size_t> MultiGameShell::visible_garage_indices() const {
 }
 
 void MultiGameShell::clamp_cursors() {
-  const size_t menu_count = is_fh2() ? kFh2MainMenu.size() : 8u;
+  fh2_pause_tab_ = std::clamp(fh2_pause_tab_, 0, 5);
+  const size_t menu_count = is_fh2() ? fh2_pause_tab_items(fh2_pause_tab_).second : 8u;
   main_cursor_ = std::min<size_t>(main_cursor_, menu_count - 1u);
   if (has_fh2_career_events()) {
     event_cursor_ = std::min(event_cursor_, fh2_career_events_.size() - 1);
@@ -1887,60 +2055,217 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
 
   switch (screen_) {
     case ShellScreen::kMainMenu: {
-      const size_t kMenuCount = is_fh2() ? kFh2MainMenu.size() : 8u;
-      if (nav == ShellNavInput::kUp) {
+      const size_t kMenuCount = is_fh2() ? fh2_pause_tab_items(fh2_pause_tab_).second : 8u;
+      if (is_fh2() && nav == ShellNavInput::kTabNext) {
+        set_fh2_pause_tab((fh2_pause_tab_ + 1) % 6);
+        break;
+      }
+      if (is_fh2() && nav == ShellNavInput::kTabPrev) {
+        set_fh2_pause_tab((fh2_pause_tab_ + 5) % 6);
+        break;
+      }
+      if (nav == ShellNavInput::kUp || (is_fh2() && nav == ShellNavInput::kLeft)) {
         main_cursor_ = (main_cursor_ + kMenuCount - 1) % kMenuCount;
-      } else if (nav == ShellNavInput::kDown) {
+      } else if (nav == ShellNavInput::kDown || (is_fh2() && nav == ShellNavInput::kRight)) {
         main_cursor_ = (main_cursor_ + 1) % kMenuCount;
       } else if (nav == ShellNavInput::kBack) {
         close();
         res.start_race = true;
       } else if (nav == ShellNavInput::kConfirm) {
         if (is_fh2()) {
-          switch (main_cursor_) {
-            case 0:
-              open(ShellScreen::kEventPicker);
-              break;
-            case 1:
-            case 2: {
-              open(ShellScreen::kEventPicker);
-              if (has_fh2_career_events()) {
-                const std::string_view want = (main_cursor_ == 1) ? "roadtrip" : "bucketlist";
-                for (size_t idx = 0; idx < fh2_career_events_.size(); ++idx) {
-                  if (lower_ascii(fh2_career_events_[idx].mode) == want) {
-                    event_cursor_ = idx;
-                    break;
-                  }
+          auto focus_fh2_mode = [&](std::string_view want) {
+            open(ShellScreen::kEventPicker);
+            if (has_fh2_career_events()) {
+              for (size_t idx = 0; idx < fh2_career_events_.size(); ++idx) {
+                if (lower_ascii(fh2_career_events_[idx].mode) == want) {
+                  event_cursor_ = idx;
+                  break;
                 }
               }
-              break;
             }
-            case 3:
-              open(ShellScreen::kPerks);
+          };
+          switch (std::clamp(fh2_pause_tab_, 0, 5)) {
+            case 0:  // HOME
+              switch (main_cursor_) {
+                case 0:
+                  open(ShellScreen::kEventPicker);
+                  break;
+                case 1:
+                  focus_fh2_mode("roadtrip");
+                  break;
+                case 2:
+                  focus_fh2_mode("bucketlist");
+                  break;
+                case 3:
+                  open(ShellScreen::kPerks);
+                  break;
+                case 4:
+                  res.open_fh2_world_map = true;
+                  status_banner_ = "OPENING HORIZON WORLD MAP";
+                  close();
+                  break;
+                case 5:
+                  garage_tab_ = 0;
+                  open(ShellScreen::kGarage);
+                  break;
+                case 6:
+                  garage_tab_ = 1;
+                  open(ShellScreen::kGarage);
+                  break;
+                case 7:
+                  upgrade_tab_ = 0;
+                  open(ShellScreen::kUpgradeTuning);
+                  break;
+                case 8:
+                  open(ShellScreen::kLiveryEditor);
+                  break;
+                case 9:
+                  close();
+                  res.start_race = true;
+                  break;
+                default:
+                  break;
+              }
               break;
-            case 4:
-              res.open_fh2_world_map = true;
-              status_banner_ = "OPENING HORIZON WORLD MAP";
-              close();
+            case 1:  // MAP
+              switch (main_cursor_) {
+                case 0:
+                  res.open_fh2_world_map = true;
+                  status_banner_ = "OPENING HORIZON WORLD MAP";
+                  close();
+                  break;
+                case 1:
+                  focus_fh2_mode("roadtrip");
+                  break;
+                case 2:
+                  focus_fh2_mode("championship");
+                  break;
+                case 3:
+                  focus_fh2_mode("bucketlist");
+                  break;
+                case 4:
+                  focus_fh2_mode("showcase");
+                  break;
+                case 5:
+                  close();
+                  res.start_race = true;
+                  break;
+                default:
+                  break;
+              }
               break;
-            case 5:
-              garage_tab_ = 0;
-              open(ShellScreen::kGarage);
+            case 2:  // CARS
+              switch (main_cursor_) {
+                case 0:
+                  garage_tab_ = 1;
+                  open(ShellScreen::kGarage);
+                  break;
+                case 1:
+                  garage_tab_ = 0;
+                  open(ShellScreen::kGarage);
+                  break;
+                case 2:
+                  upgrade_tab_ = 0;
+                  open(ShellScreen::kUpgradeTuning);
+                  break;
+                case 3:
+                  open(ShellScreen::kLiveryEditor);
+                  break;
+                case 4:
+                  res.open_fh2_showroom = true;
+                  status_banner_ = "LAUNCHING HORIZON AUTOSHOW TURNTABLE";
+                  close();
+                  break;
+                case 5:
+                  close();
+                  res.start_race = true;
+                  break;
+                default:
+                  break;
+              }
               break;
-            case 6:
-              garage_tab_ = 1;
-              open(ShellScreen::kGarage);
+            case 3:  // SOCIAL
+              switch (main_cursor_) {
+                case 0:
+                  if (has_fh2_career_events()) {
+                    focus_fh2_mode("carmeet");
+                  } else {
+                    res.launch_fh2_mode = "carmeet";
+                    res.launch_fh2_id = 0;
+                    status_banner_ = "ENTERING HORIZON CAR MEET";
+                    close();
+                  }
+                  break;
+                case 1:
+                  focus_fh2_mode("showcase");
+                  break;
+                case 2:
+                  res.open_photo_mode = true;
+                  status_banner_ = "LAUNCHING PHOTO MODE";
+                  close();
+                  break;
+                case 3:
+                  open(ShellScreen::kEventPicker);
+                  break;
+                case 4:
+                  close();
+                  res.start_race = true;
+                  break;
+                default:
+                  break;
+              }
               break;
-            case 7:
-              upgrade_tab_ = 0;
-              open(ShellScreen::kUpgradeTuning);
+            case 4:  // PROGRESS
+              switch (main_cursor_) {
+                case 0:
+                  open(ShellScreen::kPerks);
+                  break;
+                case 1:
+                  open(ShellScreen::kWheelspin);
+                  break;
+                case 2:
+                  focus_fh2_mode("bucketlist");
+                  break;
+                case 3:
+                  focus_fh2_mode("championship");
+                  break;
+                case 4:
+                  focus_fh2_mode("showcase");
+                  break;
+                case 5:
+                  close();
+                  res.start_race = true;
+                  break;
+                default:
+                  break;
+              }
               break;
-            case 8:
-              open(ShellScreen::kLiveryEditor);
-              break;
-            case 9:
-              close();
-              res.start_race = true;
+            case 5:  // OPTIONS
+              switch (main_cursor_) {
+                case 0:
+                  res.open_controls = true;
+                  status_banner_ = "OPENING CONTROLS LAYOUT";
+                  close();
+                  break;
+                case 1:
+                  open(ShellScreen::kPreRace);
+                  break;
+                case 2:
+                  res.open_photo_mode = true;
+                  status_banner_ = "LAUNCHING PHOTO MODE";
+                  close();
+                  break;
+                case 3:
+                  upgrade_tab_ = 1;
+                  open(ShellScreen::kUpgradeTuning);
+                  break;
+                case 4:
+                  close();
+                  res.start_race = true;
+                  break;
+                default:
+                  break;
+              }
               break;
             default:
               break;
@@ -2077,8 +2402,14 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
         cycle_garage_make_filter(-1);
         break;
       }
-      if (nav == ShellNavInput::kRight) {
+      if (nav == ShellNavInput::kRight || nav == ShellNavInput::kFilter) {
         cycle_garage_make_filter(+1);
+        break;
+      }
+      if (is_fh2() && nav == ShellNavInput::kSecondary) {
+        res.open_fh2_showroom = true;
+        status_banner_ = "LAUNCHING HORIZON AUTOSHOW TURNTABLE";
+        close();
         break;
       }
       const auto vis = visible_garage_indices();
@@ -2222,6 +2553,10 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
         status_banner_ = "RESULTS SAVED - +" +
                          format_credits(post_race_.base_cr + post_race_.assist_bonus_cr + post_race_.clean_bonus_cr);
         open(ShellScreen::kMainMenu);
+      } else if (nav == ShellNavInput::kSecondary) {
+        res.restart_race = true;
+        status_banner_ = "RESTARTING RACE";
+        close();
       } else if (nav == ShellNavInput::kBack) {
         open(ShellScreen::kMainMenu);
       }
@@ -2394,28 +2729,50 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
         col = (col + 1u) % 5u;
         perk_cursor_ = row * 5u + col;
       } else if (nav == ShellNavInput::kConfirm) {
-        const auto& perk = kFh2Perks[idx];
-        if (fh2_perk_unlocked(context_.fh2_perks_mask, idx)) {
-          status_banner_ = std::string(perk.title) + " ALREADY UNLOCKED";
-        } else if (!fh2_perk_adjacent_to_unlocked(context_.fh2_perks_mask, idx)) {
+        const ResolvedFh2Perk perk = resolve_fh2_perk_at(fh2_perks_, idx);
+        if (fh2_perk_unlocked_id(context_.fh2_perks_mask, perk.id)) {
+          status_banner_ = perk.title + " ALREADY UNLOCKED";
+        } else if (!fh2_perk_adjacent_to_unlocked_grid(fh2_perks_, context_.fh2_perks_mask, idx)) {
           status_banner_ = "LOCKED - UNLOCK AN ADJACENT PERK FIRST";
         } else if (context_.fh2_skill_points < perk.cost_sp) {
           status_banner_ = "NEED " + std::to_string(perk.cost_sp) + " SP FOR " + perk.title;
         } else {
-          context_.fh2_perks_mask |= (1u << idx);
+          if (perk.id >= 0 && perk.id < static_cast<int>(kFh2PerkCount)) {
+            context_.fh2_perks_mask |= (1u << static_cast<uint32_t>(perk.id));
+          }
           context_.fh2_skill_points -= perk.cost_sp;
-          res.unlock_fh2_perk_id = static_cast<int>(idx);
+          res.unlock_fh2_perk_id = perk.id;
           res.save_requested = true;
-          status_banner_ = std::string("UNLOCKED PERK: ") + perk.title;
+          status_banner_ = "UNLOCKED PERK: " + perk.title;
         }
-      } else if (nav == ShellNavInput::kTabNext) {
+      } else if (nav == ShellNavInput::kFilter || nav == ShellNavInput::kTabNext) {
+        const bool open_wheelspin_screen = (nav == ShellNavInput::kFilter || !fh2_perks_.empty());
+        if (context_.fh2_pending_wheelspins > 0) {
+          --context_.fh2_pending_wheelspins;
+          res.spin_fh2_wheelspin = true;
+          res.save_requested = true;
+          status_banner_ = "SPINNING HORIZON WHEELSPIN!";
+          if (open_wheelspin_screen) {
+            open(ShellScreen::kWheelspin);
+          }
+        } else {
+          status_banner_ = "NO PENDING WHEELSPINS - LEVEL UP TO EARN SPINS";
+        }
+      }
+      break;
+    }
+
+    case ShellScreen::kWheelspin: {
+      if (nav == ShellNavInput::kBack) {
+        open(ShellScreen::kPerks);
+      } else if (nav == ShellNavInput::kConfirm) {
         if (context_.fh2_pending_wheelspins > 0) {
           --context_.fh2_pending_wheelspins;
           res.spin_fh2_wheelspin = true;
           res.save_requested = true;
           status_banner_ = "SPINNING HORIZON WHEELSPIN!";
         } else {
-          status_banner_ = "NO PENDING WHEELSPINS - LEVEL UP TO EARN SPINS";
+          open(ShellScreen::kPerks);
         }
       }
       break;
@@ -2462,7 +2819,7 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
 
   switch (screen_) {
     case ShellScreen::kMainMenu: {
-      const size_t items_cnt = is_fh2() ? kFh2MainMenu.size() : 8u;
+      const size_t items_cnt = is_fh2() ? fh2_pause_tab_items(fh2_pause_tab_).second : 8u;
       const float rx0 = 20.0f;
       const float ry0 = 68.0f;
       const float rw = std::min(372.0f, vw * 0.31f);
@@ -3091,6 +3448,20 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
       break;
     }
 
+    case ShellScreen::kWheelspin: {
+      const float mw = std::min(680.0f, vw - 64.0f);
+      const float mh = std::min(420.0f, vh - 128.0f);
+      const float mx0 = 0.5f * (vw - mw);
+      const float my0 = 0.5f * (vh - mh) + 8.0f;
+      const float btn_h = 56.0f;
+      const float btn_y0 = my0 + mh - 20.0f - btn_h;
+      if (point_in_rect(lx, ly, mx0 + 40.0f, btn_y0, mx0 + mw - 40.0f, btn_y0 + btn_h)) {
+        if (clicked) return handle_input(ShellNavInput::kConfirm);
+        return res;
+      }
+      break;
+    }
+
     case ShellScreen::kHidden:
       break;
   }
@@ -3141,6 +3512,108 @@ void MultiGameShell::render(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, std:
     case ShellScreen::kStarterCar:
       render_starter_car(out_ui, vw, vh);
       break;
+    case ShellScreen::kWheelspin: {
+      const uint32_t accent = accent_color();
+      const uint32_t magenta = ui::rgba(232, 48, 128, 255);
+      const uint32_t gold = ui::rgba(248, 186, 42, 255);
+      const float mw = std::min(680.0f, vw - 64.0f);
+      const float mh = std::min(420.0f, vh - 128.0f);
+      const float mx0 = 0.5f * (vw - mw);
+      const float my0 = 0.5f * (vh - mh) + 8.0f;
+      const float cx = mx0 + 0.5f * mw;
+
+      out_ui.shadow(mx0, my0, mx0 + mw, my0 + mh, ui::rgba(0, 0, 0, 165), 10.0f, 10.0f);
+      out_ui.rect(mx0, my0, mx0 + mw, my0 + mh, card_bg_top(), 10.0f, card_bg_bottom());
+      out_ui.frame(mx0, my0, mx0 + mw, my0 + mh, card_border_color(), 1.2f, 10.0f);
+      out_ui.rect(mx0 + 10.0f, my0, mx0 + mw - 10.0f, my0 + 4.0f, magenta, 2.0f, gold);
+
+      ui::TextStyle hdr{};
+      hdr.size = 20.0f;
+      hdr.color = gold;
+      hdr.align = ui::Align::kCenter;
+      hdr.font = ui::Font::kE;
+      draw_fitted_text(out_ui, cx, my0 + 24.0f, "HORIZON WHEELSPIN", hdr, mw - 48.0f, 12.0f);
+
+      const int pending_ws = std::max(0, context_.fh2_pending_wheelspins);
+      char pbuf[64];
+      std::snprintf(pbuf, sizeof(pbuf), "PENDING SPINS: %d", pending_ws);
+      ui::TextStyle pst{};
+      pst.size = 11.0f;
+      pst.color = ui::rgba(206, 222, 240, 240);
+      pst.align = ui::Align::kCenter;
+      pst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, cx, my0 + 58.0f, pbuf, pst, mw - 48.0f, 8.5f);
+
+      // 3-slot prize reel preview.
+      const float slot_y0 = my0 + 100.0f;
+      const float slot_h = 104.0f;
+      const float slot_gap = 14.0f;
+      const float slot_w = (mw - 80.0f - 2.0f * slot_gap) / 3.0f;
+      static constexpr std::array<const char*, 3> kWsTitles = {"50,000 CR", "HORIZON SUPERCAR", "100,000 CR"};
+      static constexpr std::array<const char*, 3> kWsTags = {"CREDITS", "FEATURED PRIZE", "JACKPOT"};
+      const std::array<uint32_t, 3> slot_cols = {ui::rgba(36, 180, 224, 220), magenta, accent};
+      for (size_t s = 0; s < 3u; ++s) {
+        const float sx0 = mx0 + 40.0f + static_cast<float>(s) * (slot_w + slot_gap);
+        out_ui.rect(sx0, slot_y0, sx0 + slot_w, slot_y0 + slot_h, ui::rgba(20, 28, 42, 238), 6.0f);
+        out_ui.rect(sx0, slot_y0, sx0 + slot_w, slot_y0 + 4.0f, slot_cols[s], 2.0f);
+        out_ui.frame(sx0, slot_y0, sx0 + slot_w, slot_y0 + slot_h, ui::fade(slot_cols[s], 0.80), 1.2f, 6.0f);
+
+        ui::TextStyle st1{};
+        st1.size = 12.0f;
+        st1.color = ui::rgba(252, 254, 255, 255);
+        st1.align = ui::Align::kCenter;
+        st1.font = ui::Font::kE;
+        draw_fitted_text(out_ui, sx0 + 0.5f * slot_w, slot_y0 + 34.0f, kWsTitles[s], st1, slot_w - 16.0f, 8.5f);
+
+        ui::TextStyle st2{};
+        st2.size = 8.5f;
+        st2.color = ui::rgba(176, 196, 218, 235);
+        st2.align = ui::Align::kCenter;
+        st2.font = ui::Font::kB;
+        draw_fitted_text(out_ui, sx0 + 0.5f * slot_w, slot_y0 + 62.0f, kWsTags[s], st2, slot_w - 16.0f, 7.0f);
+      }
+
+      // Last prize banner.
+      const float prize_y0 = slot_y0 + slot_h + 24.0f;
+      const float prize_h = 68.0f;
+      out_ui.rect(mx0 + 40.0f, prize_y0, mx0 + mw - 40.0f, prize_y0 + prize_h, ui::rgba(18, 24, 36, 238), 6.0f);
+      out_ui.frame(mx0 + 40.0f, prize_y0, mx0 + mw - 40.0f, prize_y0 + prize_h, ui::fade(gold, 0.55), 1.0f, 6.0f);
+      ui::TextStyle lhdr{};
+      lhdr.size = 8.8f;
+      lhdr.color = ui::rgba(162, 182, 206, 235);
+      lhdr.align = ui::Align::kCenter;
+      lhdr.font = ui::Font::kB;
+      draw_fitted_text(out_ui, cx, prize_y0 + 12.0f, "LAST WHEELSPIN REWARD", lhdr, mw - 104.0f, 7.2f);
+      const std::string last_prize = context_.fh2_last_wheelspin_label.empty()
+                                         ? std::string("PRESS ENTER TO SPIN FOR CREDITS & CARS")
+                                         : upper_ascii(context_.fh2_last_wheelspin_label);
+      ui::TextStyle lval{};
+      lval.size = 14.0f;
+      lval.color = context_.fh2_last_wheelspin_label.empty() ? ui::rgba(220, 232, 246, 245) : gold;
+      lval.align = ui::Align::kCenter;
+      lval.font = ui::Font::kE;
+      draw_fitted_text(out_ui, cx, prize_y0 + 34.0f, last_prize, lval, mw - 104.0f, 9.0f);
+
+      // Action CTA button.
+      const float btn_h = 56.0f;
+      const float btn_y0 = my0 + mh - 20.0f - btn_h;
+      if (pending_ws > 0) {
+        out_ui.rect(mx0 + 40.0f, btn_y0, mx0 + mw - 40.0f, btn_y0 + btn_h, magenta, 6.0f, gold);
+        out_ui.frame(mx0 + 40.0f, btn_y0, mx0 + mw - 40.0f, btn_y0 + btn_h, ui::rgba(255, 246, 214, 235), 1.6f, 6.0f);
+      } else {
+        out_ui.rect(mx0 + 40.0f, btn_y0, mx0 + mw - 40.0f, btn_y0 + btn_h, accent, 6.0f);
+        out_ui.frame(mx0 + 40.0f, btn_y0, mx0 + mw - 40.0f, btn_y0 + btn_h, ui::rgba(255, 255, 255, 165), 1.2f, 6.0f);
+      }
+      ui::TextStyle bst{};
+      bst.size = 13.5f;
+      bst.color = ui::rgba(255, 255, 255, 255);
+      bst.align = ui::Align::kCenter;
+      bst.font = ui::Font::kE;
+      draw_fitted_text(out_ui, cx, btn_y0 + 20.0f,
+                       pending_ws > 0 ? "[ENTER] SPIN HORIZON WHEELSPIN" : "[ENTER] RETURN TO PERKS", bst,
+                       mw - 104.0f, 9.5f);
+      break;
+    }
     case ShellScreen::kHidden:
       break;
   }
@@ -3395,6 +3868,9 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
     case ShellScreen::kStarterCar:
       legend = "[LEFT/RIGHT] CHOOSE   [ENTER] SELECT CAR";
       break;
+    case ShellScreen::kWheelspin:
+      legend = "[ENTER] SPIN / CONTINUE   [ESC] BACK TO PERKS";
+      break;
     case ShellScreen::kHidden:
       break;
   }
@@ -3478,9 +3954,10 @@ void MultiGameShell::render_stat_bars(ui::List& out_ui, float x, float y, float 
 void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std::string_view active_car_label) const {
   const uint32_t accent = accent_color();
   const uint32_t secondary = secondary_color();
+  const auto fh2_items = fh2_pause_tab_items(fh2_pause_tab_);
   const MenuItemSpec* items_ptr =
-      is_fh2() ? kFh2MainMenu.data() : (is_fm4() ? kFm4MainMenu.data() : kFm3MainMenu.data());
-  const size_t items_cnt = is_fh2() ? kFh2MainMenu.size() : (is_fm4() ? kFm4MainMenu.size() : kFm3MainMenu.size());
+      is_fh2() ? fh2_items.first : (is_fm4() ? kFm4MainMenu.data() : kFm3MainMenu.data());
+  const size_t items_cnt = is_fh2() ? fh2_items.second : (is_fm4() ? kFm4MainMenu.size() : kFm3MainMenu.size());
 
   // Left dark-glass vertical rail (keeps center 3D showroom/track wide open!).
   const float rx0 = 20.0f;
@@ -3504,7 +3981,10 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
   sub_st.color = is_fm4() ? secondary : ui::rgba(164, 184, 206, 235);
   sub_st.font = ui::Font::kB;
   const std::string sub_line = is_fh2()
-                                   ? std::string("SOUTHERN EUROPE FESTIVAL HUB")
+                                   ? (fh2_pause_tab_ == 0
+                                          ? std::string("SOUTHERN EUROPE FESTIVAL HUB")
+                                          : std::string("FESTIVAL PAUSE - ") +
+                                                kFh2PauseTabNames[static_cast<size_t>(std::clamp(fh2_pause_tab_, 0, 5))])
                                    : (is_fm4() ? format_fm4_status_line() : std::string("WORLD TOUR CAREER HUB"));
   draw_fitted_text(out_ui, rx0 + 18.0f, ry0 + 35.0f, sub_line, sub_st, rw - 32.0f, 7.5f);
   out_ui.rect(rx0 + 16.0f, ry0 + 54.0f, rx0 + rw - 16.0f, ry0 + 55.0f,
@@ -5933,10 +6413,10 @@ void MultiGameShell::render_perks(ui::List& out_ui, float vw, float vh) const {
     const float tx1 = tx0 + L.tile_w;
     const float ty1 = ty0 + L.tile_h;
 
-    const bool unlocked = fh2_perk_unlocked(context_.fh2_perks_mask, idx);
-    const bool available = fh2_perk_adjacent_to_unlocked(context_.fh2_perks_mask, idx);
+    const ResolvedFh2Perk perk = resolve_fh2_perk_at(fh2_perks_, idx);
+    const bool unlocked = fh2_perk_unlocked_id(context_.fh2_perks_mask, perk.id);
+    const bool available = fh2_perk_adjacent_to_unlocked_grid(fh2_perks_, context_.fh2_perks_mask, idx);
     const bool focused = (idx == focus_idx);
-    const auto& perk = kFh2Perks[idx];
 
     if (unlocked) {
       out_ui.rect(tx0, ty0, tx1, ty1, ui::rgba(208, 46, 118, 232), 6.0f, ui::rgba(232, 134, 24, 226));
@@ -6042,9 +6522,9 @@ void MultiGameShell::render_perks(ui::List& out_ui, float vw, float vh) const {
   out_ui.frame(L.cx0, L.cy0, L.cx0 + L.cw, L.cy1, card_border_color(), 1.0f, 8.0f);
   out_ui.rect(L.cx0 + L.cw - 4.0f, L.cy0, L.cx0 + L.cw, L.cy1, accent, 2.0f);
 
-  const auto& sel_perk = kFh2Perks[focus_idx];
-  const bool sel_unlocked = fh2_perk_unlocked(context_.fh2_perks_mask, focus_idx);
-  const bool sel_avail = fh2_perk_adjacent_to_unlocked(context_.fh2_perks_mask, focus_idx);
+  const ResolvedFh2Perk sel_perk = resolve_fh2_perk_at(fh2_perks_, focus_idx);
+  const bool sel_unlocked = fh2_perk_unlocked_id(context_.fh2_perks_mask, sel_perk.id);
+  const bool sel_avail = fh2_perk_adjacent_to_unlocked_grid(fh2_perks_, context_.fh2_perks_mask, focus_idx);
   const bool sel_afford = (context_.fh2_skill_points >= sel_perk.cost_sp);
 
   ui::TextStyle tag_st{};
@@ -6102,7 +6582,7 @@ void MultiGameShell::render_perks(ui::List& out_ui, float vw, float vh) const {
   desc_st.size = 9.5f;
   desc_st.color = ui::rgba(210, 224, 240, 242);
   desc_st.font = ui::Font::kB;
-  draw_wrapped_text(out_ui, L.cx0 + 18.0f, L.cy0 + 102.0f, sel_perk.effect_desc, desc_st, L.cw - 36.0f, 16.0f, 3, 7.5f);
+  draw_wrapped_text(out_ui, L.cx0 + 18.0f, L.cy0 + 102.0f, sel_perk.desc, desc_st, L.cw - 36.0f, 16.0f, 3, 7.5f);
 
   out_ui.rect(L.cx0 + 18.0f, L.cy0 + 166.0f, L.cx0 + L.cw - 18.0f, L.cy0 + 167.0f, ui::rgba(255, 255, 255, 28));
 
