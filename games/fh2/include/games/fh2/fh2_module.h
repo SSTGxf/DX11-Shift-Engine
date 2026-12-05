@@ -17,6 +17,19 @@
 
 namespace shift::games::fh2 {
 
+// Forza Horizon 2 edition / standalone variant (FH2-36).
+enum class Fh2EditionKind : uint8_t {
+  kBase = 0,
+  kFastAndFurious,
+};
+
+inline constexpr uint32_t kFh2BaseTitleId = 0x4D530AA4u;
+inline constexpr uint32_t kFh2FastAndFuriousTitleId = 0x4D530AB5u;
+
+// Detects whether the mounted VFS belongs to base Forza Horizon 2 (4D530AA4)
+// or the standalone Forza Horizon 2 Presents Fast & Furious (4D530AB5).
+Fh2EditionKind detect_fh2_edition(const shift::vfs::VirtualFileSystem& vfs);
+
 // Summary statistics returned by Fh2GameModule::mount_content / mount_title_update (FH2-14).
 struct Fh2MountStats {
   bool base_mounted = false;

@@ -28,6 +28,7 @@ enum class ShellScreen : uint8_t {
   kPostRace = 6,
   kLiveryEditor = 7,
   kPerks = 8,
+  kStarterCar = 9,
 };
 
 struct ShellCarEntry {
@@ -57,6 +58,37 @@ struct ShellEventEntry {
   uint64_t reward_cr = 15000;
   uint32_t reward_xp = 1200;
   bool completed = false;
+};
+
+struct Fh2CareerEventRow {
+  std::string mode;         // "championship", "roadtrip", "bucketlist", "showcase", "carmeet"
+  int64_t id = 0;
+  std::string category;     // "CHAMPIONSHIP", "ROAD TRIP", "BUCKET LIST", "SHOWCASE", "CAR MEET"
+  std::string title;
+  std::string subtitle;     // e.g. "NICE // 4 STAGES // MODERN SUPERCAR"
+  std::string reward_text;  // e.g. "25,000 CR"
+  bool completed = false;
+};
+
+struct Fh2StarterOption {
+  std::string media_name;
+  std::string display_name;
+  std::string make_name;
+  int year = 2000;
+  int pi = 550;
+  std::string class_letter = "B";
+  std::string desc;
+};
+
+struct Fh2BarnFindRow {
+  int index = 0;
+  std::string name;
+  std::string car_media;
+  std::string hub_name;
+  bool discovered = false;
+  bool restored = false;
+  bool claimed = false;
+  float restore_pct = 0.0f;
 };
 
 enum class ShellNavInput : uint8_t {
@@ -108,6 +140,10 @@ struct ShellStepResult {
   bool spin_fh2_wheelspin = false;  // true when user triggers a Horizon Wheelspin
   bool open_fh2_world_map = false;  // true when user selects WORLD MAP from Main Menu
   bool open_fh2_showroom = false;   // true when user launches uiautoshow turntable view
+  std::string launch_fh2_mode;      // "championship", "roadtrip", "bucketlist", "showcase", "carmeet"
+  int64_t launch_fh2_id = -1;       // championship id, hub index (0..5), or bucket list id (1..30)
+  std::string starter_car_media;    // chosen starter car media_name from ShellScreen::kStarterCar
+  int claim_barn_find_idx = -1;     // >= 0 when player claims a restored Barn Find in Garage/Events
 };
 
 struct PostRaceSummary {
@@ -201,6 +237,12 @@ class MultiGameShell {
   size_t catalog_car_count() const { return cars_.size(); }
   const ShellCarEntry* catalog_car(size_t idx) const { return idx < cars_.size() ? &cars_[idx] : nullptr; }
   void set_events(std::vector<ShellEventEntry> events);
+  void set_fh2_career_events(std::vector<Fh2CareerEventRow> rows);
+  const std::vector<Fh2CareerEventRow>& fh2_career_events() const { return fh2_career_events_; }
+  void set_fh2_starter_options(std::vector<Fh2StarterOption> opts);
+  const std::vector<Fh2StarterOption>& fh2_starter_options() const { return fh2_starter_options_; }
+  void set_fh2_barn_finds(std::vector<Fh2BarnFindRow> barns);
+  const std::vector<Fh2BarnFindRow>& fh2_barn_finds() const { return fh2_barn_finds_; }
   void set_tuning(const drive::MotorsportTuning& tuning);
   void set_assists(const DrivingAssistsConfig& assists);
   void set_post_race(const PostRaceSummary& summary);
@@ -212,6 +254,7 @@ class MultiGameShell {
   std::string format_fm4_status_line() const;
 
   void open(ShellScreen screen);
+  void open_starter_car_picker();
   void open_from_arg(std::string_view arg);
   void close();
   bool is_open() const { return screen_ != ShellScreen::kHidden; }
@@ -231,6 +274,7 @@ class MultiGameShell {
   size_t tuning_cursor() const { return tuning_cursor_; }
   size_t prerace_cursor() const { return prerace_cursor_; }
   size_t perk_cursor() const { return perk_cursor_; }
+  size_t starter_cursor() const { return starter_cursor_; }
   void set_perk_cursor(size_t idx);
   std::string garage_make_filter() const;
   void cycle_garage_make_filter(int delta = 1);
@@ -286,6 +330,9 @@ class MultiGameShell {
   };
 
   bool is_fh2() const;
+  bool has_fh2_career_events() const;
+  const std::vector<Fh2StarterOption>& effective_starter_options() const;
+  int first_claimable_barn_find_slot() const;
   uint32_t accent_color() const;
   uint32_t secondary_color() const;
   uint32_t card_bg_top() const;
@@ -319,6 +366,7 @@ class MultiGameShell {
   void render_post_race(ui::List& out_ui, float vw, float vh) const;
   void render_livery_editor(ui::List& out_ui, float vw, float vh) const;
   void render_perks(ui::List& out_ui, float vw, float vh) const;
+  void render_starter_car(ui::List& out_ui, float vw, float vh) const;
   void render_stat_bars(ui::List& out_ui, float x, float y, float width, const std::array<float, 5>& stats,
                         const std::array<float, 5>* preview_stats = nullptr) const;
 
@@ -337,6 +385,9 @@ class MultiGameShell {
 
   std::vector<ShellEventEntry> events_;
   size_t selected_event_idx_ = 0;
+  std::vector<Fh2CareerEventRow> fh2_career_events_;
+  std::vector<Fh2StarterOption> fh2_starter_options_;
+  std::vector<Fh2BarnFindRow> fh2_barn_finds_;
 
   drive::MotorsportTuning tuning_{};
   DrivingAssistsConfig assists_{};
@@ -354,6 +405,7 @@ class MultiGameShell {
   size_t tuning_cursor_ = 0;
   size_t prerace_cursor_ = 4;  // default focus on START RACE button
   size_t perk_cursor_ = 12;    // center (2,2) root perk tile in 5x5 FH2 grid
+  size_t starter_cursor_ = 0;  // highlighted starter car in ShellScreen::kStarterCar
 
   size_t livery_idx_ = 0;
   cars::livery::LiveryDocument livery_doc_{};

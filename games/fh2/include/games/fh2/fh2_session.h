@@ -4,17 +4,20 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
 #include "games/fh2/fh2_catalog.h"
 #include "games/fh2/fh2_challenges.h"
 #include "games/fh2/fh2_collectibles.h"
+#include "games/fh2/fh2_module.h"
 #include "games/fh2/fh2_navigation.h"
 #include "games/fh2/fh2_progression.h"
 #include "games/fh2/fh2_road_trip.h"
@@ -23,6 +26,67 @@
 #include "shift/vfs/vfs.h"
 
 namespace shift::games::fh2 {
+
+// FH2-21 Opening Sequence state machine stages.
+enum class Fh2OpeningStage : uint8_t {
+  kSplashIntros = 0,
+  kPressStart,
+  kToneVideo,
+  kHuracanArrivalDrive,
+  kStarterCarChoice,
+  kRoadTripBriefing,
+  kCompleted,
+};
+
+const char* to_string(Fh2OpeningStage stage);
+
+struct Fh2StarterCarOption {
+  std::string media_name;
+  std::string display_name;
+  std::string make_name;
+  int year = 2000;
+  int pi = 550;
+  std::string class_letter = "B";
+};
+
+class Fh2OpeningSequence {
+ public:
+  Fh2OpeningSequence();
+
+  void reset();
+  void mark_completed();
+
+  Fh2OpeningStage stage() const { return stage_; }
+  bool is_completed() const { return stage_ == Fh2OpeningStage::kCompleted; }
+  std::string active_video_vpath() const;
+  static std::string video_vpath_for_stage(Fh2OpeningStage stage);
+
+  const std::string& cover_car_media() const { return cover_car_media_; }
+  const std::vector<Fh2StarterCarOption>& starter_options() const { return starter_options_; }
+  int selected_starter_index() const { return selected_starter_index_; }
+  const Fh2StarterCarOption* selected_starter() const;
+
+  bool advance_stage();
+  bool select_starter_car(size_t idx, bool complete_immediately = true);
+
+ private:
+  Fh2OpeningStage stage_ = Fh2OpeningStage::kSplashIntros;
+  std::string cover_car_media_ = "LAM_Huracan_15";
+  std::vector<Fh2StarterCarOption> starter_options_;
+  int selected_starter_index_ = -1;
+};
+
+// FH2-36 Forza Horizon 2 Presents Fast & Furious standalone campaign event.
+struct Fh2FnfCampaignEvent {
+  int index = 0;
+  std::string title;
+  std::string hero_car_media;
+  std::string objective;
+  int64_t reward_cr = 15000;
+  bool completed = false;
+};
+
+std::vector<Fh2FnfCampaignEvent> build_fnf_campaign_events();
 
 struct Fh2VehicleInput {
   std::array<double, 3> position{0.0, 0.0, 0.0};
@@ -92,6 +156,11 @@ struct Fh2HudSummary {
 
   bool in_car_meet = false;
   std::string car_meet_hub;
+
+  Fh2OpeningStage opening_stage = Fh2OpeningStage::kCompleted;
+  Fh2EditionKind edition = Fh2EditionKind::kBase;
+  int fnf_events_completed = 0;
+  int fnf_events_total = 0;
 };
 
 class Fh2OpenWorldSession {
@@ -105,6 +174,20 @@ class Fh2OpenWorldSession {
   bool save(std::string* error = nullptr);
   Fh2SaveState export_save_state() const;
   Fh2HudSummary hud_summary() const;
+
+  // Opening sequence (FH2-21)
+  void start_opening_sequence();
+  bool select_starter_car(size_t idx);
+  Fh2OpeningSequence& opening() { return opening_; }
+  const Fh2OpeningSequence& opening() const { return opening_; }
+  const std::string& active_car_media() const { return active_car_media_; }
+
+  // Fast & Furious standalone campaign (FH2-36)
+  Fh2EditionKind edition() const { return edition_; }
+  const std::vector<Fh2FnfCampaignEvent>& fnf_events() const { return fnf_events_; }
+  bool complete_fnf_event(int idx);
+  size_t fnf_completed_count() const;
+  bool fnf_campaign_completed() const;
 
   // Mode triggers
   bool start_road_trip(int hub_idx);
@@ -162,7 +245,11 @@ class Fh2OpenWorldSession {
   garage::Garage garage_;
   std::map<int64_t, drive::MotorsportTuning> car_tunes_;
 
-  std::string active_car_media_ = "LAM_Huracan_14";
+  Fh2OpeningSequence opening_;
+  Fh2EditionKind edition_ = Fh2EditionKind::kBase;
+  std::vector<Fh2FnfCampaignEvent> fnf_events_;
+
+  std::string active_car_media_ = "LAM_Huracan_15";
   std::array<double, 3> last_pos_{0.0, 2.0, 0.0};
   double last_heading_ = 0.0;
   bool has_last_pos_ = false;

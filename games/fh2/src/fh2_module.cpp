@@ -167,7 +167,109 @@ fs::path resolve_ci(const fs::path& root, std::initializer_list<std::string_view
   return cur;
 }
 
+uint32_t read_u32_be(const uint8_t* p) {
+  return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+         (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+
+bool xex2_title_id_from_bytes(const std::vector<uint8_t>& buf, uint32_t& out_title_id) {
+  if (buf.size() < 0x18u || std::memcmp(buf.data(), "XEX2", 4) != 0) return false;
+  const uint32_t header_count = read_u32_be(buf.data() + 0x14u);
+  const uint32_t limit = std::min<uint32_t>(header_count, 64u);
+  for (uint32_t i = 0; i < limit; ++i) {
+    const size_t off = 0x18u + static_cast<size_t>(i) * 8u;
+    if (off + 8u > buf.size()) break;
+    const uint32_t key = read_u32_be(buf.data() + off);
+    const uint32_t val = read_u32_be(buf.data() + off + 4u);
+    if (key == 0x00040006u) {  // XEX2 Execution Info optional header
+      if (static_cast<size_t>(val) + 16u <= buf.size()) {
+        out_title_id = read_u32_be(buf.data() + static_cast<size_t>(val) + 12u);
+        return true;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+bool path_has_fnf_marker(std::string_view low_path) {
+  if (low_path.find("4d530ab5") != std::string_view::npos) return true;
+  if (low_path.find("fastandfurious") != std::string_view::npos ||
+      low_path.find("fast_and_furious") != std::string_view::npos ||
+      low_path.find("fast_furious") != std::string_view::npos) {
+    return true;
+  }
+  if (low_path.find("_fnf") != std::string_view::npos || low_path.find("/fnf/") != std::string_view::npos ||
+      low_path.find("/fnf_") != std::string_view::npos || low_path.find("/fnf.") != std::string_view::npos ||
+      low_path.rfind("fnf/", 0) == 0 || low_path.rfind("fnf_", 0) == 0) {
+    return true;
+  }
+  static constexpr std::string_view kFnfCarMarkers[] = {
+      "dod_chargerrt_70_fnf", "toy_supra_98_fnf",   "ply_roadrunner_70_fnf",   "nis_gtr_12_fnf",
+      "ply_cuda_70_fnf",      "jee_wrangler_13_fnf", "mas_ghiblis_14_fnf",     "dod_chargerrt_15_fnf",
+      "dod_challengerrt_15_fnf", "bug_veyronss_11_fnf",
+  };
+  for (std::string_view marker : kFnfCarMarkers) {
+    if (low_path.find(marker) != std::string_view::npos) return true;
+  }
+  return false;
+}
+
+bool is_edition_manifest_candidate(std::string_view low_path) {
+  const size_t slash = low_path.rfind('/');
+  const std::string_view base = (slash == std::string_view::npos) ? low_path : low_path.substr(slash + 1);
+  return base.find("manifest") != std::string_view::npos || base.find("titleid") != std::string_view::npos ||
+         base.find("title_id") != std::string_view::npos || base.find("edition") != std::string_view::npos ||
+         base.find("sku") != std::string_view::npos;
+}
+
 }  // namespace
+
+Fh2EditionKind detect_fh2_edition(const shift::vfs::VirtualFileSystem& vfs) {
+  // 1. Check Xbox 360 XEX2 Execution Info Title ID when default.xex is mounted.
+  if (vfs.exists("default.xex")) {
+    std::vector<uint8_t> hdr;
+    bool ok = vfs.read_file_range("default.xex", 0, 4096, hdr, nullptr);
+    if (!ok) {
+      const auto sz = vfs.file_size("default.xex");
+      if (!sz || *sz <= 65536u) {
+        ok = vfs.read_file("default.xex", hdr, nullptr);
+      }
+    }
+    uint32_t title_id = 0;
+    if (ok && xex2_title_id_from_bytes(hdr, title_id)) {
+      if (title_id == kFh2FastAndFuriousTitleId) return Fh2EditionKind::kFastAndFurious;
+    }
+  }
+
+  // 2. Scan mounted VFS paths for Title ID 4D530AB5, Fast & Furious directories, or _FnF hero cars.
+  const auto files = vfs.list_files("");
+  std::vector<std::string> manifest_candidates;
+  for (const auto& rel : files) {
+    if (path_has_fnf_marker(rel)) {
+      return Fh2EditionKind::kFastAndFurious;
+    }
+    if (is_edition_manifest_candidate(rel)) {
+      manifest_candidates.push_back(rel);
+    }
+  }
+
+  // 3. Inspect small manifest / title-id / edition files for 4D530AB5 or Fast & Furious markers.
+  for (const auto& rel : manifest_candidates) {
+    const auto sz = vfs.file_size(rel);
+    if (sz && *sz > 65536u) continue;
+    std::vector<uint8_t> raw;
+    if (!vfs.read_file(rel, raw, nullptr) || raw.size() > 65536u) continue;
+    const std::string text = lower_ascii(std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()));
+    if (text.find("4d530ab5") != std::string::npos || text.find("fastandfurious") != std::string::npos ||
+        text.find("fast_and_furious") != std::string::npos || text.find("fast & furious") != std::string::npos ||
+        text.find("presents fast") != std::string::npos) {
+      return Fh2EditionKind::kFastAndFurious;
+    }
+  }
+
+  return Fh2EditionKind::kBase;
+}
 
 Fh2GameModule::Fh2GameModule()
     : desc_(make_fh2_descriptor()),

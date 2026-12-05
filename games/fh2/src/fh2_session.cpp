@@ -8,7 +8,144 @@ namespace {
 
 constexpr double kMpsToMph = 2.2369362920544;
 
+int class_id_from_letter(std::string_view letter) {
+  if (letter == "D") return 1;
+  if (letter == "C") return 2;
+  if (letter == "B") return 3;
+  if (letter == "A") return 4;
+  if (letter == "S1") return 5;
+  if (letter == "S2") return 6;
+  if (letter == "X") return 7;
+  return 3;
+}
+
 }  // namespace
+
+const char* to_string(Fh2OpeningStage stage) {
+  switch (stage) {
+    case Fh2OpeningStage::kSplashIntros:
+      return "SplashIntros";
+    case Fh2OpeningStage::kPressStart:
+      return "PressStart";
+    case Fh2OpeningStage::kToneVideo:
+      return "ToneVideo";
+    case Fh2OpeningStage::kHuracanArrivalDrive:
+      return "HuracanArrivalDrive";
+    case Fh2OpeningStage::kStarterCarChoice:
+      return "StarterCarChoice";
+    case Fh2OpeningStage::kRoadTripBriefing:
+      return "RoadTripBriefing";
+    case Fh2OpeningStage::kCompleted:
+      return "Completed";
+  }
+  return "Completed";
+}
+
+Fh2OpeningSequence::Fh2OpeningSequence() {
+  starter_options_ = {
+      Fh2StarterCarOption{"CHE_CamaroSS_69", "1969 Chevrolet Camaro SS", "Chevrolet", 1969, 539, "C"},
+      Fh2StarterCarOption{"BMW_Z4_11", "2011 BMW Z4 sDrive35is", "BMW", 2011, 662, "B"},
+      Fh2StarterCarOption{"TOY_SupraRZ_98", "1998 Toyota Supra RZ", "Toyota", 1998, 611, "B"},
+  };
+}
+
+void Fh2OpeningSequence::reset() {
+  stage_ = Fh2OpeningStage::kSplashIntros;
+  selected_starter_index_ = -1;
+}
+
+void Fh2OpeningSequence::mark_completed() { stage_ = Fh2OpeningStage::kCompleted; }
+
+std::string Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage stage) {
+  switch (stage) {
+    case Fh2OpeningStage::kSplashIntros:
+      return "Media/ui/Videos/splash_intros/Forza_Intro.wmv";
+    case Fh2OpeningStage::kPressStart:
+      return "Media/ui/Videos/PressStart.wmv";
+    case Fh2OpeningStage::kToneVideo:
+      return "Media/ui/Videos/anthem/ToneVideo.wmv";
+    case Fh2OpeningStage::kRoadTripBriefing:
+      return "Media/ui/Videos/anthem/FestivalArrive.wmv";
+    case Fh2OpeningStage::kHuracanArrivalDrive:
+    case Fh2OpeningStage::kStarterCarChoice:
+    case Fh2OpeningStage::kCompleted:
+      return {};
+  }
+  return {};
+}
+
+std::string Fh2OpeningSequence::active_video_vpath() const { return video_vpath_for_stage(stage_); }
+
+const Fh2StarterCarOption* Fh2OpeningSequence::selected_starter() const {
+  if (selected_starter_index_ < 0 ||
+      static_cast<size_t>(selected_starter_index_) >= starter_options_.size()) {
+    return nullptr;
+  }
+  return &starter_options_[static_cast<size_t>(selected_starter_index_)];
+}
+
+bool Fh2OpeningSequence::advance_stage() {
+  switch (stage_) {
+    case Fh2OpeningStage::kSplashIntros:
+      stage_ = Fh2OpeningStage::kPressStart;
+      return true;
+    case Fh2OpeningStage::kPressStart:
+      stage_ = Fh2OpeningStage::kToneVideo;
+      return true;
+    case Fh2OpeningStage::kToneVideo:
+      stage_ = Fh2OpeningStage::kHuracanArrivalDrive;
+      return true;
+    case Fh2OpeningStage::kHuracanArrivalDrive:
+      stage_ = Fh2OpeningStage::kStarterCarChoice;
+      return true;
+    case Fh2OpeningStage::kStarterCarChoice:
+      stage_ = Fh2OpeningStage::kRoadTripBriefing;
+      return true;
+    case Fh2OpeningStage::kRoadTripBriefing:
+      stage_ = Fh2OpeningStage::kCompleted;
+      return true;
+    case Fh2OpeningStage::kCompleted:
+      return false;
+  }
+  return false;
+}
+
+bool Fh2OpeningSequence::select_starter_car(size_t idx, bool complete_immediately) {
+  if (idx >= starter_options_.size() || stage_ == Fh2OpeningStage::kCompleted) {
+    return false;
+  }
+  selected_starter_index_ = static_cast<int>(idx);
+  stage_ = Fh2OpeningStage::kRoadTripBriefing;
+  if (complete_immediately) {
+    stage_ = Fh2OpeningStage::kCompleted;
+  }
+  return true;
+}
+
+std::vector<Fh2FnfCampaignEvent> build_fnf_campaign_events() {
+  return {
+      Fh2FnfCampaignEvent{0, "Tej's Call: Charger Delivery", "DOD_ChargerRT_70_FnF",
+                          "Drive the 1970 Dodge Charger R/T to Tej's Nice garage", 15000, false},
+      Fh2FnfCampaignEvent{1, "Street Sprint: Supra Showdown", "TOY_Supra_98_FnF",
+                          "Win the coastal street sprint in the 1998 Toyota Supra", 18000, false},
+      Fh2FnfCampaignEvent{2, "Muscle Run: Road Runner", "PLY_RoadRunner_70_FnF",
+                          "Outrun the rival crew in the 1970 Plymouth Road Runner", 20000, false},
+      Fh2FnfCampaignEvent{3, "Midnight Skyline: GT-R", "NIS_GTR_12_FnF",
+                          "Beat the Saint-Martin street circuit in the 2012 Nissan GT-R", 22000, false},
+      Fh2FnfCampaignEvent{4, "Canyon Clash: Plymouth Cuda", "PLY_Cuda_70_FnF",
+                          "Conquer the Sisteron mountain sprint in the 1970 Plymouth Cuda", 25000, false},
+      Fh2FnfCampaignEvent{5, "Off-Road Rescue: Wrangler", "JEE_Wrangler_13_FnF",
+                          "Run cross-country through the vineyards in the 2013 Jeep Wrangler Unlimited", 28000, false},
+      Fh2FnfCampaignEvent{6, "Riviera Pursuit: Ghibli S", "MAS_GhibliS_14_FnF",
+                          "Clear the coastal pursuit in the 2014 Maserati Ghibli S", 30000, false},
+      Fh2FnfCampaignEvent{7, "Modern Muscle: 2015 Charger", "DOD_ChargerRT_15_FnF",
+                          "Defeat the Nice highway racers in the 2015 Dodge Charger R/T", 35000, false},
+      Fh2FnfCampaignEvent{8, "Airstrip Drag: Challenger R/T", "DOD_ChallengerRT_15_FnF",
+                          "Win the airstrip showdown in the 2015 Dodge Challenger R/T", 40000, false},
+      Fh2FnfCampaignEvent{9, "Horizon Finale: Veyron Heist", "BUG_VeyronSS_11_FnF",
+                          "Beat the cargo plane finale in the 2011 Bugatti Veyron Super Sport", 100000, false},
+  };
+}
 
 bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& state_root,
                                std::string* error) {
@@ -39,7 +176,15 @@ bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const s
 
   garage_ = garage::Garage{};
   car_tunes_.clear();
-  active_car_media_ = "LAM_Huracan_14";
+  opening_.reset();
+  edition_ = detect_fh2_edition(vfs);
+  if (edition_ == Fh2EditionKind::kFastAndFurious) {
+    fnf_events_ = build_fnf_campaign_events();
+    active_car_media_ = fnf_events_.front().hero_car_media;
+  } else {
+    fnf_events_.clear();
+    active_car_media_ = "LAM_Huracan_15";
+  }
   if (!catalog_.hubs.empty()) {
     last_pos_ = catalog_.hubs.front().position;
   }
@@ -50,6 +195,7 @@ bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const s
     std::string load_err;
     if (load_fh2_state(state_root_, loaded, &load_err)) {
       apply_save_state(loaded);
+      opening_.mark_completed();
     } else if (!load_err.empty()) {
       if (error) *error = load_err;
       return false;
@@ -344,7 +490,92 @@ Fh2HudSummary Fh2OpenWorldSession::hud_summary() const {
 
   hud.in_car_meet = car_meets_.in_car_meet();
   hud.car_meet_hub = car_meets_.active_hub_key();
+
+  hud.opening_stage = opening_.stage();
+  hud.edition = edition_;
+  hud.fnf_events_completed = static_cast<int>(fnf_completed_count());
+  hud.fnf_events_total = static_cast<int>(fnf_events_.size());
   return hud;
+}
+
+void Fh2OpenWorldSession::start_opening_sequence() {
+  opening_.reset();
+  active_car_media_ = opening_.cover_car_media();
+  last_pos_ = {0.0, 2.0, 0.0};
+  last_heading_ = 0.0;
+  has_last_pos_ = true;
+}
+
+bool Fh2OpenWorldSession::select_starter_car(size_t idx) {
+  if (!opening_.select_starter_car(idx, true)) {
+    return false;
+  }
+  const Fh2StarterCarOption* chosen = opening_.selected_starter();
+  if (!chosen) return false;
+
+  const std::map<std::string, int64_t> stock;
+  const int64_t starter_car_id = 2101 + static_cast<int64_t>(idx);
+  const double raw_pi = static_cast<double>(chosen->pi) / 1000.0;
+  const int class_id = class_id_from_letter(chosen->class_letter);
+  int64_t new_gid = 0;
+  (void)garage::award_prize_car(garage_, starter_car_id, raw_pi, class_id, 0, stock, &new_gid, true);
+  active_car_media_ = chosen->media_name;
+
+  // Kick off the initial Horizon Road Trip to Nice.
+  int nice_idx = -1;
+  const auto& hubs = road_trip_.hubs();
+  for (size_t i = 0; i < hubs.size(); ++i) {
+    if (hubs[i].key == "nice") {
+      nice_idx = static_cast<int>(i);
+      break;
+    }
+  }
+  if (nice_idx < 0 && !hubs.empty()) nice_idx = 0;
+  if (nice_idx >= 0) {
+    (void)start_road_trip(nice_idx);
+  }
+  return true;
+}
+
+bool Fh2OpenWorldSession::complete_fnf_event(int idx) {
+  if (idx < 0 || static_cast<size_t>(idx) >= fnf_events_.size()) return false;
+  auto& ev = fnf_events_[static_cast<size_t>(idx)];
+  if (ev.completed) return false;
+
+  ev.completed = true;
+  if (ev.reward_cr > 0) {
+    progression_.add_credits(ev.reward_cr, true);
+  }
+  (void)progression_.add_xp(2500, true);
+  active_car_media_ = ev.hero_car_media;
+
+  const int64_t hero_car_id = 9000 + static_cast<int64_t>(idx);
+  bool already_owned = false;
+  for (const auto& c : garage_.cars) {
+    if (c.car_id == hero_car_id) {
+      garage_.selected = c.id;
+      already_owned = true;
+      break;
+    }
+  }
+  if (!already_owned) {
+    const std::map<std::string, int64_t> stock;
+    int64_t gid = 0;
+    (void)garage::award_prize_car(garage_, hero_car_id, 0.78, 5, 0, stock, &gid, true);
+  }
+  return true;
+}
+
+size_t Fh2OpenWorldSession::fnf_completed_count() const {
+  size_t count = 0;
+  for (const auto& ev : fnf_events_) {
+    if (ev.completed) ++count;
+  }
+  return count;
+}
+
+bool Fh2OpenWorldSession::fnf_campaign_completed() const {
+  return !fnf_events_.empty() && fnf_completed_count() == fnf_events_.size();
 }
 
 bool Fh2OpenWorldSession::start_road_trip(int hub_idx) {

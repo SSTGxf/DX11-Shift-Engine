@@ -1347,6 +1347,165 @@ void test_fh2_15_post_processing_zones() {
   CHECK(std::fabs(via_iface.warmth - 0.08f) < 1e-4f);
 }
 
+std::vector<uint8_t> make_synthetic_xex2_header(uint32_t title_id) {
+  std::vector<uint8_t> buf(0x60u, 0u);
+  std::memcpy(buf.data(), "XEX2", 4);
+  auto wr_be = [&](size_t off, uint32_t v) {
+    buf[off] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+    buf[off + 1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    buf[off + 2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    buf[off + 3] = static_cast<uint8_t>(v & 0xFFu);
+  };
+  wr_be(0x14u, 1u);           // 1 optional header
+  wr_be(0x18u, 0x00040006u);  // Execution Info key
+  wr_be(0x1Cu, 0x30u);        // Execution Info offset
+  wr_be(0x3Cu, title_id);     // title_id at offset + 12
+  return buf;
+}
+
+void test_fh2_21_opening_sequence() {
+  TempDir tmp("opening_seq");
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(make_synthetic_fh2_mount(), shift::vfs::MountLayer::kBaseDisc);
+
+  fh2::Fh2OpenWorldSession session;
+  std::string err;
+  CHECK(session.init(vfs, tmp.path, &err));
+  CHECK(session.initialized());
+
+  session.start_opening_sequence();
+  CHECK(session.opening().stage() == fh2::Fh2OpeningStage::kSplashIntros);
+  CHECK(!session.opening().is_completed());
+  CHECK(session.opening().active_video_vpath() == "Media/ui/Videos/splash_intros/Forza_Intro.wmv");
+  CHECK(session.opening().cover_car_media() == "LAM_Huracan_15");
+  CHECK(session.active_car_media() == "LAM_Huracan_15");
+
+  CHECK(session.opening().advance_stage());
+  CHECK(session.opening().stage() == fh2::Fh2OpeningStage::kPressStart);
+  CHECK(session.opening().active_video_vpath() == "Media/ui/Videos/PressStart.wmv");
+
+  CHECK(session.opening().advance_stage());
+  CHECK(session.opening().stage() == fh2::Fh2OpeningStage::kToneVideo);
+  CHECK(session.opening().active_video_vpath() == "Media/ui/Videos/anthem/ToneVideo.wmv");
+
+  CHECK(session.opening().advance_stage());
+  CHECK(session.opening().stage() == fh2::Fh2OpeningStage::kHuracanArrivalDrive);
+  CHECK(session.opening().active_video_vpath().empty());
+  CHECK(session.opening().cover_car_media() == "LAM_Huracan_15");
+
+  CHECK(session.opening().advance_stage());
+  CHECK(session.opening().stage() == fh2::Fh2OpeningStage::kStarterCarChoice);
+  const auto& starters = session.opening().starter_options();
+  CHECK(starters.size() == 3u);
+  CHECK(starters[0].media_name == "CHE_CamaroSS_69" && starters[0].year == 1969);
+  CHECK(starters[1].media_name == "BMW_Z4_11" && starters[1].year == 2011);
+  CHECK(starters[2].media_name == "TOY_SupraRZ_98" && starters[2].year == 1998);
+  CHECK(fh2::Fh2OpeningSequence::video_vpath_for_stage(fh2::Fh2OpeningStage::kRoadTripBriefing) ==
+        "Media/ui/Videos/anthem/FestivalArrive.wmv");
+
+  // Out-of-bounds starter index rejected.
+  CHECK(!session.select_starter_car(99));
+
+  // Selecting starter 0 (1969 Camaro SS) adds car to garage, activates it, kicks off Nice Road Trip, and completes.
+  const size_t garage_before = session.garage().cars.size();
+  CHECK(session.select_starter_car(0));
+  CHECK(session.opening().is_completed());
+  CHECK(session.opening().stage() == fh2::Fh2OpeningStage::kCompleted);
+  CHECK(session.opening().selected_starter() != nullptr);
+  CHECK(session.opening().selected_starter()->media_name == "CHE_CamaroSS_69");
+  CHECK(session.active_car_media() == "CHE_CamaroSS_69");
+  CHECK(session.garage().cars.size() == garage_before + 1u);
+  CHECK(session.garage().selected_car() != nullptr);
+  CHECK(session.road_trip().state().active);
+  CHECK(session.road_trip().active_hub() != nullptr);
+  CHECK(session.road_trip().active_hub()->key == "nice");
+  CHECK(session.road_trip().state().distance_remaining_m > 100.0);
+
+  // Completed sequence refuses further stage advance or re-selection.
+  CHECK(!session.opening().advance_stage());
+  CHECK(!session.select_starter_car(1));
+
+  // Standalone sequence inspection of kRoadTripBriefing video path before final completion.
+  fh2::Fh2OpeningSequence standalone;
+  CHECK(standalone.select_starter_car(2, false));
+  CHECK(standalone.stage() == fh2::Fh2OpeningStage::kRoadTripBriefing);
+  CHECK(standalone.active_video_vpath() == "Media/ui/Videos/anthem/FestivalArrive.wmv");
+  CHECK(standalone.advance_stage());
+  CHECK(standalone.is_completed());
+}
+
+void test_fh2_36_fast_and_furious_standalone() {
+  CHECK(fh2::kFh2BaseTitleId == 0x4D530AA4u);
+  CHECK(fh2::kFh2FastAndFuriousTitleId == 0x4D530AB5u);
+
+  // 1. Base FH2 VFS defaults cleanly to kBase.
+  {
+    shift::vfs::VirtualFileSystem base_vfs;
+    auto mem = make_synthetic_fh2_mount();
+    mem->add_file("default.xex", make_synthetic_xex2_header(fh2::kFh2BaseTitleId));
+    base_vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+    CHECK(fh2::detect_fh2_edition(base_vfs) == fh2::Fh2EditionKind::kBase);
+  }
+
+  // 2. Detection via Title ID 4D530AB5 manifest file.
+  {
+    shift::vfs::VirtualFileSystem fnf_manifest_vfs;
+    auto mem = make_synthetic_fh2_mount();
+    mem->add_text("title.manifest", "TitleID=4D530AB5\nName=Forza Horizon 2 Presents Fast & Furious\n");
+    fnf_manifest_vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+    CHECK(fh2::detect_fh2_edition(fnf_manifest_vfs) == fh2::Fh2EditionKind::kFastAndFurious);
+  }
+
+  // 3. Detection via F&F hero car media asset path.
+  {
+    shift::vfs::VirtualFileSystem fnf_car_vfs;
+    auto mem = make_synthetic_fh2_mount();
+    mem->add_file("media/cars/DOD_ChargerRT_70_FnF/car.zip", str_bytes("fnf_car"));
+    fnf_car_vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+    CHECK(fh2::detect_fh2_edition(fnf_car_vfs) == fh2::Fh2EditionKind::kFastAndFurious);
+  }
+
+  // 4. Detection via XEX2 4D530AB5 header + full 10/10 Tej Parker standalone campaign completion.
+  TempDir tmp("fnf_campaign");
+  shift::vfs::VirtualFileSystem fnf_vfs;
+  auto mem = make_synthetic_fh2_mount();
+  mem->add_file("default.xex", make_synthetic_xex2_header(fh2::kFh2FastAndFuriousTitleId));
+  fnf_vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+  CHECK(fh2::detect_fh2_edition(fnf_vfs) == fh2::Fh2EditionKind::kFastAndFurious);
+
+  fh2::Fh2OpenWorldSession session;
+  std::string err;
+  CHECK(session.init(fnf_vfs, tmp.path, &err));
+  CHECK(session.edition() == fh2::Fh2EditionKind::kFastAndFurious);
+  CHECK(session.fnf_events().size() == 10u);
+  CHECK(session.fnf_completed_count() == 0u);
+  CHECK(!session.fnf_campaign_completed());
+  CHECK(session.fnf_events()[0].hero_car_media == "DOD_ChargerRT_70_FnF");
+  CHECK(session.fnf_events()[1].hero_car_media == "TOY_Supra_98_FnF");
+  CHECK(session.fnf_events()[9].hero_car_media == "BUG_VeyronSS_11_FnF");
+
+  CHECK(!session.complete_fnf_event(-1));
+  CHECK(!session.complete_fnf_event(10));
+
+  const int64_t start_credits = session.progression().credits();
+  int64_t expected_reward_sum = 0;
+  for (int i = 0; i < 10; ++i) {
+    expected_reward_sum += session.fnf_events()[static_cast<size_t>(i)].reward_cr;
+    CHECK(session.complete_fnf_event(i));
+    CHECK(session.fnf_events()[static_cast<size_t>(i)].completed);
+    CHECK(!session.complete_fnf_event(i));  // idempotent
+  }
+  CHECK(session.fnf_completed_count() == 10u);
+  CHECK(session.fnf_campaign_completed());
+  CHECK(session.progression().credits() >= start_credits + expected_reward_sum);
+  CHECK(session.active_car_media() == "BUG_VeyronSS_11_FnF");
+
+  const auto hud = session.hud_summary();
+  CHECK(hud.edition == fh2::Fh2EditionKind::kFastAndFurious);
+  CHECK(hud.fnf_events_completed == 10);
+  CHECK(hud.fnf_events_total == 10);
+}
+
 int run_corpus() {
   const char* iso_env = std::getenv("SHIFT_FH2_ISO");
   if (!iso_env || !*iso_env) iso_env = std::getenv("SHIFT_FH2_ROOT");
@@ -1452,6 +1611,8 @@ int main(int argc, char** argv) {
   test_fh2_14_16_tu2_stfs_and_offroad_surfaces();
   test_fh2_24_showcases_and_festival_banners();
   test_fh2_15_post_processing_zones();
+  test_fh2_21_opening_sequence();
+  test_fh2_36_fast_and_furious_standalone();
 
   if (g_failures) {
     std::fprintf(stderr, "fh2_gameplay_tests: %d failure(s)\n", g_failures);

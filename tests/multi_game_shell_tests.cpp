@@ -210,11 +210,14 @@ int main() {
   check(MultiGameShell::parse_screen_arg("liveryeditor") == ShellScreen::kLiveryEditor, "parse liveryeditor");
   check(MultiGameShell::parse_screen_arg("perks") == ShellScreen::kPerks, "parse perks -> kPerks");
   check(MultiGameShell::parse_screen_arg("SKILLS") == ShellScreen::kPerks, "parse SKILLS -> kPerks");
+  check(MultiGameShell::parse_screen_arg("starter") == ShellScreen::kStarterCar, "parse starter -> kStarterCar");
+  check(MultiGameShell::parse_screen_arg("startercar") == ShellScreen::kStarterCar, "parse startercar -> kStarterCar");
   check(MultiGameShell::parse_screen_arg("none") == ShellScreen::kHidden, "parse none");
   check(std::string(MultiGameShell::screen_name(ShellScreen::kMainMenu)) == "MAIN MENU", "screen_name main");
   check(std::string(MultiGameShell::screen_name(ShellScreen::kLiveryEditor)) == "LIVERY EDITOR",
         "screen_name livery editor");
   check(std::string(MultiGameShell::screen_name(ShellScreen::kPerks)) == "PERKS", "screen_name perks");
+  check(std::string(MultiGameShell::screen_name(ShellScreen::kStarterCar)) == "STARTER CAR", "screen_name starter car");
 
   // 2. PI -> Class mapping across FM3 (F..R1) and FH2 (D..X).
   check(MultiGameShell::class_letter_for_pi("fm3", 150) == "F", "FM3 PI 150 -> F");
@@ -1341,6 +1344,148 @@ int main() {
             res_idx == 0 ? "720p FH2 Garage click 3D Autoshow Turntable emits open_fh2_showroom"
                          : "1440p FH2 Garage click 3D Autoshow Turntable emits open_fh2_showroom");
     }
+  }
+
+  // 14. FH2 Live Career Events Launch, Starter Car Choice (ShellScreen::kStarterCar), Barn Find Summary & Claim,
+  //     and HiDPI 720p/1440p Geometry + Pointer Hit-Testing.
+  {
+    MultiGameShell fh2c;
+    fh2c.init("fh2", "FH2", /*start_credits=*/95000, /*start_level=*/3, /*start_xp=*/6200);
+    fh2c.set_catalog_cars(make_fh2_cars());
+
+    std::vector<Fh2CareerEventRow> career_rows = {
+        {"championship", 101, "CHAMPIONSHIP", "RIVIERA MODERN SUPERCAR", "NICE // 4 STAGES // MODERN SUPERCAR",
+         "25,000 CR", false},
+        {"roadtrip", 2, "ROAD TRIP", "SISTERON ALPINE CONVOY", "NICE -> SISTERON // OPEN ROAD CONVOY", "15,000 CR",
+         false},
+        {"bucketlist", 7, "BUCKET LIST", "COTE D'AZUR SPEED ZONE", "BUCKET LIST #7 // CLASS S1", "18,000 CR", true},
+        {"showcase", 4, "SHOWCASE", "JET FIGHTER COASTAL SHOWDOWN", "CASTELLETTO // SPECIAL SHOWCASE", "50,000 CR",
+         false},
+        {"carmeet", 1, "CAR MEET", "NICE HARBOUR CAR MEET", "SHOWDOWN & TUNING MEET", "10,000 CR", false},
+    };
+    fh2c.set_fh2_career_events(career_rows);
+    check(fh2c.fh2_career_events().size() == 5, "set_fh2_career_events stores 5 FH2 career rows");
+
+    std::vector<Fh2BarnFindRow> barns = {
+        {0, "1968 Alfa Romeo 33 Stradale", "ALF_33Stradale_68", "Castelletto", true, true, false, 1.0f},
+        {1, "1973 Renault Alpine A110 1600S", "REN_AlpineA110_73", "Nice", true, false, false, 0.45f},
+        {2, "1961 Jaguar E-Type S1", "JAG_EType_61", "Sisteron", false, false, false, 0.0f},
+        {3, "1962 Ferrari 250 GT Berlinetta", "FER_250GT_62", "Montellino", false, false, false, 0.0f},
+        {4, "1956 Ford F-100", "FOR_F100_56", "San Giovanni", false, false, false, 0.0f},
+        {5, "1981 Volkswagen Scirocco S", "VOL_SciroccoS_81", "Saint-Martin", false, false, false, 0.0f},
+        {6, "1967 Lamborghini Miura P400", "LAM_Miura_67", "Castelletto", false, false, false, 0.0f},
+        {7, "1965 Alfa Romeo Giulia TZ2", "ALF_GiuliaTZ2_65", "Nice", false, false, false, 0.0f},
+        {8, "1970 Ferrari 365 GTB/4", "FER_365GTB4_70", "Sisteron", false, false, false, 0.0f},
+        {9, "1954 Mercedes-Benz 300 SL", "MER_300SL_54", "Montellino", false, false, false, 0.0f},
+    };
+    fh2c.set_fh2_barn_finds(barns);
+    check(fh2c.fh2_barn_finds().size() == 10, "set_fh2_barn_finds stores 10 barn finds");
+
+    // Navigate from Main Menu row 0 (CAREER EVENTS) -> Event Picker -> move down to row 1 (roadtrip id 2) -> Confirm!
+    fh2c.open(ShellScreen::kMainMenu);
+    check(fh2c.main_cursor() == 0, "FH2 Main Menu starts at row 0 (CAREER EVENTS)");
+    (void)fh2c.handle_input(ShellNavInput::kConfirm);
+    check(fh2c.active_screen() == ShellScreen::kEventPicker, "FH2 CAREER EVENTS opens kEventPicker");
+    check(fh2c.event_cursor() == 0, "EventPicker starts at index 0");
+
+    (void)fh2c.handle_input(ShellNavInput::kDown);  // row 1: roadtrip id 2
+    check(fh2c.event_cursor() == 1, "EventPicker Down moves to row 1");
+    const ShellStepResult rt_res = fh2c.handle_input(ShellNavInput::kConfirm);
+    check(rt_res.launch_fh2_mode == "roadtrip" && rt_res.launch_fh2_id == 2 && !fh2c.is_open(),
+          "FH2 EventPicker Confirm emits launch_fh2_mode=roadtrip, launch_fh2_id=2 and closes");
+
+    // Navigate to bucketlist (row 2) and showcase (row 3) and confirm launch_fh2_mode + launch_fh2_id!
+    fh2c.open(ShellScreen::kEventPicker);
+    (void)fh2c.handle_input(ShellNavInput::kDown);  // row 2: bucketlist id 7
+    (void)fh2c.handle_input(ShellNavInput::kDown);  // row 3: showcase id 4
+    const ShellStepResult sc_res = fh2c.handle_input(ShellNavInput::kConfirm);
+    check(sc_res.launch_fh2_mode == "showcase" && sc_res.launch_fh2_id == 4 && !fh2c.is_open(),
+          "FH2 EventPicker Confirm emits launch_fh2_mode=showcase, launch_fh2_id=4 and closes");
+
+    // Verify FH2 Main Menu row 2 (BUCKET LISTS) pre-focuses the bucketlist entry in EventPicker!
+    fh2c.open(ShellScreen::kMainMenu);
+    (void)fh2c.handle_input(ShellNavInput::kDown);  // 1: ROAD TRIP
+    (void)fh2c.handle_input(ShellNavInput::kDown);  // 2: BUCKET LISTS
+    (void)fh2c.handle_input(ShellNavInput::kConfirm);
+    check(fh2c.active_screen() == ShellScreen::kEventPicker && fh2c.event_cursor() == 2,
+          "FH2 Main Menu BUCKET LISTS focuses bucketlist event row");
+    const ShellStepResult bl_res = fh2c.handle_input(ShellNavInput::kConfirm);
+    check(bl_res.launch_fh2_mode == "bucketlist" && bl_res.launch_fh2_id == 7 && !fh2c.is_open(),
+          "FH2 EventPicker bucketlist Confirm emits mode=bucketlist, id=7");
+
+    // Verify claiming a restored Barn Find via EventPicker TabNext and Garage pointer click.
+    {
+      MultiGameShell bfe = fh2c;
+      bfe.open(ShellScreen::kEventPicker);
+      const ShellStepResult bf_tab = bfe.handle_input(ShellNavInput::kTabNext);
+      check(bf_tab.claim_barn_find_idx == 0 && bf_tab.save_requested,
+            "FH2 EventPicker TabNext claims restored Barn Find index 0");
+      const ShellStepResult bf_dup = bfe.handle_input(ShellNavInput::kTabNext);
+      check(bf_dup.claim_barn_find_idx == -1, "Barn Find claim is idempotent once claimed");
+    }
+
+    // Verify Starter Car Choice screen (ShellScreen::kStarterCar):
+    // set_fh2_starter_options -> open_starter_car_picker() -> kRight -> kConfirm emits second car's starter_car_media!
+    std::vector<Fh2StarterOption> starters = {
+        {"BMW_Z4sDrive35is_11", "2011 BMW Z4 sDrive35is", "BMW", 2011, 610, "B",
+         "BALANCED TWIN-TURBO ROADSTER BUILT FOR RIVIERA COASTAL ROADS"},
+        {"CHE_CamaroSS_10", "2010 Chevrolet Camaro SS Coupe", "Chevrolet", 2010, 622, "B",
+         "V8 MUSCLE COUPE WITH STRONG STRAIGHT-LINE PUNCH ACROSS EUROPE"},
+        {"TOY_SupraRZ_98", "1998 Toyota Supra RZ", "Toyota", 1998, 598, "C",
+         "ICONIC TWIN-TURBO GRAND TOURER READY FOR FESTIVAL UPGRADES"},
+    };
+    fh2c.set_fh2_starter_options(starters);
+    check(fh2c.fh2_starter_options().size() == 3, "set_fh2_starter_options stores 3 starter cars");
+
+    fh2c.open_starter_car_picker();
+    check(fh2c.is_open() && fh2c.active_screen() == ShellScreen::kStarterCar && fh2c.starter_cursor() == 0,
+          "open_starter_car_picker opens ShellScreen::kStarterCar at cursor 0");
+    (void)fh2c.handle_input(ShellNavInput::kRight);
+    check(fh2c.starter_cursor() == 1, "kStarterCar Right advances cursor 0 -> 1");
+    const ShellStepResult st_res = fh2c.handle_input(ShellNavInput::kConfirm);
+    check(st_res.starter_car_media == "CHE_CamaroSS_10" && !fh2c.is_open(),
+          "kStarterCar Confirm emits second starter car's starter_car_media and closes modal");
+
+    // Pointer hover & click on BOTH kEventPicker (FH2 career events) and kStarterCar at 1280x720 & 2560x1440 HiDPI!
+    for (int res_idx = 0; res_idx < 2; ++res_idx) {
+      const uint32_t fb_w = (res_idx == 0) ? 1280u : 2560u;
+      const uint32_t fb_h = (res_idx == 0) ? 720u : 1440u;
+      const float sc = (res_idx == 0) ? 1.0f : 2.0f;
+
+      MultiGameShell mp = fh2c;
+      mp.open(ShellScreen::kEventPicker);
+      // Click row 0 (championship id 101: list_y0=124, row_h=66 -> y=[124..190], center x=200, y=156).
+      const ShellStepResult ev_ptr = mp.handle_pointer(200.0f * sc, 156.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(ev_ptr.launch_fh2_mode == "championship" && ev_ptr.launch_fh2_id == 101 && !mp.is_open(),
+            res_idx == 0 ? "720p FH2 EventPicker click row 0 launches championship 101"
+                         : "1440p FH2 EventPicker click row 0 launches championship 101");
+
+      // Click Garage Barn Find Claim card below 3D Autoshow Turntable button (bf_y0=536..590 -> center 1114, 560).
+      mp.open(ShellScreen::kGarage);
+      const ShellStepResult bf_ptr = mp.handle_pointer(1114.0f * sc, 560.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(bf_ptr.claim_barn_find_idx == 0 && bf_ptr.save_requested,
+            res_idx == 0 ? "720p FH2 Garage click Barn Find banner claims index 0"
+                         : "1440p FH2 Garage click Barn Find banner claims index 0");
+
+      // Starter Car Choice: hover card 2 (right card, center x=1002, y=380), then click -> selects Supra RZ!
+      mp.open_starter_car_picker();
+      (void)mp.handle_pointer(1002.0f * sc, 380.0f * sc, fb_w, fb_h, /*clicked=*/false);
+      check(mp.starter_cursor() == 2,
+            res_idx == 0 ? "720p kStarterCar hover right card focuses index 2"
+                         : "1440p kStarterCar hover right card focuses index 2");
+      const ShellStepResult sc_ptr = mp.handle_pointer(1002.0f * sc, 380.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(sc_ptr.starter_car_media == "TOY_SupraRZ_98" && !mp.is_open(),
+            res_idx == 0 ? "720p kStarterCar click right card selects TOY_SupraRZ_98 & closes"
+                         : "1440p kStarterCar click right card selects TOY_SupraRZ_98 & closes");
+    }
+
+    // Verify clean non-empty ui::List rendering, finite in-bounds geometry, and exact 2.0x HiDPI parity
+    // at 1280x720 AND 2560x1440 for FH2 Main Menu (with Barn Finds), FH2 Career Events, FH2 Garage (with Barn Find),
+    // and ShellScreen::kStarterCar!
+    verify_screen_render(fh2c, ShellScreen::kMainMenu, "FH2Career/MainMenu", /*expect_open_center=*/true);
+    verify_screen_render(fh2c, ShellScreen::kEventPicker, "FH2Career/EventPicker", /*expect_open_center=*/true);
+    verify_screen_render(fh2c, ShellScreen::kGarage, "FH2Career/GarageBarnFind", /*expect_open_center=*/true);
+    verify_screen_render(fh2c, ShellScreen::kStarterCar, "FH2Career/StarterCar", /*expect_open_center=*/false);
   }
 
   if (g_fail == 0) {
