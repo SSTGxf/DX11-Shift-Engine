@@ -7,6 +7,8 @@
 #include <initializer_list>
 #include <unordered_set>
 
+#include "fh1data/ui_scene.h"
+#include "fh1data/vfont.h"
 #include "fh1data/xds.h"
 
 namespace carview {
@@ -247,34 +249,366 @@ int score_scene_for_screen(std::string_view stem, std::string_view game_id, Mult
   return std::max(1, score);
 }
 
+std::string trim_ascii(std::string_view s) {
+  size_t b = 0;
+  while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+  size_t e = s.size();
+  while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+  return std::string(s.substr(b, e - b));
+}
+
+// Area/box-filter downsampling for RGBA8 buffers preserving aspect ratio.
+void downsample_rgba_box(std::span<const uint8_t> src, uint32_t src_w, uint32_t src_h, uint32_t dst_w, uint32_t dst_h,
+                         std::vector<uint8_t>& dst) {
+  dst.resize(size_t(dst_w) * size_t(dst_h) * 4u);
+  const double rx = double(src_w) / double(dst_w);
+  const double ry = double(src_h) / double(dst_h);
+  for (uint32_t y = 0; y < dst_h; ++y) {
+    const uint32_t sy0 = std::min(src_h - 1u, uint32_t(std::floor(double(y) * ry)));
+    const uint32_t sy1 = std::min(src_h, std::max(sy0 + 1u, uint32_t(std::ceil(double(y + 1u) * ry))));
+    for (uint32_t x = 0; x < dst_w; ++x) {
+      const uint32_t sx0 = std::min(src_w - 1u, uint32_t(std::floor(double(x) * rx)));
+      const uint32_t sx1 = std::min(src_w, std::max(sx0 + 1u, uint32_t(std::ceil(double(x + 1u) * rx))));
+      uint64_t sr = 0, sg = 0, sb = 0, sa = 0;
+      uint64_t count = 0;
+      for (uint32_t sy = sy0; sy < sy1; ++sy) {
+        const uint8_t* row = src.data() + size_t(sy) * size_t(src_w) * 4u;
+        for (uint32_t sx = sx0; sx < sx1; ++sx) {
+          const uint8_t* p = row + size_t(sx) * 4u;
+          sr += p[0];
+          sg += p[1];
+          sb += p[2];
+          sa += p[3];
+          ++count;
+        }
+      }
+      if (count == 0) count = 1;
+      const uint64_t half = count / 2u;
+      uint8_t* out = dst.data() + (size_t(y) * size_t(dst_w) + size_t(x)) * 4u;
+      out[0] = uint8_t((sr + half) / count);
+      out[1] = uint8_t((sg + half) / count);
+      out[2] = uint8_t((sb + half) / count);
+      out[3] = uint8_t((sa + half) / count);
+    }
+  }
+}
+
+std::vector<std::string> build_manufacturer_variants(std::string_view raw_make) {
+  std::vector<std::string> base_names;
+  auto push_unique = [](std::vector<std::string>& v, std::string s) {
+    if (s.empty()) return;
+    if (std::find(v.begin(), v.end(), s) == v.end()) v.push_back(std::move(s));
+  };
+
+  const std::string trimmed = lower_ascii(trim_ascii(raw_make));
+  if (trimmed.empty()) return {};
+
+  // Canonicalize common retail aliases before generating punctuation variants.
+  if (trimmed == "vw") {
+    push_unique(base_names, "volkswagen");
+  } else if (trimmed == "mercedes" || trimmed == "merc" || trimmed == "mercedes benz" ||
+             trimmed == "mercedes-benz" || trimmed == "mercedes_benz") {
+    push_unique(base_names, "mercedes");
+    push_unique(base_names, "mercedes-benz");
+    push_unique(base_names, "mercedesbenz");
+    push_unique(base_names, "mercedes");
+  } else if (trimmed == "chevy") {
+    push_unique(base_names, "chevrolet");
+  } else if (trimmed == "lambo") {
+    push_unique(base_names, "lamborghini");
+  } else if (trimmed == "alfa") {
+    push_unique(base_names, "alfa romeo");
+  } else if (trimmed == "aston") {
+    push_unique(base_names, "aston martin");
+  } else if (trimmed == "landrover") {
+    push_unique(base_names, "land rover");
+  } else if (trimmed == "rolls" || trimmed == "rolls royce") {
+    push_unique(base_names, "rolls-royce");
+  }
+  push_unique(base_names, trimmed);
+
+  std::vector<std::string> variants;
+  for (const auto& name : base_names) {
+    std::string under;
+    std::string stripped;
+    bool prev_under = false;
+    for (char ch : name) {
+      const unsigned char uc = static_cast<unsigned char>(ch);
+      if (std::isalnum(uc)) {
+        under.push_back(ch);
+        stripped.push_back(ch);
+        prev_under = false;
+      } else if (ch == ' ' || ch == '-' || ch == '_' || ch == '/' || ch == '.') {
+        if (!under.empty() && !prev_under) {
+          under.push_back('_');
+          prev_under = true;
+        }
+      }
+    }
+    while (!under.empty() && under.back() == '_') under.pop_back();
+    push_unique(variants, std::move(under));
+    push_unique(variants, std::move(stripped));
+  }
+  return variants;
+}
+
 }  // namespace
 
-Ui4AtlasSlot Ui4GpuBridge::upload_rgba(Renderer* renderer, std::string_view key, uint32_t w, uint32_t h,
-                                       std::span<const uint8_t> rgba, bool force_update) {
-  if (w == 0 || h == 0 || rgba.size() < size_t(w) * size_t(h) * 4u) return {};
-  const std::string k = lower_ascii(key);
-  auto it = slots_.find(k);
-  if (it != slots_.end() && it->second.valid) {
-    if (force_update && it->second.w == w && it->second.h == h && renderer) {
-      renderer->ui_atlas_put(it->second.x, it->second.y, w, h, rgba);
-    }
-    return it->second;
+size_t load_disc_vfonts_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id) {
+  const std::string gid = lower_ascii(game_id);
+  const bool is_fm = (gid == "fm3" || gid == "fm4");
+
+  std::vector<std::string> archive_candidates;
+  if (is_fm) {
+    archive_candidates = {"media/ui/fonts.zip", "media/ui/fonts_en.zip", "media/fonts.zip", "media/ui.zip"};
+  } else {
+    archive_candidates = {"media/ui/fonts.zip", "media/ui.zip", "media/ui/fonts_en.zip", "media/fonts.zip"};
   }
 
-  // Clamp oversized textures gracefully to fit our reserved atlas quadrant.
-  if (w > kRegionSize - 4 || h > kRegionSize - 4) return {};
-  if (cursor_x_ + w + 2 > kRegionX0 + kRegionSize) {
+  std::unordered_map<std::string, std::shared_ptr<const fh1::VFont>> parsed_by_base;
+  std::vector<std::pair<std::string, std::shared_ptr<const fh1::VFont>>> parsed_list;
+  bool fontmap_loaded = false;
+
+  auto try_parse_fontmap = [&](std::span<const uint8_t> bytes) {
+    if (fontmap_loaded || bytes.empty()) return;
+    fh1::UiFontMap map;
+    std::string_view xml(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (fh1::parse_fontmap_xml(xml, map)) {
+      ui::set_font_map(map);
+      fontmap_loaded = true;
+    }
+  };
+
+  auto try_parse_dt = [&](std::string_view member_name, std::span<const uint8_t> bytes) {
+    const std::string base = lower_ascii(basename_of(member_name));
+    if (base.empty() || parsed_by_base.find(base) != parsed_by_base.end()) return;
+    auto f = std::make_shared<fh1::VFont>();
+    if (!fh1::parse_vfont(bytes, *f, nullptr)) return;
+    parsed_by_base.emplace(base, f);
+    parsed_list.emplace_back(base, std::move(f));
+  };
+
+  for (const auto& avp : archive_candidates) {
+    // Skip scanning the large media/ui.zip if a dedicated fonts archive already supplied fonts & fontmap.
+    if (avp == "media/ui.zip" && !parsed_by_base.empty() && fontmap_loaded) continue;
+
+    shift::vfs::StreamingZipArchive arc;
+    if (!arc.open(vfs, avp, nullptr)) continue;
+
+    if (!fontmap_loaded) {
+      std::vector<uint8_t> fm_bytes;
+      std::string fm_member;
+      if (arc.has_member("fontmap.xml") && arc.read_member("fontmap.xml", fm_bytes, nullptr)) {
+        try_parse_fontmap(fm_bytes);
+      } else if (arc.has_member("fonts/fontmap.xml") && arc.read_member("fonts/fontmap.xml", fm_bytes, nullptr)) {
+        try_parse_fontmap(fm_bytes);
+      } else if (arc.find_by_basename("fontmap.xml", fm_member) && arc.read_member(fm_member, fm_bytes, nullptr)) {
+        try_parse_fontmap(fm_bytes);
+      }
+    }
+
+    const auto dt_members = arc.list_members_with_suffix(".dt");
+    for (const auto& m : dt_members) {
+      const std::string base = lower_ascii(basename_of(m));
+      if (parsed_by_base.find(base) != parsed_by_base.end()) continue;
+      std::vector<uint8_t> dt_bytes;
+      if (arc.read_member(m, dt_bytes, nullptr)) {
+        try_parse_dt(m, dt_bytes);
+      }
+    }
+  }
+
+  // Also scan loose VFS font directories (media/ui/fonts/ and media/fonts/).
+  for (const char* dir : {"media/ui/fonts", "media/fonts"}) {
+    const auto loose_files = vfs.list_files(dir);
+    for (const auto& fpath : loose_files) {
+      if (!fontmap_loaded && lower_ascii(basename_of(fpath)) == "fontmap.xml") {
+        std::vector<uint8_t> fm_bytes;
+        if (vfs.read_file(fpath, fm_bytes, nullptr)) try_parse_fontmap(fm_bytes);
+      } else if (ends_with_ci(fpath, ".dt")) {
+        const std::string base = lower_ascii(basename_of(fpath));
+        if (parsed_by_base.find(base) != parsed_by_base.end()) continue;
+        std::vector<uint8_t> dt_bytes;
+        if (vfs.read_file(fpath, dt_bytes, nullptr)) try_parse_dt(fpath, dt_bytes);
+      }
+    }
+  }
+  if (!fontmap_loaded) {
+    std::vector<uint8_t> fm_bytes;
+    if (vfs.read_file("media/ui/fontmap.xml", fm_bytes, nullptr)) {
+      try_parse_fontmap(fm_bytes);
+    }
+  }
+
+  if (parsed_by_base.empty()) {
+    return 0;
+  }
+
+  auto find_exact = [&](std::initializer_list<const char*> names) -> std::shared_ptr<const fh1::VFont> {
+    for (const char* n : names) {
+      if (auto it = parsed_by_base.find(n); it != parsed_by_base.end()) return it->second;
+    }
+    return nullptr;
+  };
+
+  auto role_a = find_exact({"aru_vector_aa.dt", "a_vector_aa.dt"});
+  auto role_b = find_exact({"bru_vector_aa.dt", "b_vector_aa.dt"});
+  auto role_e = find_exact({"eru_vector_aa.dt", "e_vector_aa.dt"});
+  auto role_d = find_exact({"dru_vector_aa.dt", "d_vector_aa.dt"});
+  auto role_c = find_exact({"c_vector_aa.dt", "cru_vector_aa.dt"});
+  auto role_sym = find_exact({"sym_vector_aa.dt"});
+  std::array<std::shared_ptr<const fh1::VFont>, 5> role_dg{
+      find_exact({"dg1_vector_aa.dt"}),
+      find_exact({"dg2_vector_aa.dt"}),
+      find_exact({"dg3_vector_aa.dt"}),
+      find_exact({"dg4_vector_aa.dt"}),
+      find_exact({"dg5_vector_aa.dt"}),
+  };
+
+  // Heuristic substring fallback for FM3/FM4 or alternate disc .dt font filenames.
+  for (const auto& [name, font] : parsed_list) {
+    if (!role_sym && (name.find("sym") != std::string::npos || name.find("icon") != std::string::npos)) {
+      role_sym = font;
+      continue;
+    }
+    if (name.find("digital") != std::string::npos || name.find("dg") != std::string::npos ||
+        name.find("lcd") != std::string::npos) {
+      bool assigned_dg = false;
+      for (size_t i = 0; i < 5; ++i) {
+        const std::string tag = "dg" + std::to_string(i + 1);
+        if (!role_dg[i] && name.find(tag) != std::string::npos) {
+          role_dg[i] = font;
+          assigned_dg = true;
+          break;
+        }
+      }
+      if (!assigned_dg) {
+        for (size_t i = 0; i < 5; ++i) {
+          if (!role_dg[i]) {
+            role_dg[i] = font;
+            break;
+          }
+        }
+      }
+      continue;
+    }
+    if (!role_e && (name.find("italic") != std::string::npos || name.find("slant") != std::string::npos ||
+                    name.rfind("e_", 0) == 0 || name.rfind("eru", 0) == 0)) {
+      role_e = font;
+    } else if (!role_d && (name.find("bold") != std::string::npos || name.find("heavy") != std::string::npos ||
+                           name.find("black") != std::string::npos || name.rfind("d_", 0) == 0 ||
+                           name.rfind("dru", 0) == 0)) {
+      role_d = font;
+    } else if (!role_b && (name.find("condensed") != std::string::npos || name.find("medium") != std::string::npos ||
+                           name.find("body") != std::string::npos || name.rfind("b_", 0) == 0 ||
+                           name.rfind("bru", 0) == 0)) {
+      role_b = font;
+    } else if (!role_a && (name.find("regular") != std::string::npos || name.find("sans") != std::string::npos ||
+                           name.find("light") != std::string::npos || name.rfind("a_", 0) == 0 ||
+                           name.rfind("aru", 0) == 0)) {
+      role_a = font;
+    } else if (!role_c && (name.rfind("c_", 0) == 0 || name.rfind("cru", 0) == 0)) {
+      role_c = font;
+    }
+  }
+
+  // Ensure core roles (kA/kB/kD/kE) are always populated from the best parsed .dt font
+  // whenever any .dt file exists on disc so FM3/FM4/FH2 never fall back to stroke fonts.
+  std::shared_ptr<const fh1::VFont> best_general;
+  size_t best_general_glyphs = 0;
+  std::shared_ptr<const fh1::VFont> best_any;
+  size_t best_any_glyphs = 0;
+  for (const auto& [name, font] : parsed_list) {
+    const size_t gc = font ? font->glyphs.size() : 0u;
+    if (!best_any || gc > best_any_glyphs) {
+      best_any = font;
+      best_any_glyphs = gc;
+    }
+    const bool is_special = (name.find("sym") != std::string::npos || name.find("icon") != std::string::npos ||
+                             name.find("dg") != std::string::npos || name.find("digital") != std::string::npos);
+    if (!is_special && (!best_general || gc > best_general_glyphs)) {
+      best_general = font;
+      best_general_glyphs = gc;
+    }
+  }
+  const auto& fallback_font = best_general ? best_general : best_any;
+  if (!role_b) role_b = role_a ? role_a : (role_d ? role_d : (role_e ? role_e : fallback_font));
+  if (!role_a) role_a = role_b ? role_b : fallback_font;
+  if (!role_d) role_d = role_e ? role_e : (role_b ? role_b : fallback_font);
+  if (!role_e) role_e = role_d ? role_d : (role_b ? role_b : fallback_font);
+
+  ui::set_vector_fonts(role_a, role_b, role_e, role_d);
+  if (role_c) ui::set_named_vector_font(ui::Font::kC, role_c);
+  if (role_sym) ui::set_named_vector_font(ui::Font::kSym, role_sym);
+  static constexpr std::array<ui::Font, 5> kDgRoles = {
+      ui::Font::kDg1, ui::Font::kDg2, ui::Font::kDg3, ui::Font::kDg4, ui::Font::kDg5,
+  };
+  for (size_t i = 0; i < 5; ++i) {
+    if (role_dg[i]) ui::set_named_vector_font(kDgRoles[i], role_dg[i]);
+  }
+  ui::prewarm_common_glyphs();
+  return parsed_by_base.size();
+}
+
+Ui4AtlasSlot Ui4GpuBridge::upload_rgba(Renderer* renderer, std::string_view key, uint32_t w, uint32_t h,
+                                       std::span<const uint8_t> rgba, bool force_update, uint32_t max_dim) {
+  if (w == 0 || h == 0 || rgba.size() < size_t(w) * size_t(h) * 4u) return {};
+  const std::string k = lower_ascii(key);
+  auto existing = slots_.find(k);
+  if (existing != slots_.end() && existing->second.valid && !force_update) {
+    return existing->second;
+  }
+
+  // Clamp/downsample oversized textures or textures exceeding max_dim cleanly before packing.
+  constexpr uint32_t kMaxPackDim = kRegionSize - 4u;
+  const uint32_t limit = (max_dim > 0u) ? std::min(max_dim, kMaxPackDim) : kMaxPackDim;
+  uint32_t dst_w = w;
+  uint32_t dst_h = h;
+  std::vector<uint8_t> downsampled;
+  std::span<const uint8_t> upload_pixels = rgba;
+  if (std::max(w, h) > limit) {
+    const double scale = double(limit) / double(std::max(w, h));
+    dst_w = std::clamp<uint32_t>(uint32_t(std::lround(double(w) * scale)), 1u, limit);
+    dst_h = std::clamp<uint32_t>(uint32_t(std::lround(double(h) * scale)), 1u, limit);
+    downsample_rgba_box(rgba, w, h, dst_w, dst_h, downsampled);
+    upload_pixels = downsampled;
+  }
+
+  if (existing != slots_.end() && existing->second.valid) {
+    if (existing->second.w == dst_w && existing->second.h == dst_h) {
+      if (renderer) {
+        renderer->ui_atlas_put(existing->second.x, existing->second.y, dst_w, dst_h, upload_pixels);
+      }
+      return existing->second;
+    }
+  }
+
+  if (cursor_x_ + dst_w + 2u > kRegionX0 + kRegionSize) {
     cursor_x_ = kRegionX0;
-    cursor_y_ += shelf_h_ + 2;
+    cursor_y_ += shelf_h_ + 2u;
     shelf_h_ = 0;
   }
-  if (cursor_y_ + h + 2 > kRegionY0 + kRegionSize) return {};
+  if (cursor_y_ + dst_h + 2u > kRegionY0 + kRegionSize) {
+    // Shelf region full: evict previously packed valid slots and reset shelf cursor cleanly
+    // (preserving negative-cache miss entries so missing disc paths are not re-scanned).
+    for (auto sit = slots_.begin(); sit != slots_.end();) {
+      if (sit->second.valid) {
+        sit = slots_.erase(sit);
+      } else {
+        ++sit;
+      }
+    }
+    cursor_x_ = kRegionX0;
+    cursor_y_ = kRegionY0;
+    shelf_h_ = 0;
+  }
+  if (cursor_y_ + dst_h + 2u > kRegionY0 + kRegionSize) return {};
 
   Ui4AtlasSlot slot;
   slot.x = cursor_x_;
   slot.y = cursor_y_;
-  slot.w = w;
-  slot.h = h;
+  slot.w = dst_w;
+  slot.h = dst_h;
   const float inv = 1.0f / float(Renderer::kUiAtlas);
   slot.uv = {
       (float(slot.x) + 0.5f) * inv,
@@ -283,11 +617,11 @@ Ui4AtlasSlot Ui4GpuBridge::upload_rgba(Renderer* renderer, std::string_view key,
       (float(slot.y + slot.h) - 0.5f) * inv,
   };
   slot.valid = true;
-  cursor_x_ += w + 2;
-  shelf_h_ = std::max(shelf_h_, h);
+  cursor_x_ += dst_w + 2u;
+  shelf_h_ = std::max(shelf_h_, dst_h);
 
   if (renderer) {
-    renderer->ui_atlas_put(slot.x, slot.y, w, h, rgba);
+    renderer->ui_atlas_put(slot.x, slot.y, dst_w, dst_h, upload_pixels);
   }
   slots_[k] = slot;
   return slot;
@@ -297,6 +631,8 @@ const shift::vfs::StreamingZipArchive* Ui4GpuBridge::get_cached_archive(const sh
                                                                         std::string_view archive_vpath) {
   if (cached_vfs_ != &vfs) {
     archive_cache_.clear();
+    mfr_logo_index_built_ = false;
+    mfr_logo_members_.clear();
     cached_vfs_ = &vfs;
   }
   const std::string norm = shift::vfs::normalize_vpath(archive_vpath);
@@ -321,8 +657,21 @@ Ui4AtlasSlot Ui4GpuBridge::lookup_cached_slot(std::string_view archive_vpath, st
   return {};
 }
 
+Ui4AtlasSlot Ui4GpuBridge::decode_and_upload_xds(Renderer* renderer, std::string_view cache_key,
+                                                 std::span<const uint8_t> raw, uint32_t max_dim) {
+  const std::string k = lower_ascii(cache_key);
+  fh1::XdsResult decoded = fh1::decode_xds(raw, /*base_only=*/true);
+  if (decoded.levels.empty()) {
+    slots_[k] = Ui4AtlasSlot{};
+    return {};
+  }
+  const auto& img = decoded.levels[0];
+  return upload_rgba(renderer, k, img.width, img.height, img.rgba, /*force_update=*/false, max_dim);
+}
+
 Ui4AtlasSlot Ui4GpuBridge::resolve_texture(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,
-                                           std::string_view archive_vpath, std::string_view tex_path) {
+                                           std::string_view archive_vpath, std::string_view tex_path,
+                                           uint32_t max_dim) {
   if (tex_path.empty()) return {};
   const std::string key = lower_ascii(archive_vpath) + "::" + lower_ascii(tex_path);
   if (auto it = slots_.find(key); it != slots_.end()) return it->second;
@@ -380,14 +729,215 @@ Ui4AtlasSlot Ui4GpuBridge::resolve_texture(Renderer* renderer, const shift::vfs:
     slots_[key] = Ui4AtlasSlot{};
     return {};
   }
+  return decode_and_upload_xds(renderer, key, raw, max_dim);
+}
 
-  fh1::XdsResult decoded = fh1::decode_xds(raw, /*base_only=*/true);
-  if (decoded.levels.empty()) {
+Ui4AtlasSlot Ui4GpuBridge::resolve_car_thumbnail(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,
+                                                 int32_t car_ordinal, std::string_view media_name, uint32_t max_dim) {
+  const std::string key =
+      "__car_thumb::" + std::to_string(car_ordinal) + "::" + lower_ascii(media_name);
+  if (auto it = slots_.find(key); it != slots_.end()) return it->second;
+
+  std::vector<std::string> candidates;
+  if (car_ordinal > 0) {
+    const std::string ord = std::to_string(car_ordinal);
+    candidates.push_back("thumbnails/thumbnail_" + ord + ".xds");
+    candidates.push_back("thumbnail_" + ord + ".xds");
+  }
+  if (!media_name.empty()) {
+    const std::string mn = lower_ascii(media_name);
+    candidates.push_back("thumbnails/" + mn + ".xds");
+    candidates.push_back("thumbnails/thumbnail_" + mn + ".xds");
+    candidates.push_back(mn + ".xds");
+  }
+
+  std::vector<uint8_t> raw;
+  bool ok = false;
+  static constexpr std::array<const char*, 2> kThumbArchives = {
+      "media/ui/textures.zip",
+      "media/ui/textures/horizon.zip",
+  };
+  for (const char* avp : kThumbArchives) {
+    const auto* arc = get_cached_archive(vfs, avp);
+    if (!arc) continue;
+    for (const auto& cand : candidates) {
+      std::string matched;
+      if (arc->has_member(cand) && arc->read_member(cand, raw, nullptr)) {
+        ok = true;
+        break;
+      }
+      const std::string base = basename_of(cand);
+      if (arc->find_by_basename(base, matched) && arc->read_member(matched, raw, nullptr)) {
+        ok = true;
+        break;
+      }
+    }
+    if (ok) break;
+  }
+
+  if (!ok) {
+    for (const auto& cand : candidates) {
+      if (vfs.read_file("media/ui/textures/" + cand, raw, nullptr) || vfs.read_file("media/ui/" + cand, raw, nullptr)) {
+        ok = true;
+        break;
+      }
+    }
+  }
+
+  if (!ok) {
     slots_[key] = Ui4AtlasSlot{};
     return {};
   }
-  const auto& img = decoded.levels[0];
-  return upload_rgba(renderer, key, img.width, img.height, img.rgba);
+  Ui4AtlasSlot slot = decode_and_upload_xds(renderer, key, raw, max_dim);
+  // FH2 retail Thumbnails/Thumbnail_<ordinal>.xds sheets pack the 3/4 hero studio render on the
+  // left ~78% and a tiny top-down silhouette icon strip on the right ~22%. Crop to the hero shot.
+  if (slot.valid && car_ordinal > 0 && slot.h > 0u && float(slot.w) >= float(slot.h) * 1.45f) {
+    const float u0 = slot.uv[0];
+    const float u1 = slot.uv[2];
+    const float v0 = slot.uv[1];
+    const float v1 = slot.uv[3];
+    slot.uv[2] = u0 + (u1 - u0) * 0.77f;
+    slot.uv[1] = v0 + (v1 - v0) * 0.05f;
+    slot.uv[3] = v0 + (v1 - v0) * 0.94f;
+    slots_[key] = slot;
+  }
+  return slot;
+}
+
+Ui4AtlasSlot Ui4GpuBridge::resolve_manufacturer_logo(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,
+                                                     std::string_view make_name, uint32_t max_dim) {
+  if (make_name.empty()) return {};
+  const std::string key = "__make_logo::" + lower_ascii(make_name);
+  if (auto it = slots_.find(key); it != slots_.end()) return it->second;
+
+  const auto variants = build_manufacturer_variants(make_name);
+  if (variants.empty()) {
+    slots_[key] = Ui4AtlasSlot{};
+    return {};
+  }
+
+  std::vector<uint8_t> raw;
+  bool ok = false;
+  const auto* tex_arc = get_cached_archive(vfs, "media/ui/textures.zip");
+  if (tex_arc) {
+    for (const auto& v : variants) {
+      const std::array<std::string, 4> exact_paths = {
+          "ui4/logos/manufacturer_logos_sm/l_man_" + v + "_logo.xds",
+          "ui4/logos/manufacturer_logos/l_man_" + v + "_logo.xds",
+          "ui4/logos/manufacturer_logos_sm/l_man_" + v + ".xds",
+          "ui4/logos/manufacturer_logos/l_man_" + v + ".xds",
+      };
+      for (const auto& p : exact_paths) {
+        if (tex_arc->has_member(p) && tex_arc->read_member(p, raw, nullptr)) {
+          ok = true;
+          break;
+        }
+      }
+      if (ok) break;
+    }
+
+    // Build cached l_man_*.xds member index once per VFS for fast case-insensitive substring fallback.
+    if (!ok) {
+      if (!mfr_logo_index_built_) {
+        mfr_logo_members_.clear();
+        for (const auto& m : tex_arc->list_members_with_suffix(".xds")) {
+          const std::string lo = lower_ascii(m);
+          if (lo.find("l_man_") != std::string::npos) {
+            mfr_logo_members_.push_back(lo);
+          }
+        }
+        mfr_logo_index_built_ = true;
+      }
+
+      std::string best_member;
+      int best_score = 0;
+      for (const auto& member : mfr_logo_members_) {
+        const std::string leaf = basename_of(member);
+        for (const auto& v : variants) {
+          const std::string needle = "l_man_" + v;
+          if (leaf.find(needle) != std::string::npos) {
+            int sc = 10;
+            if (member.find("manufacturer_logos_sm/") != std::string::npos) sc += 5;
+            if (leaf == needle + "_logo.xds" || leaf == needle + ".xds") sc += 20;
+            if (sc > best_score) {
+              best_score = sc;
+              best_member = member;
+            }
+          }
+        }
+      }
+      if (!best_member.empty() && tex_arc->read_member(best_member, raw, nullptr)) {
+        ok = true;
+      }
+    }
+  }
+
+  // Fallback loose VFS check if not found in media/ui/textures.zip.
+  if (!ok) {
+    for (const auto& v : variants) {
+      if (vfs.read_file("media/ui/textures/ui4/logos/manufacturer_logos_sm/l_man_" + v + "_logo.xds", raw, nullptr) ||
+          vfs.read_file("media/ui/textures/ui4/logos/manufacturer_logos/l_man_" + v + "_logo.xds", raw, nullptr)) {
+        ok = true;
+        break;
+      }
+    }
+  }
+
+  if (!ok) {
+    slots_[key] = Ui4AtlasSlot{};
+    return {};
+  }
+  return decode_and_upload_xds(renderer, key, raw, max_dim);
+}
+
+Ui4AtlasSlot Ui4GpuBridge::resolve_horizon_sprite(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,
+                                                  std::string_view rel_path, uint32_t max_dim) {
+  if (rel_path.empty()) return {};
+  const std::string key = "__horizon_sprite::" + lower_ascii(rel_path);
+  if (auto it = slots_.find(key); it != slots_.end()) return it->second;
+
+  const std::string rel_orig = clean_texture_relpath(rel_path);
+  const std::string rel_xds = replace_ext_xds(rel_orig);
+  const std::string base_orig = basename_of(rel_orig);
+  const std::string base_xds = replace_ext_xds(base_orig);
+
+  static constexpr std::array<const char*, 3> kSpriteArchives = {
+      "media/ui/textures/horizon.zip",
+      "media/ui/textures.zip",
+      "media/ui.zip",
+  };
+  std::vector<uint8_t> raw;
+  bool ok = false;
+  for (const char* avp : kSpriteArchives) {
+    const auto* arc = get_cached_archive(vfs, avp);
+    if (!arc) continue;
+    std::string matched;
+    if (!rel_orig.empty() && arc->has_member(rel_orig) && arc->read_member(rel_orig, raw, nullptr)) {
+      ok = true;
+    } else if (!rel_xds.empty() && arc->has_member(rel_xds) && arc->read_member(rel_xds, raw, nullptr)) {
+      ok = true;
+    } else if (!base_orig.empty() && arc->find_by_basename(base_orig, matched) &&
+               arc->read_member(matched, raw, nullptr)) {
+      ok = true;
+    } else if (!base_xds.empty() && arc->find_by_basename(base_xds, matched) &&
+               arc->read_member(matched, raw, nullptr)) {
+      ok = true;
+    }
+    if (ok) break;
+  }
+
+  if (!ok) {
+    ok = (!rel_orig.empty() && vfs.read_file(rel_orig, raw, nullptr)) ||
+         (!rel_xds.empty() && vfs.read_file(rel_xds, raw, nullptr)) ||
+         (!rel_xds.empty() && vfs.read_file("media/ui/textures/horizon/" + rel_xds, raw, nullptr)) ||
+         (!rel_xds.empty() && vfs.read_file("media/ui/textures/" + rel_xds, raw, nullptr));
+  }
+
+  if (!ok) {
+    slots_[key] = Ui4AtlasSlot{};
+    return {};
+  }
+  return decode_and_upload_xds(renderer, key, raw, max_dim);
 }
 
 void Ui4GpuBridge::emit_to_ui_list(Renderer* renderer, const shift::vfs::VirtualFileSystem* vfs,
@@ -530,6 +1080,21 @@ void Ui4GpuBridge::emit_to_ui_list(Renderer* renderer, const shift::vfs::Virtual
         continue;
       }
 
+      // Filter out untextured full-screen opaque placeholder/debug backdrop rectangles
+      // (no texture, covers > 80% of canvas width & height, neutral grey/white/black)
+      // so Anark UI4 overlays never obscure the 3D scene with giant grey boxes.
+      {
+        const float qw = is_rotated ? (2.0f * q_hw) : (nx1 - nx0);
+        const float qh = is_rotated ? (2.0f * q_hh) : (ny1 - ny0);
+        const bool covers_canvas = (qw >= dst_w * 0.80f && qh >= dst_h * 0.80f);
+        const float cmax = std::max({cmd.color[0], cmd.color[1], cmd.color[2]});
+        const float cmin = std::min({cmd.color[0], cmd.color[1], cmd.color[2]});
+        const bool is_neutral = (cmax - cmin) <= 0.12f;
+        if (covers_canvas && is_neutral && cmd.color[3] >= 0.75f) {
+          continue;
+        }
+      }
+
       if (is_rotated) {
         out_list.turn(q_cx, q_cy, q_angle);
         out_list.rect(q_cx - q_hw, q_cy - q_hh, q_cx + q_hw, q_cy + q_hh, col);
@@ -551,6 +1116,11 @@ void Ui4GpuBridge::emit_to_ui_list(Renderer* renderer, const shift::vfs::Virtual
       ts.color = col;
       if (!cmd.font_name.empty()) {
         ts.font = ui::resolve_font_name(cmd.font_name);
+      } else {
+        const std::string nlo = lower_ascii(cmd.node_name);
+        const bool is_heading = (cmd.font_size >= 26.0f) || (nlo.find("title") != std::string::npos) ||
+                                (nlo.find("head") != std::string::npos);
+        ts.font = is_heading ? ui::Font::kE : ui::Font::kB;
       }
       ts.align = cmd.horz_align == 1 ? ui::Align::kCenter : (cmd.horz_align == 2 ? ui::Align::kRight : ui::Align::kLeft);
       const float tx = cmd.horz_align == 1 ? 0.5f * (nx0 + nx1) : (cmd.horz_align == 2 ? nx1 : nx0);
@@ -799,6 +1369,40 @@ bool MultiGameUi4Host::render_active(Renderer* renderer, Ui4GpuBridge& bridge, c
                                      float dt, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
   last_cmds_.clear();
   last_cmd_count_ = 0;
+  map_anim_time_ += std::clamp(dt, 0.0f, 0.1f);
+
+  // Retail FH2 World Map (h_map) override when disc satellite map artwork is available.
+  if (game_id_ == "fh2" && active_screen_ == MultiGameUiScreen::kMapOrSeason && vfs_ != nullptr) {
+    const size_t map_idx = size_t(MultiGameUiScreen::kMapOrSeason);
+    if (slots_[map_idx].loaded && slots_[map_idx].runtime) {
+      slots_[map_idx].runtime->bind_view_model(vm);
+      apply_viewmodel_to_scene_nodes(*slots_[map_idx].runtime, vm);
+      slots_[map_idx].runtime->step(std::clamp(dt, 0.0f, 0.1f));
+      shift::ui::UiCanvasFrame frame{};
+      frame.width = 1280.0f;
+      frame.height = 720.0f;
+      slots_[map_idx].runtime->emit_draw_list(frame, last_cmds_);
+      last_cmd_count_ = last_cmds_.size();
+    }
+
+    std::string_view active_hub;
+    for (const char* k : {"hub", "location", "track_name"}) {
+      if (auto hit = vm.strings.find(k); hit != vm.strings.end() && !hit->second.empty()) {
+        active_hub = hit->second;
+        break;
+      }
+    }
+    float px = 0.0f;
+    float pz = 0.0f;
+    if (auto it = vm.numbers.find("player_x"); it != vm.numbers.end()) px = it->second;
+    if (auto it = vm.numbers.find("player_z"); it != vm.numbers.end()) pz = it->second;
+
+    if (render_fh2_world_map(renderer, bridge, active_hub, px, pz, vm, fb_w, fb_h, out_ui)) {
+      if (last_cmd_count_ == 0u) last_cmd_count_ = out_ui.items().size();
+      return true;
+    }
+  }
+
   const size_t idx = size_t(active_screen_);
   if (idx >= kScreenCount || !slots_[idx].loaded || !slots_[idx].runtime) {
     return false;
@@ -828,6 +1432,398 @@ bool MultiGameUi4Host::render_active(Renderer* renderer, Ui4GpuBridge& bridge, c
 
   bridge.emit_to_ui_list(renderer, vfs_, slot.archive_vpath, last_cmds_, 1280.0f, 720.0f, dst_x, dst_y, dst_w, dst_h,
                          out_ui);
+  return true;
+}
+
+bool MultiGameUi4Host::render_fh2_retail_tachometer(Renderer* renderer, Ui4GpuBridge& bridge, float rpm,
+                                                    float redline_rpm, float speed_kmh, int gear, bool abs_active,
+                                                    bool tcs_active, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
+  if (!vfs_) return false;
+
+  const Ui4AtlasSlot main_ring = bridge.resolve_horizon_sprite(renderer, *vfs_, "Hud/Dials/MainBackRing.xds", 256u);
+  if (!main_ring.valid) return false;
+
+  const Ui4AtlasSlot inner_ring =
+      bridge.resolve_horizon_sprite(renderer, *vfs_, "Hud/Dials/MainBackRing_Inner.xds", 256u);
+  const Ui4AtlasSlot redline_ring = bridge.resolve_horizon_sprite(renderer, *vfs_, "Hud/Dials/Redline.xds", 256u);
+  const Ui4AtlasSlot center_ring = bridge.resolve_horizon_sprite(renderer, *vfs_, "Hud/Dials/CenterRing.xds", 128u);
+  const Ui4AtlasSlot needle_slot = bridge.resolve_horizon_sprite(renderer, *vfs_, "Hud/Dials/Needle.xds", 256u);
+  const Ui4AtlasSlot abs_on = bridge.resolve_horizon_sprite(renderer, *vfs_, "Hud/Dials/ABSOn.xds", 64u);
+  const Ui4AtlasSlot abs_off = bridge.resolve_horizon_sprite(renderer, *vfs_, "Hud/Dials/ABSOff.xds", 64u);
+
+  const float fw = float(std::max<uint32_t>(1u, fb_w));
+  const float fh = float(std::max<uint32_t>(1u, fb_h));
+  const float sc = std::min(fw / 1280.0f, fh / 720.0f);
+
+  // Bottom-right safe-zone analog dial placement (1280x720 logical scaled cleanly to HiDPI).
+  const float dial_r = 112.0f * sc;
+  const float cx = fw - (48.0f * sc) - dial_r;
+  const float cy = fh - (38.0f * sc) - dial_r;
+
+  const float safe_redline = std::max(1500.0f, redline_rpm);
+  const float max_rpm = safe_redline * 1.12f;
+  const float rpm_norm = std::clamp(rpm / max_rpm, 0.0f, 1.0f);
+  const float red_norm = std::clamp(safe_redline / max_rpm, 0.72f, 0.94f);
+  const bool in_redline = rpm >= safe_redline * 0.94f;
+
+  constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+  const float a_start = -130.0f * kDegToRad;
+  const float a_end = 115.0f * kDegToRad;
+  const float a_red = a_start + (a_end - a_start) * red_norm;
+  const float a_cur = a_start + (a_end - a_start) * rpm_norm;
+
+  // Soft translucent dark dial backing for contrast over sunlit Mediterranean roads.
+  out_ui.circle(cx, cy, dial_r * 1.01f, ui::rgba(10, 14, 22, 168));
+
+  // Authentic disc dial rings.
+  out_ui.image(cx - dial_r, cy - dial_r, cx + dial_r, cy + dial_r, main_ring.uv, ui::rgba(255, 255, 255, 245));
+  if (inner_ring.valid) {
+    const float ir = dial_r * 0.88f;
+    out_ui.image(cx - ir, cy - ir, cx + ir, cy + ir, inner_ring.uv, ui::rgba(255, 255, 255, 225));
+  }
+  if (redline_ring.valid) {
+    const float rr = dial_r * 0.96f;
+    out_ui.image(cx - rr, cy - rr, cx + rr, cy + rr, redline_ring.uv, ui::rgba(255, 255, 255, 245));
+  }
+
+  // RPM tick arc & glowing Horizon sweep up to current RPM.
+  const float arc_r = dial_r * 0.77f;
+  out_ui.arc(cx, cy, arc_r, 5.0f * sc, a_start, a_end, ui::rgba(255, 255, 255, 36), true);
+  out_ui.arc(cx, cy, arc_r, 5.5f * sc, a_red, a_end, ui::rgba(242, 42, 68, 205), true);
+  if (rpm_norm > 0.008f) {
+    const uint32_t glow_col = in_redline ? ui::rgba(255, 48, 72, 110) : ui::rgba(255, 118, 48, 95);
+    const uint32_t sweep_col = in_redline ? ui::rgba(255, 58, 78, 245) : ui::rgba(255, 246, 232, 235);
+    out_ui.arc(cx, cy, arc_r, 10.0f * sc, a_start, a_cur, glow_col, false);
+    out_ui.arc(cx, cy, arc_r, 4.5f * sc, a_start, a_cur, sweep_col, true);
+  }
+
+  // Crisp perimeter major RPM tick marks.
+  constexpr int kTicks = 9;
+  for (int i = 0; i < kTicks; ++i) {
+    const float f = float(i) / float(kTicks - 1);
+    const float ang = a_start + (a_end - a_start) * f;
+    const float s = std::sin(ang);
+    const float c = std::cos(ang);
+    const float r0 = dial_r * 0.67f;
+    const float r1 = dial_r * 0.83f;
+    const uint32_t tcol = (f >= red_norm) ? ui::rgba(255, 62, 78, 225) : ui::rgba(235, 242, 250, 175);
+    out_ui.line(cx + s * r0, cy - c * r0, cx + s * r1, cy - c * r1, 1.8f * sc, tcol);
+  }
+
+  // Crisp glowing Horizon tapered needle (cleanly bounded inside dial ring, zero unclipped square edges).
+  {
+    const float s = std::sin(a_cur);
+    const float c = std::cos(a_cur);
+    const float tip_r = dial_r * 0.80f;
+    const float tail_r = dial_r * 0.14f;
+    const float x0 = cx - s * tail_r;
+    const float y0 = cy + c * tail_r;
+    const float x1 = cx + s * tip_r;
+    const float y1 = cy - c * tip_r;
+    out_ui.line(x0, y0, x1, y1, 7.5f * sc, in_redline ? ui::rgba(255, 36, 62, 105) : ui::rgba(255, 86, 48, 88));
+    out_ui.line(x0, y0, x1, y1, 3.2f * sc, in_redline ? ui::rgba(255, 52, 72, 255) : ui::rgba(255, 82, 46, 255));
+    out_ui.line(cx + s * (dial_r * 0.28f), cy - c * (dial_r * 0.28f), x1, y1, 1.4f * sc, ui::rgba(255, 242, 232, 235));
+  }
+
+  // Dark inner dial readout disc + subtle authentic CenterRing.xds halo so digits never collide with ring artwork.
+  out_ui.circle(cx, cy, dial_r * 0.44f, ui::rgba(11, 15, 23, 218));
+  if (center_ring.valid) {
+    const float cr = dial_r * 0.48f;
+    out_ui.image(cx - cr, cy - cr, cx + cr, cy + cr, center_ring.uv, ui::rgba(255, 255, 255, 165));
+  }
+
+  // Prominent Gear readout (upper center) & Speed + KM/H readout (lower center) cleanly framed inside inner disc.
+  char gbuf[8];
+  if (gear < 0) std::snprintf(gbuf, sizeof(gbuf), "R");
+  else if (gear == 0) std::snprintf(gbuf, sizeof(gbuf), "N");
+  else std::snprintf(gbuf, sizeof(gbuf), "%d", std::clamp(gear, 1, 8));
+
+  const float gear_box_w = 34.0f * sc;
+  const float gear_box_h = 28.0f * sc;
+  const float gear_y0 = cy - dial_r * 0.44f;
+  out_ui.rect(cx - gear_box_w * 0.5f, gear_y0, cx + gear_box_w * 0.5f, gear_y0 + gear_box_h,
+              ui::rgba(18, 22, 32, 235), 5.0f * sc);
+  out_ui.frame(cx - gear_box_w * 0.5f, gear_y0, cx + gear_box_w * 0.5f, gear_y0 + gear_box_h,
+               in_redline ? ui::rgba(255, 62, 78, 245) : ui::rgba(255, 134, 52, 230), 1.5f * sc, 5.0f * sc);
+
+  ui::TextStyle gear_st{};
+  gear_st.font = ui::Font::kE;
+  gear_st.size = 21.0f * sc;
+  gear_st.align = ui::Align::kCenter;
+  gear_st.color = in_redline ? ui::rgba(255, 76, 88, 255) : ui::rgba(255, 255, 255, 255);
+  out_ui.text(cx, gear_y0 + 3.5f * sc, gbuf, gear_st);
+
+  char sbuf[16];
+  std::snprintf(sbuf, sizeof(sbuf), "%.0f", std::max(0.0f, speed_kmh));
+  const float spd_y = cy - 4.0f * sc;
+  ui::TextStyle spd_st{};
+  spd_st.font = ui::Font::kD;
+  spd_st.size = 32.0f * sc;
+  spd_st.align = ui::Align::kCenter;
+  spd_st.color = ui::rgba(250, 252, 255, 255);
+  {
+    ui::TextStyle sh = spd_st;
+    sh.color = ui::rgba(0, 0, 0, 195);
+    out_ui.text(cx + 1.4f * sc, spd_y + 1.4f * sc, sbuf, sh);
+    out_ui.text(cx, spd_y, sbuf, spd_st);
+  }
+
+  ui::TextStyle unit_st{};
+  unit_st.font = ui::Font::kB;
+  unit_st.size = 11.0f * sc;
+  unit_st.align = ui::Align::kCenter;
+  unit_st.color = ui::rgba(196, 212, 232, 235);
+  out_ui.text(cx, spd_y + 33.0f * sc, "KM/H", unit_st);
+
+  // Unified sleek ABS / TCS indicator strip neatly docked at bottom-left of dial.
+  const float strip_w = 88.0f * sc;
+  const float strip_h = 22.0f * sc;
+  const float strip_x0 = cx - dial_r - strip_w - 8.0f * sc;
+  const float strip_y0 = cy + dial_r - strip_h - 6.0f * sc;
+  out_ui.rect(strip_x0, strip_y0, strip_x0 + strip_w, strip_y0 + strip_h, ui::rgba(14, 18, 26, 212), 5.0f * sc);
+  out_ui.frame(strip_x0, strip_y0, strip_x0 + strip_w, strip_y0 + strip_h, ui::rgba(255, 255, 255, 42), 1.0f * sc,
+               5.0f * sc);
+
+  const float half_w = strip_w * 0.5f;
+  const Ui4AtlasSlot& abs_sprite = abs_active ? abs_on : abs_off;
+  if (abs_sprite.valid) {
+    out_ui.image(strip_x0 + 4.0f * sc, strip_y0 + 3.0f * sc, strip_x0 + half_w - 3.0f * sc, strip_y0 + strip_h - 3.0f * sc,
+                 abs_sprite.uv, ui::rgba(255, 255, 255, abs_active ? 250 : 180));
+  } else {
+    ui::TextStyle ist{};
+    ist.font = ui::Font::kD;
+    ist.size = 11.0f * sc;
+    ist.align = ui::Align::kCenter;
+    ist.color = abs_active ? ui::rgba(255, 192, 56, 255) : ui::rgba(135, 150, 170, 170);
+    out_ui.text(strip_x0 + half_w * 0.5f, strip_y0 + 5.0f * sc, "ABS", ist);
+  }
+  out_ui.rect(strip_x0 + half_w - 0.5f * sc, strip_y0 + 4.0f * sc, strip_x0 + half_w + 0.5f * sc,
+              strip_y0 + strip_h - 4.0f * sc, ui::rgba(255, 255, 255, 38));
+  {
+    ui::TextStyle tst{};
+    tst.font = ui::Font::kD;
+    tst.size = 11.0f * sc;
+    tst.align = ui::Align::kCenter;
+    tst.color = tcs_active ? ui::rgba(255, 192, 56, 255) : ui::rgba(135, 150, 170, 170);
+    out_ui.text(strip_x0 + half_w + half_w * 0.5f, strip_y0 + 5.0f * sc, "TCS", tst);
+  }
+
+  (void)needle_slot;
+  return true;
+}
+
+bool MultiGameUi4Host::render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& bridge, std::string_view active_hub,
+                                            float player_x, float player_z, const shift::ui::UiViewModel& vm,
+                                            uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
+  if (!vfs_) return false;
+
+  const Ui4AtlasSlot map_slot = bridge.resolve_horizon_sprite(renderer, *vfs_, "Map/background/low-0-0.xds", 1024u);
+  if (!map_slot.valid) return false;
+
+  const Ui4AtlasSlot festival_icon =
+      bridge.resolve_horizon_sprite(renderer, *vfs_, "Kitparts/FestivalMapIcon.xds", 96u);
+  const Ui4AtlasSlot map_pin = bridge.resolve_horizon_sprite(renderer, *vfs_, "DirtMasks/MapPin.xds", 64u);
+  const Ui4AtlasSlot logo_slot = bridge.resolve_horizon_sprite(renderer, *vfs_, "E3/LogoMedium.xds", 256u);
+
+  const float fw = float(std::max<uint32_t>(1u, fb_w));
+  const float fh = float(std::max<uint32_t>(1u, fb_h));
+  const float sc = std::min(fw / 1280.0f, fh / 720.0f);
+
+  // Full-screen translucent dark Horizon backdrop.
+  out_ui.fullscreen_backdrop(0.0f, 0.0f, fw, fh, ui::rgba(9, 13, 21, 232));
+
+  // Header & Footer retail Horizon bars.
+  const float header_h = 66.0f * sc;
+  const float footer_h = 62.0f * sc;
+  out_ui.rect(0.0f, 0.0f, fw, header_h, ui::rgba(14, 19, 30, 238), 0.0f, ui::rgba(10, 14, 22, 210));
+  out_ui.rect(0.0f, header_h - 2.5f * sc, fw, header_h, ui::rgba(244, 62, 98, 235));
+
+  // Compute aspect-preserving viewport for low-0-0.xds satellite map.
+  const float pad_x = 34.0f * sc;
+  const float pad_y = 18.0f * sc;
+  const float avail_w = std::max(64.0f, fw - 2.0f * pad_x);
+  const float avail_h = std::max(64.0f, fh - header_h - footer_h - 2.0f * pad_y);
+  const float map_aspect = (map_slot.h > 0u) ? (float(map_slot.w) / float(map_slot.h)) : 1.0f;
+  float mv_w = avail_w;
+  float mv_h = mv_w / std::max(0.25f, map_aspect);
+  if (mv_h > avail_h) {
+    mv_h = avail_h;
+    mv_w = mv_h * map_aspect;
+  }
+  const float mx0 = 0.5f * (fw - mv_w);
+  const float my0 = header_h + pad_y + 0.5f * (avail_h - mv_h);
+  const float mx1 = mx0 + mv_w;
+  const float my1 = my0 + mv_h;
+
+  out_ui.shadow(mx0, my0, mx1, my1, ui::rgba(0, 0, 0, 175), 6.0f * sc, 18.0f * sc);
+  out_ui.image(mx0, my0, mx1, my1, map_slot.uv, ui::rgba(255, 255, 255, 255), 4.0f * sc);
+  out_ui.frame(mx0, my0, mx1, my1, ui::rgba(255, 255, 255, 72), 1.5f * sc, 4.0f * sc);
+
+  // Authentic Southern Europe (French Riviera / Provence -> Italian Riviera / Tuscany) 6 FH2 hubs,
+  // calibrated to the exact city & Horizon Festival landmarks baked into Map/background/low-0-0.xds.
+  struct Fh2HubMarker {
+    const char* name;
+    float u;
+    float v;
+    bool is_festival;
+  };
+  static constexpr std::array<Fh2HubMarker, 6> kHubs = {{
+      {"Sisteron", 0.17f, 0.34f, false},
+      {"Saint-Martin", 0.42f, 0.27f, false},
+      {"Nice", 0.34f, 0.55f, false},
+      {"Castelletto", 0.64f, 0.60f, true},
+      {"San Giovanni", 0.54f, 0.42f, false},
+      {"Montellino", 0.80f, 0.36f, false},
+  }};
+
+  // Match active hub (default to Castelletto / Festival Hub when unspecified or Anthem).
+  size_t active_idx = 3u;
+  const std::string hub_lo = lower_ascii(active_hub);
+  if (!hub_lo.empty()) {
+    for (size_t i = 0; i < kHubs.size(); ++i) {
+      const std::string hname = lower_ascii(kHubs[i].name);
+      if (hub_lo.find(hname) != std::string::npos || hname.find(hub_lo) != std::string::npos) {
+        active_idx = i;
+        break;
+      }
+    }
+  }
+
+  auto map_pt = [&](float u, float v) -> std::array<float, 2> {
+    return {mx0 + u * mv_w, my0 + v * mv_h};
+  };
+
+  // GPS Road Trip corridor links connecting the 6 hubs.
+  static constexpr std::array<std::pair<size_t, size_t>, 8> kRoutes = {{
+      {0, 1}, {0, 2}, {2, 3}, {1, 3}, {1, 4}, {3, 4}, {3, 5}, {4, 5},
+  }};
+  for (const auto& [a, b] : kRoutes) {
+    const auto pa = map_pt(kHubs[a].u, kHubs[a].v);
+    const auto pb = map_pt(kHubs[b].u, kHubs[b].v);
+    const bool touches_active = (a == active_idx || b == active_idx);
+    const uint32_t outer_col = touches_active ? ui::rgba(255, 62, 108, 105) : ui::rgba(68, 184, 255, 72);
+    const uint32_t inner_col = touches_active ? ui::rgba(255, 112, 146, 235) : ui::rgba(148, 220, 255, 195);
+    out_ui.line(pa[0], pa[1], pb[0], pb[1], (touches_active ? 6.0f : 4.2f) * sc, outer_col);
+    out_ui.line(pa[0], pa[1], pb[0], pb[1], (touches_active ? 2.4f : 1.7f) * sc, inner_col);
+  }
+
+  const float pulse = 0.5f + 0.5f * std::sin(map_anim_time_ * 4.2f);
+  constexpr float kTwoPi = 6.28318530717958647692f;
+
+  // Render hub sprites + crisp .dt VFont name pills.
+  for (size_t i = 0; i < kHubs.size(); ++i) {
+    const auto p = map_pt(kHubs[i].u, kHubs[i].v);
+    const bool is_active = (i == active_idx);
+
+    if (is_active) {
+      const float pulse_r = (22.0f + 7.0f * pulse) * sc;
+      out_ui.arc(p[0], p[1], pulse_r, 2.8f * sc, 0.0f, kTwoPi,
+                 ui::rgba(255, 64, 112, uint8_t(120 + 95 * (1.0f - pulse))), false);
+      out_ui.circle(p[0], p[1], 18.0f * sc, ui::rgba(255, 72, 118, 65));
+    }
+
+    const float icon_r = (kHubs[i].is_festival ? 15.0f : 10.5f) * sc;
+    (void)festival_icon;
+    (void)map_pin;
+    if (kHubs[i].is_festival) {
+      // Crisp Horizon Festival gold-magenta emblem medallion (avoids raw white-mask FestivalMapIcon square).
+      out_ui.circle(p[0], p[1], icon_r + 3.0f * sc, ui::rgba(14, 18, 26, 215));
+      out_ui.circle(p[0], p[1], icon_r, ui::rgba(244, 58, 98, 250));
+      out_ui.arc(p[0], p[1], icon_r - 1.5f * sc, 2.0f * sc, 0.0f, kTwoPi, ui::rgba(255, 214, 72, 245), false);
+      ui::TextStyle hicon{};
+      hicon.font = ui::Font::kE;
+      hicon.size = 16.0f * sc;
+      hicon.align = ui::Align::kCenter;
+      hicon.color = ui::rgba(255, 255, 255, 255);
+      out_ui.text(p[0], p[1] - 8.5f * sc, "H", hicon);
+    } else {
+      out_ui.circle(p[0], p[1], icon_r + 2.5f * sc, ui::rgba(10, 14, 22, 215));
+      out_ui.circle(p[0], p[1], icon_r, is_active ? ui::rgba(255, 62, 108, 255) : ui::rgba(66, 190, 255, 245));
+      out_ui.circle(p[0], p[1], icon_r * 0.44f, ui::rgba(255, 255, 255, 250));
+    }
+
+    ui::TextStyle hst{};
+    hst.font = is_active ? ui::Font::kE : ui::Font::kB;
+    hst.size = (is_active ? 15.0f : 13.0f) * sc;
+    hst.align = ui::Align::kCenter;
+    hst.color = is_active ? ui::rgba(255, 255, 255, 255) : ui::rgba(226, 234, 244, 240);
+    const float tw = ui::List::measure(kHubs[i].name, hst);
+    const float pw = std::max(64.0f * sc, tw + 18.0f * sc);
+    const float ph = 22.0f * sc;
+    const float py0 = p[1] + icon_r + 5.0f * sc;
+    out_ui.rect(p[0] - pw * 0.5f, py0, p[0] + pw * 0.5f, py0 + ph,
+                is_active ? ui::rgba(28, 16, 26, 228) : ui::rgba(12, 16, 24, 210), 4.0f * sc);
+    out_ui.frame(p[0] - pw * 0.5f, py0, p[0] + pw * 0.5f, py0 + ph,
+                 is_active ? ui::rgba(255, 76, 122, 245) : ui::rgba(130, 152, 178, 130), 1.2f * sc, 4.0f * sc);
+    out_ui.text(p[0], py0 + 4.0f * sc, kHubs[i].name, hst);
+  }
+
+  // Player position glowing arrow (anchored around active hub with bounded world-meter offset).
+  const float pu = std::clamp(kHubs[active_idx].u + player_x * 0.000045f, 0.06f, 0.94f);
+  const float pv = std::clamp(kHubs[active_idx].v + player_z * 0.000045f, 0.06f, 0.94f);
+  const auto pp = map_pt(pu, pv);
+  out_ui.circle(pp[0], pp[1], (11.0f + 3.0f * pulse) * sc, ui::rgba(255, 198, 42, 85));
+  out_ui.circle(pp[0], pp[1], 7.0f * sc, ui::rgba(255, 212, 64, 235));
+  // Crisp upward chevron inside the player beacon.
+  out_ui.line(pp[0], pp[1] - 6.0f * sc, pp[0] - 4.5f * sc, pp[1] + 4.0f * sc, 2.2f * sc, ui::rgba(16, 20, 28, 255));
+  out_ui.line(pp[0], pp[1] - 6.0f * sc, pp[0] + 4.5f * sc, pp[1] + 4.0f * sc, 2.2f * sc, ui::rgba(16, 20, 28, 255));
+
+  // Header contents: Horizon logo + title + active hub pill.
+  float title_x = 28.0f * sc;
+  if (logo_slot.valid) {
+    const float lh = 38.0f * sc;
+    const float lw = lh * ((logo_slot.h > 0u) ? (float(logo_slot.w) / float(logo_slot.h)) : 2.5f);
+    out_ui.image(title_x, (header_h - lh) * 0.5f, title_x + lw, (header_h + lh) * 0.5f, logo_slot.uv,
+                 ui::rgba(255, 255, 255, 255));
+    title_x += lw + 18.0f * sc;
+  }
+  {
+    ui::TextStyle htitle{};
+    htitle.font = ui::Font::kE;
+    htitle.size = 24.0f * sc;
+    htitle.color = ui::rgba(255, 255, 255, 255);
+    out_ui.text(title_x, 19.0f * sc, "WORLD MAP  //  SOUTHERN EUROPE", htitle);
+  }
+  {
+    const std::string badge = std::string("ACTIVE HUB: ") + kHubs[active_idx].name;
+    ui::TextStyle bst{};
+    bst.font = ui::Font::kD;
+    bst.size = 15.0f * sc;
+    bst.align = ui::Align::kRight;
+    bst.color = ui::rgba(255, 224, 150, 255);
+    out_ui.text(fw - 28.0f * sc, 23.0f * sc, badge, bst);
+  }
+
+  // Bottom legend & VM stats bar (location / car / CR / XP).
+  const float fy0 = fh - footer_h;
+  out_ui.rect(0.0f, fy0, fw, fh, ui::rgba(12, 16, 24, 236));
+  out_ui.rect(0.0f, fy0, fw, fy0 + 1.5f * sc, ui::rgba(255, 255, 255, 58));
+
+  auto vm_str = [&](std::initializer_list<const char*> keys, const char* def) -> std::string {
+    for (const char* k : keys) {
+      if (auto it = vm.strings.find(k); it != vm.strings.end() && !it->second.empty()) return it->second;
+    }
+    return def;
+  };
+  const std::string loc_str = vm_str({"location", "track_name"}, kHubs[active_idx].name);
+  const std::string car_str = vm_str({"car_name", "car"}, "HORIZON GARAGE");
+  const std::string cr_str = vm_str({"credits_text", "credits"}, "0 CR");
+  const std::string xp_str = vm_str({"xp_text", "xp"}, "0 XP");
+
+  ui::TextStyle fst{};
+  fst.font = ui::Font::kB;
+  fst.size = 15.0f * sc;
+  fst.color = ui::rgba(232, 238, 248, 245);
+  const std::string stats_line = "LOCATION: " + loc_str + "   |   CAR: " + car_str + "   |   " + cr_str + "   |   " + xp_str;
+  out_ui.text(28.0f * sc, fy0 + 21.0f * sc, stats_line, fst);
+
+  ui::TextStyle hint_st{};
+  hint_st.font = ui::Font::kB;
+  hint_st.size = 13.5f * sc;
+  hint_st.align = ui::Align::kRight;
+  hint_st.color = ui::rgba(168, 184, 204, 225);
+  out_ui.text(fw - 28.0f * sc, fy0 + 22.0f * sc, "[M] CLOSE MAP   [F2] CYCLE UI", hint_st);
+
   return true;
 }
 
@@ -940,6 +1936,7 @@ Ui4AtlasSlot DigitalGaugeRttHost::update_rtt(Renderer* renderer, Ui4GpuBridge& b
   else if (tel.gear == 0) std::snprintf(gbuf, sizeof(gbuf), "N");
   else std::snprintf(gbuf, sizeof(gbuf), "%d", tel.gear);
   ui::TextStyle gstyle{};
+  gstyle.font = ui::Font::kStroke;
   gstyle.size = 34.0f;
   gstyle.color = ui::rgba(255, 255, 255, 255);
   gstyle.align = ui::Align::kCenter;
@@ -949,12 +1946,14 @@ Ui4AtlasSlot DigitalGaugeRttHost::update_rtt(Renderer* renderer, Ui4GpuBridge& b
   char sbuf[32];
   std::snprintf(sbuf, sizeof(sbuf), "%.0f", spd);
   ui::TextStyle sstyle{};
+  sstyle.font = ui::Font::kStroke;
   sstyle.size = 32.0f;
   sstyle.color = ui::rgba(245, 248, 252, 255);
   sstyle.align = ui::Align::kRight;
   rtt_list.text(192.0f, 56.0f, sbuf, sstyle);
 
   ui::TextStyle ustyle{};
+  ustyle.font = ui::Font::kStroke;
   ustyle.size = 11.0f;
   ustyle.color = ui::rgba(165, 178, 195, 255);
   ustyle.align = ui::Align::kLeft;
@@ -963,6 +1962,7 @@ Ui4AtlasSlot DigitalGaugeRttHost::update_rtt(Renderer* renderer, Ui4GpuBridge& b
   char bbuf[64];
   std::snprintf(bbuf, sizeof(bbuf), "%.0f RPM  LAP %d/%d", tel.rpm, tel.lap, tel.total_laps);
   ui::TextStyle bstyle{};
+  bstyle.font = ui::Font::kStroke;
   bstyle.size = 10.0f;
   bstyle.color = ui::rgba(142, 212, 255, 240);
   bstyle.align = ui::Align::kLeft;
@@ -970,6 +1970,7 @@ Ui4AtlasSlot DigitalGaugeRttHost::update_rtt(Renderer* renderer, Ui4GpuBridge& b
 
   if (loaded_) {
     ui::TextStyle tag_style{};
+    tag_style.font = ui::Font::kStroke;
     tag_style.size = 8.5f;
     tag_style.color = ui::rgba(130, 146, 165, 220);
     tag_style.align = ui::Align::kRight;
@@ -987,11 +1988,79 @@ Ui4AtlasSlot DigitalGaugeRttHost::update_rtt(Renderer* renderer, Ui4GpuBridge& b
 void DigitalGaugeRttHost::append_hud_widget(Renderer* renderer, Ui4GpuBridge& bridge,
                                             const shift::ui::DigitalGaugeTelemetry& tel, float x, float y, float w,
                                             float h, ui::List& ui_list) {
-  const auto slot = update_rtt(renderer, bridge, tel, 1.0f / 60.0f);
-  if (slot.valid) {
-    ui_list.shadow(x, y, x + w, y + h, ui::rgba(0, 0, 0, 140), 8.0f, 12.0f);
-    ui_list.image(x, y, x + w, y + h, slot.uv, ui::rgba(255, 255, 255, 245), 6.0f);
+  // Keep cockpit RTT texture fresh for in-cockpit material binding & tests.
+  (void)update_rtt(renderer, bridge, tel, 1.0f / 60.0f);
+
+  // Render crisp GPU-native HUD cluster using retail .dt VFonts directly (full Retina sharpness at 1440p).
+  const float sx = w / float(kRttWidth);
+  const float sy = h / float(kRttHeight);
+  ui_list.shadow(x, y, x + w, y + h, ui::rgba(0, 0, 0, 155), 8.0f * sy, 12.0f * sy);
+  ui_list.rect(x, y, x + w, y + h, ui::rgba(12, 16, 24, 228), 7.0f * sy, ui::rgba(16, 22, 32, 236));
+  ui_list.frame(x, y, x + w, y + h, ui::rgba(92, 108, 128, 210), 1.5f * sy, 7.0f * sy);
+  ui_list.rect(x + 8.0f * sx, y + 7.0f * sy, x + w - 8.0f * sx, y + 11.0f * sy, ui::rgba(224, 46, 42, 245), 2.0f * sy);
+
+  const float rpm_frac = std::clamp(tel.rpm / std::max(1000.0f, tel.redline_rpm), 0.0f, 1.0f);
+  constexpr int kSegs = 20;
+  const float bar_x0 = x + 12.0f * sx;
+  const float bar_w = w - 24.0f * sx;
+  const float seg_gap = 2.0f * sx;
+  const float seg_w = (bar_w - float(kSegs - 1) * seg_gap) / float(kSegs);
+  for (int i = 0; i < kSegs; ++i) {
+    const float f = float(i + 1) / float(kSegs);
+    const bool lit = f <= rpm_frac + 0.02f;
+    const uint32_t col = !lit ? ui::rgba(34, 42, 52, 200)
+                              : (f > 0.85f ? ui::rgba(244, 44, 38, 255)
+                                           : (f > 0.65f ? ui::rgba(248, 178, 28, 255) : ui::rgba(46, 224, 108, 255)));
+    const float seg_x = bar_x0 + float(i) * (seg_w + seg_gap);
+    const float seg_h = (14.0f + float(i) * 0.45f) * sy;
+    const float cy_bar = y + 34.0f * sy;
+    ui_list.rect(seg_x, cy_bar - seg_h * 0.5f, seg_x + seg_w, cy_bar + seg_h * 0.5f, col, 1.5f * sy);
   }
+
+  // Gear box + crisp .dt VFont digit.
+  const float gx0 = x + 14.0f * sx;
+  const float gy0 = y + 52.0f * sy;
+  const float gx1 = x + 64.0f * sx;
+  const float gy1 = y + 106.0f * sy;
+  ui_list.rect(gx0, gy0, gx1, gy1, ui::rgba(22, 28, 38, 240), 5.0f * sy);
+  ui_list.frame(gx0, gy0, gx1, gy1, ui::rgba(232, 56, 48, 255), 1.6f * sy, 5.0f * sy);
+
+  char gbuf[8];
+  if (tel.gear < 0) std::snprintf(gbuf, sizeof(gbuf), "R");
+  else if (tel.gear == 0) std::snprintf(gbuf, sizeof(gbuf), "N");
+  else std::snprintf(gbuf, sizeof(gbuf), "%d", tel.gear);
+  ui::TextStyle gstyle{};
+  gstyle.font = ui::Font::kE;
+  gstyle.size = 34.0f * sy;
+  gstyle.color = ui::rgba(255, 255, 255, 255);
+  gstyle.align = ui::Align::kCenter;
+  ui_list.text(0.5f * (gx0 + gx1), gy0 + 8.0f * sy, gbuf, gstyle);
+
+  const float spd = tel.metric_units ? tel.speed_kmh : (tel.speed_kmh * 0.621371f);
+  char sbuf[32];
+  std::snprintf(sbuf, sizeof(sbuf), "%.0f", spd);
+  ui::TextStyle sstyle{};
+  sstyle.font = ui::Font::kD;
+  sstyle.size = 36.0f * sy;
+  sstyle.color = ui::rgba(248, 250, 255, 255);
+  sstyle.align = ui::Align::kRight;
+  ui_list.text(x + 194.0f * sx, y + 52.0f * sy, sbuf, sstyle);
+
+  ui::TextStyle ustyle{};
+  ustyle.font = ui::Font::kB;
+  ustyle.size = 12.5f * sy;
+  ustyle.color = ui::rgba(176, 190, 210, 240);
+  ustyle.align = ui::Align::kLeft;
+  ui_list.text(x + 200.0f * sx, y + 71.0f * sy, tel.metric_units ? "KM/H" : "MPH", ustyle);
+
+  char bbuf[64];
+  std::snprintf(bbuf, sizeof(bbuf), "%.0f RPM  LAP %d/%d", tel.rpm, tel.lap, tel.total_laps);
+  ui::TextStyle bstyle{};
+  bstyle.font = ui::Font::kB;
+  bstyle.size = 11.5f * sy;
+  bstyle.color = ui::rgba(148, 216, 255, 245);
+  bstyle.align = ui::Align::kLeft;
+  ui_list.text(x + 74.0f * sx, y + 95.0f * sy, bbuf, bstyle);
 }
 
 }  // namespace carview

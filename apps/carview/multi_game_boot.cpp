@@ -656,6 +656,8 @@ struct HudModeOverlay {
   bool show_mirror = false;
   bool show_banner = false;
   bool banner_top_right = false;
+  bool abs_active = false;
+  bool tcs_active = false;
   std::string banner_title;
   std::string banner_detail;
   float banner_progress = -1.0f;  // [0..1] draws progress bar when >= 0
@@ -714,20 +716,26 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
                    const drive::Vehicle& vehicle, const drive::ConsumablesState& consumables,
                    const race::RacerProgress* player_prog, const race::IRacingLineProvider* minimap_line,
                    std::span<const MinimapCarMarker> minimap_cars, size_t total_cars, TelemetryPage tel_page,
-                   std::string_view badge, std::string_view car_media, std::string_view track_label,
-                   std::string_view gpu_label, std::string_view cam_label, std::string_view radio_label,
-                   std::string_view vo_subtitle, std::string_view career_status, const HudModeOverlay& mode_overlay,
-                   uint32_t fb_w, uint32_t fb_h, bool metric_units, ui::List& out_ui) {
+                   bool is_fh2, std::string_view active_hub, std::string_view badge, std::string_view car_media,
+                   std::string_view track_label, std::string_view gpu_label, std::string_view cam_label,
+                   std::string_view radio_label, std::string_view vo_subtitle, std::string_view career_status,
+                   const HudModeOverlay& mode_overlay, uint32_t fb_w, uint32_t fb_h, bool metric_units,
+                   ui::List& out_ui) {
   out_ui.clear();
   if (mode_overlay.hide_all_hud) {
     return;
   }
-  const bool ui4_rendered =
-      (ui4_host != nullptr) &&
-      ui4_host->render_active(&renderer, ui_bridge, ui_vm, dt_seconds, fb_w, fb_h, out_ui);
   const MultiGameUiScreen active_screen = ui4_host ? ui4_host->active_screen() : MultiGameUiScreen::kHud;
-  if (active_screen != MultiGameUiScreen::kHud && ui4_rendered) {
-    return;
+  if (active_screen != MultiGameUiScreen::kHud && ui4_host != nullptr) {
+    bool ui4_rendered = ui4_host->render_active(&renderer, ui_bridge, ui_vm, dt_seconds, fb_w, fb_h, out_ui);
+    if (!ui4_rendered && is_fh2 && active_screen == MultiGameUiScreen::kMapOrSeason) {
+      const drive::Vec3 p = vehicle.position();
+      ui4_rendered = ui4_host->render_fh2_world_map(&renderer, ui_bridge, active_hub, float(p.x), float(p.z), ui_vm,
+                                                    fb_w, fb_h, out_ui);
+    }
+    if (ui4_rendered) {
+      return;
+    }
   }
 
   const bool is_fm3 = (badge == "FM3");
@@ -761,6 +769,7 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
                   int(car_media.size()), car_media.data(), int(track_label.size()), track_label.data());
   }
   ui::TextStyle st1{};
+  st1.font = ui::Font::kE;
   st1.size = 13.0f;
   st1.color = ui::rgba(246, 248, 252, 255);
 
@@ -777,6 +786,7 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
                   gpu_label.data(), int(cam_label.size()), cam_label.data(), grounded);
   }
   ui::TextStyle st2{};
+  st2.font = ui::Font::kB;
   st2.size = 10.0f;
   st2.color = ui::rgba(162, 180, 202, 235);
 
@@ -805,6 +815,7 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
       max_cw = std::min(max_cw, std::max(280.0f, mirror_x0 - pad - 14.0f));
     }
     ui::TextStyle cst{};
+    cst.font = ui::Font::kD;
     cst.size = 9.5f;
     cst.color = ui::rgba(226, 236, 248, 240);
     while (cst.size > 7.4f && ui::List::measure(career_status, cst) > max_cw - 20.0f) cst.size -= 0.4f;
@@ -831,6 +842,7 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     const float tag_y = mirror_y1 - 2.0f;
     out_ui.rect(tag_x, tag_y, tag_x + tag_w, tag_y + tag_h, ui::rgba(14, 18, 24, 224), 3.0f);
     ui::TextStyle mst{};
+    mst.font = ui::Font::kB;
     mst.size = 8.0f;
     mst.color = ui::rgba(196, 210, 226, 230);
     mst.align = ui::Align::kCenter;
@@ -845,6 +857,7 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     out_ui.rect(pad, ry, pad + rw, ry + audio_bar_h, ui::rgba(14, 18, 25, 200), 5.0f);
     out_ui.rect(pad, ry, pad + 4.0f, ry + audio_bar_h, accent, 2.0f);
     ui::TextStyle rst{};
+    rst.font = ui::Font::kB;
     rst.size = 10.5f;
     rst.color = ui::rgba(220, 230, 244, 240);
     out_ui.text(pad + 12.0f, ry + 7.0f, std::string("AUDIO: ") + std::string(radio_label), rst);
@@ -855,6 +868,7 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     const float sy = vh - 82.0f;
     out_ui.rect(sx, sy, sx + sw, sy + 30.0f, ui::rgba(8, 10, 14, 210), 6.0f);
     ui::TextStyle vst{};
+    vst.font = ui::Font::kB;
     vst.size = 12.0f;
     vst.color = ui::rgba(250, 245, 224, 255);
     out_ui.text(sx + 14.0f, sy + 7.0f, std::string(vo_subtitle), vst);
@@ -871,6 +885,7 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     char pbuf[64];
     std::snprintf(pbuf, sizeof(pbuf), "POS %u/%zu  LAP %u/3", player_prog->position, total_cars, player_prog->lap);
     ui::TextStyle pst{};
+    pst.font = ui::Font::kE;
     pst.size = 13.0f;
     pst.color = ui::rgba(250, 250, 252, 255);
     out_ui.text(rx + 12.0f, pad + 8.0f, pbuf, pst);
@@ -878,6 +893,7 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     char tbuf[64];
     std::snprintf(tbuf, sizeof(tbuf), "TIME %.2FS%s", player_prog->current_lap_s, player_prog->dirty_lap ? " [!]" : "");
     ui::TextStyle tst{};
+    tst.font = ui::Font::kD;
     tst.size = 10.0f;
     tst.color = player_prog->dirty_lap ? ui::rgba(248, 178, 36, 245) : ui::rgba(130, 216, 152, 240);
     out_ui.text(rx + 12.0f, pad + 27.0f, tbuf, tst);
@@ -900,43 +916,15 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     draw_motorsport_telemetry_hud(tel_page, vehicle, consumables, pad, ty, tw, th, out_ui);
   }
 
-  // Bottom-right live GPU DigitalGauge RTT card (ARCH-25 & UI-14).
-  shift::ui::DigitalGaugeTelemetry tel{};
-  tel.rpm = float(vehicle.rpm());
-  tel.redline_rpm = float(vehicle.params().redline_rpm);
-  tel.speed_kmh = float(std::fabs(vehicle.speed()) * 3.6);
-  tel.metric_units = metric_units;
-  tel.gear = vehicle.gear();
-  tel.fuel_norm = float(consumables.fuel_fraction());
-  tel.lap = player_prog ? int(player_prog->lap) : 1;
-  tel.total_laps = (minimap_line != nullptr) ? 3 : 1;
-  tel.lap_time_s = float(vehicle.time());
-
-  const float gw = std::clamp(vw * 0.24f, 196.0f, 256.0f);
-  const float gh = gw * 0.5f;
-  gauge_host.append_hud_widget(&renderer, ui_bridge, tel, vw - pad - gw, vh - pad - gh, gw, gh, out_ui);
-
-  // Compact Assist & Braking-Line indicator strip right above the DigitalGauge card (auto-sized, never clips).
-  if (!mode_overlay.assist_badge.empty()) {
-    ui::TextStyle ast{};
-    ast.size = 9.0f;
-    ast.color = ui::rgba(220, 236, 250, 240);
-    const float aw = std::clamp(std::max(gw, ui::List::measure(mode_overlay.assist_badge, ast) + 24.0f), gw, vw * 0.45f);
-    const float ah = 22.0f;
-    const float ax = vw - pad - aw;
-    const float ay = vh - pad - gh - ah - 6.0f;
-    out_ui.rect(ax, ay, ax + aw, ay + ah, ui::rgba(14, 18, 25, 212), 4.0f);
-    out_ui.rect(ax + aw - 4.0f, ay, ax + aw, ay + ah, accent, 2.0f);
-    out_ui.text(ax + 10.0f, ay + 5.5f, mode_overlay.assist_badge, ast);
-  }
-
   // Mode banner for Rewind, Pit-Stop Service, Replay Director, Showcase, or interactive Photo Mode.
   // Showcase banners dock cleanly at top-right (leaving the center sky unobstructed for aerial flybys).
   if (mode_overlay.show_banner) {
     ui::TextStyle btitle{};
+    btitle.font = ui::Font::kE;
     btitle.size = mode_overlay.banner_top_right ? 11.0f : 13.5f;
     btitle.color = ui::rgba(252, 253, 255, 255);
     ui::TextStyle bdet{};
+    bdet.font = ui::Font::kB;
     bdet.size = mode_overlay.banner_top_right ? 8.8f : 10.0f;
     bdet.color = ui::rgba(186, 204, 224, 242);
     const float max_bw = mode_overlay.banner_top_right ? std::min(430.0f, vw * 0.35f) : (vw - 2.0f * pad);
@@ -977,6 +965,50 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     }
   }
   out_ui.scale_from(hud_start_idx, ui_scale);
+
+  // Bottom-right Tachometer: authentic FH2 retail dial sprites (Hud/Dials/*) when available,
+  // falling back to the generic DigitalGauge RTT card on non-FH2 titles or missing dial sprites.
+  shift::ui::DigitalGaugeTelemetry tel{};
+  tel.rpm = float(vehicle.rpm());
+  tel.redline_rpm = float(vehicle.params().redline_rpm);
+  tel.speed_kmh = float(std::fabs(vehicle.speed()) * 3.6);
+  tel.metric_units = metric_units;
+  tel.gear = vehicle.gear();
+  tel.fuel_norm = float(consumables.fuel_fraction());
+  tel.lap = player_prog ? int(player_prog->lap) : 1;
+  tel.total_laps = (minimap_line != nullptr) ? 3 : 1;
+  tel.lap_time_s = float(vehicle.time());
+
+  const bool used_fh2_tach =
+      is_fh2 && (ui4_host != nullptr) &&
+      ui4_host->render_fh2_retail_tachometer(&renderer, ui_bridge, tel.rpm, tel.redline_rpm, tel.speed_kmh, tel.gear,
+                                             mode_overlay.abs_active, mode_overlay.tcs_active, fb_w, fb_h, out_ui);
+
+  const float gw = std::clamp(vw * 0.24f, 196.0f, 256.0f);
+  const float gh = gw * 0.5f;
+  if (!used_fh2_tach) {
+    const size_t gauge_start_idx = out_ui.items().size();
+    gauge_host.append_hud_widget(&renderer, ui_bridge, tel, vw - pad - gw, vh - pad - gh, gw, gh, out_ui);
+    out_ui.scale_from(gauge_start_idx, ui_scale);
+  }
+
+  // Compact Assist & Braking-Line indicator strip right above the tachometer/gauge (auto-sized, never clips).
+  if (!mode_overlay.assist_badge.empty()) {
+    const size_t assist_start_idx = out_ui.items().size();
+    ui::TextStyle ast{};
+    ast.font = ui::Font::kD;
+    ast.size = 9.0f;
+    ast.color = ui::rgba(220, 236, 250, 240);
+    const float aw = std::clamp(std::max(gw, ui::List::measure(mode_overlay.assist_badge, ast) + 24.0f), gw, vw * 0.45f);
+    const float ah = 22.0f;
+    const float ax = vw - pad - aw;
+    const float tach_clear_h = used_fh2_tach ? 228.0f : gh;
+    const float ay = vh - pad - tach_clear_h - ah - 6.0f;
+    out_ui.rect(ax, ay, ax + aw, ay + ah, ui::rgba(14, 18, 25, 212), 4.0f);
+    out_ui.rect(ax + aw - 4.0f, ay, ax + aw, ay + ah, accent, 2.0f);
+    out_ui.text(ax + 10.0f, ay + 5.5f, mode_overlay.assist_badge, ast);
+    out_ui.scale_from(assist_start_idx, ui_scale);
+  }
 }
 
 }  // namespace
@@ -1504,6 +1536,19 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   if (cfg.display_brightness_explicit) {
     renderer.set_display_brightness_offset(Renderer::brightness_offset_for(cfg.display_brightness));
   }
+
+  ui::set_gpu_atlas_mode(true);
+  ui::atlas_reset();
+  const size_t loaded_vfonts = load_disc_vfonts_from_vfs(vfs, game_id);
+  std::fprintf(stderr, "[%s] vfonts: loaded=%zu vector_fonts=%d\n", badge.c_str(), loaded_vfonts,
+               ui::vector_fonts_loaded() ? 1 : 0);
+  auto flush_ui_atlas_patches = [&]() {
+    for (auto& patch : ui::atlas_take_dirty_patches()) {
+      if (patch.w > 0 && patch.h > 0 && !patch.rgba.empty()) {
+        renderer.ui_atlas_put(patch.x, patch.y, patch.w, patch.h, std::move(patch.rgba));
+      }
+    }
+  };
 
   // Probe & upload initial 16^3 3D Color Grading LUT (FH2 dynamicpost.zip / FM3+FM4 ColorGradingLookup.dds).
   world::PostZoneBlender zone_blender{};
@@ -2128,10 +2173,19 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     return {};
   };
 
+  auto active_fh2_hub_name = [&]() -> std::string {
+    if (fh2_session) {
+      const auto hs = fh2_session->hud_summary();
+      if (!hs.active_hub_name.empty()) return hs.active_hub_name;
+    }
+    return !cfg.hub_name.empty() ? cfg.hub_name : std::string("Nice");
+  };
+
   auto build_ui_view_model = [&](const std::string& career_line,
                                  const std::string& radio_line) -> shift::ui::UiViewModel {
     shift::ui::UiViewModel vm{};
     const auto& veh = *vehicles[0];
+    const drive::Vec3 vpos = veh.position();
     const float speed_kmh = float(std::fabs(veh.speed()) * 3.6);
     const float speed_mph = speed_kmh * 0.621371f;
     const float speed_disp = cfg.metric_units ? speed_kmh : speed_mph;
@@ -2144,6 +2198,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     const bool dirty_lap = prog ? prog->dirty_lap : false;
 
     char buf[64];
+    vm.set_number("player_x", float(vpos.x));
+    vm.set_number("player_y", float(vpos.y));
+    vm.set_number("player_z", float(vpos.z));
     vm.set_number("speed", speed_disp);
     vm.set_number("speed_kmh", speed_kmh);
     vm.set_number("speed_mph", speed_mph);
@@ -2187,6 +2244,18 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       credits = hs.credits;
       xp = hs.driver_xp;
       level = hs.driver_level;
+      vm.set_string("active_hub", hs.active_hub_name);
+      vm.set_string("hub", hs.active_hub_name);
+      vm.set_number("hubs_visited", float(hs.hubs_visited));
+      vm.set_number("total_hubs", float(hs.total_hubs));
+      vm.set_number("boards_smashed", float(hs.bonus_boards_smashed));
+      vm.set_number("boards_total", float(hs.bonus_boards_total));
+      vm.set_number("barns_collected", float(hs.barns_collected));
+      vm.set_number("barns_total", float(hs.barns_total));
+    } else if (is_fh2) {
+      const std::string fallback_hub = active_fh2_hub_name();
+      vm.set_string("active_hub", fallback_hub);
+      vm.set_string("hub", fallback_hub);
     } else if (fm3_session) {
       credits = fm3_session->progression().credits();
       xp = fm3_session->progression().driver_xp();
@@ -2537,6 +2606,57 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         }
       }
     }
+  }
+
+  // Lazy + pre-warmed real disc .xds artwork (title logo, car thumbnails, manufacturer badges) for MultiGameShell.
+  std::vector<bool> shell_art_loaded(game_shell.catalog_car_count(), false);
+  auto ensure_shell_car_artwork = [&](size_t idx) {
+    if (is_third_party || idx >= game_shell.catalog_car_count()) return;
+    if (idx >= shell_art_loaded.size()) shell_art_loaded.resize(game_shell.catalog_car_count(), false);
+    if (shell_art_loaded[idx]) return;
+    shell_art_loaded[idx] = true;
+    const ShellCarEntry* car = game_shell.catalog_car(idx);
+    if (!car) return;
+    const Ui4AtlasSlot thumb = ui_bridge.resolve_car_thumbnail(&renderer, vfs, car->ordinal, car->media_name, 256);
+    const Ui4AtlasSlot make_logo = ui_bridge.resolve_manufacturer_logo(&renderer, vfs, car->make_name, 128);
+    game_shell.set_car_artwork(idx, thumb.uv, thumb.valid, make_logo.uv, make_logo.valid);
+  };
+  auto ensure_shell_visible_artwork = [&]() {
+    if (is_third_party) return;
+    const size_t total = game_shell.catalog_car_count();
+    if (total == 0) return;
+    ensure_shell_car_artwork(0);
+    if (const ShellCarEntry* active = game_shell.active_car()) {
+      const std::string active_lo = lower_ascii(active->media_name);
+      for (size_t i = 0; i < total; ++i) {
+        if (const ShellCarEntry* c = game_shell.catalog_car(i); c && lower_ascii(c->media_name) == active_lo) {
+          ensure_shell_car_artwork(i);
+          break;
+        }
+      }
+    }
+    const ShellScreen scr = game_shell.active_screen();
+    if (scr == ShellScreen::kGarage || scr == ShellScreen::kMainMenu) {
+      const size_t cur = std::min(game_shell.garage_cursor(), total - 1u);
+      const size_t lo = (cur > 6u) ? (cur - 6u) : 0u;
+      const size_t hi = std::min(total, cur + 7u);
+      for (size_t i = lo; i < hi; ++i) {
+        ensure_shell_car_artwork(i);
+      }
+    }
+  };
+  if (is_fh2) {
+    const Ui4AtlasSlot logo_slot = ui_bridge.resolve_horizon_sprite(&renderer, vfs, "E3/LogoMedium.xds", 256);
+    if (logo_slot.valid && logo_slot.h > 0) {
+      game_shell.set_title_logo(logo_slot.uv, float(logo_slot.w) / float(logo_slot.h));
+    }
+  }
+  if (!is_third_party) {
+    const size_t preload_count = std::min<size_t>(game_shell.catalog_car_count(), 14u);
+    for (size_t i = 0; i < preload_count; ++i) {
+      ensure_shell_car_artwork(i);
+    }
+    ensure_shell_visible_artwork();
   }
 
   auto snapshot_vehicles_vec = [&]() {
@@ -3130,6 +3250,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       return ov;
     }
     if (!showroom_mode) {
+      ov.abs_active = assists_cfg.abs && last_assist_tel.abs_active;
+      ov.tcs_active = assists_cfg.tcs && last_assist_tel.tcs_active;
       char abuf[96];
       const char* lstr = (assists_cfg.suggested_line == SuggestedLineMode::kFull)          ? "FULL"
                          : (assists_cfg.suggested_line == SuggestedLineMode::kBrakingOnly) ? "BRAKE"
@@ -3211,6 +3333,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   auto should_show_rearview_mirror = [&](bool is_cockpit_cam) -> bool {
     if (showroom_mode || photo_mode.active() || game_shell.is_open() || replay_dir.is_active()) return false;
+    if (ui4_host.active_screen() != MultiGameUiScreen::kHud) return false;
     const auto cm = cam_rig.mode();
     return is_cockpit_cam || cm == DriveCameraMode::kCockpit || cm == DriveCameraMode::kHood ||
            cm == DriveCameraMode::kBumper;
@@ -3953,6 +4076,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const bool want_mirror =
           !autovista_active && should_show_rearview_mirror(is_cockpit) && gpu_host.has_rearview_mirror();
       if (game_shell.is_open()) {
+        ensure_shell_visible_artwork();
         ui_list.clear();
         game_shell.render(ui_list, rw, rh, track_label, active_car_label);
       } else if (autovista_active) {
@@ -3964,21 +4088,21 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const std::string career_line = build_career_status();
         const std::string radio_line = audio_host.now_playing_label();
         const auto ui_vm = build_ui_view_model(career_line, radio_line);
-        MultiGameUi4Host* active_ui4 =
-            (ui4_host.active_screen() != MultiGameUiScreen::kHud) ? &ui4_host : nullptr;
+        const std::string active_hub = active_fh2_hub_name();
         HudModeOverlay mode_ov = build_mode_overlay(false);
         mode_ov.show_mirror = want_mirror;
-        build_gpu_hud(renderer, ui_bridge, gauge_host, active_ui4, ui_vm, float(dt), *vehicles[0], consumables[0],
-                      racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page, badge,
-                      active_car_label, track_label, gpu_label, cam_name, radio_line,
+        build_gpu_hud(renderer, ui_bridge, gauge_host, &ui4_host, ui_vm, float(dt), *vehicles[0], consumables[0],
+                      racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page, is_fh2,
+                      active_hub, badge, active_car_label, track_label, gpu_label, cam_name, radio_line,
                       audio_host.active_vo_subtitle(), career_line, mode_ov, rw, rh, cfg.metric_units, ui_list);
         const std::string cd_label = race_flow.countdown_label();
-        if (!cd_label.empty()) {
+        if (!cd_label.empty() && ui4_host.active_screen() == MultiGameUiScreen::kHud) {
           const uint32_t cd_acc = is_fm4 ? ui::rgba(198, 28, 42, 255)
                                          : (is_fm3 ? ui::rgba(220, 44, 40, 255) : ui::rgba(246, 152, 24, 255));
           game_shell.render_countdown_overlay(ui_list, rw, rh, cd_label, race_flow.countdown_progress_01(), cd_acc);
         }
       }
+      flush_ui_atlas_patches();
       renderer.set_ui(ui_list.items());
       update_cockpit_gauge_overlay(is_cockpit);
       update_rearview_mirror(rw, rh, want_mirror);
@@ -3992,6 +4116,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
       if (photo_mode.active() && actions.photo_capture) {
         ui_list.clear();
+        flush_ui_atlas_patches();
         renderer.set_ui(ui_list.items());
         FrameConstants pfc{};
         std::vector<uint8_t> prgba;
@@ -4186,6 +4311,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const bool want_mirror = !cfg.photo_mode && !autovista_active && should_show_rearview_mirror(is_cockpit) &&
                                gpu_host.has_rearview_mirror();
       if (game_shell.is_open() && !cfg.photo_mode) {
+        ensure_shell_visible_artwork();
         ui_list.clear();
         game_shell.render(ui_list, fb_w, fb_h, track_label, active_car_label);
       } else if (autovista_active && !cfg.photo_mode) {
@@ -4197,15 +4323,17 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const std::string career_line = build_career_status();
         const std::string radio_line = audio_host.now_playing_label();
         const auto ui_vm = build_ui_view_model(career_line, radio_line);
-        MultiGameUi4Host* active_ui4 =
-            (!cfg.photo_mode && ui4_host.active_screen() != MultiGameUiScreen::kHud) ? &ui4_host : nullptr;
+        const std::string active_hub = active_fh2_hub_name();
+        MultiGameUi4Host* active_ui4 = !cfg.photo_mode ? &ui4_host : nullptr;
         HudModeOverlay mode_ov = build_mode_overlay(cfg.photo_mode);
         mode_ov.show_mirror = want_mirror;
         build_gpu_hud(renderer, ui_bridge, gauge_host, active_ui4, ui_vm, float(drive::Vehicle::kStep), *vehicles[0],
                       consumables[0], racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars,
-                      tel_page, badge, active_car_label, track_label, gpu_label, cam_name, radio_line,
-                      audio_host.active_vo_subtitle(), career_line, mode_ov, fb_w, fb_h, cfg.metric_units, ui_list);
+                      tel_page, is_fh2, active_hub, badge, active_car_label, track_label, gpu_label, cam_name,
+                      radio_line, audio_host.active_vo_subtitle(), career_line, mode_ov, fb_w, fb_h, cfg.metric_units,
+                      ui_list);
       }
+      flush_ui_atlas_patches();
       renderer.set_ui(ui_list.items());
       update_cockpit_gauge_overlay(is_cockpit);
       update_rearview_mirror(fb_w, fb_h, want_mirror);
@@ -4236,11 +4364,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         gpu_host.shutdown();
         return 1;
       }
-      std::printf("[%s] gpu-wrote %s (%ux%u, t=%.2fs, cars=%zu, ui_shapes=%u, ui4_cmds=%zu, gauge_cmds=%zu, "
-                  "rline_verts=%zu, photo=%d)\n",
+      std::printf("[%s] gpu-wrote %s (%ux%u, t=%.2fs, cars=%zu, ui_shapes=%u, vfonts=%zu, ui4_cmds=%zu, ui4_tex=%zu, "
+                  "gauge_cmds=%zu, rline_verts=%zu, photo=%d)\n",
                   badge.c_str(), png_path.c_str(), fb_w, fb_h, double(step) * drive::Vehicle::kStep, total_cars,
-                  renderer.last_ui_shape_count(), ui4_host.last_cmd_count(), gauge_host.last_draw_cmd_count(),
-                  racing_line_verts.size(), cfg.photo_mode ? 1 : 0);
+                  renderer.last_ui_shape_count(), loaded_vfonts, ui4_host.last_cmd_count(),
+                  ui_bridge.cached_texture_count(), gauge_host.last_draw_cmd_count(), racing_line_verts.size(),
+                  cfg.photo_mode ? 1 : 0);
       ++shots_written;
       next_shot_step += std::max(1, int(std::round(shot_every / drive::Vehicle::kStep)));
     }
@@ -4254,11 +4383,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   }
   const auto* rp = racing_line ? director.racer(0) : nullptr;
   std::printf("[%s] drive complete: cars=%zu t=%.2fs dist=%.2fm speed=%.1fkm/h (peak=%.1fkm/h) rpm=%.0f gear=%d "
-              "grounded=%d/4 pos_rank=%u fuel=%.2fL tyre_fl=%.1fC/%.1fPSI\n",
+              "grounded=%d/4 pos_rank=%u fuel=%.2fL tyre_fl=%.1fC/%.1fPSI vfonts=%zu ui4_cmds=%zu ui4_tex=%zu\n",
               badge.c_str(), total_cars, double(total_steps) * drive::Vehicle::kStep, dist_m,
               std::fabs(vehicles[0]->speed()) * 3.6, peak_kmh, vehicles[0]->rpm(), vehicles[0]->gear(), grounded,
               rp ? rp->position : 1u, consumables[0].fuel_liters, consumables[0].tyres[0].mean_temp_c(),
-              consumables[0].tyres[0].pressure_psi);
+              consumables[0].tyres[0].pressure_psi, loaded_vfonts, ui4_host.last_cmd_count(),
+              ui_bridge.cached_texture_count());
 
   // Multi-title WAV audio stem capture (ARCH-30 & ARCH-31), rendering real FSB4/XMA2 per-car engine
   // loops + tyre/wind + FM3 loose .xma / FH2 MP3 soundtrack through LiveMultiTitleMixer.

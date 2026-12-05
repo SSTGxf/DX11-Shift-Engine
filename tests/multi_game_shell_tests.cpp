@@ -1033,6 +1033,113 @@ int main() {
     verify_screen_render(fm4, ShellScreen::kPostRace, "FM4/PostRace", /*expect_open_center=*/false);
   }
 
+  // 12. Retail .xds Artwork API (set_car_artwork, set_title_logo, catalog_car_count, catalog_car)
+  //     & kImage UV emission + HiDPI parity across MainMenu, Garage, UpgradeTuning & PreRace.
+  {
+    auto has_image_uv = [](const ui::List& list, const std::array<float, 4>& expected_uv) -> size_t {
+      size_t matches = 0;
+      for (const auto& it : list.items()) {
+        if (it.kind != ui::kImage) continue;
+        if (std::fabs(it.q[0] - expected_uv[0]) < 1e-5f && std::fabs(it.q[1] - expected_uv[1]) < 1e-5f &&
+            std::fabs(it.q[2] - expected_uv[2]) < 1e-5f && std::fabs(it.q[3] - expected_uv[3]) < 1e-5f) {
+          ++matches;
+        }
+      }
+      return matches;
+    };
+
+    MultiGameShell art;
+    art.init("fh2", "FH2", /*start_credits=*/150000, /*start_level=*/5, /*start_xp=*/12000);
+    art.set_catalog_cars(make_fh2_cars());
+
+    check(art.catalog_car_count() == 2, "catalog_car_count returns 2 FH2 cars");
+    check(art.catalog_car(0) != nullptr && art.catalog_car(0)->media_name == "REN_MeganeRS250_10",
+          "catalog_car(0) returns first car");
+    check(art.catalog_car(1) != nullptr && art.catalog_car(1)->media_name == "LAM_Huracan_14",
+          "catalog_car(1) returns second car");
+    check(art.catalog_car(2) == nullptr && art.catalog_car(999) == nullptr,
+          "catalog_car out-of-range returns nullptr");
+    check(!art.catalog_car(0)->has_thumb && !art.catalog_car(0)->has_make_logo,
+          "cars start with no artwork flags set");
+
+    const std::array<float, 4> title_uv{0.05f, 0.52f, 0.25f, 0.60f};
+    const std::array<float, 4> ren_thumb_uv{0.10f, 0.62f, 0.34f, 0.76f};
+    const std::array<float, 4> ren_logo_uv{0.40f, 0.62f, 0.46f, 0.68f};
+    const std::array<float, 4> lam_thumb_uv{0.50f, 0.62f, 0.74f, 0.76f};
+    const std::array<float, 4> lam_logo_uv{0.80f, 0.62f, 0.86f, 0.68f};
+
+    art.set_title_logo(title_uv, 2.8f);
+    art.set_car_artwork(0, ren_thumb_uv, true, ren_logo_uv, true);
+    art.set_car_artwork(1, lam_thumb_uv, true, lam_logo_uv, true);
+    art.set_car_artwork(99, lam_thumb_uv, true, lam_logo_uv, true);  // out-of-range safe no-op
+
+    check(art.catalog_car(0)->has_thumb && art.catalog_car(0)->thumb_uv == ren_thumb_uv,
+          "set_car_artwork stores car 0 thumb_uv");
+    check(art.catalog_car(0)->has_make_logo && art.catalog_car(0)->make_logo_uv == ren_logo_uv,
+          "set_car_artwork stores car 0 make_logo_uv");
+    check(art.catalog_car(1)->has_thumb && art.catalog_car(1)->thumb_uv == lam_thumb_uv,
+          "set_car_artwork stores car 1 thumb_uv");
+    check(art.catalog_car(1)->has_make_logo && art.catalog_car(1)->make_logo_uv == lam_logo_uv,
+          "set_car_artwork stores car 1 make_logo_uv");
+
+    // kMainMenu emits title logo + active car (car 0) thumbnail + make logo.
+    {
+      art.open(ShellScreen::kMainMenu);
+      ui::List main_list;
+      art.render(main_list, 1280, 720, "CASTELLETTO", "2010 Renault Megane RS 250");
+      check(has_image_uv(main_list, title_uv) == 1, "kMainMenu emits exact title_logo kImage UV");
+      check(has_image_uv(main_list, ren_thumb_uv) == 1, "kMainMenu emits exact active car thumb kImage UV");
+      check(has_image_uv(main_list, ren_logo_uv) == 1, "kMainMenu emits exact active car make_logo kImage UV");
+    }
+
+    // kGarage emits title logo + left-row make logos + right detail card thumb & make logo.
+    {
+      art.open(ShellScreen::kGarage);
+      art.set_garage_buy_mode(true);
+      ui::List gar_list;
+      art.render(gar_list, 1280, 720, "CASTELLETTO", "2010 Renault Megane RS 250");
+      check(has_image_uv(gar_list, title_uv) == 1, "kGarage emits exact title_logo kImage UV");
+      check(has_image_uv(gar_list, ren_thumb_uv) == 1, "kGarage emits selected car 0 thumb kImage UV");
+      check(has_image_uv(gar_list, ren_logo_uv) >= 2,
+            "kGarage emits car 0 make_logo in both list row and detail card");
+      check(has_image_uv(gar_list, lam_logo_uv) == 1, "kGarage emits car 1 make_logo in list row");
+
+      // Move selection down to Huracan (car 1) and verify right card switches to Huracan thumbnail.
+      (void)art.handle_input(ShellNavInput::kDown);
+      ui::List gar_list2;
+      art.render(gar_list2, 1280, 720, "CASTELLETTO", "2010 Renault Megane RS 250");
+      check(has_image_uv(gar_list2, lam_thumb_uv) == 1, "kGarage switches right card thumb UV to selected Huracan");
+      check(has_image_uv(gar_list2, lam_logo_uv) >= 2, "kGarage emits Huracan make_logo in list row and detail card");
+
+      // Verify expanded right spec card CTA click still purchases & swaps Huracan at 720p!
+      // With thumb on non-FM4: ch=494, cy0=68 -> by0=500, by1=544 -> click y=522.
+      const ShellStepResult buy_art = art.handle_pointer(1114.0f, 522.0f, 1280, 720, /*clicked=*/true);
+      check(buy_art.swap_car && buy_art.selected_car_media == "LAM_Huracan_14" && buy_art.save_requested,
+            "kGarage expanded artwork detail card CTA click purchases & swaps Huracan");
+    }
+
+    // kUpgradeTuning & kPreRace emit title logo + active car (Huracan) make logo.
+    {
+      art.open(ShellScreen::kUpgradeTuning);
+      ui::List upg_list;
+      art.render(upg_list, 1280, 720, "CASTELLETTO", "2014 Lamborghini Huracan LP 610-4");
+      check(has_image_uv(upg_list, title_uv) == 1, "kUpgradeTuning emits exact title_logo kImage UV");
+      check(has_image_uv(upg_list, lam_logo_uv) == 1, "kUpgradeTuning emits active car make_logo kImage UV");
+
+      art.open(ShellScreen::kPreRace);
+      ui::List pre_list;
+      art.render(pre_list, 1280, 720, "CASTELLETTO", "2014 Lamborghini Huracan LP 610-4");
+      check(has_image_uv(pre_list, title_uv) == 1, "kPreRace emits exact title_logo kImage UV");
+      check(has_image_uv(pre_list, lam_logo_uv) == 1, "kPreRace emits active car make_logo kImage UV");
+    }
+
+    // Full 720p & 1440p HiDPI scaling, bounds & unobstructed 3D showroom checks with artwork active!
+    verify_screen_render(art, ShellScreen::kMainMenu, "FH2Art/MainMenu", /*expect_open_center=*/true);
+    verify_screen_render(art, ShellScreen::kGarage, "FH2Art/Garage", /*expect_open_center=*/true);
+    verify_screen_render(art, ShellScreen::kUpgradeTuning, "FH2Art/UpgradeTuning", /*expect_open_center=*/true);
+    verify_screen_render(art, ShellScreen::kPreRace, "FH2Art/PreRace", /*expect_open_center=*/false);
+  }
+
   if (g_fail == 0) {
     std::printf("PASS: multi_game_shell_tests (FM3 + FM4 + FH2 full workflow, Livery Editor & HiDPI 720p/1440p geometry)\n");
     return 0;

@@ -386,6 +386,57 @@ std::string fit_text(std::string_view raw, const ui::TextStyle& style, float max
   return s.substr(0, lo) + "...";
 }
 
+// Draws sanitized text constrained to `max_w`, smoothly shrinking font size down
+// to `min_size` for wider proportional .dt VFonts before eliding with "...".
+// Preserves vertical centering relative to the original style.size.
+float draw_fitted_text(ui::List& out_ui, float x, float y, std::string_view raw, const ui::TextStyle& base_style,
+                       float max_w, float min_size = 0.0f) {
+  std::string clean = sanitize_ui_text(raw);
+  if (max_w <= 4.0f || clean.empty()) return 0.0f;
+
+  ui::TextStyle st = base_style;
+  const float floor_sz = (min_size > 0.0f) ? std::min(min_size, st.size) : std::max(7.0f, st.size * 0.72f);
+  if (ui::List::measure(clean, st) > max_w) {
+    while (st.size > floor_sz + 0.05f && ui::List::measure(clean, st) > max_w) {
+      st.size = std::max(floor_sz, st.size - 0.5f);
+    }
+  }
+  const float dy = 0.5f * (base_style.size - st.size);
+  const std::string fitted = fit_text(clean, st, max_w);
+  if (fitted.empty()) return 0.0f;
+  return out_ui.text(x, y + dy, fitted, st);
+}
+
+bool uv_rect_valid(const std::array<float, 4>& uv) {
+  for (float v : uv) {
+    if (!std::isfinite(v)) return false;
+  }
+  return (uv[2] > uv[0]) && (uv[3] > uv[1]);
+}
+
+void draw_make_logo_icon(ui::List& out_ui, float x0, float y0, float w, float h, std::array<float, 4> uv,
+                         uint32_t bg = ui::rgba(20, 26, 38, 215)) {
+  out_ui.rect(x0, y0, x0 + w, y0 + h, bg, 3.0f);
+  out_ui.frame(x0, y0, x0 + w, y0 + h, ui::rgba(255, 255, 255, 42), 1.0f, 3.0f);
+  out_ui.image(x0 + 2.0f, y0 + 1.0f, x0 + w - 2.0f, y0 + h - 1.0f, uv, ui::rgba(255, 255, 255, 255), 2.0f);
+}
+
+void draw_car_thumbnail_banner(ui::List& out_ui, float x0, float y0, float w, float h, std::array<float, 4> thumb_uv,
+                               const std::array<float, 4>* make_logo_uv = nullptr) {
+  out_ui.shadow(x0, y0, x0 + w, y0 + h, ui::rgba(0, 0, 0, 120), 5.0f, 5.0f);
+  out_ui.rect(x0, y0, x0 + w, y0 + h, ui::rgba(10, 14, 22, 235), 5.0f);
+  out_ui.image(x0 + 1.0f, y0 + 1.0f, x0 + w - 1.0f, y0 + h - 1.0f, thumb_uv, ui::rgba(255, 255, 255, 255), 4.0f);
+  out_ui.frame(x0, y0, x0 + w, y0 + h, ui::rgba(255, 255, 255, 58), 1.0f, 5.0f);
+  if (make_logo_uv != nullptr) {
+    draw_make_logo_icon(out_ui, x0 + 6.0f, y0 + 6.0f, 32.0f, 24.0f, *make_logo_uv, ui::rgba(10, 14, 22, 210));
+  }
+}
+
+float garage_detail_card_height(bool has_thumb, bool is_fm4) {
+  if (!has_thumb) return 414.0f;
+  return is_fm4 ? 556.0f : 494.0f;
+}
+
 std::string format_number_commas(uint64_t v) {
   std::string digits = std::to_string(v);
   std::string out;
@@ -467,19 +518,21 @@ void draw_class_pi_badge(ui::List& out_ui, float x, float y, float h, std::strin
   cst.weight = 0.082f;
   cst.color = ui::rgba(255, 255, 255, 255);
   cst.align = ui::Align::kCenter;
+  cst.font = ui::Font::kD;
   const float ty = y + 0.5f * (h - cst.size);
-  out_ui.text(x + 0.5f * cls_w, ty, sanitize_ui_text(cls), cst);
+  draw_fitted_text(out_ui, x + 0.5f * cls_w, ty, cls, cst, cls_w - 3.0f, 7.2f);
 
   ui::TextStyle pst{};
   pst.size = std::clamp(h * 0.48f, 8.2f, 11.0f);
   pst.weight = 0.062f;
-  pst.tracking = 0.09f;
+  pst.tracking = 0.06f;
   pst.color = ui::rgba(16, 20, 28, 255);
   pst.align = ui::Align::kCenter;
+  pst.font = ui::Font::kD;
   const float pty = y + 0.5f * (h - pst.size);
   char pbuf[16];
   std::snprintf(pbuf, sizeof(pbuf), "%d", std::clamp(pi, 100, 999));
-  out_ui.text(x + cls_w + 1.0f + 0.5f * pi_w, pty, pbuf, pst);
+  draw_fitted_text(out_ui, x + cls_w + 1.0f + 0.5f * pi_w, pty, pbuf, pst, pi_w - 4.0f, 7.2f);
 }
 
 std::vector<ShellEventEntry> default_events_for_game(bool fh2, bool fm4) {
@@ -759,6 +812,9 @@ void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start
   post_race_claimed_ = false;
   status_banner_.clear();
   context_ = ShellContext{};
+  title_logo_uv_ = {0.0f, 0.0f, 0.0f, 0.0f};
+  title_logo_aspect_ = 2.4f;
+  has_title_logo_ = false;
   init_default_livery();
 
   if (events_.empty()) {
@@ -791,6 +847,27 @@ void MultiGameShell::set_catalog_cars(std::vector<ShellCarEntry> cars) {
   }
   active_car_idx_ = (first_owned < cars_.size()) ? first_owned : 0;
   clamp_cursors();
+}
+
+void MultiGameShell::set_car_artwork(size_t car_idx, std::array<float, 4> thumb_uv, bool has_thumb,
+                                     std::array<float, 4> make_logo_uv, bool has_make_logo) {
+  if (car_idx >= cars_.size()) return;
+  cars_[car_idx].thumb_uv = thumb_uv;
+  cars_[car_idx].has_thumb = has_thumb && uv_rect_valid(thumb_uv);
+  cars_[car_idx].make_logo_uv = make_logo_uv;
+  cars_[car_idx].has_make_logo = has_make_logo && uv_rect_valid(make_logo_uv);
+}
+
+void MultiGameShell::set_title_logo(std::array<float, 4> logo_uv, float aspect_w_over_h) {
+  if (!uv_rect_valid(logo_uv)) {
+    title_logo_uv_ = {0.0f, 0.0f, 0.0f, 0.0f};
+    has_title_logo_ = false;
+    return;
+  }
+  title_logo_uv_ = logo_uv;
+  title_logo_aspect_ =
+      (std::isfinite(aspect_w_over_h) && aspect_w_over_h > 0.1f) ? std::clamp(aspect_w_over_h, 0.25f, 8.0f) : 2.4f;
+  has_title_logo_ = true;
 }
 
 void MultiGameShell::set_events(std::vector<ShellEventEntry> events) {
@@ -1973,7 +2050,8 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
       const float cw = std::min(292.0f, vw * 0.25f);
       const float cx0 = vw - 20.0f - cw;
       const float cy0 = 68.0f;
-      const float ch = 414.0f;
+      const bool sel_has_thumb = !vis.empty() && cars_[vis[garage_cursor_]].has_thumb;
+      const float ch = garage_detail_card_height(sel_has_thumb, is_fm4());
       const float by0 = cy0 + ch - 62.0f;
       const float by1 = cy0 + ch - 18.0f;
       if (!vis.empty() && cx0 > rx0 + rw + 100.0f &&
@@ -2508,7 +2586,8 @@ void MultiGameShell::render_countdown_overlay(ui::List& out_ui, uint32_t fb_w, u
   cst.size = 42.0f;
   cst.color = is_go ? ui::rgba(92, 244, 140, 255) : ui::rgba(252, 254, 255, 255);
   cst.align = ui::Align::kCenter;
-  out_ui.text(cx, gy0 + 70.0f, fit_text(clean_lbl, cst, gw - 36.0f), cst);
+  cst.font = ui::Font::kE;
+  draw_fitted_text(out_ui, cx, gy0 + 70.0f, clean_lbl, cst, gw - 36.0f, 24.0f);
 
   const float px0 = gx0 + 24.0f;
   const float px1 = gx1 - 24.0f;
@@ -2537,13 +2616,25 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
   }
   out_ui.rect(0.0f, top_h - 2.0f, vw, top_h, accent);
 
-  // Game badge pill (FM3 crimson / FH2 amber).
-  out_ui.rect(20.0f, 11.0f, 84.0f, 41.0f, accent, 4.0f);
-  ui::TextStyle badge_st{};
-  badge_st.size = 14.5f;
-  badge_st.color = ui::rgba(255, 255, 255, 255);
-  badge_st.align = ui::Align::kCenter;
-  out_ui.text(52.0f, 18.5f, fit_text(badge_, badge_st, 56.0f), badge_st);
+  // Top-left brand mark: real .xds disc Title Logo when supplied, else accent badge pill.
+  float title_x = 98.0f;
+  if (has_title_logo_) {
+    const float logo_h = 34.0f;
+    const float logo_w = std::clamp(logo_h * title_logo_aspect_, 44.0f, 168.0f);
+    const float logo_x0 = 18.0f;
+    const float logo_y0 = 0.5f * ((top_h - 2.0f) - logo_h);
+    out_ui.image(logo_x0, logo_y0, logo_x0 + logo_w, logo_y0 + logo_h, title_logo_uv_, ui::rgba(255, 255, 255, 255));
+    out_ui.rect(logo_x0 + logo_w + 10.0f, 12.0f, logo_x0 + logo_w + 11.0f, 40.0f, ui::rgba(255, 255, 255, 42));
+    title_x = logo_x0 + logo_w + 20.0f;
+  } else {
+    out_ui.rect(20.0f, 11.0f, 84.0f, 41.0f, accent, 4.0f);
+    ui::TextStyle badge_st{};
+    badge_st.size = 14.5f;
+    badge_st.color = ui::rgba(255, 255, 255, 255);
+    badge_st.align = ui::Align::kCenter;
+    badge_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, 52.0f, 18.5f, badge_, badge_st, 56.0f, 9.5f);
+  }
 
   // Right-side credits + PI + Driver Level cluster (measured right-to-left so zero collisions).
   const std::string cr_text = format_credits(credits_);
@@ -2551,15 +2642,17 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
   cr_st.size = 14.0f;
   cr_st.color = ui::rgba(252, 212, 86, 255);
   cr_st.align = ui::Align::kRight;
-  const float cr_w = ui::List::measure(cr_text, cr_st);
+  cr_st.font = ui::Font::kD;
+  const float cr_max_w = 190.0f;
   const float cr_x = vw - 22.0f;
-  out_ui.text(cr_x, 19.0f, cr_text, cr_st);
+  const float cr_w = std::min(cr_max_w, ui::List::measure(cr_text, cr_st));
+  draw_fitted_text(out_ui, cr_x, 19.0f, cr_text, cr_st, cr_max_w, 10.0f);
 
   // Active car class + PI badge to the left of credits.
   const std::string cls = class_letter_for_pi(game_id_, active_car_pi());
   const float pi_badge_w = (cls.size() >= 2 ? 30.0f : 24.0f) + 49.0f;
   const float pi_x = cr_x - cr_w - 18.0f - pi_badge_w;
-  if (pi_x > 460.0f) {
+  if (pi_x > title_x + 180.0f) {
     draw_class_pi_badge(out_ui, pi_x, 15.0f, 22.0f, cls, active_car_pi());
   }
 
@@ -2570,20 +2663,22 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
   lv_st.size = 11.0f;
   lv_st.color = ui::rgba(220, 232, 246, 245);
   lv_st.align = ui::Align::kCenter;
-  const float lv_w = std::max(54.0f, ui::List::measure(lv_buf, lv_st) + 18.0f);
+  lv_st.font = ui::Font::kD;
+  const float lv_w = std::clamp(ui::List::measure(lv_buf, lv_st) + 18.0f, 54.0f, 104.0f);
   const float lv_x = pi_x - 12.0f - lv_w;
-  if (lv_x > 460.0f) {
+  if (lv_x > title_x + 180.0f) {
     out_ui.rect(lv_x, 15.0f, lv_x + lv_w, 37.0f, ui::rgba(32, 42, 58, 235), 4.0f);
     out_ui.frame(lv_x, 15.0f, lv_x + lv_w, 37.0f, ui::rgba(255, 255, 255, 42), 1.0f, 4.0f);
-    out_ui.text(lv_x + 0.5f * lv_w, 20.5f, lv_buf, lv_st);
+    draw_fitted_text(out_ui, lv_x + 0.5f * lv_w, 20.5f, lv_buf, lv_st, lv_w - 10.0f, 8.0f);
   }
 
   // Screen title & subtitle in the remaining left/center header span.
-  const float title_max_w = std::max(180.0f, lv_x - 118.0f);
+  const float title_max_w = std::max(140.0f, lv_x - title_x - 18.0f);
   ui::TextStyle title_st{};
   title_st.size = 14.5f;
   title_st.color = ui::rgba(248, 250, 254, 255);
-  out_ui.text(98.0f, 10.0f, fit_text(screen_name(screen_), title_st, title_max_w), title_st);
+  title_st.font = ui::Font::kE;
+  draw_fitted_text(out_ui, title_x, 10.0f, screen_name(screen_), title_st, title_max_w, 10.0f);
 
   std::string ctx;
   if (!track_label.empty()) ctx = std::string(track_label);
@@ -2596,7 +2691,8 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
   ui::TextStyle sub_st{};
   sub_st.size = 9.5f;
   sub_st.color = ui::rgba(164, 182, 204, 235);
-  out_ui.text(98.0f, 31.0f, fit_text(ctx, sub_st, title_max_w), sub_st);
+  sub_st.font = ui::Font::kB;
+  draw_fitted_text(out_ui, title_x, 31.0f, ctx, sub_st, title_max_w, 7.5f);
 
   // Bottom help / button legend strip.
   const float bot_y = vh - bot_h;
@@ -2633,16 +2729,18 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
   ui::TextStyle leg_st{};
   leg_st.size = 9.5f;
   leg_st.color = ui::rgba(196, 210, 226, 238);
+  leg_st.font = ui::Font::kB;
   const float toast_budget = status_banner_.empty() ? 0.0f : std::min(360.0f, vw * 0.30f);
   const float leg_max_w = std::max(240.0f, vw - 44.0f - (toast_budget > 0.0f ? (toast_budget + 18.0f) : 0.0f));
-  out_ui.text(22.0f, bot_y + 12.0f, fit_text(legend, leg_st, leg_max_w), leg_st);
+  draw_fitted_text(out_ui, 22.0f, bot_y + 12.0f, legend, leg_st, leg_max_w, 7.5f);
 
   if (!status_banner_.empty()) {
     ui::TextStyle toast_st{};
     toast_st.size = 9.5f;
     toast_st.color = ui::rgba(130, 232, 170, 250);
     toast_st.align = ui::Align::kRight;
-    out_ui.text(vw - 22.0f, bot_y + 12.0f, fit_text(status_banner_, toast_st, toast_budget), toast_st);
+    toast_st.font = ui::Font::kB;
+    draw_fitted_text(out_ui, vw - 22.0f, bot_y + 12.0f, status_banner_, toast_st, toast_budget, 7.5f);
   }
 }
 
@@ -2660,15 +2758,17 @@ void MultiGameShell::render_stat_bars(ui::List& out_ui, float x, float y, float 
   ui::TextStyle lbl_st{};
   lbl_st.size = 9.0f;
   lbl_st.color = ui::rgba(176, 192, 212, 240);
+  lbl_st.font = ui::Font::kB;
 
   ui::TextStyle val_st{};
   val_st.size = 9.5f;
   val_st.color = ui::rgba(242, 246, 252, 250);
   val_st.align = ui::Align::kRight;
+  val_st.font = ui::Font::kD;
 
   for (size_t i = 0; i < 5; ++i) {
     const float ry = y + static_cast<float>(i) * row_step;
-    out_ui.text(x, ry + 1.0f, kStatNames[i], lbl_st);
+    draw_fitted_text(out_ui, x, ry + 1.0f, kStatNames[i], lbl_st, label_w - 4.0f, 7.2f);
 
     const float cur_v = std::clamp(stats[i], 0.0f, 10.0f);
     const float cur_t = cur_v * 0.1f;
@@ -2690,14 +2790,14 @@ void MultiGameShell::render_stat_bars(ui::List& out_ui, float x, float y, float 
       std::snprintf(vbuf, sizeof(vbuf), "%.1f", next_v);
       ui::TextStyle vst = val_st;
       if (next_v > cur_v + 0.04f) vst.color = ui::rgba(116, 238, 158, 255);
-      out_ui.text(x + width, ry + 1.0f, vbuf, vst);
+      draw_fitted_text(out_ui, x + width, ry + 1.0f, vbuf, vst, val_w, 7.5f);
     } else {
       if (cur_t > 0.002f) {
         out_ui.rect(bar_x, ry + 2.0f, bar_x + bar_w * cur_t, ry + 2.0f + bar_h, accent, 3.0f);
       }
       char vbuf[16];
       std::snprintf(vbuf, sizeof(vbuf), "%.1f", cur_v);
-      out_ui.text(x + width, ry + 1.0f, vbuf, val_st);
+      draw_fitted_text(out_ui, x + width, ry + 1.0f, vbuf, val_st, val_w, 7.5f);
     }
   }
 }
@@ -2720,16 +2820,18 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
   ui::TextStyle hdr_st{};
   hdr_st.size = 15.0f;
   hdr_st.color = ui::rgba(248, 250, 255, 255);
+  hdr_st.font = ui::Font::kE;
   const char* main_title = is_fh2() ? "FORZA HORIZON 2" : (is_fm4() ? "FORZA MOTORSPORT 4" : "FORZA MOTORSPORT 3");
-  out_ui.text(rx0 + 18.0f, ry0 + 14.0f, fit_text(main_title, hdr_st, rw - 32.0f), hdr_st);
+  draw_fitted_text(out_ui, rx0 + 18.0f, ry0 + 14.0f, main_title, hdr_st, rw - 32.0f, 10.5f);
 
   ui::TextStyle sub_st{};
   sub_st.size = 9.5f;
   sub_st.color = is_fm4() ? secondary : ui::rgba(164, 184, 206, 235);
+  sub_st.font = ui::Font::kB;
   const std::string sub_line = is_fh2()
                                    ? std::string("SOUTHERN EUROPE FESTIVAL HUB")
                                    : (is_fm4() ? format_fm4_status_line() : std::string("WORLD TOUR CAREER HUB"));
-  out_ui.text(rx0 + 18.0f, ry0 + 35.0f, fit_text(sub_line, sub_st, rw - 32.0f), sub_st);
+  draw_fitted_text(out_ui, rx0 + 18.0f, ry0 + 35.0f, sub_line, sub_st, rw - 32.0f, 7.5f);
   out_ui.rect(rx0 + 16.0f, ry0 + 54.0f, rx0 + rw - 16.0f, ry0 + 55.0f,
               is_fm4() ? ui::fade(secondary, 0.34) : ui::rgba(255, 255, 255, 32));
 
@@ -2754,13 +2856,15 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
     ui::TextStyle mst{};
     mst.size = 13.0f;
     mst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(214, 224, 238, 235);
+    mst.font = ui::Font::kE;
     const std::string label = (sel ? "> " : "  ") + std::string(items[i].title);
-    out_ui.text(rx0 + 26.0f, y0 + 8.0f, fit_text(label, mst, rw - 52.0f), mst);
+    draw_fitted_text(out_ui, rx0 + 26.0f, y0 + 8.0f, label, mst, rw - 52.0f, 9.5f);
 
     ui::TextStyle dst{};
     dst.size = 8.5f;
     dst.color = sel ? ui::rgba(222, 234, 246, 240) : ui::rgba(142, 160, 182, 210);
-    out_ui.text(rx0 + 28.0f, y0 + 27.0f, fit_text(items[i].desc, dst, rw - 54.0f), dst);
+    dst.font = ui::Font::kB;
+    draw_fitted_text(out_ui, rx0 + 28.0f, y0 + 27.0f, items[i].desc, dst, rw - 54.0f, 7.2f);
   }
 
   // Footer chip inside rail: active livery + completed events count.
@@ -2774,14 +2878,20 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
   ui::TextStyle fst{};
   fst.size = 9.0f;
   fst.color = ui::rgba(176, 194, 214, 235);
+  fst.font = ui::Font::kB;
   out_ui.rect(rx0 + 14.0f, ry1 - 34.0f, rx0 + rw - 14.0f, ry1 - 10.0f, ui::rgba(24, 32, 46, 220), 4.0f);
-  out_ui.text(rx0 + 24.0f, ry1 - 26.0f, fit_text(fbuf, fst, rw - 48.0f), fst);
+  draw_fitted_text(out_ui, rx0 + 24.0f, ry1 - 26.0f, fbuf, fst, rw - 48.0f, 7.5f);
 
   // Compact right-hand Active Vehicle spec card (keeps center 3D car open!).
+  const ShellCarEntry* car = active_car();
   const float cw = std::min(284.0f, vw * 0.24f);
   const float cx0 = vw - 20.0f - cw;
   const float cy0 = 68.0f;
-  const float ch = 282.0f;
+  const bool has_thumb = (car != nullptr && car->has_thumb);
+  const float thumb_w = std::min(240.0f, cw - 32.0f);
+  const float thumb_h = std::round(thumb_w * 9.0f / 16.0f);
+  const float y_off = has_thumb ? (thumb_h + 10.0f) : 0.0f;
+  const float ch = 282.0f + y_off;
   if (cx0 > rx0 + rw + 120.0f) {
     out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
     out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, card_bg_top(), 8.0f, card_bg_bottom());
@@ -2791,34 +2901,49 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
     ui::TextStyle tag_st{};
     tag_st.size = 9.0f;
     tag_st.color = accent;
-    out_ui.text(cx0 + 16.0f, cy0 + 14.0f, "ACTIVE VEHICLE", tag_st);
+    tag_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, cx0 + 16.0f, cy0 + 14.0f, "ACTIVE VEHICLE", tag_st, cw - 34.0f, 7.5f);
 
-    const ShellCarEntry* car = active_car();
+    if (has_thumb) {
+      const float tx0 = cx0 + 0.5f * (cw - thumb_w);
+      const float ty0 = cy0 + 30.0f;
+      draw_car_thumbnail_banner(out_ui, tx0, ty0, thumb_w, thumb_h, car->thumb_uv, nullptr);
+    }
+
     const std::string cname = car ? car->display_name
                                   : (active_car_label.empty() ? std::string("SHOWROOM CAR")
                                                               : std::string(active_car_label));
     const std::string mk = car ? (std::to_string(car->year) + " " + car->make_name) : badge_;
 
+    const bool has_logo = (car != nullptr && car->has_make_logo);
+    float text_x = cx0 + 16.0f;
+    float nm_max_w = cw - 34.0f;
+    if (has_logo) {
+      draw_make_logo_icon(out_ui, cx0 + 16.0f, cy0 + y_off + 33.0f, 28.0f, 22.0f, car->make_logo_uv);
+      text_x = cx0 + 50.0f;
+      nm_max_w = cw - 68.0f;
+    }
+
     ui::TextStyle nm_st{};
     nm_st.size = 12.5f;
     nm_st.color = ui::rgba(250, 252, 255, 255);
-    const float nm_max_w = cw - 34.0f;
-    while (nm_st.size > 7.8f && ui::List::measure(cname, nm_st) > nm_max_w) nm_st.size -= 0.7f;
-    out_ui.text(cx0 + 16.0f, cy0 + 31.0f + 0.5f * (12.5f - nm_st.size), fit_text(cname, nm_st, nm_max_w), nm_st);
+    nm_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, text_x, cy0 + y_off + 31.0f, cname, nm_st, nm_max_w, 8.0f);
 
     ui::TextStyle mk_st{};
     mk_st.size = 9.5f;
     mk_st.color = is_fm4() ? secondary : ui::rgba(162, 180, 202, 235);
-    out_ui.text(cx0 + 16.0f, cy0 + 50.0f, fit_text(mk, mk_st, cw - 34.0f), mk_st);
+    mk_st.font = ui::Font::kB;
+    draw_fitted_text(out_ui, text_x, cy0 + y_off + 50.0f, mk, mk_st, nm_max_w, 7.5f);
 
     const int pi = car ? car->current_pi : 500;
     const std::string cls = class_letter_for_pi(game_id_, pi);
-    draw_class_pi_badge(out_ui, cx0 + 16.0f, cy0 + 70.0f, 22.0f, cls, pi);
+    draw_class_pi_badge(out_ui, cx0 + 16.0f, cy0 + y_off + 70.0f, 22.0f, cls, pi);
 
-    out_ui.rect(cx0 + 16.0f, cy0 + 104.0f, cx0 + cw - 16.0f, cy0 + 105.0f,
+    out_ui.rect(cx0 + 16.0f, cy0 + y_off + 104.0f, cx0 + cw - 16.0f, cy0 + y_off + 105.0f,
                 is_fm4() ? ui::fade(secondary, 0.30) : ui::rgba(255, 255, 255, 28));
     const std::array<float, 5> stats = car ? car->stats_0_10 : std::array<float, 5>{6.5f, 6.2f, 6.8f, 6.4f, 6.0f};
-    render_stat_bars(out_ui, cx0 + 16.0f, cy0 + 118.0f, cw - 34.0f, stats);
+    render_stat_bars(out_ui, cx0 + 16.0f, cy0 + y_off + 118.0f, cw - 34.0f, stats);
 
     // FM4 Career Status Card (World Tour Season, Affinity, Rivals, FM3 Loyalty).
     if (is_fm4()) {
@@ -2833,19 +2958,22 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
         ui::TextStyle stag{};
         stag.size = 9.0f;
         stag.color = secondary;
-        out_ui.text(cx0 + 16.0f, sy0 + 14.0f, "FM4 WORLD TOUR & AFFINITY", stag);
+        stag.font = ui::Font::kE;
+        draw_fitted_text(out_ui, cx0 + 16.0f, sy0 + 14.0f, "FM4 WORLD TOUR & AFFINITY", stag, cw - 34.0f, 7.2f);
         out_ui.rect(cx0 + 16.0f, sy0 + 32.0f, cx0 + cw - 16.0f, sy0 + 33.0f, ui::fade(secondary, 0.30));
 
-        auto draw_fm4_kv = [&](float y, const char* k, const std::string& v, uint32_t vcol) {
+        auto draw_fm4_kv = [&](float y, std::string_view k, const std::string& v, uint32_t vcol) {
           ui::TextStyle kst{};
           kst.size = 8.8f;
           kst.color = secondary;
-          out_ui.text(cx0 + 16.0f, y, k, kst);
+          kst.font = ui::Font::kB;
+          draw_fitted_text(out_ui, cx0 + 16.0f, y, k, kst, cw * 0.38f, 7.2f);
           ui::TextStyle vst{};
           vst.size = 9.5f;
           vst.color = vcol;
           vst.align = ui::Align::kRight;
-          out_ui.text(cx0 + cw - 16.0f, y - 0.5f, fit_text(v, vst, cw * 0.58f), vst);
+          vst.font = ui::Font::kD;
+          draw_fitted_text(out_ui, cx0 + cw - 16.0f, y - 0.5f, v, vst, cw * 0.54f, 7.5f);
         };
 
         const int max_s = std::max(1, context_.fm4_world_tour_max_seasons);
@@ -2862,7 +2990,7 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
         const std::string aff_lbl = context_.fm4_affinity_make.empty()
                                         ? std::string("AFFINITY")
                                         : upper_ascii(context_.fm4_affinity_make);
-        draw_fm4_kv(sy0 + 70.0f, fit_text(aff_lbl, stag, cw * 0.38f).c_str(), aff_val,
+        draw_fm4_kv(sy0 + 70.0f, aff_lbl, aff_val,
                     context_.fm4_affinity_discount_pct >= 100 ? ui::rgba(116, 236, 158, 255)
                                                               : ui::rgba(252, 212, 86, 255));
 
@@ -2881,10 +3009,10 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
         lst.size = 8.8f;
         lst.color = context_.fm4_loyalty_imported ? ui::rgba(255, 255, 255, 255) : secondary;
         lst.align = ui::Align::kCenter;
-        out_ui.text(cx0 + 0.5f * cw, loy_y0 + 8.5f,
-                    fit_text(context_.fm4_loyalty_imported ? "FM3 LOYALTY REWARDS ACTIVE" : "FM3 LOYALTY AVAILABLE",
-                             lst, cw - 44.0f),
-                    lst);
+        lst.font = ui::Font::kB;
+        draw_fitted_text(out_ui, cx0 + 0.5f * cw, loy_y0 + 8.5f,
+                         context_.fm4_loyalty_imported ? "FM3 LOYALTY REWARDS ACTIVE" : "FM3 LOYALTY AVAILABLE",
+                         lst, cw - 44.0f, 7.2f);
       }
     }
   }
@@ -2905,9 +3033,10 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
   ui::TextStyle hdr_st{};
   hdr_st.size = 14.0f;
   hdr_st.color = ui::rgba(248, 250, 255, 255);
+  hdr_st.font = ui::Font::kE;
   const char* ep_title =
       is_fh2() ? "HORIZON HUBS & ROAD TRIPS" : (is_fm4() ? "WORLD TOUR & RIVALS" : "CAREER EVENT LIST");
-  out_ui.text(rx0 + 18.0f, ry0 + 14.0f, fit_text(ep_title, hdr_st, rw - 88.0f), hdr_st);
+  draw_fitted_text(out_ui, rx0 + 18.0f, ry0 + 14.0f, ep_title, hdr_st, rw - 88.0f, 10.0f);
 
   char cbuf[32];
   std::snprintf(cbuf, sizeof(cbuf), "%zu/%zu", events_.empty() ? 0u : (event_cursor_ + 1u), events_.size());
@@ -2915,7 +3044,8 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
   cnt_st.size = 10.5f;
   cnt_st.color = ui::rgba(168, 188, 210, 235);
   cnt_st.align = ui::Align::kRight;
-  out_ui.text(rx0 + rw - 16.0f, ry0 + 17.0f, cbuf, cnt_st);
+  cnt_st.font = ui::Font::kD;
+  draw_fitted_text(out_ui, rx0 + rw - 16.0f, ry0 + 17.0f, cbuf, cnt_st, 60.0f, 8.0f);
 
   out_ui.rect(rx0 + 16.0f, ry0 + 44.0f, rx0 + rw - 16.0f, ry0 + 45.0f, ui::rgba(255, 255, 255, 32));
 
@@ -2943,7 +3073,8 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
     ui::TextStyle tst{};
     tst.size = 12.0f;
     tst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(220, 228, 240, 240);
-    out_ui.text(rx0 + 26.0f, y0 + 9.0f, fit_text(ev.title, tst, rw - 116.0f), tst);
+    tst.font = ui::Font::kE;
+    draw_fitted_text(out_ui, rx0 + 26.0f, y0 + 9.0f, ev.title, tst, rw - (ev.completed ? 116.0f : 52.0f), 8.5f);
 
     if (ev.completed) {
       out_ui.rect(rx0 + rw - 78.0f, y0 + 8.0f, rx0 + rw - 24.0f, y0 + 25.0f, ui::rgba(44, 172, 98, 235), 3.0f);
@@ -2951,20 +3082,23 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
       dst.size = 8.5f;
       dst.color = ui::rgba(255, 255, 255, 255);
       dst.align = ui::Align::kCenter;
-      out_ui.text(rx0 + rw - 51.0f, y0 + 12.5f, "DONE", dst);
+      dst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, rx0 + rw - 51.0f, y0 + 12.5f, "DONE", dst, 48.0f, 7.0f);
     }
 
     ui::TextStyle sst{};
     sst.size = 9.0f;
     sst.color = ui::rgba(164, 184, 206, 230);
-    out_ui.text(rx0 + 26.0f, y0 + 29.0f, fit_text(ev.subtitle, sst, rw - 48.0f), sst);
+    sst.font = ui::Font::kB;
+    draw_fitted_text(out_ui, rx0 + 26.0f, y0 + 29.0f, ev.subtitle, sst, rw - 48.0f, 7.2f);
 
     char rbuf[64];
     std::snprintf(rbuf, sizeof(rbuf), "REWARD: %s   +%u XP", format_credits(ev.reward_cr).c_str(), ev.reward_xp);
     ui::TextStyle rst{};
     rst.size = 8.8f;
     rst.color = ui::rgba(250, 212, 90, 240);
-    out_ui.text(rx0 + 26.0f, y0 + 46.0f, fit_text(rbuf, rst, rw - 48.0f), rst);
+    rst.font = ui::Font::kD;
+    draw_fitted_text(out_ui, rx0 + 26.0f, y0 + 46.0f, rbuf, rst, rw - 48.0f, 7.2f);
   }
 
   // Right-hand Event Detail Card.
@@ -2982,17 +3116,20 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
     ui::TextStyle tag_st{};
     tag_st.size = 9.0f;
     tag_st.color = accent;
-    out_ui.text(cx0 + 18.0f, cy0 + 16.0f, "EVENT BRIEFING", tag_st);
+    tag_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, cx0 + 18.0f, cy0 + 16.0f, "EVENT BRIEFING", tag_st, cw - 38.0f, 7.5f);
 
     ui::TextStyle tit_st{};
     tit_st.size = 13.5f;
     tit_st.color = ui::rgba(250, 252, 255, 255);
-    out_ui.text(cx0 + 18.0f, cy0 + 34.0f, fit_text(ev.title, tit_st, cw - 38.0f), tit_st);
+    tit_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, cx0 + 18.0f, cy0 + 34.0f, ev.title, tit_st, cw - 38.0f, 9.0f);
 
     ui::TextStyle sub_st{};
     sub_st.size = 9.5f;
     sub_st.color = ui::rgba(168, 186, 208, 235);
-    out_ui.text(cx0 + 18.0f, cy0 + 56.0f, fit_text(ev.subtitle, sub_st, cw - 38.0f), sub_st);
+    sub_st.font = ui::Font::kB;
+    draw_fitted_text(out_ui, cx0 + 18.0f, cy0 + 56.0f, ev.subtitle, sub_st, cw - 38.0f, 7.5f);
 
     out_ui.rect(cx0 + 18.0f, cy0 + 78.0f, cx0 + cw - 18.0f, cy0 + 79.0f, ui::rgba(255, 255, 255, 28));
 
@@ -3000,12 +3137,14 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
       ui::TextStyle kst{};
       kst.size = 9.5f;
       kst.color = ui::rgba(156, 174, 196, 230);
-      out_ui.text(cx0 + 18.0f, y, k, kst);
+      kst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, cx0 + 18.0f, y, k, kst, cw * 0.42f, 7.5f);
       ui::TextStyle vst{};
       vst.size = 10.5f;
       vst.color = vcol;
       vst.align = ui::Align::kRight;
-      out_ui.text(cx0 + cw - 18.0f, y - 0.5f, fit_text(v, vst, cw * 0.55f), vst);
+      vst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, cx0 + cw - 18.0f, y - 0.5f, v, vst, cw * 0.52f, 7.8f);
     };
 
     draw_kv(cy0 + 94.0f, "VENUE / HUB", ev.world_or_hub.empty() ? "CIRCUIT" : upper_ascii(ev.world_or_hub),
@@ -3025,7 +3164,8 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
     btn_st.size = 12.0f;
     btn_st.color = ui::rgba(255, 255, 255, 255);
     btn_st.align = ui::Align::kCenter;
-    out_ui.text(cx0 + 0.5f * cw, cy0 + ch - 44.0f, "ENTER - PRE-RACE", btn_st);
+    btn_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, cx0 + 0.5f * cw, cy0 + ch - 44.0f, "ENTER - PRE-RACE", btn_st, cw - 46.0f, 8.5f);
 
     // Compact FM4 World Tour / Rivals / Loyalty status card beneath Event Briefing.
     if (is_fm4()) {
@@ -3041,19 +3181,22 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
         ui::TextStyle stag{};
         stag.size = 8.8f;
         stag.color = secondary;
-        out_ui.text(cx0 + 18.0f, sy0 + 14.0f, "WORLD TOUR STATUS", stag);
+        stag.font = ui::Font::kE;
+        draw_fitted_text(out_ui, cx0 + 18.0f, sy0 + 14.0f, "WORLD TOUR STATUS", stag, cw - 36.0f, 7.2f);
 
         ui::TextStyle s1{};
         s1.size = 9.5f;
         s1.color = ui::rgba(244, 248, 255, 250);
-        out_ui.text(cx0 + 18.0f, sy0 + 36.0f, fit_text(format_fm4_status_line(), s1, cw - 36.0f), s1);
+        s1.font = ui::Font::kB;
+        draw_fitted_text(out_ui, cx0 + 18.0f, sy0 + 36.0f, format_fm4_status_line(), s1, cw - 36.0f, 7.5f);
 
         const std::string rline =
             context_.fm4_rivals_summary.empty() ? std::string("RIVALS LADDER ACTIVE") : upper_ascii(context_.fm4_rivals_summary);
         ui::TextStyle s2{};
         s2.size = 8.8f;
         s2.color = secondary;
-        out_ui.text(cx0 + 18.0f, sy0 + 60.0f, fit_text(rline, s2, cw - 36.0f), s2);
+        s2.font = ui::Font::kB;
+        draw_fitted_text(out_ui, cx0 + 18.0f, sy0 + 60.0f, rline, s2, cw - 36.0f, 7.2f);
       }
     }
   }
@@ -3086,8 +3229,9 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
     tst.size = 10.5f;
     tst.color = active ? ui::rgba(255, 255, 255, 255) : ui::rgba(176, 192, 212, 230);
     tst.align = ui::Align::kCenter;
+    tst.font = ui::Font::kE;
     const char* label = (t == 0) ? (is_fh2() ? "AUTOSHOW" : "BUY CARS") : (is_fh2() ? "MY GARAGE" : "MY CARS");
-    out_ui.text(tx0 + 0.5f * tab_w, tab_y0 + 10.0f, label, tst);
+    draw_fitted_text(out_ui, tx0 + 0.5f * tab_w, tab_y0 + 10.0f, label, tst, tab_w - 12.0f, 8.0f);
   }
 
   out_ui.rect(rx0 + 14.0f, tab_y0 + tab_h + 10.0f, rx0 + rw - 14.0f, tab_y0 + tab_h + 11.0f,
@@ -3115,26 +3259,35 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
       out_ui.frame(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1, ui::fade(accent, 0.72), 1.0f, 5.0f);
     }
 
-    draw_class_pi_badge(out_ui, rx0 + 24.0f, y0 + 18.0f, 20.0f, car.class_letter, car.current_pi);
+    float badge_x = rx0 + 24.0f;
+    if (car.has_make_logo) {
+      draw_make_logo_icon(out_ui, rx0 + 24.0f, y0 + 18.0f, 28.0f, 22.0f, car.make_logo_uv);
+      badge_x = rx0 + 58.0f;
+    }
+    draw_class_pi_badge(out_ui, badge_x, y0 + 19.0f, 20.0f, car.class_letter, car.current_pi);
 
-    const float text_x = rx0 + 104.0f;
-    const float price_w = 88.0f;
-    const float name_max_w = std::max(80.0f, (rx0 + rw - 22.0f) - text_x - price_w);
+    const float badge_w = (car.class_letter.size() >= 2 ? 30.0f : 24.0f) + 49.0f;
+    const float text_x = badge_x + badge_w + 8.0f;
+    const float price_w = car.has_make_logo ? 76.0f : 86.0f;
+    const float name_max_w = std::max(72.0f, (rx0 + rw - 22.0f) - text_x - price_w - 4.0f);
 
     ui::TextStyle nm_st{};
     nm_st.size = 11.0f;
     nm_st.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(222, 230, 242, 240);
-    out_ui.text(text_x, y0 + 10.0f, fit_text(car.display_name, nm_st, name_max_w), nm_st);
+    nm_st.font = ui::Font::kB;
+    draw_fitted_text(out_ui, text_x, y0 + 10.0f, car.display_name, nm_st, name_max_w, 8.2f);
 
     ui::TextStyle mk_st{};
     mk_st.size = 8.5f;
     mk_st.color = ui::rgba(154, 174, 196, 225);
+    mk_st.font = ui::Font::kB;
     const std::string sub = std::to_string(car.year) + " " + car.make_name;
-    out_ui.text(text_x, y0 + 31.0f, fit_text(sub, mk_st, name_max_w), mk_st);
+    draw_fitted_text(out_ui, text_x, y0 + 31.0f, sub, mk_st, name_max_w, 7.2f);
 
     ui::TextStyle pr_st{};
     pr_st.size = 9.5f;
     pr_st.align = ui::Align::kRight;
+    pr_st.font = ui::Font::kD;
     std::string tag;
     if (eq) {
       tag = "ACTIVE";
@@ -3146,49 +3299,72 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
       tag = format_credits(car.price_cr);
       pr_st.color = (credits_ >= car.price_cr) ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 108, 102, 240);
     }
-    out_ui.text(rx0 + rw - 22.0f, y0 + 22.0f, fit_text(tag, pr_st, price_w), pr_st);
+    draw_fitted_text(out_ui, rx0 + rw - 22.0f, y0 + 22.0f, tag, pr_st, price_w, 7.5f);
   }
 
   // Right-hand Car Spec & Stat Card for highlighted car.
   const float cw = std::min(292.0f, vw * 0.25f);
   const float cx0 = vw - 20.0f - cw;
   const float cy0 = 68.0f;
-  const float ch = 414.0f;
   if (!vis.empty() && cx0 > rx0 + rw + 100.0f) {
     const size_t idx = vis[garage_cursor_];
     const auto& car = cars_[idx];
+    const float ch = garage_detail_card_height(car.has_thumb, is_fm4());
 
     out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
     out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, card_bg_top(), 8.0f, card_bg_bottom());
     out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, card_border_color(), 1.0f, 8.0f);
     out_ui.rect(cx0 + cw - 4.0f, cy0, cx0 + cw, cy0 + ch, accent, 2.0f);
 
+    float y_off = 0.0f;
+    float title_x = cx0 + 18.0f;
+    float title_max_w = cw - 38.0f;
+    if (car.has_thumb) {
+      const float thumb_w = std::min(240.0f, cw - 36.0f);
+      const float thumb_h = std::round(thumb_w * 9.0f / 16.0f);
+      const float tx0 = cx0 + 0.5f * (cw - thumb_w);
+      const float ty0 = cy0 + 14.0f;
+      draw_car_thumbnail_banner(out_ui, tx0, ty0, thumb_w, thumb_h, car.thumb_uv,
+                                car.has_make_logo ? &car.make_logo_uv : nullptr);
+      y_off = thumb_h + 10.0f;
+    } else if (car.has_make_logo) {
+      draw_make_logo_icon(out_ui, cx0 + 18.0f, cy0 + 22.0f, 28.0f, 22.0f, car.make_logo_uv);
+      title_x = cx0 + 52.0f;
+      title_max_w = cw - 72.0f;
+    }
+
     ui::TextStyle mk_st{};
     mk_st.size = 9.5f;
     mk_st.color = accent;
-    out_ui.text(cx0 + 18.0f, cy0 + 16.0f,
-                fit_text(std::to_string(car.year) + " " + upper_ascii(car.make_name), mk_st, cw - 38.0f), mk_st);
+    mk_st.font = ui::Font::kB;
+    draw_fitted_text(out_ui, title_x, cy0 + y_off + 16.0f,
+                     std::to_string(car.year) + " " + upper_ascii(car.make_name), mk_st, title_max_w, 7.5f);
 
     ui::TextStyle nm_st{};
     nm_st.size = 14.0f;
     nm_st.color = ui::rgba(252, 253, 255, 255);
-    out_ui.text(cx0 + 18.0f, cy0 + 34.0f, fit_text(car.display_name, nm_st, cw - 38.0f), nm_st);
+    nm_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, title_x, cy0 + y_off + 34.0f, car.display_name, nm_st, title_max_w, 9.0f);
 
-    draw_class_pi_badge(out_ui, cx0 + 18.0f, cy0 + 62.0f, 24.0f, car.class_letter, car.current_pi);
+    draw_class_pi_badge(out_ui, cx0 + 18.0f, cy0 + y_off + 62.0f, 24.0f, car.class_letter, car.current_pi);
 
     ui::TextStyle own_st{};
     own_st.size = 10.5f;
     own_st.align = ui::Align::kRight;
+    own_st.font = ui::Font::kD;
     if (car.owned) {
       own_st.color = ui::rgba(116, 232, 154, 255);
-      out_ui.text(cx0 + cw - 18.0f, cy0 + 68.0f, (idx == active_car_idx_) ? "EQUIPPED" : "OWNED", own_st);
+      draw_fitted_text(out_ui, cx0 + cw - 18.0f, cy0 + y_off + 68.0f,
+                       (idx == active_car_idx_) ? "EQUIPPED" : "OWNED", own_st, cw - 120.0f, 8.0f);
     } else {
       own_st.color = ui::rgba(252, 212, 86, 255);
-      out_ui.text(cx0 + cw - 18.0f, cy0 + 68.0f, fit_text(format_credits(car.price_cr), own_st, cw - 120.0f), own_st);
+      draw_fitted_text(out_ui, cx0 + cw - 18.0f, cy0 + y_off + 68.0f, format_credits(car.price_cr), own_st,
+                       cw - 120.0f, 8.0f);
     }
 
-    out_ui.rect(cx0 + 18.0f, cy0 + 100.0f, cx0 + cw - 18.0f, cy0 + 101.0f, ui::rgba(255, 255, 255, 28));
-    render_stat_bars(out_ui, cx0 + 18.0f, cy0 + 116.0f, cw - 36.0f, car.stats_0_10);
+    out_ui.rect(cx0 + 18.0f, cy0 + y_off + 100.0f, cx0 + cw - 18.0f, cy0 + y_off + 101.0f,
+                ui::rgba(255, 255, 255, 28));
+    render_stat_bars(out_ui, cx0 + 18.0f, cy0 + y_off + 114.0f, cw - 36.0f, car.stats_0_10);
 
     // Media code & base PI info line.
     char mline[96];
@@ -3196,26 +3372,31 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
     ui::TextStyle mst{};
     mst.size = 8.5f;
     mst.color = ui::rgba(148, 166, 188, 220);
-    out_ui.text(cx0 + 18.0f, cy0 + 258.0f, fit_text(mline, mst, cw - 36.0f), mst);
+    mst.font = ui::Font::kB;
+    draw_fitted_text(out_ui, cx0 + 18.0f, cy0 + y_off + 252.0f, mline, mst, cw - 36.0f, 7.2f);
 
     // FM4 Manufacturer Affinity & FM3 Loyalty readout inside Garage Spec Card.
     if (is_fm4()) {
       const uint32_t secondary = secondary_color();
-      out_ui.rect(cx0 + 18.0f, cy0 + 282.0f, cx0 + cw - 18.0f, cy0 + 338.0f, ui::rgba(22, 29, 42, 228), 5.0f);
-      out_ui.frame(cx0 + 18.0f, cy0 + 282.0f, cx0 + cw - 18.0f, cy0 + 338.0f, ui::fade(secondary, 0.34), 1.0f, 5.0f);
+      const float aff_y0 = cy0 + y_off + 276.0f;
+      const float aff_y1 = aff_y0 + 54.0f;
+      out_ui.rect(cx0 + 18.0f, aff_y0, cx0 + cw - 18.0f, aff_y1, ui::rgba(22, 29, 42, 228), 5.0f);
+      out_ui.frame(cx0 + 18.0f, aff_y0, cx0 + cw - 18.0f, aff_y1, ui::fade(secondary, 0.34), 1.0f, 5.0f);
 
       ui::TextStyle ast{};
       ast.size = 8.5f;
       ast.color = secondary;
-      out_ui.text(cx0 + 26.0f, cy0 + 291.0f, fit_text(format_fm4_status_line(), ast, cw - 52.0f), ast);
+      ast.font = ui::Font::kB;
+      draw_fitted_text(out_ui, cx0 + 26.0f, aff_y0 + 9.0f, format_fm4_status_line(), ast, cw - 52.0f, 7.2f);
 
       ui::TextStyle d2{};
       d2.size = 8.8f;
       d2.color = context_.fm4_affinity_discount_pct >= 100 ? ui::rgba(116, 236, 158, 255) : ui::rgba(252, 212, 86, 245);
+      d2.font = ui::Font::kD;
       std::string disc_line = context_.fm4_affinity_discount_pct >= 100
                                   ? std::string("UPGRADE PARTS: 100% FREE (AFFINITY LV 4+)")
                                   : ("UPGRADE PARTS DISCOUNT: -" + std::to_string(context_.fm4_affinity_discount_pct) + "%");
-      out_ui.text(cx0 + 26.0f, cy0 + 313.0f, fit_text(disc_line, d2, cw - 52.0f), d2);
+      draw_fitted_text(out_ui, cx0 + 26.0f, aff_y0 + 30.0f, disc_line, d2, cw - 52.0f, 7.2f);
     }
 
     // Action CTA button at bottom of spec card.
@@ -3241,7 +3422,8 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
     bst.size = 10.5f;
     bst.color = ui::rgba(255, 255, 255, 255);
     bst.align = ui::Align::kCenter;
-    out_ui.text(cx0 + 0.5f * cw, by0 + 16.0f, fit_text(btn_txt, bst, cw - 46.0f), bst);
+    bst.font = ui::Font::kE;
+    draw_fitted_text(out_ui, cx0 + 0.5f * cw, by0 + 16.0f, btn_txt, bst, cw - 46.0f, 8.0f);
   }
 }
 
@@ -3271,7 +3453,9 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
     tst.size = 11.0f;
     tst.color = active ? ui::rgba(255, 255, 255, 255) : ui::rgba(176, 192, 212, 230);
     tst.align = ui::Align::kCenter;
-    out_ui.text(tx0 + 0.5f * tab_w, tab_y0 + 9.5f, (t == 0) ? "UPGRADES" : "TUNING", tst);
+    tst.font = ui::Font::kE;
+    draw_fitted_text(out_ui, tx0 + 0.5f * tab_w, tab_y0 + 9.5f, (t == 0) ? "UPGRADES" : "TUNING", tst, tab_w - 12.0f,
+                     8.0f);
   }
   out_ui.rect(rx0 + 14.0f, tab_y0 + tab_h + 10.0f, rx0 + rw - 14.0f, tab_y0 + tab_h + 11.0f,
               ui::rgba(255, 255, 255, 28));
@@ -3298,7 +3482,8 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
       ui::TextStyle cst{};
       cst.size = 11.5f;
       cst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(220, 228, 240, 240);
-      out_ui.text(rx0 + 26.0f, y0 + 9.0f, kUpgradeSpecs[c].name, cst);
+      cst.font = ui::Font::kE;
+      draw_fitted_text(out_ui, rx0 + 26.0f, y0 + 9.0f, kUpgradeSpecs[c].name, cst, rw - 168.0f, 8.5f);
 
       // 3 tier pips (Street, Sport, Race).
       for (int p = 0; p < kMaxUpgradeTier; ++p) {
@@ -3311,25 +3496,27 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
       ui::TextStyle tr_st{};
       tr_st.size = 9.0f;
       tr_st.color = (tier >= kMaxUpgradeTier) ? ui::rgba(116, 236, 158, 255) : ui::rgba(176, 194, 214, 235);
-      out_ui.text(rx0 + 116.0f, y0 + 33.5f, kTierNames[static_cast<size_t>(std::clamp(tier, 0, kMaxUpgradeTier))],
-                  tr_st);
+      tr_st.font = ui::Font::kB;
+      draw_fitted_text(out_ui, rx0 + 116.0f, y0 + 33.5f,
+                       kTierNames[static_cast<size_t>(std::clamp(tier, 0, kMaxUpgradeTier))], tr_st, 90.0f, 7.2f);
 
       // Right-aligned next tier cost + PI delta preview.
       ui::TextStyle r1{};
       r1.size = 10.0f;
       r1.align = ui::Align::kRight;
+      r1.font = ui::Font::kD;
       if (tier >= kMaxUpgradeTier) {
         r1.color = ui::rgba(116, 236, 158, 255);
-        out_ui.text(rx0 + rw - 22.0f, y0 + 12.0f, "MAX RACE", r1);
+        draw_fitted_text(out_ui, rx0 + rw - 22.0f, y0 + 12.0f, "MAX RACE", r1, 118.0f, 7.8f);
       } else {
         const uint64_t cost = next_upgrade_cost(c, tier);
         const int delta = next_upgrade_pi_delta(c, tier);
         if (cost == 0) {
           r1.color = ui::rgba(116, 236, 158, 255);
-          out_ui.text(rx0 + rw - 22.0f, y0 + 10.0f, "FREE (100%)", r1);
+          draw_fitted_text(out_ui, rx0 + rw - 22.0f, y0 + 10.0f, "FREE (100%)", r1, 128.0f, 7.8f);
         } else {
           r1.color = (credits_ >= cost) ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 108, 102, 240);
-          out_ui.text(rx0 + rw - 22.0f, y0 + 10.0f, format_credits(cost), r1);
+          draw_fitted_text(out_ui, rx0 + rw - 22.0f, y0 + 10.0f, format_credits(cost), r1, 128.0f, 7.8f);
         }
 
         char dbuf[24];
@@ -3338,7 +3525,8 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
         r2.size = 9.5f;
         r2.color = ui::rgba(116, 236, 158, 250);
         r2.align = ui::Align::kRight;
-        out_ui.text(rx0 + rw - 22.0f, y0 + 31.0f, dbuf, r2);
+        r2.font = ui::Font::kD;
+        draw_fitted_text(out_ui, rx0 + rw - 22.0f, y0 + 31.0f, dbuf, r2, 96.0f, 7.5f);
       }
     }
   } else {
@@ -3383,14 +3571,16 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
       ui::TextStyle nst{};
       nst.size = 10.5f;
       nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(210, 222, 236, 238);
-      out_ui.text(rx0 + 26.0f, y0 + 10.0f, sliders[i].name, nst);
+      nst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, rx0 + 26.0f, y0 + 10.0f, sliders[i].name, nst, rw - 160.0f, 8.0f);
 
       ui::TextStyle vst{};
       vst.size = 11.0f;
       vst.color = sel ? ui::rgba(252, 212, 86, 255) : ui::rgba(232, 240, 250, 245);
       vst.align = ui::Align::kRight;
+      vst.font = ui::Font::kD;
       const std::string vstr = sel ? ("< " + sliders[i].formatted + " >") : sliders[i].formatted;
-      out_ui.text(rx0 + rw - 22.0f, y0 + 10.0f, vstr, vst);
+      draw_fitted_text(out_ui, rx0 + rw - 22.0f, y0 + 10.0f, vstr, vst, 128.0f, 8.0f);
 
       const float sx0 = rx0 + 26.0f;
       const float sx1 = rx0 + rw - 24.0f;
@@ -3418,13 +3608,23 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
     ui::TextStyle tag_st{};
     tag_st.size = 9.0f;
     tag_st.color = accent;
-    out_ui.text(cx0 + 18.0f, cy0 + 16.0f, (upgrade_tab_ == 0) ? "UPGRADE PREVIEW" : "LIVE BENCHMARKS", tag_st);
+    tag_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, cx0 + 18.0f, cy0 + 16.0f, (upgrade_tab_ == 0) ? "UPGRADE PREVIEW" : "LIVE BENCHMARKS",
+                     tag_st, cw - 38.0f, 7.5f);
 
     const std::string cname = car ? car->display_name : std::string("ACTIVE VEHICLE");
+    float name_x = cx0 + 18.0f;
+    float name_max_w = cw - 38.0f;
+    if (car != nullptr && car->has_make_logo) {
+      draw_make_logo_icon(out_ui, cx0 + 18.0f, cy0 + 31.0f, 28.0f, 22.0f, car->make_logo_uv);
+      name_x = cx0 + 52.0f;
+      name_max_w = cw - 72.0f;
+    }
     ui::TextStyle nm_st{};
     nm_st.size = 13.0f;
     nm_st.color = ui::rgba(250, 252, 255, 255);
-    out_ui.text(cx0 + 18.0f, cy0 + 34.0f, fit_text(cname, nm_st, cw - 38.0f), nm_st);
+    nm_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, name_x, cy0 + 35.0f, cname, nm_st, name_max_w, 8.5f);
 
     const int cur_pi = active_car_pi();
     const std::string cur_cls = class_letter_for_pi(game_id_, cur_pi);
@@ -3444,7 +3644,8 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
         ui::TextStyle arr_st{};
         arr_st.size = 12.0f;
         arr_st.color = ui::rgba(116, 238, 158, 255);
-        out_ui.text(cx0 + 100.0f, cy0 + 64.0f, "->", arr_st);
+        arr_st.font = ui::Font::kD;
+        draw_fitted_text(out_ui, cx0 + 100.0f, cy0 + 64.0f, "->", arr_st, 22.0f, 8.5f);
         draw_class_pi_badge(out_ui, cx0 + 124.0f, cy0 + 60.0f, 22.0f, proj_cls, proj_pi);
 
         char dtxt[32];
@@ -3453,7 +3654,8 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
         dst.size = 11.0f;
         dst.color = ui::rgba(116, 238, 158, 255);
         dst.align = ui::Align::kRight;
-        out_ui.text(cx0 + cw - 18.0f, cy0 + 65.0f, dtxt, dst);
+        dst.font = ui::Font::kD;
+        draw_fitted_text(out_ui, cx0 + cw - 18.0f, cy0 + 65.0f, dtxt, dst, 64.0f, 8.0f);
 
         const float step_frac = 1.0f / static_cast<float>(kMaxUpgradeTier);
         for (size_t s = 0; s < 5; ++s) {
@@ -3466,8 +3668,9 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
       ui::TextStyle desc_st{};
       desc_st.size = 8.8f;
       desc_st.color = ui::rgba(164, 184, 206, 235);
-      out_ui.text(cx0 + 18.0f, cy0 + 94.0f,
-                  fit_text(kUpgradeSpecs[upgrade_cursor_].short_desc, desc_st, cw - 36.0f), desc_st);
+      desc_st.font = ui::Font::kB;
+      draw_fitted_text(out_ui, cx0 + 18.0f, cy0 + 94.0f, kUpgradeSpecs[upgrade_cursor_].short_desc, desc_st,
+                       cw - 36.0f, 7.2f);
     }
 
     out_ui.rect(cx0 + 18.0f, cy0 + 114.0f, cx0 + cw - 18.0f, cy0 + 115.0f, ui::rgba(255, 255, 255, 28));
@@ -3482,12 +3685,14 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
       ui::TextStyle kst{};
       kst.size = 9.5f;
       kst.color = ui::rgba(156, 174, 196, 232);
-      out_ui.text(cx0 + 18.0f, y, k, kst);
+      kst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, cx0 + 18.0f, y, k, kst, cw * 0.44f, 7.5f);
       ui::TextStyle vst{};
       vst.size = 11.5f;
       vst.color = vcol;
       vst.align = ui::Align::kRight;
-      out_ui.text(cx0 + cw - 18.0f, y - 1.0f, v, vst);
+      vst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, cx0 + cw - 18.0f, y - 1.0f, v, vst, cw * 0.48f, 8.0f);
     };
     char b0[32], b1[32], b2[32], b3[32];
     std::snprintf(b0, sizeof(b0), "%.2f S", bm.zero_to_100_s);
@@ -3508,8 +3713,9 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
     bst.size = 10.5f;
     bst.color = ui::rgba(255, 255, 255, 255);
     bst.align = ui::Align::kCenter;
+    bst.font = ui::Font::kE;
     const char* action_lbl = (upgrade_tab_ == 0) ? "ENTER - BUY & INSTALL" : "ENTER - SAVE & APPLY";
-    out_ui.text(cx0 + 0.5f * cw, by0 + 14.0f, action_lbl, bst);
+    draw_fitted_text(out_ui, cx0 + 0.5f * cw, by0 + 14.0f, action_lbl, bst, cw - 44.0f, 8.0f);
   }
 }
 
@@ -3541,12 +3747,14 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
   ui::TextStyle h1{};
   h1.size = 15.5f;
   h1.color = ui::rgba(255, 255, 255, 255);
-  out_ui.text(mx0 + 22.0f, my0 + 12.0f, fit_text(ev_title, h1, mw - 240.0f), h1);
+  h1.font = ui::Font::kE;
+  draw_fitted_text(out_ui, mx0 + 22.0f, my0 + 12.0f, ev_title, h1, mw - 240.0f, 10.5f);
 
   ui::TextStyle h2{};
   h2.size = 10.0f;
   h2.color = ui::rgba(255, 244, 236, 235);
-  out_ui.text(mx0 + 22.0f, my0 + 36.0f, fit_text(ev_sub, h2, mw - 240.0f), h2);
+  h2.font = ui::Font::kB;
+  draw_fitted_text(out_ui, mx0 + 22.0f, my0 + 36.0f, ev_sub, h2, mw - 240.0f, 7.8f);
 
   // Right header CR bonus badge.
   const int bonus_pct = assist_cr_bonus_pct();
@@ -3557,7 +3765,8 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
   bst.size = 11.0f;
   bst.color = ui::rgba(252, 216, 92, 255);
   bst.align = ui::Align::kCenter;
-  out_ui.text(mx1 - 102.0f, my0 + 26.0f, bbuf, bst);
+  bst.font = ui::Font::kD;
+  draw_fitted_text(out_ui, mx1 - 102.0f, my0 + 26.0f, bbuf, bst, 152.0f, 8.0f);
 
   // Two-column split.
   const float body_y0 = my0 + hdr_h + 18.0f;
@@ -3573,7 +3782,8 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
   ui::TextStyle sec_st{};
   sec_st.size = 10.5f;
   sec_st.color = accent;
-  out_ui.text(lx0, body_y0, "STARTING GRID (8 CARS)", sec_st);
+  sec_st.font = ui::Font::kE;
+  draw_fitted_text(out_ui, lx0, body_y0, "STARTING GRID (8 CARS)", sec_st, col_w, 8.0f);
 
   static constexpr std::array<const char*, 8> kRivalNames = {
       "M. ROSSI", "A. TAKAHASHI", "L. LAURENT", "D. VANCE",
@@ -3598,14 +3808,24 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
     ui::TextStyle pst{};
     pst.size = 11.0f;
     pst.color = is_player ? ui::rgba(255, 255, 255, 255) : ui::rgba(164, 182, 204, 235);
-    out_ui.text(lx0 + 12.0f, y0 + 13.0f, pstr, pst);
+    pst.font = ui::Font::kD;
+    draw_fitted_text(out_ui, lx0 + 12.0f, y0 + 13.0f, pstr, pst, 28.0f, 8.0f);
+
+    float drv_x = lx0 + 44.0f;
+    float drv_max_w = col_w - 134.0f;
+    if (is_player && car != nullptr && car->has_make_logo) {
+      draw_make_logo_icon(out_ui, lx0 + 42.0f, y0 + 10.0f, 24.0f, 20.0f, car->make_logo_uv);
+      drv_x = lx0 + 72.0f;
+      drv_max_w = col_w - 164.0f;
+    }
 
     const std::string drv = is_player ? (std::string("PLAYER - ") + (car ? car->display_name : std::string("ACTIVE")))
                                       : std::string(kRivalNames[i]);
     ui::TextStyle dst{};
     dst.size = 10.0f;
     dst.color = is_player ? ui::rgba(255, 255, 255, 255) : ui::rgba(216, 226, 240, 235);
-    out_ui.text(lx0 + 44.0f, y0 + 13.5f, fit_text(drv, dst, col_w - 134.0f), dst);
+    dst.font = ui::Font::kB;
+    draw_fitted_text(out_ui, drv_x, y0 + 13.5f, drv, dst, drv_max_w, 7.5f);
 
     const int rival_pi = std::clamp(player_pi + (6 - static_cast<int>(i)) * 4, 100, 999);
     const std::string rcls = class_letter_for_pi(game_id_, rival_pi);
@@ -3619,15 +3839,17 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
   ui::TextStyle pay_k{};
   pay_k.size = 9.5f;
   pay_k.color = ui::rgba(170, 188, 210, 235);
-  out_ui.text(lx0 + 12.0f, body_y1 - 25.0f, "EST. 1ST PLACE PAYOUT", pay_k);
+  pay_k.font = ui::Font::kB;
+  draw_fitted_text(out_ui, lx0 + 12.0f, body_y1 - 25.0f, "EST. 1ST PLACE PAYOUT", pay_k, col_w * 0.52f, 7.5f);
   ui::TextStyle pay_v{};
   pay_v.size = 11.5f;
   pay_v.color = ui::rgba(252, 212, 86, 255);
   pay_v.align = ui::Align::kRight;
-  out_ui.text(lx0 + col_w - 12.0f, body_y1 - 26.0f, format_credits(est_cr), pay_v);
+  pay_v.font = ui::Font::kD;
+  draw_fitted_text(out_ui, lx0 + col_w - 12.0f, body_y1 - 26.0f, format_credits(est_cr), pay_v, col_w * 0.44f, 8.0f);
 
   // Right Column: Assists & Difficulty Toggles + START RACE button.
-  out_ui.text(rx0, body_y0, "DRIVING ASSISTS & DIFFICULTY", sec_st);
+  draw_fitted_text(out_ui, rx0, body_y0, "DRIVING ASSISTS & DIFFICULTY", sec_st, col_w, 8.0f);
 
   struct AssistRow {
     const char* name;
@@ -3662,19 +3884,22 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
     ui::TextStyle nst{};
     nst.size = 10.5f;
     nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(214, 224, 238, 240);
-    out_ui.text(rx0 + 14.0f, y0 + 10.0f, fit_text(rows[i].name, nst, col_w - 116.0f), nst);
+    nst.font = ui::Font::kE;
+    draw_fitted_text(out_ui, rx0 + 14.0f, y0 + 10.0f, rows[i].name, nst, col_w - 122.0f, 8.0f);
 
     ui::TextStyle hst{};
     hst.size = 8.5f;
     hst.color = rows[i].active_off_bonus ? ui::rgba(116, 236, 158, 245) : ui::rgba(146, 166, 188, 220);
-    out_ui.text(rx0 + 14.0f, y0 + 29.0f, rows[i].bonus_hint, hst);
+    hst.font = ui::Font::kD;
+    draw_fitted_text(out_ui, rx0 + 14.0f, y0 + 29.0f, rows[i].bonus_hint, hst, col_w - 122.0f, 7.2f);
 
     ui::TextStyle vst{};
     vst.size = 11.0f;
     vst.color = sel ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 242, 250, 250);
     vst.align = ui::Align::kRight;
+    vst.font = ui::Font::kD;
     const std::string val_disp = sel ? (std::string("< ") + rows[i].value + " >") : std::string(rows[i].value);
-    out_ui.text(rx0 + col_w - 14.0f, y0 + 17.5f, val_disp, vst);
+    draw_fitted_text(out_ui, rx0 + col_w - 14.0f, y0 + 17.5f, val_disp, vst, 102.0f, 8.0f);
   }
 
   // Summary box above START RACE.
@@ -3688,14 +3913,15 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
     ui::TextStyle sst{};
     sst.size = 11.5f;
     sst.color = ui::rgba(116, 236, 158, 255);
-    out_ui.text(rx0 + 14.0f, sum_y0 + 12.0f, sbuf, sst);
+    sst.font = ui::Font::kD;
+    draw_fitted_text(out_ui, rx0 + 14.0f, sum_y0 + 12.0f, sbuf, sst, col_w - 28.0f, 8.5f);
 
     ui::TextStyle s2{};
     s2.size = 9.0f;
     s2.color = ui::rgba(168, 186, 208, 235);
-    out_ui.text(rx0 + 14.0f, sum_y0 + 31.0f,
-                fit_text(assists_.auto_shift ? "TRANSMISSION: AUTOMATIC" : "TRANSMISSION: MANUAL", s2, col_w - 28.0f),
-                s2);
+    s2.font = ui::Font::kB;
+    draw_fitted_text(out_ui, rx0 + 14.0f, sum_y0 + 31.0f,
+                     assists_.auto_shift ? "TRANSMISSION: AUTOMATIC" : "TRANSMISSION: MANUAL", s2, col_w - 28.0f, 7.5f);
   }
 
   // Prominent START RACE CTA button (row 4).
@@ -3708,13 +3934,16 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
   st_title.size = 16.0f;
   st_title.color = ui::rgba(255, 255, 255, 255);
   st_title.align = ui::Align::kCenter;
-  out_ui.text(rx0 + 0.5f * col_w, btn_y0 + 16.0f, "START RACE", st_title);
+  st_title.font = ui::Font::kE;
+  draw_fitted_text(out_ui, rx0 + 0.5f * col_w, btn_y0 + 16.0f, "START RACE", st_title, col_w - 24.0f, 11.0f);
 
   ui::TextStyle st_sub{};
   st_sub.size = 9.5f;
   st_sub.color = ui::rgba(250, 242, 234, 235);
   st_sub.align = ui::Align::kCenter;
-  out_ui.text(rx0 + 0.5f * col_w, btn_y0 + 42.0f, "PRESS ENTER TO LAUNCH ON GRID", st_sub);
+  st_sub.font = ui::Font::kB;
+  draw_fitted_text(out_ui, rx0 + 0.5f * col_w, btn_y0 + 42.0f, "PRESS ENTER TO LAUNCH ON GRID", st_sub, col_w - 24.0f,
+                   7.5f);
 }
 
 void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) const {
@@ -3739,13 +3968,15 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
   ui::TextStyle h1{};
   h1.size = 16.0f;
   h1.color = ui::rgba(255, 255, 255, 255);
-  out_ui.text(mx0 + 22.0f, my0 + 12.0f, "RACE RESULTS", h1);
+  h1.font = ui::Font::kE;
+  draw_fitted_text(out_ui, mx0 + 22.0f, my0 + 12.0f, "RACE RESULTS", h1, mw - 210.0f, 11.0f);
 
   ui::TextStyle h2{};
   h2.size = 10.5f;
   h2.color = ui::rgba(255, 244, 236, 238);
+  h2.font = ui::Font::kB;
   const std::string ev_name = post_race_.event_title.empty() ? "EVENT COMPLETE" : post_race_.event_title;
-  out_ui.text(mx0 + 22.0f, my0 + 37.0f, fit_text(ev_name, h2, mw - 210.0f), h2);
+  draw_fitted_text(out_ui, mx0 + 22.0f, my0 + 37.0f, ev_name, h2, mw - 210.0f, 8.0f);
 
   // Podium pill (Gold P1, Silver P2, Bronze P3).
   uint32_t pod_col = ui::rgba(46, 56, 74, 235);
@@ -3760,7 +3991,8 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
   pos_st.size = 15.0f;
   pos_st.color = (post_race_.finish_position <= 3) ? ui::rgba(16, 20, 28, 255) : ui::rgba(255, 255, 255, 255);
   pos_st.align = ui::Align::kCenter;
-  out_ui.text(mx1 - 87.0f, my0 + 24.5f, pos_buf, pos_st);
+  pos_st.font = ui::Font::kD;
+  draw_fitted_text(out_ui, mx1 - 87.0f, my0 + 24.5f, pos_buf, pos_st, 124.0f, 10.0f);
 
   // Two-column split.
   const float body_y0 = my0 + hdr_h + 18.0f;
@@ -3777,7 +4009,8 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
   ui::TextStyle sec_st{};
   sec_st.size = 10.5f;
   sec_st.color = accent;
-  out_ui.text(lx0, body_y0, "PODIUM STANDINGS", sec_st);
+  sec_st.font = ui::Font::kE;
+  draw_fitted_text(out_ui, lx0, body_y0, "PODIUM STANDINGS", sec_st, left_w, 8.0f);
 
   std::vector<std::string> rows = post_race_.standings_rows;
   if (rows.empty()) {
@@ -3808,7 +4041,8 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
     ui::TextStyle rst{};
     rst.size = 10.0f;
     rst.color = is_player ? ui::rgba(255, 255, 255, 255) : ui::rgba(216, 226, 240, 238);
-    out_ui.text(lx0 + 12.0f, y0 + 13.5f, fit_text(rows[i], rst, left_w - 24.0f), rst);
+    rst.font = ui::Font::kB;
+    draw_fitted_text(out_ui, lx0 + 12.0f, y0 + 13.5f, rows[i], rst, left_w - 24.0f, 7.8f);
   }
 
   // Best Lap & Clean Lap strip at bottom of left column.
@@ -3816,30 +4050,36 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
   ui::TextStyle lap_st{};
   lap_st.size = 10.5f;
   lap_st.color = ui::rgba(242, 246, 252, 250);
-  out_ui.text(lx0 + 12.0f, body_y1 - 28.0f, "BEST LAP: " + format_lap_time(post_race_.best_lap_s), lap_st);
+  lap_st.font = ui::Font::kD;
+  draw_fitted_text(out_ui, lx0 + 12.0f, body_y1 - 28.0f, "BEST LAP: " + format_lap_time(post_race_.best_lap_s), lap_st,
+                   left_w * 0.62f, 8.0f);
 
   ui::TextStyle cln_st{};
   cln_st.size = 10.0f;
   cln_st.color = post_race_.clean_lap ? ui::rgba(110, 236, 152, 255) : ui::rgba(246, 184, 62, 250);
   cln_st.align = ui::Align::kRight;
-  out_ui.text(lx0 + left_w - 12.0f, body_y1 - 28.0f, post_race_.clean_lap ? "CLEAN LAP" : "DIRTY LAP", cln_st);
+  cln_st.font = ui::Font::kD;
+  draw_fitted_text(out_ui, lx0 + left_w - 12.0f, body_y1 - 28.0f, post_race_.clean_lap ? "CLEAN LAP" : "DIRTY LAP",
+                   cln_st, left_w * 0.32f, 7.8f);
 
   // Right Column: Credits breakdown, Driver XP bar, Car Affinity / Wristband, SAVE & CONTINUE.
   const float cr_card_y0 = body_y0;
   const float cr_card_h = 166.0f;
   out_ui.rect(rx0, cr_card_y0, rx0 + right_w, cr_card_y0 + cr_card_h, ui::rgba(20, 27, 40, 232), 6.0f);
-  out_ui.text(rx0 + 14.0f, cr_card_y0 + 12.0f, "CREDITS EARNED", sec_st);
+  draw_fitted_text(out_ui, rx0 + 14.0f, cr_card_y0 + 12.0f, "CREDITS EARNED", sec_st, right_w - 28.0f, 8.0f);
 
   auto draw_cr_line = [&](float y, const char* lbl, uint64_t val, uint32_t col, float sz) {
     ui::TextStyle kst{};
     kst.size = sz;
     kst.color = ui::rgba(182, 198, 218, 240);
-    out_ui.text(rx0 + 14.0f, y, lbl, kst);
+    kst.font = ui::Font::kB;
+    draw_fitted_text(out_ui, rx0 + 14.0f, y, lbl, kst, right_w * 0.48f, 7.5f);
     ui::TextStyle vst{};
     vst.size = sz;
     vst.color = col;
     vst.align = ui::Align::kRight;
-    out_ui.text(rx0 + right_w - 14.0f, y, "+" + format_credits(val), vst);
+    vst.font = ui::Font::kD;
+    draw_fitted_text(out_ui, rx0 + right_w - 14.0f, y, "+" + format_credits(val), vst, right_w * 0.44f, 8.0f);
   };
   const uint64_t total_cr = post_race_.base_cr + post_race_.assist_bonus_cr + post_race_.clean_bonus_cr;
   draw_cr_line(cr_card_y0 + 38.0f, "BASE PAYOUT", post_race_.base_cr, ui::rgba(240, 244, 252, 245), 10.0f);
@@ -3854,7 +4094,7 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
   const float xp_y0 = cr_card_y0 + cr_card_h + 14.0f;
   const float xp_h = 98.0f;
   out_ui.rect(rx0, xp_y0, rx0 + right_w, xp_y0 + xp_h, ui::rgba(20, 27, 40, 232), 6.0f);
-  out_ui.text(rx0 + 14.0f, xp_y0 + 12.0f, "DRIVER PROGRESSION", sec_st);
+  draw_fitted_text(out_ui, rx0 + 14.0f, xp_y0 + 12.0f, "DRIVER PROGRESSION", sec_st, right_w - 28.0f, 8.0f);
 
   char lv_txt[48], xp_txt[48];
   std::snprintf(lv_txt, sizeof(lv_txt), "DRIVER LEVEL %u", post_race_.driver_level);
@@ -3862,12 +4102,14 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
   ui::TextStyle lvs{};
   lvs.size = 11.5f;
   lvs.color = ui::rgba(248, 250, 255, 255);
-  out_ui.text(rx0 + 14.0f, xp_y0 + 36.0f, lv_txt, lvs);
+  lvs.font = ui::Font::kD;
+  draw_fitted_text(out_ui, rx0 + 14.0f, xp_y0 + 36.0f, lv_txt, lvs, right_w * 0.56f, 8.5f);
   ui::TextStyle xps{};
   xps.size = 11.0f;
   xps.color = ui::rgba(124, 216, 252, 255);
   xps.align = ui::Align::kRight;
-  out_ui.text(rx0 + right_w - 14.0f, xp_y0 + 36.0f, xp_txt, xps);
+  xps.font = ui::Font::kD;
+  draw_fitted_text(out_ui, rx0 + right_w - 14.0f, xp_y0 + 36.0f, xp_txt, xps, right_w * 0.36f, 8.0f);
 
   const float bx0 = rx0 + 14.0f;
   const float bx1 = rx0 + right_w - 14.0f;
@@ -3884,8 +4126,9 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
   const float btn_y0 = body_y1 - btn_h;
   const float af_h = std::max(54.0f, btn_y0 - af_y0 - 14.0f);
   out_ui.rect(rx0, af_y0, rx0 + right_w, af_y0 + af_h, ui::rgba(20, 27, 40, 232), 6.0f);
-  out_ui.text(rx0 + 14.0f, af_y0 + 12.0f,
-              is_fh2() ? "HORIZON WRISTBAND" : (is_fm4() ? "MANUFACTURER AFFINITY" : "CAR LEVEL & AFFINITY"), sec_st);
+  draw_fitted_text(out_ui, rx0 + 14.0f, af_y0 + 12.0f,
+                   is_fh2() ? "HORIZON WRISTBAND" : (is_fm4() ? "MANUFACTURER AFFINITY" : "CAR LEVEL & AFFINITY"),
+                   sec_st, right_w - 28.0f, 8.0f);
   char af_buf[96];
   if (is_fh2()) {
     std::snprintf(af_buf, sizeof(af_buf), "WRISTBAND TIER %u  -  FESTIVAL REPUTATION +%d%%", post_race_.car_level,
@@ -3904,7 +4147,8 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
   ui::TextStyle af_st{};
   af_st.size = 10.0f;
   af_st.color = ui::rgba(232, 240, 250, 245);
-  out_ui.text(rx0 + 14.0f, af_y0 + 36.0f, fit_text(af_buf, af_st, right_w - 28.0f), af_st);
+  af_st.font = ui::Font::kB;
+  draw_fitted_text(out_ui, rx0 + 14.0f, af_y0 + 36.0f, af_buf, af_st, right_w - 28.0f, 7.5f);
 
   // Prominent SAVE & CONTINUE button.
   out_ui.rect(rx0, btn_y0, rx0 + right_w, body_y1, accent, 6.0f);
@@ -3913,13 +4157,16 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
   btit.size = 14.5f;
   btit.color = ui::rgba(255, 255, 255, 255);
   btit.align = ui::Align::kCenter;
-  out_ui.text(rx0 + 0.5f * right_w, btn_y0 + 16.0f, "SAVE & CONTINUE", btit);
+  btit.font = ui::Font::kE;
+  draw_fitted_text(out_ui, rx0 + 0.5f * right_w, btn_y0 + 16.0f, "SAVE & CONTINUE", btit, right_w - 24.0f, 10.0f);
 
   ui::TextStyle bsub{};
   bsub.size = 9.0f;
   bsub.color = ui::rgba(252, 244, 236, 235);
   bsub.align = ui::Align::kCenter;
-  out_ui.text(rx0 + 0.5f * right_w, btn_y0 + 40.0f, "PRESS ENTER TO CLAIM REWARDS & SAVE", bsub);
+  bsub.font = ui::Font::kB;
+  draw_fitted_text(out_ui, rx0 + 0.5f * right_w, btn_y0 + 40.0f, "PRESS ENTER TO CLAIM REWARDS & SAVE", bsub,
+                   right_w - 24.0f, 7.2f);
 }
 
 void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) const {
@@ -3946,7 +4193,9 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     tst.size = 10.0f;
     tst.color = active ? ui::rgba(255, 255, 255, 255) : ui::rgba(176, 192, 212, 230);
     tst.align = ui::Align::kCenter;
-    out_ui.text(tx0 + 0.5f * L.tab_w, L.tab_y0 + 9.0f, kTabLabels[static_cast<size_t>(t)], tst);
+    tst.font = ui::Font::kE;
+    draw_fitted_text(out_ui, tx0 + 0.5f * L.tab_w, L.tab_y0 + 9.0f, kTabLabels[static_cast<size_t>(t)], tst,
+                     L.tab_w - 8.0f, 7.8f);
   }
   out_ui.rect(L.inner_x0, L.tab_y0 + L.tab_h + 8.0f, L.inner_x0 + L.inner_w, L.tab_y0 + L.tab_h + 9.0f,
               ui::rgba(255, 255, 255, 28));
@@ -3967,7 +4216,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     ui::TextStyle sec_st{};
     sec_st.size = 9.5f;
     sec_st.color = (livery_paint_row_ == 0) ? accent : ui::rgba(176, 194, 214, 235);
-    out_ui.text(L.inner_x0, 126.0f, "PAINT FINISH", sec_st);
+    sec_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, L.inner_x0, 126.0f, "PAINT FINISH", sec_st, L.inner_w * 0.52f, 7.5f);
 
     char fmeta[48];
     std::snprintf(fmeta, sizeof(fmeta), "R %.2f  M %.2f", static_cast<double>(kPaintFinishes[safe_fin].roughness),
@@ -3976,7 +4226,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     rmeta.size = 8.8f;
     rmeta.color = ui::rgba(162, 182, 206, 230);
     rmeta.align = ui::Align::kRight;
-    out_ui.text(L.inner_x0 + L.inner_w, 126.5f, fmeta, rmeta);
+    rmeta.font = ui::Font::kD;
+    draw_fitted_text(out_ui, L.inner_x0 + L.inner_w, 126.5f, fmeta, rmeta, L.inner_w * 0.44f, 7.2f);
 
     for (size_t i = 0; i < kPaintFinishCount; ++i) {
       float fx0 = 0.0f;
@@ -4003,17 +4254,19 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       fst.size = (i < 3) ? 8.3f : 9.0f;
       fst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(204, 216, 232, 235);
       fst.align = ui::Align::kCenter;
-      out_ui.text(fx0 + 0.5f * fw, fy0 + 10.5f, fit_text(kPaintFinishes[i].name, fst, fw - 8.0f), fst);
+      fst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, fx0 + 0.5f * fw, fy0 + 10.5f, kPaintFinishes[i].name, fst, fw - 8.0f, 7.0f);
     }
 
     // 10 Curated Paint Color Swatches (2 rows x 5 cols).
     sec_st.color = (livery_paint_row_ == 1) ? accent : ui::rgba(176, 194, 214, 235);
-    out_ui.text(L.inner_x0, 228.0f, "BASE PAINT COLOR", sec_st);
+    draw_fitted_text(out_ui, L.inner_x0, 228.0f, "BASE PAINT COLOR", sec_st, L.inner_w * 0.48f, 7.5f);
     ui::TextStyle sw_hdr{};
     sw_hdr.size = 8.8f;
     sw_hdr.color = ui::rgba(242, 246, 252, 245);
     sw_hdr.align = ui::Align::kRight;
-    out_ui.text(L.inner_x0 + L.inner_w, 228.5f, fit_text(kPaintSwatches[safe_sw].full_name, sw_hdr, 190.0f), sw_hdr);
+    sw_hdr.font = ui::Font::kB;
+    draw_fitted_text(out_ui, L.inner_x0 + L.inner_w, 228.5f, kPaintSwatches[safe_sw].full_name, sw_hdr, 172.0f, 7.2f);
 
     const float sw_w = (L.inner_w - 4.0f * L.swatch_gap) / 5.0f;
     for (size_t i = 0; i < kPaintSwatchCount; ++i) {
@@ -4039,13 +4292,16 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       nst.size = 7.5f;
       nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(192, 206, 224, 232);
       nst.align = ui::Align::kCenter;
-      out_ui.text(sx0 + 0.5f * sw_w, sy0 + 51.0f, fit_text(kPaintSwatches[i].short_name, nst, sw_w - 6.0f), nst);
+      nst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, sx0 + 0.5f * sw_w, sy0 + 51.0f, kPaintSwatches[i].short_name, nst, sw_w - 6.0f, 6.8f);
     }
 
     // 4 Quick Preset Loaders (2x2).
     sec_st.color = (livery_paint_row_ == 2) ? accent : ui::rgba(176, 194, 214, 235);
-    out_ui.text(L.inner_x0, 418.0f, "QUICK PRESET LOADER", sec_st);
-    out_ui.text(L.inner_x0 + L.inner_w, 418.5f, "ENTER TO LOAD", rmeta);
+    draw_fitted_text(out_ui, L.inner_x0, 418.0f, "QUICK PRESET LOADER", sec_st, L.inner_w * 0.58f, 7.5f);
+    ui::TextStyle rhint = rmeta;
+    rhint.font = ui::Font::kB;
+    draw_fitted_text(out_ui, L.inner_x0 + L.inner_w, 418.5f, "ENTER TO LOAD", rhint, L.inner_w * 0.38f, 7.2f);
 
     const float pw = (L.inner_w - L.preset_gap) / 2.0f;
     for (size_t i = 0; i < kLiveryPresetCount; ++i) {
@@ -4065,7 +4321,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       ui::TextStyle pst{};
       pst.size = 9.8f;
       pst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(212, 224, 238, 238);
-      out_ui.text(px0 + 10.0f, py0 + 9.0f, fit_text(kLiveryPresets[i].label, pst, pw - 20.0f), pst);
+      pst.font = ui::Font::kE;
+      draw_fitted_text(out_ui, px0 + 10.0f, py0 + 9.0f, kLiveryPresets[i].label, pst, pw - 20.0f, 7.5f);
 
       for (size_t d = 0; d < 3; ++d) {
         const float dx0 = px0 + 10.0f + static_cast<float>(d) * 20.0f;
@@ -4085,7 +4342,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       ui::TextStyle dst{};
       dst.size = 10.0f;
       dst.color = ui::rgba(116, 236, 158, 255);
-      out_ui.text(L.inner_x0 + 12.0f, foot_y0 + 16.0f, fit_text(dbuf, dst, L.inner_w - 24.0f), dst);
+      dst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, L.inner_x0 + 12.0f, foot_y0 + 16.0f, dbuf, dst, L.inner_w - 24.0f, 7.8f);
 
       std::string sample;
       for (size_t i = 0; i < disc_vinyl_shapes_.size() && i < 3; ++i) {
@@ -4095,18 +4353,21 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       ui::TextStyle sst{};
       sst.size = 8.5f;
       sst.color = ui::rgba(164, 184, 206, 232);
-      out_ui.text(L.inner_x0 + 12.0f, foot_y0 + 38.0f, fit_text(sample, sst, L.inner_w - 24.0f), sst);
+      sst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, L.inner_x0 + 12.0f, foot_y0 + 38.0f, sample, sst, L.inner_w - 24.0f, 7.2f);
     } else {
       ui::TextStyle dst{};
       dst.size = 9.5f;
       dst.color = ui::rgba(186, 204, 224, 240);
-      out_ui.text(L.inner_x0 + 12.0f, foot_y0 + 18.0f,
-                  fit_text("VECTOR STUDIO - 1000 LAYERS PER SIDE", dst, L.inner_w - 24.0f), dst);
+      dst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, L.inner_x0 + 12.0f, foot_y0 + 18.0f, "VECTOR STUDIO - 1000 LAYERS PER SIDE", dst,
+                       L.inner_w - 24.0f, 7.5f);
       ui::TextStyle sst{};
       sst.size = 8.5f;
       sst.color = ui::rgba(146, 166, 188, 220);
-      out_ui.text(L.inner_x0 + 12.0f, foot_y0 + 40.0f,
-                  fit_text("SWITCH TO VINYLS TAB TO STAMP & MIRROR", sst, L.inner_w - 24.0f), sst);
+      sst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, L.inner_x0 + 12.0f, foot_y0 + 40.0f, "SWITCH TO VINYLS TAB TO STAMP & MIRROR", sst,
+                       L.inner_w - 24.0f, 7.2f);
     }
   } else if (livery_tab_ == 1) {
     // -----------------------------------------------------------------------
@@ -4115,13 +4376,15 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     ui::TextStyle sec_st{};
     sec_st.size = 9.2f;
     sec_st.color = (livery_vinyl_row_ == 0) ? accent : ui::rgba(176, 194, 214, 235);
-    out_ui.text(L.inner_x0, 124.0f, "VINYL SHAPE", sec_st);
+    sec_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, L.inner_x0, 124.0f, "VINYL SHAPE", sec_st, L.inner_w * 0.42f, 7.5f);
 
     ui::TextStyle r_lbl{};
     r_lbl.size = 8.8f;
     r_lbl.color = ui::rgba(244, 248, 255, 245);
     r_lbl.align = ui::Align::kRight;
-    out_ui.text(L.inner_x0 + L.inner_w, 124.5f, fit_text(kVinylShapes[safe_sh].full_name, r_lbl, 210.0f), r_lbl);
+    r_lbl.font = ui::Font::kB;
+    draw_fitted_text(out_ui, L.inner_x0 + L.inner_w, 124.5f, kVinylShapes[safe_sh].full_name, r_lbl, 190.0f, 7.2f);
 
     const float sh_w = (L.inner_w - 3.0f * L.shape_gap) / 4.0f;
     for (size_t i = 0; i < kVinylShapeCount; ++i) {
@@ -4139,7 +4402,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       sst.size = 8.0f;
       sst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(204, 216, 232, 235);
       sst.align = ui::Align::kCenter;
-      out_ui.text(sx0 + 0.5f * sh_w, sy0 + 15.5f, fit_text(kVinylShapes[i].short_name, sst, sh_w - 6.0f), sst);
+      sst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, sx0 + 0.5f * sh_w, sy0 + 15.5f, kVinylShapes[i].short_name, sst, sh_w - 6.0f, 6.8f);
     }
 
     // 4 Active Layer Transform Sliders: POS X, POS Y, SCALE, ROTATION.
@@ -4182,14 +4446,16 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       ui::TextStyle nst{};
       nst.size = 9.2f;
       nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(206, 218, 234, 238);
-      out_ui.text(L.inner_x0 + 10.0f, sy0 + 7.0f, sliders[s].label, nst);
+      nst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, L.inner_x0 + 10.0f, sy0 + 7.0f, sliders[s].label, nst, L.inner_w * 0.44f, 7.5f);
 
       ui::TextStyle vst{};
       vst.size = 9.5f;
       vst.color = sel ? ui::rgba(252, 212, 86, 255) : ui::rgba(232, 240, 250, 245);
       vst.align = ui::Align::kRight;
+      vst.font = ui::Font::kD;
       const std::string vtxt = sel ? ("< " + sliders[s].value_text + " >") : sliders[s].value_text;
-      out_ui.text(L.inner_x0 + L.inner_w - 10.0f, sy0 + 7.0f, vtxt, vst);
+      draw_fitted_text(out_ui, L.inner_x0 + L.inner_w - 10.0f, sy0 + 7.0f, vtxt, vst, L.inner_w * 0.48f, 7.5f);
 
       const float track_y = sy0 + 29.0f;
       const float track_w = L.slider_track_x1 - L.slider_track_x0;
@@ -4204,8 +4470,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
 
     // 8 Vivid Vinyl Ink Color Swatches.
     sec_st.color = (livery_vinyl_row_ == 5) ? accent : ui::rgba(176, 194, 214, 235);
-    out_ui.text(L.inner_x0, 450.0f, "VINYL INK", sec_st);
-    out_ui.text(L.inner_x0 + L.inner_w, 450.5f, fit_text(kVinylInks[safe_ink].name, r_lbl, 210.0f), r_lbl);
+    draw_fitted_text(out_ui, L.inner_x0, 450.0f, "VINYL INK", sec_st, L.inner_w * 0.38f, 7.5f);
+    draw_fitted_text(out_ui, L.inner_x0 + L.inner_w, 450.5f, kVinylInks[safe_ink].name, r_lbl, 190.0f, 7.2f);
 
     const float iw = (L.inner_w - 7.0f * L.ink_gap) / 8.0f;
     for (size_t i = 0; i < kVinylInkCount; ++i) {
@@ -4227,7 +4493,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       bst.size = primary ? 10.5f : 9.0f;
       bst.color = ui::rgba(255, 255, 255, 255);
       bst.align = ui::Align::kCenter;
-      out_ui.text(x0 + 0.5f * w, y0 + 0.5f * (h - bst.size), fit_text(lbl, bst, w - 12.0f), bst);
+      bst.font = primary ? ui::Font::kE : ui::Font::kB;
+      draw_fitted_text(out_ui, x0 + 0.5f * w, y0 + 0.5f * (h - bst.size), lbl, bst, w - 12.0f, 7.2f);
     };
 
     draw_action_btn(L.inner_x0, L.vbtn_stamp_y0, L.inner_w, L.vbtn_stamp_h, "STAMP NEW LAYER", /*primary=*/true,
@@ -4246,7 +4513,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     ui::TextStyle sec_st{};
     sec_st.size = 10.5f;
     sec_st.color = ui::rgba(246, 250, 255, 255);
-    out_ui.text(L.inner_x0, 128.0f, "LAYER STACK", sec_st);
+    sec_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, L.inner_x0, 128.0f, "LAYER STACK", sec_st, L.inner_w - 144.0f, 8.0f);
 
     char cnt_buf[40];
     std::snprintf(cnt_buf, sizeof(cnt_buf), "%zu / %zu LAYERS", livery_doc_.layers.size(),
@@ -4259,7 +4527,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     bdg_st.size = 8.8f;
     bdg_st.color = ui::rgba(255, 255, 255, 255);
     bdg_st.align = ui::Align::kCenter;
-    out_ui.text(L.inner_x0 + L.inner_w - 0.5f * badge_w, 131.5f, fit_text(cnt_buf, bdg_st, badge_w - 8.0f), bdg_st);
+    bdg_st.font = ui::Font::kD;
+    draw_fitted_text(out_ui, L.inner_x0 + L.inner_w - 0.5f * badge_w, 131.5f, cnt_buf, bdg_st, badge_w - 8.0f, 7.2f);
 
     if (livery_doc_.layers.empty()) {
       out_ui.rect(L.inner_x0, L.layer_list_y0, L.inner_x0 + L.inner_w, L.layer_list_y0 + 72.0f,
@@ -4268,10 +4537,13 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       em.size = 10.0f;
       em.color = ui::rgba(168, 186, 208, 235);
       em.align = ui::Align::kCenter;
-      out_ui.text(L.inner_x0 + 0.5f * L.inner_w, L.layer_list_y0 + 22.0f, "NO VINYL LAYERS YET", em);
+      em.font = ui::Font::kB;
+      draw_fitted_text(out_ui, L.inner_x0 + 0.5f * L.inner_w, L.layer_list_y0 + 22.0f, "NO VINYL LAYERS YET", em,
+                       L.inner_w - 20.0f, 7.8f);
       em.size = 8.5f;
       em.color = ui::rgba(140, 160, 182, 220);
-      out_ui.text(L.inner_x0 + 0.5f * L.inner_w, L.layer_list_y0 + 44.0f, "USE VINYLS TAB TO STAMP SHAPES", em);
+      draw_fitted_text(out_ui, L.inner_x0 + 0.5f * L.inner_w, L.layer_list_y0 + 44.0f, "USE VINYLS TAB TO STAMP SHAPES",
+                       em, L.inner_w - 20.0f, 7.2f);
     } else {
       const size_t win_start =
           (livery_layer_cursor_ >= L.layer_max_vis) ? (livery_layer_cursor_ - L.layer_max_vis + 1) : 0;
@@ -4295,7 +4567,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
         ui::TextStyle ist{};
         ist.size = 9.0f;
         ist.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(154, 174, 196, 230);
-        out_ui.text(L.inner_x0 + 10.0f, y0 + 17.5f, idx_buf, ist);
+        ist.font = ui::Font::kD;
+        draw_fitted_text(out_ui, L.inner_x0 + 10.0f, y0 + 17.5f, idx_buf, ist, 28.0f, 7.2f);
 
         // Color swatch preview.
         const float sw_x0 = L.inner_x0 + 40.0f;
@@ -4305,7 +4578,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
         ui::TextStyle nst{};
         nst.size = 9.8f;
         nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(222, 232, 244, 240);
-        out_ui.text(sw_x0 + 32.0f, y0 + 8.0f, fit_text(vinyl_shape_label(lyr.shape), nst, L.inner_w - 138.0f), nst);
+        nst.font = ui::Font::kB;
+        draw_fitted_text(out_ui, sw_x0 + 32.0f, y0 + 8.0f, vinyl_shape_label(lyr.shape), nst, L.inner_w - 138.0f, 7.5f);
 
         char sub_buf[64];
         std::snprintf(sub_buf, sizeof(sub_buf), "X %+.2f  Y %+.2f  %.0f DEG", static_cast<double>(lyr.x - 0.5f),
@@ -4313,7 +4587,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
         ui::TextStyle sst{};
         sst.size = 8.0f;
         sst.color = ui::rgba(156, 176, 198, 225);
-        out_ui.text(sw_x0 + 32.0f, y0 + 27.0f, fit_text(sub_buf, sst, L.inner_w - 138.0f), sst);
+        sst.font = ui::Font::kD;
+        draw_fitted_text(out_ui, sw_x0 + 32.0f, y0 + 27.0f, sub_buf, sst, L.inner_w - 138.0f, 7.0f);
 
         // Side pill on right of layer row.
         const float side_w = 50.0f;
@@ -4323,7 +4598,9 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
         sdst.size = 8.0f;
         sdst.color = ui::rgba(224, 236, 250, 245);
         sdst.align = ui::Align::kCenter;
-        out_ui.text(side_x0 + 0.5f * side_w, y0 + 19.0f, vinyl_side_label(lyr.side), sdst);
+        sdst.font = ui::Font::kB;
+        draw_fitted_text(out_ui, side_x0 + 0.5f * side_w, y0 + 19.0f, vinyl_side_label(lyr.side), sdst, side_w - 6.0f,
+                         6.8f);
       }
     }
 
@@ -4341,7 +4618,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       bst.size = 8.2f;
       bst.color = ui::rgba(255, 255, 255, 255);
       bst.align = ui::Align::kCenter;
-      out_ui.text(bx0 + 0.5f * bw, L.layer_bar_y0 + 16.5f, fit_text(kBarLabels[b], bst, bw - 6.0f), bst);
+      bst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, bx0 + 0.5f * bw, L.layer_bar_y0 + 16.5f, kBarLabels[b], bst, bw - 6.0f, 6.8f);
     }
   }
 
@@ -4355,13 +4633,15 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     ui::TextStyle tag_st{};
     tag_st.size = 9.0f;
     tag_st.color = accent;
-    out_ui.text(L.cx0 + 18.0f, L.cy0 + 16.0f, "LIVERY STUDIO", tag_st);
+    tag_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, L.cx0 + 18.0f, L.cy0 + 16.0f, "LIVERY STUDIO", tag_st, L.cw - 38.0f, 7.5f);
 
     const std::string doc_title = livery_doc_.name.empty() ? std::string("CUSTOM LIVERY") : upper_ascii(livery_doc_.name);
     ui::TextStyle tit_st{};
     tit_st.size = 13.5f;
     tit_st.color = ui::rgba(250, 252, 255, 255);
-    out_ui.text(L.cx0 + 18.0f, L.cy0 + 34.0f, fit_text(doc_title, tit_st, L.cw - 38.0f), tit_st);
+    tit_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, L.cx0 + 18.0f, L.cy0 + 34.0f, doc_title, tit_st, L.cw - 38.0f, 9.0f);
 
     // Base paint preview strip.
     const float pv_y0 = L.cy0 + 62.0f;
@@ -4372,7 +4652,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     ui::TextStyle fin_st{};
     fin_st.size = 10.5f;
     fin_st.color = ui::rgba(248, 250, 255, 255);
-    out_ui.text(L.cx0 + 84.0f, pv_y0 + 9.0f, fit_text(kPaintFinishes[safe_fin].name, fin_st, L.cw - 110.0f), fin_st);
+    fin_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, L.cx0 + 84.0f, pv_y0 + 9.0f, kPaintFinishes[safe_fin].name, fin_st, L.cw - 110.0f, 8.0f);
 
     char pmeta[48];
     std::snprintf(pmeta, sizeof(pmeta), "ROUGH %.2f  METAL %.2f",
@@ -4381,7 +4662,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     ui::TextStyle pm_st{};
     pm_st.size = 8.5f;
     pm_st.color = ui::rgba(164, 184, 206, 232);
-    out_ui.text(L.cx0 + 84.0f, pv_y0 + 27.0f, fit_text(pmeta, pm_st, L.cw - 110.0f), pm_st);
+    pm_st.font = ui::Font::kD;
+    draw_fitted_text(out_ui, L.cx0 + 84.0f, pv_y0 + 27.0f, pmeta, pm_st, L.cw - 110.0f, 7.2f);
 
     float info_y = L.cy0 + 122.0f;
     if (!disc_vinyl_shapes_.empty()) {
@@ -4394,7 +4676,8 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       dst.size = 9.0f;
       dst.color = ui::rgba(132, 244, 174, 255);
       dst.align = ui::Align::kCenter;
-      out_ui.text(L.cx0 + 0.5f * L.cw, info_y + 8.5f, fit_text(dbuf, dst, L.cw - 44.0f), dst);
+      dst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, L.cx0 + 0.5f * L.cw, info_y + 8.5f, dbuf, dst, L.cw - 44.0f, 7.2f);
       info_y += 36.0f;
     }
 
@@ -4405,12 +4688,14 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
       ui::TextStyle kst{};
       kst.size = 9.2f;
       kst.color = ui::rgba(156, 174, 196, 232);
-      out_ui.text(L.cx0 + 18.0f, y, k, kst);
+      kst.font = ui::Font::kB;
+      draw_fitted_text(out_ui, L.cx0 + 18.0f, y, k, kst, L.cw * 0.38f, 7.5f);
       ui::TextStyle vst{};
       vst.size = 10.2f;
       vst.color = vcol;
       vst.align = ui::Align::kRight;
-      out_ui.text(L.cx0 + L.cw - 18.0f, y - 0.5f, fit_text(v, vst, L.cw * 0.58f), vst);
+      vst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, L.cx0 + L.cw - 18.0f, y - 0.5f, v, vst, L.cw * 0.54f, 7.5f);
     };
 
     char lcnt[40];
@@ -4454,7 +4739,9 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     rcta_st.size = 10.5f;
     rcta_st.color = ui::rgba(255, 255, 255, 255);
     rcta_st.align = ui::Align::kCenter;
-    out_ui.text(L.cx0 + 0.5f * L.cw, L.rcta_apply_y0 + 14.5f, "APPLY & REBAKE LIVERY", rcta_st);
+    rcta_st.font = ui::Font::kE;
+    draw_fitted_text(out_ui, L.cx0 + 0.5f * L.cw, L.rcta_apply_y0 + 14.5f, "APPLY & REBAKE LIVERY", rcta_st,
+                     L.cw - 44.0f, 8.0f);
 
     // Secondary right CTAs: MIRROR L <-> R and SAVE DESIGN.
     const float sub_w = 0.5f * (L.cw - 36.0f - 8.0f);
@@ -4466,15 +4753,17 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     sub_btn.size = 8.5f;
     sub_btn.color = ui::rgba(246, 250, 255, 255);
     sub_btn.align = ui::Align::kCenter;
-    out_ui.text(L.cx0 + 18.0f + 0.5f * sub_w, L.rcta_sub_y0 + 14.5f, fit_text("MIRROR L <-> R", sub_btn, sub_w - 8.0f),
-                sub_btn);
+    sub_btn.font = ui::Font::kB;
+    draw_fitted_text(out_ui, L.cx0 + 18.0f + 0.5f * sub_w, L.rcta_sub_y0 + 14.5f, "MIRROR L <-> R", sub_btn,
+                     sub_w - 8.0f, 7.0f);
 
     const float save_x0 = L.cx0 + 18.0f + sub_w + 8.0f;
     out_ui.rect(save_x0, L.rcta_sub_y0, L.cx0 + L.cw - 18.0f, L.rcta_sub_y0 + L.rcta_sub_h,
                 ui::rgba(32, 42, 58, 235), 4.0f);
     out_ui.frame(save_x0, L.rcta_sub_y0, L.cx0 + L.cw - 18.0f, L.rcta_sub_y0 + L.rcta_sub_h,
                  ui::rgba(255, 255, 255, 42), 1.0f, 4.0f);
-    out_ui.text(save_x0 + 0.5f * sub_w, L.rcta_sub_y0 + 14.5f, fit_text("SAVE DESIGN", sub_btn, sub_w - 8.0f), sub_btn);
+    draw_fitted_text(out_ui, save_x0 + 0.5f * sub_w, L.rcta_sub_y0 + 14.5f, "SAVE DESIGN", sub_btn, sub_w - 8.0f,
+                     7.0f);
   }
 }
 

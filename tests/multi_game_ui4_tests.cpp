@@ -506,6 +506,128 @@ void test_synthetic_multi_game_ui4_host() {
   verify_title_zip("fm3", {"fm3_racehud", "fm3_pausemenu", "fm3_seasonplay", "fm3_prerace_lobby", "fm3_results"});
 }
 
+// ---- Test 4: Pillar 2A — Atlas downsampling, shelf wrap, disc VFont loader & backdrop filter ----
+
+void test_atlas_downsample_wrap_and_filters() {
+  using namespace carview;
+  using namespace shift::ui;
+
+  // 4a. Box-downsampling preserves aspect ratio and stays inside reserved atlas bounds.
+  {
+    Ui4GpuBridge bridge;
+    const std::vector<uint8_t> img_512x256(512u * 256u * 4u, 200u);
+    const auto ds = bridge.upload_rgba(nullptr, "wide_banner.xds", 512u, 256u, img_512x256, false, 128u);
+    CHECK(ds.valid);
+    CHECK(ds.w == 128u);
+    CHECK(ds.h == 64u);
+    CHECK(ds.x >= Ui4GpuBridge::kRegionX0);
+    CHECK(ds.y >= Ui4GpuBridge::kRegionY0);
+    CHECK(ds.x + ds.w <= Ui4GpuBridge::kRegionX0 + Ui4GpuBridge::kRegionSize);
+    CHECK(ds.y + ds.h <= Ui4GpuBridge::kRegionY0 + Ui4GpuBridge::kRegionSize);
+
+    // Oversized texture (> kRegionSize) with max_dim = 0 is safely clamped/downsampled instead of failing.
+    const std::vector<uint8_t> img_huge(2400u * 1200u * 4u, 128u);
+    const auto clamped = bridge.upload_rgba(nullptr, "huge_map.xds", 2400u, 1200u, img_huge, false, 0u);
+    CHECK(clamped.valid);
+    CHECK(clamped.w <= Ui4GpuBridge::kRegionSize);
+    CHECK(clamped.h <= Ui4GpuBridge::kRegionSize);
+    CHECK(clamped.w > clamped.h);
+    CHECK(clamped.x + clamped.w <= Ui4GpuBridge::kRegionX0 + Ui4GpuBridge::kRegionSize);
+    CHECK(clamped.y + clamped.h <= Ui4GpuBridge::kRegionY0 + Ui4GpuBridge::kRegionSize);
+  }
+
+  // 4b. Shelf wrap/reset safety: upload enough 512x512 tiles to overflow the 2048x2048 quadrant multiple times.
+  {
+    Ui4GpuBridge bridge;
+    const std::vector<uint8_t> tile(512u * 512u * 4u, 180u);
+    for (int i = 0; i < 32; ++i) {
+      const std::string key = "wrap_tile_" + std::to_string(i);
+      const auto slot = bridge.upload_rgba(nullptr, key, 512u, 512u, tile);
+      CHECK(slot.valid);
+      CHECK(slot.w == 512u && slot.h == 512u);
+      CHECK(slot.x >= Ui4GpuBridge::kRegionX0);
+      CHECK(slot.y >= Ui4GpuBridge::kRegionY0);
+      CHECK(slot.x + slot.w <= Ui4GpuBridge::kRegionX0 + Ui4GpuBridge::kRegionSize);
+      CHECK(slot.y + slot.h <= Ui4GpuBridge::kRegionY0 + Ui4GpuBridge::kRegionSize);
+    }
+  }
+
+  // 4c. load_disc_vfonts_from_vfs handles empty VFS gracefully (returns 0 without crashing).
+  {
+    shift::vfs::VirtualFileSystem empty_vfs;
+    CHECK(load_disc_vfonts_from_vfs(empty_vfs, "fh2") == 0u);
+    CHECK(load_disc_vfonts_from_vfs(empty_vfs, "fm3") == 0u);
+
+    // Artwork resolvers also gracefully miss and negative-cache on empty VFS.
+    Ui4GpuBridge bridge;
+    CHECK(!bridge.resolve_car_thumbnail(nullptr, empty_vfs, 123, "fer_458italia_10").valid);
+    CHECK(!bridge.resolve_manufacturer_logo(nullptr, empty_vfs, "Alfa Romeo").valid);
+    CHECK(!bridge.resolve_horizon_sprite(nullptr, empty_vfs, "Hud/Dials/MainBackRing.xds").valid);
+  }
+
+  // 4d. emit_to_ui_list filters untextured full-screen opaque grey/white/black placeholder rects
+  //     while preserving real textured quads, smaller UI panels, and text commands.
+  {
+    Ui4GpuBridge bridge;
+    const std::vector<uint8_t> tex_px(8u * 8u * 4u, 255u);
+    const auto tslot = bridge.upload_rgba(nullptr, "real_bg.xds", 8u, 8u, tex_px);
+    CHECK(tslot.valid);
+
+    std::vector<UiDrawCommand> cmds;
+    // Untextured full-screen opaque grey placeholder -> MUST be filtered out.
+    {
+      UiDrawCommand grey_bg{};
+      grey_bg.kind = UiDrawKind::kQuad;
+      grey_bg.bounds = {0.0f, 0.0f, 1280.0f, 720.0f};
+      grey_bg.color = {0.5f, 0.5f, 0.5f, 1.0f};
+      cmds.push_back(grey_bg);
+    }
+    // Untextured 90% full-screen opaque white debug box -> MUST be filtered out.
+    {
+      UiDrawCommand white_bg{};
+      white_bg.kind = UiDrawKind::kQuad;
+      white_bg.bounds = {40.0f, 20.0f, 1240.0f, 700.0f};
+      white_bg.color = {0.95f, 0.95f, 0.95f, 0.95f};
+      cmds.push_back(white_bg);
+    }
+    // Real full-screen TEXTURED quad -> MUST be preserved.
+    {
+      UiDrawCommand tex_bg{};
+      tex_bg.kind = UiDrawKind::kQuad;
+      tex_bg.bounds = {0.0f, 0.0f, 1280.0f, 720.0f};
+      tex_bg.color = {1.0f, 1.0f, 1.0f, 1.0f};
+      tex_bg.tex0_path = "real_bg.xds";
+      cmds.push_back(tex_bg);
+    }
+    // Real small HUD pill -> MUST be preserved.
+    {
+      UiDrawCommand pill{};
+      pill.kind = UiDrawKind::kQuad;
+      pill.bounds = {40.0f, 40.0f, 240.0f, 96.0f};
+      pill.color = {0.15f, 0.15f, 0.15f, 0.9f};
+      cmds.push_back(pill);
+    }
+    // Real text command -> MUST be preserved.
+    {
+      UiDrawCommand label{};
+      label.kind = UiDrawKind::kText;
+      label.bounds = {50.0f, 50.0f, 230.0f, 90.0f};
+      label.text = "HORIZON";
+      label.font_size = 28.0f;
+      label.color = {1.0f, 1.0f, 1.0f, 1.0f};
+      cmds.push_back(label);
+    }
+
+    ui::List out;
+    bridge.emit_to_ui_list(nullptr, nullptr, "", cmds, 1280.0f, 720.0f, 0.0f, 0.0f, 1280.0f, 720.0f, out);
+    // Expect: 1 textured quad + 1 small rect + glyph instances for "HORIZON" (no grey/white full-screen rects).
+    CHECK(out.items().size() >= 3u);
+    CHECK(out.items()[0].kind == ui::kImage);
+    CHECK(out.items()[1].kind == ui::kRoundRect);
+    CHECK(std::fabs((out.items()[1].rect[2] - out.items()[1].rect[0]) - 200.0f) < 1e-2f);
+  }
+}
+
 // ---- Optional --corpus mode: mount live FH2 & FM3 ISOs/folders ----
 
 int run_corpus() {
@@ -584,6 +706,7 @@ int main(int argc, char** argv) {
   test_ui4_gpu_bridge_fidelity();
   test_screen_enum_and_controls();
   test_synthetic_multi_game_ui4_host();
+  test_atlas_downsample_wrap_and_filters();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "multi_game_ui4_tests: %d failure(s)\n", g_failures);

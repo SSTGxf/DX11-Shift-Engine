@@ -41,6 +41,10 @@ struct ShellCarEntry {
   uint64_t price_cr = 45000;
   bool owned = false;
   std::array<float, 5> stats_0_10{6.5f, 6.2f, 6.8f, 6.4f, 6.0f};  // Speed, Handling, Accel, Launch, Braking
+  std::array<float, 4> thumb_uv{0.0f, 0.0f, 0.0f, 0.0f};
+  bool has_thumb = false;
+  std::array<float, 4> make_logo_uv{0.0f, 0.0f, 0.0f, 0.0f};
+  bool has_make_logo = false;
 };
 
 struct ShellEventEntry {
@@ -176,6 +180,11 @@ class MultiGameShell {
             uint64_t start_xp);
 
   void set_catalog_cars(std::vector<ShellCarEntry> cars);
+  void set_car_artwork(size_t car_idx, std::array<float, 4> thumb_uv, bool has_thumb,
+                       std::array<float, 4> make_logo_uv, bool has_make_logo);
+  void set_title_logo(std::array<float, 4> logo_uv, float aspect_w_over_h);
+  size_t catalog_car_count() const { return cars_.size(); }
+  const ShellCarEntry* catalog_car(size_t idx) const { return idx < cars_.size() ? &cars_[idx] : nullptr; }
   void set_events(std::vector<ShellEventEntry> events);
   void set_tuning(const drive::MotorsportTuning& tuning);
   void set_assists(const DrivingAssistsConfig& assists);
@@ -338,6 +347,9 @@ class MultiGameShell {
 
   std::string status_banner_;
   ShellContext context_{};
+  std::array<float, 4> title_logo_uv_{0.0f, 0.0f, 0.0f, 0.0f};
+  float title_logo_aspect_ = 2.4f;
+  bool has_title_logo_ = false;
 };
 
 }  // namespace carview
