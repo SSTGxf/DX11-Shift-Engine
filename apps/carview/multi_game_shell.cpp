@@ -50,6 +50,17 @@ constexpr std::array<MenuItemSpec, 8> kFm3MainMenu = {{
     {"RESUME DRIVE", "RETURN DIRECTLY TO LIVE TRACK VIEW"},
 }};
 
+constexpr std::array<MenuItemSpec, 8> kFm4MainMenu = {{
+    {"WORLD TOUR", "10-SEASON ADAPTIVE MOTORSPORT CHAMPIONSHIP"},
+    {"EVENT LIST & RIVALS", "CIRCUITS, RIVALS GHOSTS & BOUNTY LADDERS"},
+    {"BUY CARS", "DEALERSHIP SHOWROOM - BROWSE & PURCHASE"},
+    {"MY CARS", "GARAGE TURNTABLE - EQUIP & INSPECT CARS"},
+    {"UPGRADE & TUNING", "AFFINITY PARTS DISCOUNT & LIVE TELEMETRY"},
+    {"PAINT & LIVERY", "CUSTOM PAINT FINISH, VINYL SHAPES & LIVERY EDITOR"},
+    {"AUTOVISTA", "EXPLORE SHOWROOM DETAIL & WALKAROUND VIEW"},
+    {"RESUME DRIVE", "RETURN DIRECTLY TO LIVE TRACK VIEW"},
+}};
+
 constexpr std::array<MenuItemSpec, 8> kFh2MainMenu = {{
     {"ROAD TRIP", "DRIVE ACROSS 6 SOUTHERN EUROPE FESTIVAL HUBS"},
     {"CHAMPIONSHIPS", "COMPETE IN MULTI-STAGE HORIZON SERIES"},
@@ -465,7 +476,7 @@ void draw_class_pi_badge(ui::List& out_ui, float x, float y, float h, std::strin
   out_ui.text(x + cls_w + 1.0f + 0.5f * pi_w, ty, pbuf, pst);
 }
 
-std::vector<ShellEventEntry> default_events_for_game(bool fh2) {
+std::vector<ShellEventEntry> default_events_for_game(bool fh2, bool fm4) {
   if (fh2) {
     return {
         {"fh2_castelletto", "CASTELLETTO COASTAL SPRINT", "Castelletto -> Nice - 3 Laps - Class S1", "castelletto", 3,
@@ -479,6 +490,22 @@ std::vector<ShellEventEntry> default_events_for_game(bool fh2) {
          28000, 2100, false},
         {"fh2_montellino", "MONTELLINO HORIZON FINALE", "Montellino -> Castelletto - 5 Laps - Class S2",
          "montellino", 5, 45000, 3200, false},
+    };
+  }
+  if (fm4) {
+    return {
+        {"fm4_bernese_alps", "BERNESE ALPS WORLD TOUR", "Bernese Alps - 3 Laps - Class A", "BerneseAlps", 3, 16000,
+         1500, false},
+        {"fm4_hockenheim", "HOCKENHEIMRING GT SHOWCASE", "Hockenheimring - 3 Laps - Class S", "Hockenheimring", 3,
+         22000, 1900, false},
+        {"fm4_topgear", "TOP GEAR POWER LAP RIVALS", "Top Gear Test Track - 4 Laps - Class B", "TopGear", 4, 14500,
+         1350, false},
+        {"fm4_benchmark", "BENCHMARK SPEED RING CUP", "PhysicsTrack - 4 Laps - Class A", "PhysicsTrack", 4, 18000,
+         1600, false},
+        {"fm4_laguna", "LAGUNA SECA MANUFACTURER CUP", "Laguna Seca - 3 Laps - Class R3", "LagunaSeca", 3, 26000,
+         2150, false},
+        {"fm4_lemans", "LE MANS WORLD CHAMPIONSHIP", "Le Mans Full - 3 Laps - Class R1", "LeMans", 3, 42000, 3400,
+         false},
     };
   }
   return {
@@ -725,10 +752,11 @@ void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start
   livery_idx_ = 0;
   post_race_claimed_ = false;
   status_banner_.clear();
+  context_ = ShellContext{};
   init_default_livery();
 
   if (events_.empty()) {
-    events_ = default_events_for_game(is_fh2());
+    events_ = default_events_for_game(is_fh2(), is_fm4());
     selected_event_idx_ = 0;
   }
   for (size_t i = 0; i < cars_.size(); ++i) {
@@ -779,6 +807,38 @@ void MultiGameShell::set_post_race(const PostRaceSummary& summary) {
   post_race_.level_progress_01 =
       std::isfinite(post_race_.level_progress_01) ? std::clamp(post_race_.level_progress_01, 0.0f, 1.0f) : 0.0f;
   post_race_claimed_ = false;
+}
+
+void MultiGameShell::set_context(const ShellContext& ctx) {
+  context_ = ctx;
+  context_.fm4_world_tour_max_seasons = std::max(1, context_.fm4_world_tour_max_seasons);
+  context_.fm4_world_tour_season =
+      std::clamp(context_.fm4_world_tour_season, 1, context_.fm4_world_tour_max_seasons);
+  context_.fm4_affinity_level = std::clamp(context_.fm4_affinity_level, 0, 50);
+  context_.fm4_affinity_discount_pct = std::clamp(context_.fm4_affinity_discount_pct, 0, 100);
+}
+
+std::string MultiGameShell::format_fm4_status_line() const {
+  const int max_s = std::max(1, context_.fm4_world_tour_max_seasons);
+  const int cur_s = std::clamp(context_.fm4_world_tour_season, 1, max_s);
+  const int aff_lv = std::clamp(context_.fm4_affinity_level, 0, 50);
+  const int disc = std::clamp(context_.fm4_affinity_discount_pct, 0, 100);
+
+  std::string out = "WORLD TOUR SEASON " + std::to_string(cur_s) + "/" + std::to_string(max_s);
+  out += " | ";
+  if (!context_.fm4_affinity_make.empty()) {
+    out += upper_ascii(context_.fm4_affinity_make) + " ";
+  }
+  out += "AFFINITY LV " + std::to_string(aff_lv);
+  if (disc >= 100) {
+    out += " (100% FREE PARTS)";
+  } else if (disc > 0) {
+    out += " (-" + std::to_string(disc) + "% PARTS)";
+  }
+  if (context_.fm4_loyalty_imported) {
+    out += " | FM3 LOYALTY";
+  }
+  return out;
 }
 
 void MultiGameShell::open(ShellScreen screen) {
@@ -894,10 +954,35 @@ bool MultiGameShell::is_fh2() const {
   return game_id_ == "fh2" || badge_ == "FH2";
 }
 
+bool MultiGameShell::is_fm4() const {
+  return game_id_ == "fm4" || badge_ == "FM4";
+}
+
 uint32_t MultiGameShell::accent_color() const {
   if (is_fh2()) return ui::rgba(246, 152, 24, 255);      // Horizon Festival amber #F69818
+  if (is_fm4()) return ui::rgba(198, 28, 42, 255);       // FM4 motorsport crimson #C61C2A
   if (game_id_ == "fm3" || badge_ == "FM3") return ui::rgba(220, 44, 40, 255);  // Motorsport crimson #DC2C28
   return ui::rgba(44, 206, 252, 255);
+}
+
+uint32_t MultiGameShell::secondary_color() const {
+  if (is_fm4()) return ui::rgba(166, 184, 206, 255);     // FM4 cool steel-silver highlight
+  return ui::rgba(164, 182, 204, 235);
+}
+
+uint32_t MultiGameShell::card_bg_top() const {
+  if (is_fm4()) return ui::rgba(16, 21, 30, 232);        // FM4 dark slate glass
+  return ui::rgba(13, 18, 28, 224);
+}
+
+uint32_t MultiGameShell::card_bg_bottom() const {
+  if (is_fm4()) return ui::rgba(11, 15, 23, 242);        // FM4 deep slate glass
+  return ui::rgba(9, 13, 21, 236);
+}
+
+uint32_t MultiGameShell::card_border_color() const {
+  if (is_fm4()) return ui::fade(secondary_color(), 0.30);
+  return ui::rgba(255, 255, 255, 32);
 }
 
 int MultiGameShell::active_car_pi() const {
@@ -944,7 +1029,21 @@ std::string MultiGameShell::active_livery() const {
 uint64_t MultiGameShell::next_upgrade_cost(size_t cat, int current_tier) const {
   if (cat >= kUpgradeCategoryCount || current_tier < 0 || current_tier >= kMaxUpgradeTier) return 0;
   const uint64_t mult = static_cast<uint64_t>(current_tier + 1);
-  return kUpgradeSpecs[cat].base_cost * mult;
+  const uint64_t base = kUpgradeSpecs[cat].base_cost * mult;
+  if (is_fm4() && context_.fm4_affinity_discount_pct > 0) {
+    bool make_matches = context_.fm4_affinity_make.empty();
+    if (!make_matches) {
+      if (const ShellCarEntry* car = active_car()) {
+        make_matches = (lower_ascii(car->make_name) == lower_ascii(context_.fm4_affinity_make));
+      }
+    }
+    if (make_matches) {
+      const int disc = std::clamp(context_.fm4_affinity_discount_pct, 0, 100);
+      if (disc >= 100) return 0;
+      return (base * static_cast<uint64_t>(100 - disc)) / 100u;
+    }
+  }
+  return base;
 }
 
 int MultiGameShell::next_upgrade_pi_delta(size_t cat, int current_tier) const {
@@ -1080,7 +1179,7 @@ void MultiGameShell::clamp_cursors() {
 
 void MultiGameShell::init_default_livery() {
   livery_doc_ = cars::livery::LiveryDocument{};
-  livery_doc_.name = is_fh2() ? "Horizon Custom" : "Motorsport Custom";
+  livery_doc_.name = is_fh2() ? "Horizon Custom" : (is_fm4() ? "Motorsport 4 Custom" : "Motorsport Custom");
   livery_doc_.base_paint_rgb = kPaintSwatches[0].rgb;
   livery_doc_.base_finish = kPaintFinishes[1].finish;
 
@@ -1344,6 +1443,39 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
               break;
             case 6:
               open(ShellScreen::kLiveryEditor);
+              break;
+            case 7:
+              close();
+              res.start_race = true;
+              break;
+            default:
+              break;
+          }
+        } else if (is_fm4()) {
+          switch (main_cursor_) {
+            case 0:
+            case 1:
+              open(ShellScreen::kEventPicker);
+              break;
+            case 2:
+              garage_tab_ = 0;
+              open(ShellScreen::kGarage);
+              break;
+            case 3:
+              garage_tab_ = 1;
+              open(ShellScreen::kGarage);
+              break;
+            case 4:
+              upgrade_tab_ = 0;
+              open(ShellScreen::kUpgradeTuning);
+              break;
+            case 5:
+              open(ShellScreen::kLiveryEditor);
+              break;
+            case 6:
+              res.launch_autovista = true;
+              status_banner_ = "LAUNCHING AUTOVISTA SHOWROOM";
+              close();
               break;
             case 7:
               close();
@@ -2392,7 +2524,11 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
   const float bot_h = 34.0f;
 
   // Top dark-glass header bar (edge-to-edge, no negative shadow bleed).
-  out_ui.rect(0.0f, 0.0f, vw, top_h, ui::rgba(10, 14, 22, 236), 0.0f, ui::rgba(14, 20, 30, 236));
+  out_ui.rect(0.0f, 0.0f, vw, top_h, is_fm4() ? ui::rgba(13, 18, 26, 240) : ui::rgba(10, 14, 22, 236), 0.0f,
+              is_fm4() ? ui::rgba(18, 24, 35, 242) : ui::rgba(14, 20, 30, 236));
+  if (is_fm4()) {
+    out_ui.rect(0.0f, top_h - 3.0f, vw, top_h - 2.0f, ui::fade(secondary_color(), 0.45));
+  }
   out_ui.rect(0.0f, top_h - 2.0f, vw, top_h, accent);
 
   // Game badge pill (FM3 crimson / FH2 amber).
@@ -2562,7 +2698,8 @@ void MultiGameShell::render_stat_bars(ui::List& out_ui, float x, float y, float 
 
 void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std::string_view active_car_label) const {
   const uint32_t accent = accent_color();
-  const auto& items = is_fh2() ? kFh2MainMenu : kFm3MainMenu;
+  const uint32_t secondary = secondary_color();
+  const auto& items = is_fh2() ? kFh2MainMenu : (is_fm4() ? kFm4MainMenu : kFm3MainMenu);
 
   // Left dark-glass vertical rail (keeps center 3D showroom/track wide open!).
   const float rx0 = 20.0f;
@@ -2570,23 +2707,25 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
   const float rw = std::min(372.0f, vw * 0.31f);
   const float ry1 = vh - 48.0f;
   out_ui.shadow(rx0, ry0, rx0 + rw, ry1, ui::rgba(0, 0, 0, 128), 8.0f, 8.0f);
-  out_ui.rect(rx0, ry0, rx0 + rw, ry1, ui::rgba(13, 18, 28, 224), 8.0f, ui::rgba(9, 13, 21, 236));
-  out_ui.frame(rx0, ry0, rx0 + rw, ry1, ui::rgba(255, 255, 255, 32), 1.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + rw, ry1, card_bg_top(), 8.0f, card_bg_bottom());
+  out_ui.frame(rx0, ry0, rx0 + rw, ry1, card_border_color(), 1.0f, 8.0f);
   out_ui.rect(rx0, ry0, rx0 + 4.0f, ry1, accent, 2.0f);
 
   ui::TextStyle hdr_st{};
   hdr_st.size = 15.0f;
   hdr_st.color = ui::rgba(248, 250, 255, 255);
-  out_ui.text(rx0 + 18.0f, ry0 + 14.0f,
-              fit_text(is_fh2() ? "FORZA HORIZON 2" : "FORZA MOTORSPORT 3", hdr_st, rw - 32.0f), hdr_st);
+  const char* main_title = is_fh2() ? "FORZA HORIZON 2" : (is_fm4() ? "FORZA MOTORSPORT 4" : "FORZA MOTORSPORT 3");
+  out_ui.text(rx0 + 18.0f, ry0 + 14.0f, fit_text(main_title, hdr_st, rw - 32.0f), hdr_st);
 
   ui::TextStyle sub_st{};
   sub_st.size = 9.5f;
-  sub_st.color = ui::rgba(164, 184, 206, 235);
-  out_ui.text(rx0 + 18.0f, ry0 + 35.0f,
-              fit_text(is_fh2() ? "SOUTHERN EUROPE FESTIVAL HUB" : "WORLD TOUR CAREER HUB", sub_st, rw - 32.0f),
-              sub_st);
-  out_ui.rect(rx0 + 16.0f, ry0 + 54.0f, rx0 + rw - 16.0f, ry0 + 55.0f, ui::rgba(255, 255, 255, 32));
+  sub_st.color = is_fm4() ? secondary : ui::rgba(164, 184, 206, 235);
+  const std::string sub_line = is_fh2()
+                                   ? std::string("SOUTHERN EUROPE FESTIVAL HUB")
+                                   : (is_fm4() ? format_fm4_status_line() : std::string("WORLD TOUR CAREER HUB"));
+  out_ui.text(rx0 + 18.0f, ry0 + 35.0f, fit_text(sub_line, sub_st, rw - 32.0f), sub_st);
+  out_ui.rect(rx0 + 16.0f, ry0 + 54.0f, rx0 + rw - 16.0f, ry0 + 55.0f,
+              is_fm4() ? ui::fade(secondary, 0.34) : ui::rgba(255, 255, 255, 32));
 
   // 8 crisp menu rows.
   const float list_y0 = ry0 + 66.0f;
@@ -2639,8 +2778,8 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
   const float ch = 282.0f;
   if (cx0 > rx0 + rw + 120.0f) {
     out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
-    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(13, 18, 28, 220), 8.0f, ui::rgba(9, 13, 21, 232));
-    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(255, 255, 255, 30), 1.0f, 8.0f);
+    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, card_bg_top(), 8.0f, card_bg_bottom());
+    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, card_border_color(), 1.0f, 8.0f);
     out_ui.rect(cx0 + cw - 4.0f, cy0, cx0 + cw, cy0 + ch, accent, 2.0f);
 
     ui::TextStyle tag_st{};
@@ -2661,16 +2800,85 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
 
     ui::TextStyle mk_st{};
     mk_st.size = 9.5f;
-    mk_st.color = ui::rgba(162, 180, 202, 235);
+    mk_st.color = is_fm4() ? secondary : ui::rgba(162, 180, 202, 235);
     out_ui.text(cx0 + 16.0f, cy0 + 50.0f, fit_text(mk, mk_st, cw - 34.0f), mk_st);
 
     const int pi = car ? car->current_pi : 500;
     const std::string cls = class_letter_for_pi(game_id_, pi);
     draw_class_pi_badge(out_ui, cx0 + 16.0f, cy0 + 70.0f, 22.0f, cls, pi);
 
-    out_ui.rect(cx0 + 16.0f, cy0 + 104.0f, cx0 + cw - 16.0f, cy0 + 105.0f, ui::rgba(255, 255, 255, 28));
+    out_ui.rect(cx0 + 16.0f, cy0 + 104.0f, cx0 + cw - 16.0f, cy0 + 105.0f,
+                is_fm4() ? ui::fade(secondary, 0.30) : ui::rgba(255, 255, 255, 28));
     const std::array<float, 5> stats = car ? car->stats_0_10 : std::array<float, 5>{6.5f, 6.2f, 6.8f, 6.4f, 6.0f};
     render_stat_bars(out_ui, cx0 + 16.0f, cy0 + 118.0f, cw - 34.0f, stats);
+
+    // FM4 Career Status Card (World Tour Season, Affinity, Rivals, FM3 Loyalty).
+    if (is_fm4()) {
+      const float sy0 = cy0 + ch + 14.0f;
+      const float sh = std::min(176.0f, std::max(120.0f, (vh - 48.0f) - sy0));
+      if (sy0 + sh <= vh - 44.0f) {
+        out_ui.shadow(cx0, sy0, cx0 + cw, sy0 + sh, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
+        out_ui.rect(cx0, sy0, cx0 + cw, sy0 + sh, card_bg_top(), 8.0f, card_bg_bottom());
+        out_ui.frame(cx0, sy0, cx0 + cw, sy0 + sh, card_border_color(), 1.0f, 8.0f);
+        out_ui.rect(cx0 + cw - 4.0f, sy0, cx0 + cw, sy0 + sh, accent, 2.0f);
+
+        ui::TextStyle stag{};
+        stag.size = 9.0f;
+        stag.color = secondary;
+        out_ui.text(cx0 + 16.0f, sy0 + 14.0f, "FM4 WORLD TOUR & AFFINITY", stag);
+        out_ui.rect(cx0 + 16.0f, sy0 + 32.0f, cx0 + cw - 16.0f, sy0 + 33.0f, ui::fade(secondary, 0.30));
+
+        auto draw_fm4_kv = [&](float y, const char* k, const std::string& v, uint32_t vcol) {
+          ui::TextStyle kst{};
+          kst.size = 8.8f;
+          kst.color = secondary;
+          out_ui.text(cx0 + 16.0f, y, k, kst);
+          ui::TextStyle vst{};
+          vst.size = 9.5f;
+          vst.color = vcol;
+          vst.align = ui::Align::kRight;
+          out_ui.text(cx0 + cw - 16.0f, y - 0.5f, fit_text(v, vst, cw * 0.58f), vst);
+        };
+
+        const int max_s = std::max(1, context_.fm4_world_tour_max_seasons);
+        const int cur_s = std::clamp(context_.fm4_world_tour_season, 1, max_s);
+        draw_fm4_kv(sy0 + 44.0f, "WORLD TOUR", "SEASON " + std::to_string(cur_s) + "/" + std::to_string(max_s),
+                    ui::rgba(248, 250, 255, 255));
+
+        std::string aff_val = "LV " + std::to_string(context_.fm4_affinity_level);
+        if (context_.fm4_affinity_discount_pct >= 100) {
+          aff_val += " (100% FREE)";
+        } else if (context_.fm4_affinity_discount_pct > 0) {
+          aff_val += " (-" + std::to_string(context_.fm4_affinity_discount_pct) + "%)";
+        }
+        const std::string aff_lbl = context_.fm4_affinity_make.empty()
+                                        ? std::string("AFFINITY")
+                                        : upper_ascii(context_.fm4_affinity_make);
+        draw_fm4_kv(sy0 + 70.0f, fit_text(aff_lbl, stag, cw * 0.38f).c_str(), aff_val,
+                    context_.fm4_affinity_discount_pct >= 100 ? ui::rgba(116, 236, 158, 255)
+                                                              : ui::rgba(252, 212, 86, 255));
+
+        const std::string rivals_txt =
+            context_.fm4_rivals_summary.empty() ? std::string("RIVALS READY") : upper_ascii(context_.fm4_rivals_summary);
+        draw_fm4_kv(sy0 + 96.0f, "RIVALS", rivals_txt, ui::rgba(224, 234, 246, 245));
+
+        // FM3 Loyalty badge strip at bottom of FM4 Career Card.
+        const float loy_y0 = sy0 + sh - 40.0f;
+        const float loy_y1 = sy0 + sh - 14.0f;
+        out_ui.rect(cx0 + 16.0f, loy_y0, cx0 + cw - 16.0f, loy_y1,
+                    context_.fm4_loyalty_imported ? ui::fade(accent, 0.34) : ui::rgba(28, 36, 50, 220), 4.0f);
+        out_ui.frame(cx0 + 16.0f, loy_y0, cx0 + cw - 16.0f, loy_y1,
+                     context_.fm4_loyalty_imported ? accent : ui::fade(secondary, 0.30), 1.0f, 4.0f);
+        ui::TextStyle lst{};
+        lst.size = 8.8f;
+        lst.color = context_.fm4_loyalty_imported ? ui::rgba(255, 255, 255, 255) : secondary;
+        lst.align = ui::Align::kCenter;
+        out_ui.text(cx0 + 0.5f * cw, loy_y0 + 8.5f,
+                    fit_text(context_.fm4_loyalty_imported ? "FM3 LOYALTY REWARDS ACTIVE" : "FM3 LOYALTY AVAILABLE",
+                             lst, cw - 44.0f),
+                    lst);
+      }
+    }
   }
 }
 
@@ -2682,15 +2890,16 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
   const float rw = std::min(400.0f, vw * 0.33f);
   const float ry1 = vh - 48.0f;
   out_ui.shadow(rx0, ry0, rx0 + rw, ry1, ui::rgba(0, 0, 0, 128), 8.0f, 8.0f);
-  out_ui.rect(rx0, ry0, rx0 + rw, ry1, ui::rgba(13, 18, 28, 228), 8.0f, ui::rgba(9, 13, 21, 238));
-  out_ui.frame(rx0, ry0, rx0 + rw, ry1, ui::rgba(255, 255, 255, 32), 1.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + rw, ry1, card_bg_top(), 8.0f, card_bg_bottom());
+  out_ui.frame(rx0, ry0, rx0 + rw, ry1, card_border_color(), 1.0f, 8.0f);
   out_ui.rect(rx0, ry0, rx0 + 4.0f, ry1, accent, 2.0f);
 
   ui::TextStyle hdr_st{};
   hdr_st.size = 14.0f;
   hdr_st.color = ui::rgba(248, 250, 255, 255);
-  out_ui.text(rx0 + 18.0f, ry0 + 14.0f,
-              fit_text(is_fh2() ? "HORIZON HUBS & ROAD TRIPS" : "CAREER EVENT LIST", hdr_st, rw - 88.0f), hdr_st);
+  const char* ep_title =
+      is_fh2() ? "HORIZON HUBS & ROAD TRIPS" : (is_fm4() ? "WORLD TOUR & RIVALS" : "CAREER EVENT LIST");
+  out_ui.text(rx0 + 18.0f, ry0 + 14.0f, fit_text(ep_title, hdr_st, rw - 88.0f), hdr_st);
 
   char cbuf[32];
   std::snprintf(cbuf, sizeof(cbuf), "%zu/%zu", events_.empty() ? 0u : (event_cursor_ + 1u), events_.size());
@@ -2758,8 +2967,8 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
   if (!events_.empty() && cx0 > rx0 + rw + 80.0f) {
     const auto& ev = events_[event_cursor_];
     out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
-    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(13, 18, 28, 224), 8.0f, ui::rgba(9, 13, 21, 236));
-    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(255, 255, 255, 30), 1.0f, 8.0f);
+    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, card_bg_top(), 8.0f, card_bg_bottom());
+    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, card_border_color(), 1.0f, 8.0f);
     out_ui.rect(cx0 + cw - 4.0f, cy0, cx0 + cw, cy0 + ch, accent, 2.0f);
 
     ui::TextStyle tag_st{};
@@ -2809,6 +3018,36 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
     btn_st.color = ui::rgba(255, 255, 255, 255);
     btn_st.align = ui::Align::kCenter;
     out_ui.text(cx0 + 0.5f * cw, cy0 + ch - 44.0f, "ENTER - PRE-RACE", btn_st);
+
+    // Compact FM4 World Tour / Rivals / Loyalty status card beneath Event Briefing.
+    if (is_fm4()) {
+      const float sy0 = cy0 + ch + 14.0f;
+      const float sh = std::min(132.0f, std::max(96.0f, (vh - 48.0f) - sy0));
+      if (sy0 + sh <= vh - 44.0f) {
+        const uint32_t secondary = secondary_color();
+        out_ui.shadow(cx0, sy0, cx0 + cw, sy0 + sh, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
+        out_ui.rect(cx0, sy0, cx0 + cw, sy0 + sh, card_bg_top(), 8.0f, card_bg_bottom());
+        out_ui.frame(cx0, sy0, cx0 + cw, sy0 + sh, card_border_color(), 1.0f, 8.0f);
+        out_ui.rect(cx0 + cw - 4.0f, sy0, cx0 + cw, sy0 + sh, accent, 2.0f);
+
+        ui::TextStyle stag{};
+        stag.size = 8.8f;
+        stag.color = secondary;
+        out_ui.text(cx0 + 18.0f, sy0 + 14.0f, "WORLD TOUR STATUS", stag);
+
+        ui::TextStyle s1{};
+        s1.size = 9.5f;
+        s1.color = ui::rgba(244, 248, 255, 250);
+        out_ui.text(cx0 + 18.0f, sy0 + 36.0f, fit_text(format_fm4_status_line(), s1, cw - 36.0f), s1);
+
+        const std::string rline =
+            context_.fm4_rivals_summary.empty() ? std::string("RIVALS LADDER ACTIVE") : upper_ascii(context_.fm4_rivals_summary);
+        ui::TextStyle s2{};
+        s2.size = 8.8f;
+        s2.color = secondary;
+        out_ui.text(cx0 + 18.0f, sy0 + 60.0f, fit_text(rline, s2, cw - 36.0f), s2);
+      }
+    }
   }
 }
 
@@ -2822,8 +3061,8 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
   const float rw = std::min(388.0f, vw * 0.32f);
   const float ry1 = vh - 48.0f;
   out_ui.shadow(rx0, ry0, rx0 + rw, ry1, ui::rgba(0, 0, 0, 128), 8.0f, 8.0f);
-  out_ui.rect(rx0, ry0, rx0 + rw, ry1, ui::rgba(13, 18, 28, 226), 8.0f, ui::rgba(9, 13, 21, 236));
-  out_ui.frame(rx0, ry0, rx0 + rw, ry1, ui::rgba(255, 255, 255, 32), 1.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + rw, ry1, card_bg_top(), 8.0f, card_bg_bottom());
+  out_ui.frame(rx0, ry0, rx0 + rw, ry1, card_border_color(), 1.0f, 8.0f);
   out_ui.rect(rx0, ry0, rx0 + 4.0f, ry1, accent, 2.0f);
 
   // Two filter tabs: BUY CARS / AUTOSHOW (0) and MY CARS / GARAGE (1).
@@ -2912,8 +3151,8 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
     const auto& car = cars_[idx];
 
     out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
-    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(13, 18, 28, 224), 8.0f, ui::rgba(9, 13, 21, 236));
-    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(255, 255, 255, 30), 1.0f, 8.0f);
+    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, card_bg_top(), 8.0f, card_bg_bottom());
+    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, card_border_color(), 1.0f, 8.0f);
     out_ui.rect(cx0 + cw - 4.0f, cy0, cx0 + cw, cy0 + ch, accent, 2.0f);
 
     ui::TextStyle mk_st{};
@@ -2951,6 +3190,26 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
     mst.color = ui::rgba(148, 166, 188, 220);
     out_ui.text(cx0 + 18.0f, cy0 + 258.0f, fit_text(mline, mst, cw - 36.0f), mst);
 
+    // FM4 Manufacturer Affinity & FM3 Loyalty readout inside Garage Spec Card.
+    if (is_fm4()) {
+      const uint32_t secondary = secondary_color();
+      out_ui.rect(cx0 + 18.0f, cy0 + 282.0f, cx0 + cw - 18.0f, cy0 + 338.0f, ui::rgba(22, 29, 42, 228), 5.0f);
+      out_ui.frame(cx0 + 18.0f, cy0 + 282.0f, cx0 + cw - 18.0f, cy0 + 338.0f, ui::fade(secondary, 0.34), 1.0f, 5.0f);
+
+      ui::TextStyle ast{};
+      ast.size = 8.5f;
+      ast.color = secondary;
+      out_ui.text(cx0 + 26.0f, cy0 + 291.0f, fit_text(format_fm4_status_line(), ast, cw - 52.0f), ast);
+
+      ui::TextStyle d2{};
+      d2.size = 8.8f;
+      d2.color = context_.fm4_affinity_discount_pct >= 100 ? ui::rgba(116, 236, 158, 255) : ui::rgba(252, 212, 86, 245);
+      std::string disc_line = context_.fm4_affinity_discount_pct >= 100
+                                  ? std::string("UPGRADE PARTS: 100% FREE (AFFINITY LV 4+)")
+                                  : ("UPGRADE PARTS DISCOUNT: -" + std::to_string(context_.fm4_affinity_discount_pct) + "%");
+      out_ui.text(cx0 + 26.0f, cy0 + 313.0f, fit_text(disc_line, d2, cw - 52.0f), d2);
+    }
+
     // Action CTA button at bottom of spec card.
     const float by0 = cy0 + ch - 62.0f;
     const float by1 = cy0 + ch - 18.0f;
@@ -2987,8 +3246,8 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
   const float rw = std::min(404.0f, vw * 0.34f);
   const float ry1 = vh - 48.0f;
   out_ui.shadow(rx0, ry0, rx0 + rw, ry1, ui::rgba(0, 0, 0, 128), 8.0f, 8.0f);
-  out_ui.rect(rx0, ry0, rx0 + rw, ry1, ui::rgba(13, 18, 28, 226), 8.0f, ui::rgba(9, 13, 21, 238));
-  out_ui.frame(rx0, ry0, rx0 + rw, ry1, ui::rgba(255, 255, 255, 32), 1.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + rw, ry1, card_bg_top(), 8.0f, card_bg_bottom());
+  out_ui.frame(rx0, ry0, rx0 + rw, ry1, card_border_color(), 1.0f, 8.0f);
   out_ui.rect(rx0, ry0, rx0 + 4.0f, ry1, accent, 2.0f);
 
   // Tabs: UPGRADES (0) / TUNING (1).
@@ -3057,8 +3316,13 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
       } else {
         const uint64_t cost = next_upgrade_cost(c, tier);
         const int delta = next_upgrade_pi_delta(c, tier);
-        r1.color = (credits_ >= cost) ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 108, 102, 240);
-        out_ui.text(rx0 + rw - 22.0f, y0 + 10.0f, format_credits(cost), r1);
+        if (cost == 0) {
+          r1.color = ui::rgba(116, 236, 158, 255);
+          out_ui.text(rx0 + rw - 22.0f, y0 + 10.0f, "FREE (100%)", r1);
+        } else {
+          r1.color = (credits_ >= cost) ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 108, 102, 240);
+          out_ui.text(rx0 + rw - 22.0f, y0 + 10.0f, format_credits(cost), r1);
+        }
 
         char dbuf[24];
         std::snprintf(dbuf, sizeof(dbuf), "+%d PI", delta);
@@ -3139,8 +3403,8 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
   const float ch = 472.0f;
   if (cx0 > rx0 + rw + 80.0f) {
     out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
-    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(13, 18, 28, 224), 8.0f, ui::rgba(9, 13, 21, 236));
-    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(255, 255, 255, 30), 1.0f, 8.0f);
+    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, card_bg_top(), 8.0f, card_bg_bottom());
+    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, card_border_color(), 1.0f, 8.0f);
     out_ui.rect(cx0 + cw - 4.0f, cy0, cx0 + cw, cy0 + ch, accent, 2.0f);
 
     ui::TextStyle tag_st{};
@@ -3612,11 +3876,19 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
   const float btn_y0 = body_y1 - btn_h;
   const float af_h = std::max(54.0f, btn_y0 - af_y0 - 14.0f);
   out_ui.rect(rx0, af_y0, rx0 + right_w, af_y0 + af_h, ui::rgba(20, 27, 40, 232), 6.0f);
-  out_ui.text(rx0 + 14.0f, af_y0 + 12.0f, is_fh2() ? "HORIZON WRISTBAND" : "CAR LEVEL & AFFINITY", sec_st);
+  out_ui.text(rx0 + 14.0f, af_y0 + 12.0f,
+              is_fh2() ? "HORIZON WRISTBAND" : (is_fm4() ? "MANUFACTURER AFFINITY" : "CAR LEVEL & AFFINITY"), sec_st);
   char af_buf[96];
   if (is_fh2()) {
     std::snprintf(af_buf, sizeof(af_buf), "WRISTBAND TIER %u  -  FESTIVAL REPUTATION +%d%%", post_race_.car_level,
                   std::max(0, post_race_.affinity_discount_pct));
+  } else if (is_fm4()) {
+    if (post_race_.affinity_discount_pct >= 100) {
+      std::snprintf(af_buf, sizeof(af_buf), "AFFINITY LV %u  -  100%% FREE UPGRADE PARTS", post_race_.car_level);
+    } else {
+      std::snprintf(af_buf, sizeof(af_buf), "AFFINITY LV %u  -  UPGRADE DISCOUNT -%d%%", post_race_.car_level,
+                    std::max(0, post_race_.affinity_discount_pct));
+    }
   } else {
     std::snprintf(af_buf, sizeof(af_buf), "CAR LEVEL %u  -  UPGRADE DISCOUNT -%d%%", post_race_.car_level,
                   std::max(0, post_race_.affinity_discount_pct));

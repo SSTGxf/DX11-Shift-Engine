@@ -1,4 +1,4 @@
-// Pillar 5: Clean-Room Interactive End-to-End Multi-Game Shell (FM3 & FH2).
+// Pillar 5: Clean-Room Interactive End-to-End Multi-Game Shell (FM3, FM4 & FH2).
 // Provides full career/showroom/garage/upgrade/tuning/pre-race/post-race menus
 // rendered into carview::ui::List with logical 1280x720 -> HiDPI scaling.
 // Zero Vulkan/SDL dependencies; zero guest symbols; 100% headless-testable.
@@ -66,6 +66,16 @@ enum class ShellNavInput : uint8_t {
   kTabPrev,
 };
 
+struct ShellContext {
+  int fm4_world_tour_season = 1;
+  int fm4_world_tour_max_seasons = 10;
+  int fm4_affinity_level = 0;
+  int fm4_affinity_discount_pct = 0;
+  std::string fm4_affinity_make;
+  bool fm4_loyalty_imported = false;
+  std::string fm4_rivals_summary;
+};
+
 struct ShellStepResult {
   bool start_race = false;          // launch/resume live driving with selected event & assists
   bool swap_car = false;            // live 3D car hot-swap requested
@@ -79,6 +89,7 @@ struct ShellStepResult {
   bool save_requested = false;      // persist career save immediately
   bool switch_hub_or_track = false;
   std::string selected_world_or_hub;
+  bool launch_autovista = false;    // jump directly into FM4 Autovista showroom walkaround
 };
 
 struct PostRaceSummary {
@@ -169,6 +180,12 @@ class MultiGameShell {
   void set_tuning(const drive::MotorsportTuning& tuning);
   void set_assists(const DrivingAssistsConfig& assists);
   void set_post_race(const PostRaceSummary& summary);
+  void set_context(const ShellContext& ctx);
+  const ShellContext& context() const { return context_; }
+  bool is_fm4() const;
+  uint32_t theme_accent_color() const { return accent_color(); }
+  uint32_t theme_secondary_color() const { return secondary_color(); }
+  std::string format_fm4_status_line() const;
 
   void open(ShellScreen screen);
   void open_from_arg(std::string_view arg);
@@ -242,6 +259,10 @@ class MultiGameShell {
 
   bool is_fh2() const;
   uint32_t accent_color() const;
+  uint32_t secondary_color() const;
+  uint32_t card_bg_top() const;
+  uint32_t card_bg_bottom() const;
+  uint32_t card_border_color() const;
   std::vector<size_t> visible_garage_indices() const;
   void clamp_cursors();
   void recompute_car_performance(size_t car_idx);
@@ -316,6 +337,7 @@ class MultiGameShell {
   std::vector<std::string> disc_vinyl_shapes_;
 
   std::string status_banner_;
+  ShellContext context_{};
 };
 
 }  // namespace carview

@@ -283,6 +283,49 @@ bool is_active_wing_part(std::string_view part_name) {
   return n.find("wing") != std::string::npos || n.find("spoiler") != std::string::npos;
 }
 
+bool is_rear_side_door_part(const std::string& n) {
+  return n.find("door_rl") != std::string::npos || n.find("doorrl") != std::string::npos ||
+         n.find("door_rr") != std::string::npos || n.find("doorrr") != std::string::npos ||
+         n.find("rearleft") != std::string::npos || n.find("rear_left") != std::string::npos ||
+         n.find("rearright") != std::string::npos || n.find("rear_right") != std::string::npos ||
+         n.find("door_rear") != std::string::npos || n.find("reardoor") != std::string::npos;
+}
+
+bool is_hood_part(std::string_view part_name) {
+  const std::string n = lower_ascii(part_name);
+  return n.find("hood") != std::string::npos || n.find("bonnet") != std::string::npos ||
+         n.find("enginecover") != std::string::npos || n.find("engine_cover") != std::string::npos;
+}
+
+bool is_left_door_part(std::string_view part_name) {
+  const std::string n = lower_ascii(part_name);
+  if (is_rear_side_door_part(n)) return false;
+  return n.find("door_l") != std::string::npos || n.find("doorl") != std::string::npos ||
+         n.find("ldoor") != std::string::npos || n.find("left_door") != std::string::npos ||
+         n.find("leftdoor") != std::string::npos || n.find("door_fl") != std::string::npos ||
+         n.find("doorfl") != std::string::npos || n.find("frontleftdoor") != std::string::npos ||
+         n.find("front_left_door") != std::string::npos;
+}
+
+bool is_right_door_part(std::string_view part_name) {
+  const std::string n = lower_ascii(part_name);
+  if (is_rear_side_door_part(n)) return false;
+  return n.find("door_r") != std::string::npos || n.find("doorr") != std::string::npos ||
+         n.find("rdoor") != std::string::npos || n.find("right_door") != std::string::npos ||
+         n.find("rightdoor") != std::string::npos || n.find("door_fr") != std::string::npos ||
+         n.find("doorfr") != std::string::npos || n.find("frontrightdoor") != std::string::npos ||
+         n.find("front_right_door") != std::string::npos;
+}
+
+bool is_trunk_part(std::string_view part_name) {
+  const std::string n = lower_ascii(part_name);
+  if (n.find("shift") != std::string::npos || n.find("gear") != std::string::npos) return false;
+  return n.find("trunk") != std::string::npos || n.find("boot") != std::string::npos ||
+         n.find("rearhatch") != std::string::npos || n.find("rear_hatch") != std::string::npos ||
+         n.find("hatch") != std::string::npos || n.find("decklid") != std::string::npos ||
+         n.find("deck_lid") != std::string::npos || n.find("tailgate") != std::string::npos;
+}
+
 float hash2d(int x, int y) {
   uint32_t n = uint32_t(x * 374761393 + y * 668265263);
   n = (n ^ (n >> 13u)) * 1274126177u;
@@ -2308,6 +2351,10 @@ void MultiGameGpuHost::shutdown() {
     destroy_pbr_car_mesh(c.pbr_brake);
     destroy_pbr_car_mesh(c.pbr_steering_wheel);
     destroy_pbr_car_mesh(c.pbr_active_wing);
+    destroy_pbr_car_mesh(c.pbr_hood);
+    destroy_pbr_car_mesh(c.pbr_door_left);
+    destroy_pbr_car_mesh(c.pbr_door_right);
+    destroy_pbr_car_mesh(c.pbr_trunk);
     r_.destroy_image(c.body_tex);
     r_.destroy_image(c.lights_tex);
     r_.destroy_image(c.interior_tex);
@@ -3451,10 +3498,15 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
                                            const shift::catalog::IRacingCatalog& catalog,
                                            std::string_view requested_car, std::string_view default_car,
                                            const world::MaterialProfile& mat, LoadedCarStats& out_stats,
-                                           size_t& out_asset_index, std::string& error) {
+                                           size_t& out_asset_index, std::string& error, bool prefer_slod) {
+  const bool explicit_slod_request = ends_with_ci(requested_car, "_slod");
+  const bool want_slod = prefer_slod || explicit_slod_request;
+
   std::string chosen_media = requested_car.empty() ? std::string(default_car) : std::string(requested_car);
-  if (const auto* found = catalog.find_car_by_media(chosen_media)) {
-    chosen_media = found->media_name;
+  if (!explicit_slod_request) {
+    if (const auto* found = catalog.find_car_by_media(chosen_media)) {
+      chosen_media = found->media_name;
+    }
   }
 
   std::string zip_vpath;
@@ -3468,17 +3520,54 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
       return true;
     }
     const std::string dir_prefix = "media/cars/" + lo;
+    const std::string dir_prefix_slash = dir_prefix + "/";
     const auto dir_files = vfs.list_files(dir_prefix);
     for (const auto& df : dir_files) {
-      if (ends_with_ci(df, ".carbin")) {
+      const std::string dfl = lower_ascii(df);
+      if (dfl.size() > dir_prefix_slash.size() &&
+          dfl.compare(0, dir_prefix_slash.size(), dir_prefix_slash) == 0 &&
+          ends_with_ci(dfl, ".carbin")) {
         loose_dir_vpath = dir_prefix;
         return true;
       }
     }
     return false;
   };
-  if (!try_car_source(chosen_media)) {
-    if (!try_car_source(default_car)) {
+
+  auto try_with_slod_preference = [&](std::string& media_name) -> bool {
+    if (media_name.empty()) return false;
+    if (ends_with_ci(media_name, "_slod")) {
+      if (try_car_source(media_name)) return true;
+      if (media_name.size() > 5) {
+        std::string base = media_name.substr(0, media_name.size() - 5);
+        if (const auto* found = catalog.find_car_by_media(base)) base = found->media_name;
+        if (try_car_source(base)) {
+          media_name = std::move(base);
+          return true;
+        }
+      }
+      return false;
+    }
+    if (prefer_slod) {
+      const std::string slod_name = media_name + "_slod";
+      if (try_car_source(slod_name)) {
+        media_name = slod_name;
+        return true;
+      }
+    }
+    return try_car_source(media_name);
+  };
+
+  if (!try_with_slod_preference(chosen_media)) {
+    std::string fallback_media(default_car);
+    if (!ends_with_ci(fallback_media, "_slod")) {
+      if (const auto* found = catalog.find_car_by_media(fallback_media)) {
+        fallback_media = found->media_name;
+      }
+    }
+    if (try_with_slod_preference(fallback_media)) {
+      chosen_media = std::move(fallback_media);
+    } else {
       for (const auto& f : vfs.list_files("media/cars")) {
         const std::string fl = lower_ascii(f);
         if (ends_with_ci(fl, ".zip") && fl.find("null") == std::string::npos) {
@@ -3491,8 +3580,8 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
           break;
         }
         if (ends_with_ci(fl, ".carbin") && fl.find("null") == std::string::npos &&
-            fl.find("_slod/") == std::string::npos) {
-          // Loose directory car (e.g. FM4 DLC `media/cars/<media>/<media>.carbin`).
+            (want_slod || fl.find("_slod/") == std::string::npos)) {
+          // Loose directory car (e.g. FM4 DLC `media/cars/<media>/<media>.carbin` or `*_slod/`).
           constexpr std::string_view kCarsPrefix = "media/cars/";
           if (fl.size() > kCarsPrefix.size() && fl.compare(0, kCarsPrefix.size(), kCarsPrefix) == 0) {
             const size_t slash = f.find('/', kCarsPrefix.size());
@@ -3504,8 +3593,6 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
           }
         }
       }
-    } else {
-      chosen_media = std::string(default_car);
     }
   }
   if (zip_vpath.empty() && loose_dir_vpath.empty()) {
@@ -3524,7 +3611,14 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   std::vector<uint8_t> zip_bytes;
   std::vector<std::string> member_names;
   if (using_loose_dir) {
-    member_names = vfs.list_files(loose_dir_vpath);
+    const std::string dir_prefix_slash = lower_ascii(loose_dir_vpath) + "/";
+    for (const auto& f : vfs.list_files(loose_dir_vpath)) {
+      const std::string fl = lower_ascii(f);
+      if (fl.size() > dir_prefix_slash.size() &&
+          fl.compare(0, dir_prefix_slash.size(), dir_prefix_slash) == 0) {
+        member_names.push_back(f);
+      }
+    }
     if (member_names.empty()) {
       error = "empty loose car directory: " + loose_dir_vpath;
       return false;
@@ -3674,6 +3768,7 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   };
 
   PbrBucket pbr_body_b, pbr_wheel_b, pbr_steer_b, pbr_wing_b;
+  PbrBucket pbr_hood_b, pbr_door_left_b, pbr_door_right_b, pbr_trunk_b;
   std::vector<Vertex> body_verts, wheel_verts;
   std::vector<uint32_t> body_indices, wheel_indices;
   float body_min_y = FLT_MAX;
@@ -3691,7 +3786,19 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     if (is_wheel && got_wheel_part) return;
     const bool is_steer = force_steer || (!is_wheel && is_steering_wheel_part(part.name));
     const bool is_wing = !is_wheel && !is_steer && is_active_wing_part(part.name);
-    PbrBucket& pbr_dst = is_wheel ? pbr_wheel_b : (is_steer ? pbr_steer_b : (is_wing ? pbr_wing_b : pbr_body_b));
+    const bool is_hood = !is_wheel && !is_steer && !is_wing && is_hood_part(part.name);
+    const bool is_door_l = !is_wheel && !is_steer && !is_wing && !is_hood && is_left_door_part(part.name);
+    const bool is_door_r = !is_wheel && !is_steer && !is_wing && !is_hood && !is_door_l && is_right_door_part(part.name);
+    const bool is_trunk =
+        !is_wheel && !is_steer && !is_wing && !is_hood && !is_door_l && !is_door_r && is_trunk_part(part.name);
+    PbrBucket& pbr_dst = is_wheel   ? pbr_wheel_b
+                         : is_steer ? pbr_steer_b
+                         : is_wing  ? pbr_wing_b
+                         : is_hood  ? pbr_hood_b
+                         : is_door_l ? pbr_door_left_b
+                         : is_door_r ? pbr_door_right_b
+                         : is_trunk ? pbr_trunk_b
+                                    : pbr_body_b;
     auto& dst_v = is_wheel ? wheel_verts : body_verts;
     auto& dst_i = is_wheel ? wheel_indices : body_indices;
 
@@ -3814,6 +3921,10 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     for (auto& v : pbr_body_b.verts) v.pos[1] += asset.body_lift_y;
     for (auto& v : pbr_steer_b.verts) v.pos[1] += asset.body_lift_y;
     for (auto& v : pbr_wing_b.verts) v.pos[1] += asset.body_lift_y;
+    for (auto& v : pbr_hood_b.verts) v.pos[1] += asset.body_lift_y;
+    for (auto& v : pbr_door_left_b.verts) v.pos[1] += asset.body_lift_y;
+    for (auto& v : pbr_door_right_b.verts) v.pos[1] += asset.body_lift_y;
+    for (auto& v : pbr_trunk_b.verts) v.pos[1] += asset.body_lift_y;
   }
 
   float body_half_w = 0.76f;
@@ -3857,6 +3968,57 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     return {float(sx * inv), float(sy * inv), float(sz * inv)};
   };
 
+  auto compute_hood_pivot = [](const std::vector<MgCarVertex>& vs) -> std::array<float, 3> {
+    if (vs.empty()) return {0.0f, 0.0f, 0.0f};
+    float min_x = FLT_MAX, max_x = -FLT_MAX, max_y = -FLT_MAX, min_z = FLT_MAX, max_z = -FLT_MAX;
+    for (const auto& v : vs) {
+      min_x = std::min(min_x, v.pos[0]);
+      max_x = std::max(max_x, v.pos[0]);
+      max_y = std::max(max_y, v.pos[1]);
+      min_z = std::min(min_z, v.pos[2]);
+      max_z = std::max(max_z, v.pos[2]);
+    }
+    const float rear_band = min_z + std::max(0.08f, (max_z - min_z) * 0.18f);
+    float hinge_y = -FLT_MAX;
+    for (const auto& v : vs) {
+      if (v.pos[2] <= rear_band) hinge_y = std::max(hinge_y, v.pos[1]);
+    }
+    if (hinge_y <= -1e10f) hinge_y = max_y;
+    return {0.5f * (min_x + max_x), hinge_y, min_z};
+  };
+
+  auto compute_door_pivot = [](const std::vector<MgCarVertex>& vs, bool is_right) -> std::array<float, 3> {
+    if (vs.empty()) return {0.0f, 0.0f, 0.0f};
+    float min_x = FLT_MAX, max_x = -FLT_MAX, min_y = FLT_MAX, max_y = -FLT_MAX, max_z = -FLT_MAX;
+    for (const auto& v : vs) {
+      min_x = std::min(min_x, v.pos[0]);
+      max_x = std::max(max_x, v.pos[0]);
+      min_y = std::min(min_y, v.pos[1]);
+      max_y = std::max(max_y, v.pos[1]);
+      max_z = std::max(max_z, v.pos[2]);
+    }
+    return {is_right ? max_x : min_x, 0.5f * (min_y + max_y), max_z};
+  };
+
+  auto compute_trunk_pivot = [](const std::vector<MgCarVertex>& vs) -> std::array<float, 3> {
+    if (vs.empty()) return {0.0f, 0.0f, 0.0f};
+    float min_x = FLT_MAX, max_x = -FLT_MAX, max_y = -FLT_MAX, min_z = FLT_MAX, max_z = -FLT_MAX;
+    for (const auto& v : vs) {
+      min_x = std::min(min_x, v.pos[0]);
+      max_x = std::max(max_x, v.pos[0]);
+      max_y = std::max(max_y, v.pos[1]);
+      min_z = std::min(min_z, v.pos[2]);
+      max_z = std::max(max_z, v.pos[2]);
+    }
+    const float front_band = max_z - std::max(0.08f, (max_z - min_z) * 0.18f);
+    float hinge_y = -FLT_MAX;
+    for (const auto& v : vs) {
+      if (v.pos[2] >= front_band) hinge_y = std::max(hinge_y, v.pos[1]);
+    }
+    if (hinge_y <= -1e10f) hinge_y = max_y;
+    return {0.5f * (min_x + max_x), hinge_y, max_z};
+  };
+
   {
     std::vector<uint32_t> pind;
     std::vector<CarSubDraw> op, gl;
@@ -3874,6 +4036,28 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
       pbr_wing_b.finalize(pind, op, gl);
       (void)upload_pbr_car_mesh(pbr_wing_b.verts.data(), pbr_wing_b.verts.size(), pind, std::move(op), std::move(gl),
                                 compute_centroid(pbr_wing_b.verts), asset.pbr_active_wing, error);
+    }
+    if (!pbr_hood_b.verts.empty()) {
+      pbr_hood_b.finalize(pind, op, gl);
+      (void)upload_pbr_car_mesh(pbr_hood_b.verts.data(), pbr_hood_b.verts.size(), pind, std::move(op), std::move(gl),
+                                compute_hood_pivot(pbr_hood_b.verts), asset.pbr_hood, error);
+    }
+    if (!pbr_door_left_b.verts.empty()) {
+      pbr_door_left_b.finalize(pind, op, gl);
+      (void)upload_pbr_car_mesh(pbr_door_left_b.verts.data(), pbr_door_left_b.verts.size(), pind, std::move(op),
+                                std::move(gl), compute_door_pivot(pbr_door_left_b.verts, /*is_right=*/false),
+                                asset.pbr_door_left, error);
+    }
+    if (!pbr_door_right_b.verts.empty()) {
+      pbr_door_right_b.finalize(pind, op, gl);
+      (void)upload_pbr_car_mesh(pbr_door_right_b.verts.data(), pbr_door_right_b.verts.size(), pind, std::move(op),
+                                std::move(gl), compute_door_pivot(pbr_door_right_b.verts, /*is_right=*/true),
+                                asset.pbr_door_right, error);
+    }
+    if (!pbr_trunk_b.verts.empty()) {
+      pbr_trunk_b.finalize(pind, op, gl);
+      (void)upload_pbr_car_mesh(pbr_trunk_b.verts.data(), pbr_trunk_b.verts.size(), pind, std::move(op), std::move(gl),
+                                compute_trunk_pivot(pbr_trunk_b.verts), asset.pbr_trunk, error);
     }
   }
 
@@ -3905,6 +4089,38 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   }
 
   bool real_wheel = !wheel_verts.empty() && !wheel_indices.empty();
+  if (real_wheel && ends_with_ci(chosen_media, "_slod")) {
+    bool has_tyre_mat = false;
+    for (const auto& kv : pbr_wheel_b.groups) {
+      if (uint32_t(kv.first & 0xFFu) == kMatClassTyre) {
+        has_tyre_mat = true;
+        break;
+      }
+    }
+    if (!has_tyre_mat) {
+      // Autovista *_SLOD separates outer tyre rubber from inner wheel barrels; pull the complete
+      // real rim+tyre wheel mesh from the matching base `<media>.carbin` when present.
+      wheel_verts.clear();
+      wheel_indices.clear();
+      pbr_wheel_b.verts.clear();
+      pbr_wheel_b.groups.clear();
+      real_wheel = false;
+      const std::string base_lo = lower_ascii(chosen_media.substr(0, chosen_media.size() - 5u));
+      const std::string base_cb_vpath = "media/cars/" + base_lo + "/" + base_lo + ".carbin";
+      std::vector<uint8_t> bbytes;
+      fh1::Carbin bcb;
+      if (vfs.read_file(base_cb_vpath, bbytes, nullptr) && fh1::parse_carbin(bbytes, bcb, nullptr)) {
+        got_wheel_part = false;
+        for (const auto& bpart : bcb.parts) {
+          if (is_wheel_part(bpart.name)) {
+            append_carbin_part(bpart, /*force_steer=*/false);
+            if (got_wheel_part) break;
+          }
+        }
+        real_wheel = !wheel_verts.empty() && !wheel_indices.empty();
+      }
+    }
+  }
   std::vector<fh1::RgbaImage> wheel_tex = car_tex_levels;
   if (!real_wheel) {
     build_procedural_wheel_mesh(wheel_verts, wheel_indices, wheel_tex);
@@ -4013,6 +4229,12 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   stats.has_real_xds_texture = has_real_xds;
   stats.has_real_wheel_mesh = real_wheel;
   stats.has_real_brake_mesh = real_brake;
+  stats.is_slod = ends_with_ci(chosen_media, "_slod") ||
+                  lower_ascii(using_loose_dir ? loose_dir_vpath : zip_vpath).find("_slod") != std::string::npos;
+  stats.has_hood_mesh = !asset.pbr_hood.opaque_draws.empty() || !asset.pbr_hood.glass_draws.empty();
+  stats.has_door_left_mesh = !asset.pbr_door_left.opaque_draws.empty() || !asset.pbr_door_left.glass_draws.empty();
+  stats.has_door_right_mesh = !asset.pbr_door_right.opaque_draws.empty() || !asset.pbr_door_right.glass_draws.empty();
+  stats.has_trunk_mesh = !asset.pbr_trunk.opaque_draws.empty() || !asset.pbr_trunk.glass_draws.empty();
 
   asset.stats = stats;
   out_stats = stats;
@@ -4809,8 +5031,37 @@ void MultiGameGpuHost::draw_vehicles(VkCommandBuffer cmd, const float vp[16], co
     motion_math::mat4_mul(car_model, t2, out_model);
   };
 
+  auto draw_articulated_panels = [&](const GpuCarAsset& asset, const float car_model[16], const GpuCarPose& car,
+                                     bool glass_pass) {
+    constexpr float kDegToRad = kPi / 180.0f;
+    auto draw_hinged = [&](const PbrCarMesh& mesh, float open_amount, float max_deg, bool rot_y_axis) {
+      const auto& draws = glass_pass ? mesh.glass_draws : mesh.opaque_draws;
+      if (draws.empty()) return;
+      const float t = std::clamp(open_amount, 0.0f, 1.0f);
+      if (t <= 1e-4f) {
+        draw_pbr_car_part(cmd, asset, mesh, car_model, car, glass_pass, 0.0f);
+        return;
+      }
+      float rot[16], pmod[16];
+      const float angle_rad = max_deg * kDegToRad * t;
+      if (rot_y_axis) mat4_rot_y(angle_rad, rot);
+      else mat4_rot_x(angle_rad, rot);
+      build_part_model(car_model, mesh.pivot, rot, pmod);
+      draw_pbr_car_part(cmd, asset, mesh, pmod, car, glass_pass, 0.0f);
+    };
+
+    // Hood hinges at rear edge (min_z) -> -42 deg around local X lifts front nose upward.
+    draw_hinged(asset.pbr_hood, car.hood_open, -42.0f, /*rot_y_axis=*/false);
+    // Left door hinges at front-outer edge (min_x, max_z) -> +58 deg around Y swings rear edge outward (-X).
+    draw_hinged(asset.pbr_door_left, car.door_left_open, 58.0f, /*rot_y_axis=*/true);
+    // Right door hinges at front-outer edge (max_x, max_z) -> -58 deg around Y swings rear edge outward (+X).
+    draw_hinged(asset.pbr_door_right, car.door_right_open, -58.0f, /*rot_y_axis=*/true);
+    // Trunk hinges at front-top edge (max_z) -> +48 deg around local X lifts rear lip upward.
+    draw_hinged(asset.pbr_trunk, car.trunk_open, 48.0f, /*rot_y_axis=*/false);
+  };
+
   if (car_opaque_pipe_ && car_glass_pipe_) {
-    // Opaque car pass (body, active wing, steering wheel, 4 wheels, 4 brake rotors).
+    // Opaque car pass (body, articulated hood/doors/trunk, active wing, steering wheel, 4 wheels, 4 brake rotors).
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_opaque_pipe_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_pipe_layout_, 0, 1, &frame_set, 0, nullptr);
     for (size_t ci = start_index; ci < frame_cars_.size(); ++ci) {
@@ -4820,6 +5071,7 @@ void MultiGameGpuHost::draw_vehicles(VkCommandBuffer cmd, const float vp[16], co
       float model[16];
       mat4_from_pose(car.position, car.orientation, model);
       draw_pbr_car_part(cmd, asset, asset.pbr_body, model, car, /*glass_pass=*/false, 0.0f);
+      draw_articulated_panels(asset, model, car, /*glass_pass=*/false);
 
       if (!asset.pbr_active_wing.opaque_draws.empty()) {
         const float dep = std::clamp(car.active_aero_deploy, 0.0f, 1.0f);
@@ -4855,17 +5107,21 @@ void MultiGameGpuHost::draw_vehicles(VkCommandBuffer cmd, const float vp[16], co
       }
     }
 
-    // Transparent glass pass (windshield, side windows, lamp lenses).
+    // Transparent glass pass (windshield, side windows on articulated doors, lamp lenses).
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_glass_pipe_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_pipe_layout_, 0, 1, &frame_set, 0, nullptr);
     for (size_t ci = start_index; ci < frame_cars_.size(); ++ci) {
       const auto& car = frame_cars_[ci];
       if (car.asset_index >= cars_.size()) continue;
       const auto& asset = cars_[car.asset_index];
-      if (asset.pbr_body.glass_draws.empty()) continue;
+      const bool any_glass = !asset.pbr_body.glass_draws.empty() || !asset.pbr_hood.glass_draws.empty() ||
+                             !asset.pbr_door_left.glass_draws.empty() || !asset.pbr_door_right.glass_draws.empty() ||
+                             !asset.pbr_trunk.glass_draws.empty();
+      if (!any_glass) continue;
       float model[16];
       mat4_from_pose(car.position, car.orientation, model);
       draw_pbr_car_part(cmd, asset, asset.pbr_body, model, car, /*glass_pass=*/true, 0.0f);
+      draw_articulated_panels(asset, model, car, /*glass_pass=*/true);
     }
   } else if (r_.pipeline_) {
     // Legacy car.vert / car.frag fallback.

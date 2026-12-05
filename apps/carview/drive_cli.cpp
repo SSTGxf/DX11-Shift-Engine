@@ -80,6 +80,7 @@ void drive_usage() {
                "           --tu <zip|stfs|dir> --disc2 <dir|iso> --dlc-dir <dir> --tod morning|noon|afternoon|dusk|night\n"
                "           --sim-steering --showcase <index|name> --mode <...|showcase>\n"
                "           --showroom [room] --cam-preset <name> --cam-seq <name> --ui-screen hud|pause|map|season|prerace|postrace\n"
+               "           --autovista --autovista-hotspot <name|0..4>\n"
                "  other modes: carview --bake <dir> --car <media> (showroom), carview --game-root <dir> (disc viewer),\n"
                "           carview --world ... (world viewer), carview --xds-png ...\n");
 }
@@ -523,6 +524,8 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--photo-mode") photo_mode = true;
     else if (a == "--photo-preset") photo_preset = next();
     else if (a == "--photo-out") { photo_out = next(); photo_mode = true; }
+    else if (a == "--autovista") autovista = true;
+    else if (a == "--autovista-hotspot") autovista_hotspot = next();
     else if (a == "--menu") {
       if (i + 1 < args.size() && !args[i + 1].empty() && args[i + 1][0] != '-') {
         menu_screen = args[++i];

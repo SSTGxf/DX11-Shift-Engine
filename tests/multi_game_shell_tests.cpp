@@ -929,8 +929,112 @@ int main() {
     }
   }
 
+  // 11. FM4 Dark Slate / Crimson + Cool Steel-Silver Theme, ShellContext (World Tour / Affinity /
+  //     Rivals / FM3 Loyalty), 100% Free Affinity Upgrades, AUTOVISTA Quick-Launch & HiDPI Parity.
+  {
+    MultiGameShell fm4;
+    fm4.init("fm4", "FM4", /*start_credits=*/180000, /*start_level=*/12, /*start_xp=*/98500);
+    check(fm4.is_fm4(), "FM4 shell identifies is_fm4()");
+    check(fm4.theme_accent_color() == ui::rgba(198, 28, 42, 255), "FM4 crimson accent color matches spec");
+    check(fm4.theme_secondary_color() == ui::rgba(166, 184, 206, 255), "FM4 steel-silver secondary color matches spec");
+
+    std::vector<ShellCarEntry> fm4_cars;
+    {
+      ShellCarEntry c{};
+      c.ordinal = 263;
+      c.media_name = "POR_997GT3_07";
+      c.display_name = "2007 Porsche 911 GT3";
+      c.make_name = "Porsche";
+      c.year = 2007;
+      c.base_pi = 585;
+      c.current_pi = 585;
+      c.class_letter = "A";
+      c.price_cr = 80000;
+      c.owned = true;
+      c.stats_0_10 = {7.4f, 7.6f, 7.5f, 7.2f, 7.8f};
+      fm4_cars.push_back(c);
+    }
+    {
+      ShellCarEntry c{};
+      c.ordinal = 400;
+      c.media_name = "VIP_Viper_13";
+      c.display_name = "2013 SRT Viper GTS";
+      c.make_name = "SRT";
+      c.year = 2013;
+      c.base_pi = 638;
+      c.current_pi = 638;
+      c.class_letter = "S";
+      c.price_cr = 95000;
+      c.owned = false;
+      c.stats_0_10 = {8.1f, 7.4f, 8.2f, 7.9f, 7.6f};
+      fm4_cars.push_back(c);
+    }
+    fm4.set_catalog_cars(fm4_cars);
+
+    ShellContext ctx{};
+    ctx.fm4_world_tour_season = 3;
+    ctx.fm4_world_tour_max_seasons = 10;
+    ctx.fm4_affinity_level = 4;
+    ctx.fm4_affinity_discount_pct = 100;
+    ctx.fm4_affinity_make = "Porsche";
+    ctx.fm4_loyalty_imported = true;
+    ctx.fm4_rivals_summary = "RIVALS BEATEN: 4 (5 EVENTS)";
+    fm4.set_context(ctx);
+
+    const std::string status_line = fm4.format_fm4_status_line();
+    check(status_line.find("WORLD TOUR SEASON 3/10") != std::string::npos, "FM4 status line includes World Tour Season");
+    check(status_line.find("AFFINITY LV 4 (100% FREE PARTS)") != std::string::npos,
+          "FM4 status line includes Affinity Lv 4 100% Free Parts");
+    check(status_line.find("FM3 LOYALTY") != std::string::npos, "FM4 status line includes FM3 Loyalty");
+
+    // Verify 100% Affinity upgrade discount makes Porsche upgrades free (0 CR deducted)!
+    const uint64_t cr_before_free = fm4.credits();
+    check(fm4.buy_or_install_upgrade(0), "FM4 Affinity Lv 4 free Engine Street upgrade installs");
+    check(fm4.credits() == cr_before_free, "FM4 100% Affinity discount deducts 0 CR for matching make");
+
+    // Verify FM4 Main Menu row 6 ("AUTOVISTA") emits launch_autovista and closes shell via keyboard.
+    fm4.open(ShellScreen::kMainMenu);
+    for (int k = 0; k < 6; ++k) (void)fm4.handle_input(ShellNavInput::kDown);
+    check(fm4.main_cursor() == 6, "FM4 Main Menu cursor reaches row 6 (AUTOVISTA)");
+    const ShellStepResult av_kbd = fm4.handle_input(ShellNavInput::kConfirm);
+    check(av_kbd.launch_autovista && !av_kbd.start_race && !fm4.is_open(),
+          "FM4 Main Menu AUTOVISTA Confirm sets launch_autovista and hides shell");
+
+    // Verify FM4 Main Menu row 6 ("AUTOVISTA") pointer click at BOTH 1280x720 and 2560x1440 HiDPI!
+    for (int res_idx = 0; res_idx < 2; ++res_idx) {
+      const uint32_t fb_w = (res_idx == 0) ? 1280u : 2560u;
+      const uint32_t fb_h = (res_idx == 0) ? 720u : 1440u;
+      const float sc = (res_idx == 0) ? 1.0f : 2.0f;
+      fm4.open(ShellScreen::kMainMenu);
+      // list_y0 = 134, row_step = 58 -> row 6 y=[482..534] -> click y=508.
+      const ShellStepResult av_ptr = fm4.handle_pointer(200.0f * sc, 508.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(av_ptr.launch_autovista && !fm4.is_open(),
+            res_idx == 0 ? "720p FM4 MainMenu click AUTOVISTA launches Autovista"
+                         : "1440p FM4 MainMenu click AUTOVISTA launches Autovista");
+    }
+
+    // Verify all 7 FM4 screens render cleanly at 1280x720 AND 2560x1440 with unobstructed 3D center!
+    PostRaceSummary fm4_post = summary;
+    fm4_post.event_title = "BERNESE ALPS WORLD TOUR";
+    fm4_post.car_level = 4;
+    fm4_post.affinity_discount_pct = 100;
+    fm4.set_post_race(fm4_post);
+
+    verify_screen_render(fm4, ShellScreen::kMainMenu, "FM4/MainMenu", /*expect_open_center=*/true);
+    verify_screen_render(fm4, ShellScreen::kEventPicker, "FM4/EventPicker", /*expect_open_center=*/true);
+    verify_screen_render(fm4, ShellScreen::kGarage, "FM4/Garage", /*expect_open_center=*/true);
+    fm4.set_upgrade_tab(0);
+    verify_screen_render(fm4, ShellScreen::kUpgradeTuning, "FM4/Upgrades", /*expect_open_center=*/true);
+    fm4.set_upgrade_tab(1);
+    verify_screen_render(fm4, ShellScreen::kUpgradeTuning, "FM4/Tuning", /*expect_open_center=*/true);
+    fm4.set_livery_tab(0);
+    verify_screen_render(fm4, ShellScreen::kLiveryEditor, "FM4/LiveryPaint", /*expect_open_center=*/true);
+    verify_screen_render(fm4, ShellScreen::kPreRace, "FM4/PreRace", /*expect_open_center=*/false);
+    verify_screen_render(fm4, ShellScreen::kPostRace, "FM4/PostRace", /*expect_open_center=*/false);
+  }
+
   if (g_fail == 0) {
-    std::printf("PASS: multi_game_shell_tests (FM3 + FH2 full workflow, Livery Editor & HiDPI 720p/1440p geometry)\n");
+    std::printf("PASS: multi_game_shell_tests (FM3 + FM4 + FH2 full workflow, Livery Editor & HiDPI 720p/1440p geometry)\n");
     return 0;
   }
   std::fprintf(stderr, "FAILED: %d check(s) failed\n", g_fail);

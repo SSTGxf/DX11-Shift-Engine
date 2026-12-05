@@ -23,6 +23,7 @@
 #include "fh1data/collision.h"
 #include "fh1data/rmb.h"
 #include "fh1data/xds.h"
+#include "games/fm4/fm4_career.h"
 #include "games/fm4/fm4_module.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/title_registry.h"
@@ -703,6 +704,298 @@ void test_fm4_manifests_lighting_and_carbin_probe() {
 }
 
 // -----------------------------------------------------------------------------
+// 4b. FM4 World Tour (10 Seasons), Manufacturer Affinity (1..50),
+//     Driver Level (1..999) Multi-Choice Gift Cars, Rivals Ghosts & Bounties,
+//     FM3 -> FM4 Loyalty Import, and Atomic Save/Load (FM4-25, 26, 27, 29)
+// -----------------------------------------------------------------------------
+void test_fm4_career_world_tour_affinity_rivals_loyalty_and_save() {
+  // A. Static tables: Season names 1..10, Affinity XP 1..50, Discount curve, Driver Level XP 1..999.
+  CHECK(std::string_view(Fm4CareerSession::season_name(1)) == "Rookie");
+  CHECK(std::string_view(Fm4CareerSession::season_name(5)) == "Semi-Pro");
+  CHECK(std::string_view(Fm4CareerSession::season_name(10)) == "World Champion");
+
+  for (int lv = 1; lv <= Fm4CareerSession::kMaxAffinityLevel; ++lv) {
+    CHECK(Fm4CareerSession::affinity_xp_threshold(lv) > Fm4CareerSession::affinity_xp_threshold(lv - 1));
+    CHECK(Fm4CareerSession::affinity_level_credit_bonus(lv) > Fm4CareerSession::affinity_level_credit_bonus(lv - 1));
+  }
+  CHECK(Fm4CareerSession::upgrade_discount_for_level(0) == 0);
+  CHECK(Fm4CareerSession::upgrade_discount_for_level(1) == 25);
+  CHECK(Fm4CareerSession::upgrade_discount_for_level(2) == 50);
+  CHECK(Fm4CareerSession::upgrade_discount_for_level(3) == 75);
+  CHECK(Fm4CareerSession::upgrade_discount_for_level(4) == 100);
+  CHECK(Fm4CareerSession::upgrade_discount_for_level(50) == 100);
+
+  for (int lv = 2; lv <= Fm4CareerSession::kMaxDriverLevel; ++lv) {
+    CHECK(Fm4CareerSession::driver_xp_threshold(lv) > Fm4CareerSession::driver_xp_threshold(lv - 1));
+  }
+  CHECK(Fm4CareerSession::compute_driver_level(0) == 1);
+  CHECK(Fm4CareerSession::compute_driver_level(Fm4CareerSession::driver_xp_threshold(999)) == 999);
+
+  // B. 10-Season Adaptive World Tour cards & progression.
+  Fm4CareerSession career;
+  CHECK(career.world_tour_season() == 1);
+  CHECK(career.world_tour_stop() == 1);
+  CHECK(!career.world_tour_completed());
+
+  const auto s1_cards = career.build_adaptive_event_cards(/*current_car_class=*/5, "Porsche");
+  CHECK(s1_cards.size() == 3u);
+  CHECK(s1_cards[0].category == "Manufacturer Cup");
+  CHECK(s1_cards[0].required_make == "Porsche");
+  CHECK(s1_cards[1].category == "Class Showcase");
+  CHECK(s1_cards[1].target_class == 5);
+  CHECK(s1_cards[2].category == "Track Championship");
+  CHECK(s1_cards[0].track_media != s1_cards[1].track_media);
+  CHECK(s1_cards[1].track_media != s1_cards[2].track_media);
+  CHECK(s1_cards[0].track_media != s1_cards[2].track_media);
+  CHECK(!s1_cards[0].is_championship_finale);
+
+  // Run first race in P1 -> Gold medal, CR + Driver XP + Porsche Affinity XP.
+  const int64_t cr_before = career.credits();
+  const auto r1 = career.record_world_tour_race_result(s1_cards[0], /*finish_position=*/1, "Porsche",
+                                                       /*difficulty_bonus_pct=*/25, /*clean_lap=*/true);
+  CHECK(r1.medal_awarded == Fm4EventMedal::kGold);
+  CHECK(career.event_medal(s1_cards[0].event_id) == Fm4EventMedal::kGold);
+  CHECK(r1.total_cr_earned > s1_cards[0].base_cr_payout);
+  CHECK(career.credits() == cr_before + r1.total_cr_earned);
+  CHECK(career.world_tour_season() == 1 && career.world_tour_stop() == 2);
+
+  // Re-running same event in P3 (Bronze) must never downgrade existing Gold medal!
+  Fm4RaceResultInput replay_in{};
+  replay_in.event_id = s1_cards[0].event_id;
+  replay_in.finish_position = 3;
+  replay_in.car_make = "Porsche";
+  replay_in.base_cr_payout = 5000;
+  replay_in.base_driver_xp = 500;
+  replay_in.base_affinity_xp = 500;
+  replay_in.advance_world_tour = false;
+  const auto r_replay = career.record_world_tour_race_result(replay_in);
+  CHECK(r_replay.medal_awarded == Fm4EventMedal::kBronze);
+  CHECK(career.event_medal(s1_cards[0].event_id) == Fm4EventMedal::kGold);
+
+  // Advance remaining stops in Season 1 up to the Season Championship finale and into Season 2.
+  for (int stop = 2; stop <= Fm4CareerSession::stops_in_season(1); ++stop) {
+    const auto cards = career.build_adaptive_event_cards(5, "Porsche");
+    CHECK(cards.size() == 3u);
+    if (stop == Fm4CareerSession::stops_in_season(1)) {
+      CHECK(cards[0].is_championship_finale);
+      CHECK(cards[0].category == "Season Championship");
+    }
+    const auto res = career.record_world_tour_race_result(cards[0], 1, "Porsche", 10, true);
+    if (stop == Fm4CareerSession::stops_in_season(1)) {
+      CHECK(res.season_advanced);
+      CHECK(res.new_season == 2 && res.new_stop == 1);
+    }
+  }
+  CHECK(career.world_tour_season() == 2 && career.world_tour_stop() == 1);
+
+  // Verify advancing all the way through Season 10 sets world_tour_completed = true.
+  Fm4CareerSession full_tour;
+  const int total_stops = Fm4CareerSession::kMaxSeason * Fm4CareerSession::kStopsPerSeason;
+  for (int i = 0; i < total_stops; ++i) {
+    const auto cards = full_tour.build_adaptive_event_cards(std::min(9, full_tour.world_tour_season() - 1), "Ferrari");
+    (void)full_tour.record_world_tour_race_result(cards[1], 1, "Ferrari", 15, true);
+  }
+  CHECK(full_tour.world_tour_season() == 10);
+  CHECK(full_tour.world_tour_completed());
+  CHECK(full_tour.world_tour_races_completed() == total_stops);
+
+  // C. Manufacturer Affinity 1..50 & 100% Free Upgrade Parts at Level 4+.
+  Fm4CareerSession aff_sess;
+  CHECK(aff_sess.upgrade_discount_percent("SRT") == 0);
+  CHECK(aff_sess.discounted_upgrade_price("SRT", 10000) == 10000);
+
+  int64_t bonus1 = 0;
+  CHECK(aff_sess.add_manufacturer_affinity_xp("SRT", Fm4CareerSession::affinity_xp_threshold(1), &bonus1) == 1);
+  CHECK(bonus1 == Fm4CareerSession::affinity_level_credit_bonus(1));
+  CHECK(aff_sess.upgrade_discount_percent("srt") == 25);
+  CHECK(aff_sess.discounted_upgrade_price("SRT", 10000) == 7500);
+
+  const int64_t delta_to_2 =
+      Fm4CareerSession::affinity_xp_threshold(2) - Fm4CareerSession::affinity_xp_threshold(1);
+  CHECK(aff_sess.add_manufacturer_affinity_xp("srt", delta_to_2) == 2);
+  CHECK(aff_sess.upgrade_discount_percent("SRT") == 50);
+
+  const int64_t delta_to_3 =
+      Fm4CareerSession::affinity_xp_threshold(3) - Fm4CareerSession::affinity_xp_threshold(2);
+  CHECK(aff_sess.add_manufacturer_affinity_xp("SRT", delta_to_3) == 3);
+  CHECK(aff_sess.upgrade_discount_percent("SRT") == 75);
+
+  const int64_t delta_to_4 =
+      Fm4CareerSession::affinity_xp_threshold(4) - Fm4CareerSession::affinity_xp_threshold(3);
+  CHECK(aff_sess.add_manufacturer_affinity_xp("SRT", delta_to_4) == 4);
+  CHECK(aff_sess.upgrade_discount_percent("SRT") == 100);
+  CHECK(aff_sess.discounted_upgrade_price("SRT", 18000) == 0);
+
+  // Push SRT all the way to Affinity Level 50.
+  int64_t bonus50 = 0;
+  CHECK(aff_sess.add_manufacturer_affinity_xp("SRT", Fm4CareerSession::affinity_xp_threshold(50), &bonus50) == 50);
+  CHECK(bonus50 > 0);
+  CHECK(aff_sess.upgrade_discount_percent("SRT") == 100);
+  const auto* srt_aff = aff_sess.manufacturer_affinity("srt");
+  CHECK(srt_aff != nullptr && srt_aff->level == 50);
+
+  // D. Driver Level 1..999 & Multi-Choice Gift Car Rewards.
+  Fm4CareerSession drv_sess;
+  CHECK(drv_sess.driver_level() == 1);
+  const auto offers_lv2 = drv_sess.add_driver_xp(Fm4CareerSession::driver_xp_threshold(2));
+  CHECK(drv_sess.driver_level() == 2);
+  CHECK(offers_lv2.size() == 1u);
+  CHECK(offers_lv2[0].choices.size() >= 3u && offers_lv2[0].choices.size() <= 4u);
+  CHECK(drv_sess.pending_level_offers().size() == 1u);
+
+  const std::string picked_media = offers_lv2[0].choices[1].media_name;
+  std::string claim_err;
+  CHECK(!drv_sess.claim_level_reward_car(99, 2, &claim_err));  // out of range
+  CHECK(drv_sess.claim_level_reward_car(1, 2, &claim_err));
+  CHECK(drv_sess.owns_car(picked_media));
+  CHECK(drv_sess.pending_level_offers().empty());
+  CHECK(!drv_sess.claim_level_reward_car(1, 2, &claim_err));  // already claimed
+
+  // Scale Driver Level all the way to 999!
+  const auto offers_to_999 = drv_sess.add_driver_xp(Fm4CareerSession::driver_xp_threshold(999));
+  CHECK(drv_sess.driver_level() == 999);
+  CHECK(offers_to_999.size() == 997u);  // levels 3..999
+  CHECK(offers_to_999.back().driver_level == 999);
+  CHECK(offers_to_999.back().choices.size() >= 3u && offers_to_999.back().choices.size() <= 4u);
+  CHECK(drv_sess.claim_level_reward_car(0, 999, &claim_err));
+  CHECK(drv_sess.owns_car(offers_to_999.back().choices[0].media_name));
+
+  // E. Rivals Mode: Clean-vs-Dirty Lap Verification, Bounty, Next-Rival Promotion & `.fm4ghost` Round-Trip.
+  CHECK(rivals_lap_beats(125.0, /*clean=*/true, 118.5, /*clean=*/false));   // slower clean ALWAYS beats faster dirty
+  CHECK(!rivals_lap_beats(95.0, /*clean=*/false, 114.2, /*clean=*/true));   // faster dirty NEVER beats clean
+  CHECK(rivals_lap_beats(113.9, /*clean=*/true, 114.2, /*clean=*/true));    // faster clean beats slower clean
+
+  TempDir tmp("career_rivals_save");
+  RivalsGhostRecord ghost{};
+  ghost.event_id = "rivals_alps_a";
+  ghost.track_media = "BerneseAlps";
+  ghost.car_media = "POR_997GT3_07";
+  ghost.lap_time_s = 113.500;
+  ghost.clean_lap = true;
+  ghost.driver_tag = "PLAYER";
+  ghost.samples = {
+      {0.0, 0.0, 0.0, 0.0, 0.0, 35.0, 0.0},
+      {1.0, 40.0, 1.0, 2.0, 0.1, 45.0, 0.05},
+      {2.0, 90.0, 2.0, 6.0, 0.2, 55.0, -0.02},
+  };
+  const fs::path ghost_path = tmp.path / "alps_best.fm4ghost";
+  std::string gerr;
+  CHECK(save_fm4_ghost(ghost_path, ghost, &gerr));
+  RivalsGhostRecord loaded_ghost;
+  CHECK(load_fm4_ghost(ghost_path, loaded_ghost, &gerr));
+  CHECK(loaded_ghost.event_id == ghost.event_id);
+  CHECK(loaded_ghost.track_media == ghost.track_media);
+  CHECK(loaded_ghost.car_media == ghost.car_media);
+  CHECK(loaded_ghost.clean_lap == true);
+  CHECK(std::fabs(loaded_ghost.lap_time_s - 113.500) < 1e-4);
+  CHECK(loaded_ghost.samples.size() == 3u);
+
+  RivalsGhostSample interp{};
+  CHECK(sample_fm4_ghost(loaded_ghost, 0.5, interp));
+  CHECK(std::fabs(interp.x - 20.0) < 1e-4 && std::fabs(interp.speed_ms - 40.0) < 1e-4);
+
+  // Active rival 0 on `rivals_alps_a` is dirty (118.5s); a slower CLEAN lap (119.8s) beats it & promotes to rival 1!
+  const auto* riv0 = career.active_rival("rivals_alps_a");
+  CHECK(riv0 != nullptr && !riv0->clean_lap);
+  const int64_t cr_pre_riv = career.credits();
+  const auto lap0 = career.submit_rivals_lap("rivals_alps_a", 119.800, /*clean=*/true, "POR_997GT3_07", "Porsche");
+  CHECK(lap0.accepted && lap0.new_personal_best && lap0.beat_rival && lap0.promoted_next_rival);
+  CHECK(lap0.bounty_cr_earned == riv0->bounty_cr);
+  CHECK(career.credits() >= cr_pre_riv + riv0->bounty_cr);
+
+  // Active rival 1 is clean (114.2s); a much faster DIRTY lap (101.0s) MUST NOT beat it!
+  const auto* riv1 = career.active_rival("rivals_alps_a");
+  CHECK(riv1 != nullptr && riv1->clean_lap);
+  const auto dirty_try = career.submit_rivals_lap("rivals_alps_a", 101.000, /*clean=*/false, "POR_997GT3_07", "Porsche");
+  CHECK(dirty_try.accepted && !dirty_try.beat_rival && !dirty_try.new_personal_best && dirty_try.bounty_cr_earned == 0);
+
+  // Now submit a CLEAN 113.5s lap with ghost -> beats rival 1, stores ghost, promotes to rival 2!
+  const auto clean_beat =
+      career.submit_rivals_lap("rivals_alps_a", 113.500, /*clean=*/true, "POR_997GT3_07", "Porsche", &loaded_ghost);
+  CHECK(clean_beat.beat_rival && clean_beat.new_personal_best && clean_beat.promoted_next_rival);
+  CHECK(career.best_rivals_ghost("rivals_alps_a") != nullptr);
+  CHECK(career.total_rivals_beaten() == 2);
+
+  // F. FM3 -> FM4 Profile Loyalty Importer (both `fm3_career.txt` and `career.fm3save` key=value + idempotency!).
+  const fs::path fm3_txt_path = tmp.path / "games" / "fm3" / "saves" / "fm3_career.txt";
+  write_text(fm3_txt_path,
+             "shift-fm3-career 1\n"
+             "credits 450000 920000\n"
+             "driver 28 650000 28 100\n");
+
+  Fm4LoyaltyImportResult loy1{};
+  std::string loy_err;
+  const int64_t cr_before_loy = career.credits();
+  const size_t garage_before_loy = career.garage().size();
+  CHECK(career.import_fm3_loyalty(fm3_txt_path, loy1, &loy_err));
+  CHECK(loy1.ok && !loy1.already_imported);
+  CHECK(loy1.fm3_driver_level == 28);
+  CHECK(loy1.bonus_cr_awarded == 280000);  // 28 * 10,000 CR
+  CHECK(loy1.gift_cars_awarded.size() == 4u);  // Lv 1, 5, 10, 25 milestones
+  CHECK(career.loyalty_imported() && career.loyalty_fm3_level() == 28);
+  CHECK(career.credits() == cr_before_loy + 280000);
+  CHECK(career.garage().size() == garage_before_loy + 4u);
+  CHECK(career.owns_car("FER_458Italia_10"));
+
+  // Second import MUST be strictly idempotent (zero duplicate CR or gift cars)!
+  Fm4LoyaltyImportResult loy2{};
+  const int64_t cr_after_loy1 = career.credits();
+  const size_t garage_after_loy1 = career.garage().size();
+  CHECK(career.import_fm3_loyalty(fm3_txt_path, loy2, &loy_err));
+  CHECK(loy2.ok && loy2.already_imported && loy2.bonus_cr_awarded == 0 && loy2.gift_cars_awarded.empty());
+  CHECK(career.credits() == cr_after_loy1);
+  CHECK(career.garage().size() == garage_after_loy1);
+
+  // Also test key=value `career.fm3save` at FM3 Level 50 (awards 500,000 CR + all 5 cars incl. Peugeot 908 LMP1).
+  const fs::path fm3_kv_path = tmp.path / "games" / "fm3" / "saves" / "career.fm3save";
+  write_text(fm3_kv_path, "driver_level=50\ncredits=1250000\n");
+  Fm4CareerSession loy50_sess;
+  Fm4LoyaltyImportResult loy50{};
+  CHECK(loy50_sess.import_fm3_loyalty(fm3_kv_path, loy50, &loy_err));
+  CHECK(loy50.ok && loy50.fm3_driver_level == 50 && loy50.bonus_cr_awarded == 500000);
+  CHECK(loy50.gift_cars_awarded.size() == 5u);
+  CHECK(loy50_sess.owns_car("PEU_908_09"));
+
+  // Also test Lv 1 minimum bonus CR floor (25,000 CR).
+  const fs::path fm3_lv1_path = tmp.path / "lv1.fm3save";
+  write_text(fm3_lv1_path, "driver_level=1\n");
+  Fm4CareerSession loy1_sess;
+  Fm4LoyaltyImportResult loy_min{};
+  CHECK(loy1_sess.import_fm3_loyalty(fm3_lv1_path, loy_min, &loy_err));
+  CHECK(loy_min.ok && loy_min.bonus_cr_awarded == 25000 && loy_min.gift_cars_awarded.size() == 1u);
+
+  // G. Atomic Save/Load Persistence (`games/fm4/saves/career.fm4save`).
+  const fs::path save_path = Fm4CareerSession::default_save_path(tmp.path / "state");
+  CHECK(save_path.filename() == "career.fm4save");
+  std::string save_err;
+  CHECK(career.save(save_path, &save_err));
+  CHECK(fs::exists(save_path));
+  CHECK(!fs::exists(save_path.string() + ".tmp"));
+
+  Fm4CareerSession restored;
+  CHECK(restored.load(save_path, &save_err));
+  CHECK(restored.credits() == career.credits());
+  CHECK(restored.driver_level() == career.driver_level());
+  CHECK(restored.driver_xp() == career.driver_xp());
+  CHECK(restored.world_tour_season() == career.world_tour_season());
+  CHECK(restored.world_tour_stop() == career.world_tour_stop());
+  CHECK(restored.world_tour_races_completed() == career.world_tour_races_completed());
+  CHECK(restored.garage().size() == career.garage().size());
+  CHECK(restored.event_medals().size() == career.event_medals().size());
+  CHECK(restored.event_medal(s1_cards[0].event_id) == Fm4EventMedal::kGold);
+  CHECK(restored.loyalty_imported() == true);
+  CHECK(restored.loyalty_fm3_level() == 28);
+  CHECK(restored.total_rivals_beaten() == 2);
+  const auto* rest_por = restored.manufacturer_affinity("Porsche");
+  const auto* orig_por = career.manufacturer_affinity("Porsche");
+  CHECK(rest_por != nullptr && orig_por != nullptr && rest_por->xp == orig_por->xp &&
+        rest_por->level == orig_por->level);
+  const auto* rest_riv = restored.find_rivals_event("rivals_alps_a");
+  CHECK(rest_riv != nullptr && rest_riv->active_rival_index == 2u && rest_riv->has_player_best &&
+        std::fabs(rest_riv->player_best_time_s - 113.500) < 1e-4);
+}
+
+// -----------------------------------------------------------------------------
 // 5. Optional Local `--corpus` Verification (Env-Gated, Exit 77 When Unset)
 // -----------------------------------------------------------------------------
 int run_corpus() {
@@ -895,6 +1188,7 @@ int main(int argc, char** argv) {
   test_fm4_stfs_mount_priority_and_filtering();
   test_fm4_base_disc_catalog_with_overlays();
   test_fm4_manifests_lighting_and_carbin_probe();
+  test_fm4_career_world_tour_affinity_rivals_loyalty_and_save();
 
   if (g_failures) {
     std::fprintf(stderr, "fm4_gameplay_tests: %d failure(s)\n", g_failures);

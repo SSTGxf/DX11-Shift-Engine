@@ -51,6 +51,10 @@ struct GpuCarPose {
   float brake_glow_rear = 0.0f;
   float active_aero_deploy = 0.0f;
   float steer_wheel_rad = 0.0f;
+  float hood_open = 0.0f;        // [0..1] articulated hood/bonnet open amount
+  float door_left_open = 0.0f;   // [0..1] articulated left door open amount
+  float door_right_open = 0.0f;  // [0..1] articulated right door open amount
+  float trunk_open = 0.0f;       // [0..1] articulated trunk/boot/rear deck open amount
   bool headlights_on = false;
   bool brake_lights_on = false;
   bool reverse_lights_on = false;
@@ -95,6 +99,11 @@ struct LoadedCarStats {
   bool has_real_xds_texture = false;
   bool has_real_wheel_mesh = false;
   bool has_real_brake_mesh = false;
+  bool is_slod = false;
+  bool has_hood_mesh = false;
+  bool has_door_left_mesh = false;
+  bool has_door_right_mesh = false;
+  bool has_trunk_mesh = false;
 };
 
 class MultiGameGpuHost {
@@ -122,7 +131,8 @@ class MultiGameGpuHost {
   bool load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs,
                            const shift::catalog::IRacingCatalog& catalog, std::string_view requested_car,
                            std::string_view default_car, const world::MaterialProfile& mat,
-                           LoadedCarStats& out_stats, size_t& out_asset_index, std::string& error);
+                           LoadedCarStats& out_stats, size_t& out_asset_index, std::string& error,
+                           bool prefer_slod = false);
 
   // Creates & uploads a procedural GT race-car body mesh + 4 wheels + 4 brake rotors
   // via upload_mesh() so non-ForzaTech (FormatFamilyKind::kThirdParty) cartridges render
@@ -238,6 +248,10 @@ class MultiGameGpuHost {
     PbrCarMesh pbr_brake;
     PbrCarMesh pbr_steering_wheel;
     PbrCarMesh pbr_active_wing;
+    PbrCarMesh pbr_hood;
+    PbrCarMesh pbr_door_left;
+    PbrCarMesh pbr_door_right;
+    PbrCarMesh pbr_trunk;
     Renderer::Image body_tex;
     Renderer::Image lights_tex;
     Renderer::Image interior_tex;
