@@ -691,6 +691,157 @@ void test_catalog_fh2_physics_and_ratings() {
   CHECK(!icat.query_car_physics(99999).loaded_from_db);
 }
 
+void test_catalog_cylinders_aspiration_and_oem_paints() {
+  // Synthetic FH2-shaped gamedb with List_Cylinders, List_Aspiration, and Combo_Colors.
+  const auto fh2_db = build_sqlite_bytes(R"SQL(
+    CREATE TABLE RoadTrips (Id INTEGER PRIMARY KEY);
+    CREATE TABLE Perks (Id INTEGER PRIMARY KEY);
+    CREATE TABLE List_Cylinders (Id INTEGER PRIMARY KEY, NumCylinders INTEGER, DisplayName TEXT, IsRotary INTEGER);
+    INSERT INTO List_Cylinders VALUES
+      (1, 4, '4', 0),
+      (2, 5, '5', 0),
+      (3, 6, '6', 0),
+      (4, 8, '8', 0),
+      (5, 10, '10', 0),
+      (6, 12, '12', 0),
+      (7, 16, '16', 0),
+      (8, 2, '2 Rotor', 1),
+      (9, 3, '3 Rotor', 1),
+      (10, 0, 'Electric', 0),
+      (11, 3, '3', 0),
+      (12, 4, '4 Rotor', 1);
+    CREATE TABLE List_Aspiration (Id INTEGER PRIMARY KEY, Name TEXT);
+    INSERT INTO List_Aspiration VALUES
+      (1, 'Natural'),
+      (2, 'Turbo'),
+      (3, 'Twin Turbo'),
+      (4, 'Quad Turbo'),
+      (5, 'DSC'),
+      (6, 'CSC'),
+      (7, 'Both Turbo/SC'),
+      (8, 'None');
+    CREATE TABLE Data_Car (
+      Id INTEGER PRIMARY KEY, Year INTEGER, MakeID INTEGER, DisplayName TEXT, MediaName TEXT,
+      CylinderID INTEGER, AspirationTypeId INTEGER
+    );
+    INSERT INTO Data_Car VALUES
+      (101, 2001, 1, 'Inline-4 NA', 'SYN_I4NA_01', 1, 1),
+      (340, 1987, 2, 'Twin-Turbo V8 Hero', 'SYN_V8TT_87', 4, 3),
+      (333, 2002, 2, 'NA V12 Supercar', 'SYN_V12NA_02', 6, 1),
+      (404, 1997, 3, 'Rotary Coupe', 'SYN_ROT2_97', 8, 1),
+      (505, 2013, 4, 'Supercharged V8', 'SYN_V8SC_13', 4, 5),
+      (606, 2014, 5, 'Electric Roadster', 'SYN_EV_14', 10, 8);
+    CREATE TABLE Combo_Colors (
+      ID INTEGER PRIMARY KEY, Ordinal INTEGER, Sequence INTEGER, Metallic INTEGER, RGB INTEGER,
+      BaseTexture TEXT, DamageTexture TEXT, ColorClassId INTEGER
+    );
+    INSERT INTO Combo_Colors VALUES
+      (1, 340, 3, 1, 1056816, '', '', 1),
+      (2, 340, 1, 0, 12582912, '', '', 1),
+      (3, 340, 2, 1, 16766720, '', '', 1),
+      (4, 340, 0, 0, NULL, 'livery.xds', '', 1),
+      (5, 333, 1, 0, 12582912, '', '', 1),
+      (6, 333, 2, 1, 0, '', '', 1);
+  )SQL");
+
+  shift::catalog::ForzaSqliteCatalog cat;
+  std::string err;
+  CHECK(cat.open_bytes(fh2_db, "", &err));
+  const shift::catalog::IRacingCatalog& icat = cat;
+
+  // 4N
+  const auto* c_4n = icat.find_car(101);
+  CHECK(c_4n != nullptr);
+  CHECK(c_4n->cylinder_count == 4 && !c_4n->is_rotary && c_4n->aspiration_code == 'N');
+  CHECK(!c_4n->has_oem_paint);
+  CHECK(icat.query_car_oem_paints(101).empty());
+
+  // 8T + 0x00C00000 Rosso Corsa hero paint (lowest non-null Sequence=1, non-metallic) + 3 swatches
+  const auto* c_8t = icat.find_car(340);
+  CHECK(c_8t != nullptr);
+  CHECK(c_8t->cylinder_count == 8 && !c_8t->is_rotary && c_8t->aspiration_code == 'T');
+  CHECK(c_8t->has_oem_paint);
+  CHECK(!c_8t->oem_paint_metallic);
+  CHECK(std::fabs(c_8t->oem_paint_rgb[0] - (192.0f / 255.0f)) < 1e-4f);
+  CHECK(std::fabs(c_8t->oem_paint_rgb[1] - 0.0f) < 1e-4f);
+  CHECK(std::fabs(c_8t->oem_paint_rgb[2] - 0.0f) < 1e-4f);
+
+  const auto swatches_340 = icat.query_car_oem_paints(340);
+  CHECK(swatches_340.size() == 3);
+  if (swatches_340.size() == 3) {
+    CHECK(swatches_340[0].sequence == 1 && !swatches_340[0].metallic);
+    CHECK(std::fabs(swatches_340[0].rgb[0] - (192.0f / 255.0f)) < 1e-4f);
+    CHECK(std::fabs(swatches_340[0].rgb[1] - 0.0f) < 1e-4f);
+    CHECK(std::fabs(swatches_340[0].rgb[2] - 0.0f) < 1e-4f);
+
+    CHECK(swatches_340[1].sequence == 2 && swatches_340[1].metallic);
+    CHECK(std::fabs(swatches_340[1].rgb[0] - 1.0f) < 1e-4f);
+    CHECK(std::fabs(swatches_340[1].rgb[1] - (215.0f / 255.0f)) < 1e-4f);
+    CHECK(std::fabs(swatches_340[1].rgb[2] - 0.0f) < 1e-4f);
+
+    CHECK(swatches_340[2].sequence == 3 && swatches_340[2].metallic);
+    CHECK(std::fabs(swatches_340[2].rgb[0] - (16.0f / 255.0f)) < 1e-4f);
+    CHECK(std::fabs(swatches_340[2].rgb[1] - (32.0f / 255.0f)) < 1e-4f);
+    CHECK(std::fabs(swatches_340[2].rgb[2] - (48.0f / 255.0f)) < 1e-4f);
+  }
+
+  // 12N + 0x00C00000 hero paint + pure black (0x00000000) secondary swatch
+  const auto* c_12n = icat.find_car(333);
+  CHECK(c_12n != nullptr);
+  CHECK(c_12n->cylinder_count == 12 && !c_12n->is_rotary && c_12n->aspiration_code == 'N');
+  CHECK(c_12n->has_oem_paint && !c_12n->oem_paint_metallic);
+  CHECK(std::fabs(c_12n->oem_paint_rgb[0] - (192.0f / 255.0f)) < 1e-4f);
+  const auto swatches_333 = icat.query_car_oem_paints(333);
+  CHECK(swatches_333.size() == 2);
+  if (swatches_333.size() == 2) {
+    CHECK(swatches_333[1].sequence == 2 && swatches_333[1].metallic);
+    CHECK(swatches_333[1].rgb[0] == 0.0f && swatches_333[1].rgb[1] == 0.0f && swatches_333[1].rgb[2] == 0.0f);
+  }
+
+  // 2RN (2-rotor rotary, naturally aspirated), 8S (DSC supercharged), and 0N (electric)
+  const auto* c_2rn = icat.find_car(404);
+  CHECK(c_2rn != nullptr);
+  CHECK(c_2rn->cylinder_count == 2 && c_2rn->is_rotary && c_2rn->aspiration_code == 'N');
+
+  const auto* c_8s = icat.find_car(505);
+  CHECK(c_8s != nullptr);
+  CHECK(c_8s->cylinder_count == 8 && !c_8s->is_rotary && c_8s->aspiration_code == 'S');
+
+  const auto* c_ev = icat.find_car(606);
+  CHECK(c_ev != nullptr);
+  CHECK(c_ev->cylinder_count == 0 && !c_ev->is_rotary && c_ev->aspiration_code == 'N');
+
+  // Fallback mapping when List_Cylinders / List_Aspiration tables are absent.
+  const auto fallback_db = build_sqlite_bytes(R"SQL(
+    CREATE TABLE Data_Car (
+      Id INTEGER PRIMARY KEY, DisplayName TEXT, MediaName TEXT,
+      CylinderID INTEGER, AspirationTypeId INTEGER
+    );
+    INSERT INTO Data_Car VALUES
+      (1, 'FB 4N', 'SYN_FB4N', 1, 1),
+      (2, 'FB 8T', 'SYN_FB8T', 4, 3),
+      (3, 'FB 12N', 'SYN_FB12N', 6, 1),
+      (4, 'FB 2RN', 'SYN_FB2RN', 8, 1),
+      (5, 'FB 8S', 'SYN_FB8S', 4, 6),
+      (6, 'FB 4RT', 'SYN_FB4RT', 12, 7);
+  )SQL");
+  shift::catalog::ForzaSqliteCatalog fb_cat;
+  CHECK(fb_cat.open_bytes(fallback_db, "", &err));
+  CHECK(fb_cat.find_car(1)->cylinder_count == 4 && !fb_cat.find_car(1)->is_rotary &&
+        fb_cat.find_car(1)->aspiration_code == 'N');
+  CHECK(fb_cat.find_car(2)->cylinder_count == 8 && !fb_cat.find_car(2)->is_rotary &&
+        fb_cat.find_car(2)->aspiration_code == 'T');
+  CHECK(fb_cat.find_car(3)->cylinder_count == 12 && !fb_cat.find_car(3)->is_rotary &&
+        fb_cat.find_car(3)->aspiration_code == 'N');
+  CHECK(fb_cat.find_car(4)->cylinder_count == 2 && fb_cat.find_car(4)->is_rotary &&
+        fb_cat.find_car(4)->aspiration_code == 'N');
+  CHECK(fb_cat.find_car(5)->cylinder_count == 8 && !fb_cat.find_car(5)->is_rotary &&
+        fb_cat.find_car(5)->aspiration_code == 'S');
+  CHECK(fb_cat.find_car(6)->cylinder_count == 4 && fb_cat.find_car(6)->is_rotary &&
+        fb_cat.find_car(6)->aspiration_code == 'T');
+  CHECK(fb_cat.query_car_oem_paints(1).empty());
+}
+
 void test_pillar1_carbin_fev_xma_mlp_saves_mods() {
   // 1. ARCH-12: Synthetic FM3 carbin (part_marker == 2, 16-byte FLOAT16_4 vertices).
   {
@@ -2952,6 +3103,7 @@ int main(int argc, char** argv) {
   test_setup_fingerprinting();
   test_catalog_and_parameterized_restrictions();
   test_catalog_fh2_physics_and_ratings();
+  test_catalog_cylinders_aspiration_and_oem_paints();
   test_pillar1_carbin_fev_xma_mlp_saves_mods();
   test_pillar3_world_backends_and_cartridges();
   test_pillar2_motorsport_physics_tuning_ai_pits();

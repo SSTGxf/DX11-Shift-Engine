@@ -355,6 +355,22 @@ void populate_procedural_vfx_library(world::ParticleLibrary& lib) {
   }
 }
 
+std::array<float, 3> resolve_oem_paint_for_car(const shift::catalog::IRacingCatalog* catalog,
+                                               std::string_view media_name,
+                                               std::array<float, 3> fallback) {
+  if (!catalog || media_name.empty()) return fallback;
+  std::string lookup(media_name);
+  if (lower_ascii(lookup).ends_with("_slod") && lookup.size() > 5u) {
+    lookup.resize(lookup.size() - 5u);
+  }
+  if (const auto* cc = catalog->find_car_by_media(lookup)) {
+    if (cc->has_oem_paint) {
+      return cc->oem_paint_rgb;
+    }
+  }
+  return fallback;
+}
+
 bool apply_catalog_physics_to_car_params(const shift::catalog::IRacingCatalog& catalog, std::string_view media_name,
                                          drive::CarParams& params, double& out_offroad_grip, double& out_offroad_power,
                                          std::string_view badge = "SHIFT", double* out_offroad_front_grip = nullptr,
@@ -2519,46 +2535,50 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
 
   // Bottom-right Tachometer: authentic FH2 retail dial sprites (Hud/Dials/*) when available,
   // falling back to the generic DigitalGauge RTT card on non-FH2 titles or missing dial sprites.
-  shift::ui::DigitalGaugeTelemetry tel{};
-  tel.rpm = float(vehicle.rpm());
-  tel.redline_rpm = float(vehicle.params().redline_rpm);
-  tel.speed_kmh = float(std::fabs(vehicle.speed()) * 3.6);
-  tel.metric_units = metric_units;
-  tel.gear = vehicle.gear();
-  tel.fuel_norm = float(consumables.fuel_fraction());
-  tel.lap = player_prog ? int(player_prog->lap) : 1;
-  tel.total_laps = (minimap_line != nullptr) ? 3 : 1;
-  tel.lap_time_s = float(vehicle.time());
+  // Never draw the driving tachometer or assists strip in showroom mode.
+  if (!mode_overlay.is_showroom) {
+    shift::ui::DigitalGaugeTelemetry tel{};
+    tel.rpm = float(vehicle.rpm());
+    tel.redline_rpm = float(vehicle.params().redline_rpm);
+    tel.speed_kmh = float(std::fabs(vehicle.speed()) * 3.6);
+    tel.metric_units = metric_units;
+    tel.gear = vehicle.gear();
+    tel.fuel_norm = float(consumables.fuel_fraction());
+    tel.lap = player_prog ? int(player_prog->lap) : 1;
+    tel.total_laps = (minimap_line != nullptr) ? 3 : 1;
+    tel.lap_time_s = float(vehicle.time());
 
-  const bool used_fh2_tach =
-      is_fh2 && (ui4_host != nullptr) &&
-      ui4_host->render_fh2_retail_tachometer(&renderer, ui_bridge, tel.rpm, tel.redline_rpm, tel.speed_kmh, tel.gear,
-                                             mode_overlay.abs_active, mode_overlay.tcs_active, fb_w, fb_h, out_ui);
+    const bool used_fh2_tach =
+        is_fh2 && (ui4_host != nullptr) &&
+        ui4_host->render_fh2_retail_tachometer(&renderer, ui_bridge, tel.rpm, tel.redline_rpm, tel.speed_kmh, tel.gear,
+                                               mode_overlay.abs_active, mode_overlay.tcs_active, fb_w, fb_h, out_ui);
 
-  const float gw = std::clamp(vw * 0.24f, 196.0f, 256.0f);
-  const float gh = gw * 0.5f;
-  if (!used_fh2_tach) {
-    const size_t gauge_start_idx = out_ui.items().size();
-    gauge_host.append_hud_widget(&renderer, ui_bridge, tel, vw - pad - gw, vh - pad - gh, gw, gh, out_ui);
-    out_ui.scale_from(gauge_start_idx, ui_scale);
-  }
+    const float gw = std::clamp(vw * 0.24f, 196.0f, 256.0f);
+    const float gh = gw * 0.5f;
+    if (!used_fh2_tach) {
+      const size_t gauge_start_idx = out_ui.items().size();
+      gauge_host.append_hud_widget(&renderer, ui_bridge, tel, vw - pad - gw, vh - pad - gh, gw, gh, out_ui);
+      out_ui.scale_from(gauge_start_idx, ui_scale);
+    }
 
-  // Compact Assist & Braking-Line indicator strip right above the tachometer/gauge (auto-sized, never clips).
-  if (!mode_overlay.assist_badge.empty()) {
-    const size_t assist_start_idx = out_ui.items().size();
-    ui::TextStyle ast{};
-    ast.font = ui::Font::kD;
-    ast.size = 9.0f;
-    ast.color = ui::rgba(220, 236, 250, 240);
-    const float aw = std::clamp(std::max(gw, ui::List::measure(mode_overlay.assist_badge, ast) + 24.0f), gw, vw * 0.45f);
-    const float ah = 22.0f;
-    const float ax = vw - pad - aw;
-    const float tach_clear_h = used_fh2_tach ? 228.0f : gh;
-    const float ay = vh - pad - tach_clear_h - ah - 6.0f;
-    out_ui.rect(ax, ay, ax + aw, ay + ah, ui::rgba(14, 18, 25, 212), 4.0f);
-    out_ui.rect(ax + aw - 4.0f, ay, ax + aw, ay + ah, accent, 2.0f);
-    out_ui.text(ax + 10.0f, ay + 5.5f, mode_overlay.assist_badge, ast);
-    out_ui.scale_from(assist_start_idx, ui_scale);
+    // Compact Assist & Braking-Line indicator strip right above the tachometer/gauge (auto-sized, never clips).
+    if (!mode_overlay.assist_badge.empty()) {
+      const size_t assist_start_idx = out_ui.items().size();
+      ui::TextStyle ast{};
+      ast.font = ui::Font::kD;
+      ast.size = 9.0f;
+      ast.color = ui::rgba(220, 236, 250, 240);
+      const float aw =
+          std::clamp(std::max(gw, ui::List::measure(mode_overlay.assist_badge, ast) + 24.0f), gw, vw * 0.45f);
+      const float ah = 22.0f;
+      const float ax = vw - pad - aw;
+      const float tach_clear_h = used_fh2_tach ? 228.0f : gh;
+      const float ay = vh - pad - tach_clear_h - ah - 6.0f;
+      out_ui.rect(ax, ay, ax + aw, ay + ah, ui::rgba(14, 18, 25, 212), 4.0f);
+      out_ui.rect(ax + aw - 4.0f, ay, ax + aw, ay + ah, accent, 2.0f);
+      out_ui.text(ax + 10.0f, ay + 5.5f, mode_overlay.assist_badge, ast);
+      out_ui.scale_from(assist_start_idx, ui_scale);
+    }
   }
 }
 
@@ -3021,7 +3041,13 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   if (showroom_mode) {
     const auto& sp = backend->manifest().default_spawn;
     showroom_cam.set_anchor(sp[0], backend->floor_y(), sp[2]);
-    (void)showroom_cam.load_from_vfs(vfs, game_id, cfg.cam_seq, cfg.cam_preset);
+    std::string room_cam_seq = cfg.cam_seq;
+    if (room_cam_seq.empty() && is_fh2) {
+      const std::string room_lo = lower_ascii(showroom_room);
+      if (room_lo == "uiworkshop") room_cam_seq = "WorkshopCams.xml";
+      else if (room_lo == "uipaintshop") room_cam_seq = "HomeSpaceCams";
+    }
+    (void)showroom_cam.load_from_vfs(vfs, game_id, room_cam_seq, cfg.cam_preset);
     std::printf("[%s] showroom-cam: %s (seqs=%zu presets=%zu anchor=%.1f,%.2f,%.1f)\n", badge.c_str(),
                 showroom_cam.status_label().c_str(), showroom_cam.sequence_count(), showroom_cam.preset_count(), sp[0],
                 backend->floor_y(), sp[2]);
@@ -3179,7 +3205,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     if (const auto* found = catalog->find_car_by_media(chosen_car)) {
       chosen_car = found->media_name;
     }
-    if (!gpu_host.upload_procedural_car(chosen_car, mat_profile.default_hero_paint, car_stats, player_asset_idx, err)) {
+    const std::array<float, 3> init_proc_paint =
+        resolve_oem_paint_for_car(catalog.get(), chosen_car, mat_profile.default_hero_paint);
+    if (!gpu_host.upload_procedural_car(chosen_car, init_proc_paint, car_stats, player_asset_idx, err)) {
       std::fprintf(stderr, "carview(%s): procedural car GPU upload failed: %s\n", game_id.c_str(), err.c_str());
       return 1;
     }
@@ -3202,7 +3230,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   // Optional 1,000-layer vinyl livery compositor bake (--livery <motorsport|horizon|gulf|file>, ARCH-27 / FM3-30).
   bool has_livery_base_paint = false;
-  std::array<float, 3> livery_base_paint = mat_profile.default_hero_paint;
+  std::array<float, 3> livery_base_paint =
+      resolve_oem_paint_for_car(catalog.get(), car_stats.media_name, mat_profile.default_hero_paint);
   if (!cfg.livery_preset.empty()) {
     cars::livery::LiveryDocument ldoc;
     bool loaded_doc = false;
@@ -3311,6 +3340,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   // 5. Build 1-car showroom or multi-car (up to 16) race grid with RaceDirector + UnifiedSplineAiBrain + Consumables!
   const size_t total_cars = showroom_mode ? 1u : (1u + size_t(std::clamp(cfg.ai_count, 0, 15)));
   std::vector<size_t> car_asset_indices(total_cars, player_asset_idx);
+  std::vector<std::string> car_media_names(total_cars, car_stats.media_name);
   if (!showroom_mode && total_cars > 1 && !swappable_cars.empty()) {
     const size_t max_rivals = std::min(total_cars - 1u, is_fm4 ? size_t(11) : size_t(7));
     const std::string player_media_lo = lower_ascii(car_stats.media_name);
@@ -3353,25 +3383,31 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     append_spaced(any_pool);
 
     std::vector<size_t> rival_assets;
+    std::vector<std::string> rival_media_names;
     rival_assets.reserve(max_rivals);
+    rival_media_names.reserve(max_rivals);
     for (const auto& cname : rival_candidates) {
       if (rival_assets.size() >= max_rivals) break;
       LoadedCarStats rival_stats{};
       size_t rival_idx = player_asset_idx;
       std::string rival_err;
       const size_t paint_slot = rival_assets.size() + 1u;
+      const std::array<float, 3> rival_paint =
+          resolve_oem_paint_for_car(catalog.get(), cname, kGridPaints[paint_slot % kGridPaints.size()]);
       const bool ok = is_third_party
-                          ? gpu_host.upload_procedural_car(cname, kGridPaints[paint_slot % kGridPaints.size()],
-                                                           rival_stats, rival_idx, rival_err)
+                          ? gpu_host.upload_procedural_car(cname, rival_paint, rival_stats, rival_idx, rival_err)
                           : gpu_host.load_and_upload_car(vfs, *catalog, cname, default_car, mat_profile, rival_stats,
                                                          rival_idx, rival_err);
       if (!ok || rival_idx == player_asset_idx) continue;
       if (std::find(rival_assets.begin(), rival_assets.end(), rival_idx) != rival_assets.end()) continue;
       rival_assets.push_back(rival_idx);
+      rival_media_names.push_back(rival_stats.media_name.empty() ? cname : rival_stats.media_name);
     }
     for (size_t i = 1; i < total_cars; ++i) {
       if (!rival_assets.empty()) {
-        car_asset_indices[i] = rival_assets[(i - 1u) % rival_assets.size()];
+        const size_t slot = (i - 1u) % rival_assets.size();
+        car_asset_indices[i] = rival_assets[slot];
+        car_media_names[i] = rival_media_names[slot];
       }
     }
     std::vector<size_t> unique_models;
@@ -3490,8 +3526,15 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   uint64_t uploaded_world_gen = backend->visual_generation();
   for (size_t i = 0; i < total_cars; ++i) {
-    car_paints[i] = (i == 0) ? (has_livery_base_paint ? livery_base_paint : mat_profile.default_hero_paint)
-                             : kGridPaints[i % kGridPaints.size()];
+    if (i == 0) {
+      car_paints[i] = has_livery_base_paint
+                          ? livery_base_paint
+                          : resolve_oem_paint_for_car(catalog.get(), car_stats.media_name,
+                                                      mat_profile.default_hero_paint);
+    } else {
+      car_paints[i] = resolve_oem_paint_for_car(catalog.get(), car_media_names[i],
+                                                kGridPaints[i % kGridPaints.size()]);
+    }
     double gy = grid[i].y;
     double hit_y = 0.0;
     if (backend->collision().sample_height(grid[i].x, grid[i].z, hit_y)) gy = hit_y;
@@ -3502,6 +3545,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     if (showroom_mode && i == 0) {
       const drive::Vec3 sp_settled = veh->position();
       showroom_cam.set_anchor(float(sp_settled.x), float(gy), float(sp_settled.z));
+      std::printf("[%s] showroom: room=%s car=%s paint=(%.2f,%.2f,%.2f)\n", badge.c_str(), showroom_room.c_str(),
+                  car_stats.media_name.c_str(), car_paints[0][0], car_paints[0][1], car_paints[0][2]);
     }
     drive::init_consumables(consumables[i], base_params, tuning, 55.0);
     vehicles.push_back(std::move(veh));
@@ -3541,6 +3586,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   std::vector<uint8_t> prev_board_smashed;
   std::vector<size_t> traffic_asset_indices;
   std::vector<size_t> drivatar_asset_indices;
+  std::vector<std::string> traffic_asset_media;
+  std::vector<std::string> drivatar_asset_media;
   Fh2RoadAiSystem fh2_road_ai;
   std::vector<Fh2SpeedTrapInstance> fh2_speed_traps;
   std::vector<BoardDebrisParticle> board_debris;
@@ -3895,7 +3942,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         }
       }
 
-      auto fill_pool = [&](std::vector<size_t>& dst, const std::vector<size_t>& avoid,
+      auto fill_pool = [&](std::vector<size_t>& dst, std::vector<std::string>& dst_media,
+                           const std::vector<size_t>& avoid,
                            const std::vector<std::string>& primary, const std::vector<std::string>& secondary,
                            size_t target_count) {
         auto try_from = [&](const std::vector<std::string>& src) {
@@ -3914,6 +3962,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
             if (std::find(dst.begin(), dst.end(), tidx) != dst.end()) continue;
             if (std::find(avoid.begin(), avoid.end(), tidx) != avoid.end()) continue;
             dst.push_back(tidx);
+            dst_media.push_back(tstats.media_name.empty() ? src[k] : tstats.media_name);
           }
         };
         try_from(primary);
@@ -3921,13 +3970,25 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         try_from(swappable_cars);
       };
 
-      fill_pool(traffic_asset_indices, {}, road_cands, general_cands, 5u);
-      fill_pool(drivatar_asset_indices, traffic_asset_indices, sport_cands, general_cands, 5u);
+      fill_pool(traffic_asset_indices, traffic_asset_media, {}, road_cands, general_cands, 5u);
+      fill_pool(drivatar_asset_indices, drivatar_asset_media, traffic_asset_indices, sport_cands, general_cands, 5u);
       // Clean fallback if disc has a tiny car catalog so every slot still uses a real disc .carbin mesh.
-      if (traffic_asset_indices.empty()) traffic_asset_indices = drivatar_asset_indices;
-      if (drivatar_asset_indices.empty()) drivatar_asset_indices = traffic_asset_indices;
-      if (traffic_asset_indices.empty()) traffic_asset_indices.push_back(player_asset_idx);
-      if (drivatar_asset_indices.empty()) drivatar_asset_indices.push_back(player_asset_idx);
+      if (traffic_asset_indices.empty()) {
+        traffic_asset_indices = drivatar_asset_indices;
+        traffic_asset_media = drivatar_asset_media;
+      }
+      if (drivatar_asset_indices.empty()) {
+        drivatar_asset_indices = traffic_asset_indices;
+        drivatar_asset_media = traffic_asset_media;
+      }
+      if (traffic_asset_indices.empty()) {
+        traffic_asset_indices.push_back(player_asset_idx);
+        traffic_asset_media.push_back(car_stats.media_name);
+      }
+      if (drivatar_asset_indices.empty()) {
+        drivatar_asset_indices.push_back(player_asset_idx);
+        drivatar_asset_media.push_back(car_stats.media_name);
+      }
       std::printf("[%s] traffic-cars: loaded=%zu traffic + %zu drivatar distinct models\n", badge.c_str(),
                   traffic_asset_indices.size(), drivatar_asset_indices.size());
     }
@@ -4339,15 +4400,20 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     sync_fh2_shell_and_map_state();
     sync_fh2_map_selection_to_hub(active_fh2_hub_name());
 
+    constexpr size_t kMaxShellCars = 600u;
     std::vector<ShellCarEntry> shell_cars;
     const std::string active_media_lo = lower_ascii(car_stats.media_name);
     if (catalog) {
+      shell_cars.reserve(std::min<size_t>(catalog->cars().size(), kMaxShellCars));
       for (const auto& c : catalog->cars()) {
         if (c.media_name.empty()) continue;
-        const bool is_active = (lower_ascii(c.media_name) == active_media_lo);
-        if (!is_active && shell_cars.size() >= 32) continue;
+        const std::string media_lo = lower_ascii(c.media_name);
+        if (media_lo == "null") continue;
+        const bool is_active = (media_lo == active_media_lo);
+        if (!is_active && (!c.selectable || !c.drivable)) continue;
+        if (!is_active && shell_cars.size() >= kMaxShellCars) continue;
         if (!is_third_party) {
-          const std::string zp = "media/cars/" + lower_ascii(c.media_name) + ".zip";
+          const std::string zp = "media/cars/" + media_lo + ".zip";
           if (!vfs.exists(zp)) continue;
         }
         ShellCarEntry e{};
@@ -4535,54 +4601,127 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
   }
 
-  // Lazy + pre-warmed real disc .xds artwork (title logo, car thumbnails, manufacturer badges) for MultiGameShell.
+  // Strictly lazy real disc .xds artwork (title logo, car thumbnails, manufacturer badges) for MultiGameShell.
+  // Only resolves the active car and the visible garage/autoshow slice (respecting make & owned filters)
+  // so 216+ car catalogs boot in <1 s and never overflow the 2048x2048 GPU UI atlas region.
   std::vector<bool> shell_art_loaded(game_shell.catalog_car_count(), false);
-  auto ensure_shell_car_artwork = [&](size_t idx) {
-    if (is_third_party || idx >= game_shell.catalog_car_count()) return;
+  size_t last_shell_atlas_count = 0;
+  auto ensure_fh2_title_logo = [&]() {
+    if (!is_fh2) return;
+    const Ui4AtlasSlot logo_slot = ui_bridge.resolve_horizon_sprite(&renderer, vfs, "E3/LogoMedium.xds", 256);
+    if (logo_slot.valid && logo_slot.h > 0) {
+      game_shell.set_title_logo(logo_slot.uv, float(logo_slot.w) / float(logo_slot.h));
+    }
+  };
+  auto ensure_shell_car_artwork = [&](size_t idx) -> bool {
+    if (is_third_party || idx >= game_shell.catalog_car_count()) return false;
     if (idx >= shell_art_loaded.size()) shell_art_loaded.resize(game_shell.catalog_car_count(), false);
-    if (shell_art_loaded[idx]) return;
+    if (shell_art_loaded[idx]) return false;
+    const size_t before_count = ui_bridge.cached_texture_count();
     shell_art_loaded[idx] = true;
     const ShellCarEntry* car = game_shell.catalog_car(idx);
-    if (!car) return;
+    if (!car) return false;
     const Ui4AtlasSlot thumb = ui_bridge.resolve_car_thumbnail(&renderer, vfs, car->ordinal, car->media_name, 256);
     const Ui4AtlasSlot make_logo = ui_bridge.resolve_manufacturer_logo(&renderer, vfs, car->make_name, 128);
     game_shell.set_car_artwork(idx, thumb.uv, thumb.valid, make_logo.uv, make_logo.valid);
+    const size_t after_count = ui_bridge.cached_texture_count();
+    const bool evicted = (after_count < before_count) || (after_count < last_shell_atlas_count);
+    last_shell_atlas_count = after_count;
+    return evicted;
   };
   auto ensure_shell_visible_artwork = [&]() {
     if (is_third_party) return;
     const size_t total = game_shell.catalog_car_count();
     if (total == 0) return;
-    ensure_shell_car_artwork(0);
-    if (const ShellCarEntry* active = game_shell.active_car()) {
-      const std::string active_lo = lower_ascii(active->media_name);
-      for (size_t i = 0; i < total; ++i) {
-        if (const ShellCarEntry* c = game_shell.catalog_car(i); c && lower_ascii(c->media_name) == active_lo) {
-          ensure_shell_car_artwork(i);
-          break;
+
+    auto resolve_visible_pass = [&]() -> bool {
+      bool evicted = false;
+      if (ui_bridge.cached_texture_count() < last_shell_atlas_count) {
+        std::fill(shell_art_loaded.begin(), shell_art_loaded.end(), false);
+        ensure_fh2_title_logo();
+        last_shell_atlas_count = ui_bridge.cached_texture_count();
+      }
+
+      if (const ShellCarEntry* active = game_shell.active_car()) {
+        const std::string active_lo = lower_ascii(active->media_name);
+        for (size_t i = 0; i < total; ++i) {
+          if (const ShellCarEntry* c = game_shell.catalog_car(i); c && lower_ascii(c->media_name) == active_lo) {
+            if (ensure_shell_car_artwork(i)) evicted = true;
+            break;
+          }
+        }
+      } else {
+        if (ensure_shell_car_artwork(0)) evicted = true;
+      }
+
+      const ShellScreen scr = game_shell.active_screen();
+      if (scr == ShellScreen::kGarage || scr == ShellScreen::kMainMenu) {
+        auto norm_shell_make = [](std::string_view s) {
+          std::string out;
+          out.reserve(s.size());
+          for (char ch : s) {
+            const unsigned char uc = static_cast<unsigned char>(ch);
+            if (ch == '|') {
+              out.push_back('-');
+            } else if (ch == '\t' || ch == '\r' || ch == '\n') {
+              out.push_back(' ');
+            } else if (uc >= 32u && uc <= 126u) {
+              if (ch == '~' || ch == '^' || ch == '`') out.push_back('-');
+              else if (ch == '{' || ch == '}') out.push_back(' ');
+              else out.push_back(static_cast<char>(std::toupper(uc)));
+            }
+          }
+          return out;
+        };
+        const std::string make_filter = game_shell.garage_make_filter();
+        const bool filter_active = (!make_filter.empty() && make_filter != "ALL");
+        const bool owned_only = !game_shell.garage_buy_mode();
+        auto matches_make = [&](const ShellCarEntry& c) {
+          if (!filter_active) return true;
+          return norm_shell_make(c.make_name) == make_filter;
+        };
+
+        std::vector<size_t> vis;
+        vis.reserve(total);
+        if (owned_only) {
+          for (size_t i = 0; i < total; ++i) {
+            if (const ShellCarEntry* c = game_shell.catalog_car(i); c && c->owned && matches_make(*c)) {
+              vis.push_back(i);
+            }
+          }
+        }
+        if (vis.empty() && (!owned_only || !filter_active)) {
+          for (size_t i = 0; i < total; ++i) {
+            if (const ShellCarEntry* c = game_shell.catalog_car(i); c && matches_make(*c)) {
+              vis.push_back(i);
+            }
+          }
+        }
+        if (!vis.empty()) {
+          const size_t cur = std::min(game_shell.garage_cursor(), vis.size() - 1u);
+          const size_t lo = (cur > 4u) ? (cur - 4u) : 0u;
+          const size_t hi = std::min(vis.size(), cur + 9u);
+          for (size_t vi = lo; vi < hi; ++vi) {
+            if (ensure_shell_car_artwork(vis[vi])) evicted = true;
+          }
         }
       }
-    }
-    const ShellScreen scr = game_shell.active_screen();
-    if (scr == ShellScreen::kGarage || scr == ShellScreen::kMainMenu) {
-      const size_t cur = std::min(game_shell.garage_cursor(), total - 1u);
-      const size_t lo = (cur > 6u) ? (cur - 6u) : 0u;
-      const size_t hi = std::min(total, cur + 7u);
-      for (size_t i = lo; i < hi; ++i) {
-        ensure_shell_car_artwork(i);
-      }
+      return evicted;
+    };
+
+    if (resolve_visible_pass()) {
+      // Atlas shelf wrapped during this pass: invalidate cached flags and re-resolve only the visible slice.
+      std::fill(shell_art_loaded.begin(), shell_art_loaded.end(), false);
+      ensure_fh2_title_logo();
+      last_shell_atlas_count = ui_bridge.cached_texture_count();
+      (void)resolve_visible_pass();
     }
   };
   if (is_fh2) {
-    const Ui4AtlasSlot logo_slot = ui_bridge.resolve_horizon_sprite(&renderer, vfs, "E3/LogoMedium.xds", 256);
-    if (logo_slot.valid && logo_slot.h > 0) {
-      game_shell.set_title_logo(logo_slot.uv, float(logo_slot.w) / float(logo_slot.h));
-    }
+    ensure_fh2_title_logo();
   }
   if (!is_third_party) {
-    const size_t preload_count = std::min<size_t>(game_shell.catalog_car_count(), 14u);
-    for (size_t i = 0; i < preload_count; ++i) {
-      ensure_shell_car_artwork(i);
-    }
+    last_shell_atlas_count = ui_bridge.cached_texture_count();
     ensure_shell_visible_artwork();
   }
 
@@ -4946,7 +5085,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           }
         }
         if (lat_slip > 0.18) {
-          const bool handbrake_drift = (vehicles[0]->shaped_input().handbrake > 0.25);
+          const bool handbrake_drift = vehicles[0]->shaped_input().handbrake;
           fh2_skill_chain.award(handbrake_drift ? "E-DRIFT" : "DRIFT", handbrake_drift ? 350 : 250,
                                 handbrake_drift ? 0.25 : 0.20, max_base_mult);
           fh2_skill_chain.drift_tick_cd = 0.90f;
@@ -5065,9 +5204,28 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   };
 
   MultiGameAudioHost audio_host;
+  auto load_engine_audio_for_car = [&](std::string_view media_name, double redline_rpm) -> bool {
+    int cylinder_count = 0;
+    char aspiration_code = 'N';
+    bool is_rotary = false;
+    if (catalog && !media_name.empty()) {
+      std::string lookup(media_name);
+      if (lower_ascii(lookup).ends_with("_slod") && lookup.size() > 5u) {
+        lookup.resize(lookup.size() - 5u);
+      }
+      if (const auto* c = catalog->find_car_by_media(lookup)) {
+        cylinder_count = static_cast<int>(c->cylinder_count);
+        if (c->aspiration_code != '\0') {
+          aspiration_code = c->aspiration_code;
+        }
+        is_rotary = c->is_rotary;
+      }
+    }
+    return audio_host.load_car_engine_bank(media_name, redline_rpm, cylinder_count, aspiration_code, is_rotary);
+  };
   const bool start_muted = !cfg.sound;
   if (audio_host.init(vfs, game_id, start_muted, cfg.headless, nullptr)) {
-    (void)audio_host.load_car_engine_bank(car_stats.media_name, vehicles[0]->params().redline_rpm);
+    (void)load_engine_audio_for_car(car_stats.media_name, vehicles[0]->params().redline_rpm);
     std::printf("[%s] audio-live: device=%d tracks=%zu muted=%d real_xma_engine=%d bank=%s loops=%zu now=%s\n",
                 badge.c_str(), audio_host.device_active() ? 1 : 0, audio_host.discovered_track_count(),
                 audio_host.muted() ? 1 : 0, audio_host.using_real_xma_engine() ? 1 : 0,
@@ -5238,15 +5396,24 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         append_fh2_road_car(t.position, t.orientation, t.steer_angle, t.wheel_spin, t.braking, aidx, t.paint);
       }
 
-      // 6 roaming Horizon Drivatars (5 distinct real .carbin sports/supercars + vivid paints).
+      // 6 roaming Horizon Drivatars (5 distinct real .carbin sports/supercars + authentic OEM paints).
       for (const auto& dr : fh2_road_ai.drivatars()) {
         if (!dr.active) continue;
-        const size_t aidx = drivatar_asset_indices.empty()
-                                ? (traffic_asset_indices.empty()
-                                       ? player_asset_idx
-                                       : traffic_asset_indices[dr.asset_slot % traffic_asset_indices.size()])
-                                : drivatar_asset_indices[dr.asset_slot % drivatar_asset_indices.size()];
-        append_fh2_road_car(dr.position, dr.orientation, dr.steer_angle, dr.wheel_spin, dr.braking, aidx, dr.paint);
+        size_t aidx = player_asset_idx;
+        std::string_view drivatar_media;
+        if (!drivatar_asset_indices.empty()) {
+          const size_t slot = dr.asset_slot % drivatar_asset_indices.size();
+          aidx = drivatar_asset_indices[slot];
+          if (slot < drivatar_asset_media.size()) drivatar_media = drivatar_asset_media[slot];
+        } else if (!traffic_asset_indices.empty()) {
+          const size_t slot = dr.asset_slot % traffic_asset_indices.size();
+          aidx = traffic_asset_indices[slot];
+          if (slot < traffic_asset_media.size()) drivatar_media = traffic_asset_media[slot];
+        }
+        const std::array<float, 3> drivatar_paint =
+            resolve_oem_paint_for_car(catalog.get(), drivatar_media, dr.paint);
+        append_fh2_road_car(dr.position, dr.orientation, dr.steer_angle, dr.wheel_spin, dr.braking, aidx,
+                            drivatar_paint);
       }
 
       // Publish visible FH2 roadside Speed Trap gantries within 500 m of player.
@@ -5877,12 +6044,14 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   auto handle_shell_result = [&](const ShellStepResult& sres) {
     if (sres.swap_car && !sres.selected_car_media.empty()) {
+      const std::array<float, 3> swap_paint =
+          resolve_oem_paint_for_car(catalog.get(), sres.selected_car_media, mat_profile.default_hero_paint);
       LoadedCarStats new_stats{};
       size_t new_idx = player_asset_idx;
       std::string swap_err;
       const bool swapped =
           is_third_party
-              ? gpu_host.upload_procedural_car(sres.selected_car_media, car_paints[0], new_stats, new_idx, swap_err)
+              ? gpu_host.upload_procedural_car(sres.selected_car_media, swap_paint, new_stats, new_idx, swap_err)
               : gpu_host.load_and_upload_car(vfs, *catalog, sres.selected_car_media, default_car, mat_profile,
                                              new_stats, new_idx, swap_err);
       if (swapped) {
@@ -5890,12 +6059,16 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         active_car_label = resolve_car_label(car_stats.media_name);
         player_asset_idx = new_idx;
         if (!car_asset_indices.empty()) car_asset_indices[0] = player_asset_idx;
+        if (!car_media_names.empty()) car_media_names[0] = car_stats.media_name;
+        if (!car_paints.empty()) {
+          car_paints[0] = resolve_oem_paint_for_car(catalog.get(), car_stats.media_name, mat_profile.default_hero_paint);
+        }
         if (fm4_career) {
           fm4_career->set_active_car_media(car_stats.media_name);
           sync_fm4_shell_context();
         }
         apply_swapped_car_physics(/*apply_shell_upgrades=*/true);
-        (void)audio_host.load_car_engine_bank(car_stats.media_name, vehicles[0]->params().redline_rpm);
+        (void)load_engine_audio_for_car(car_stats.media_name, vehicles[0]->params().redline_rpm);
       }
     }
     if (sres.launch_autovista) {
@@ -5969,6 +6142,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     if (sres.apply_livery) {
       if (sres.selected_livery == "none" || sres.selected_livery.empty()) {
         gpu_host.clear_car_livery(player_asset_idx);
+        if (!car_paints.empty()) {
+          car_paints[0] = resolve_oem_paint_for_car(catalog.get(), car_stats.media_name, mat_profile.default_hero_paint);
+        }
       } else {
         const auto ldoc = cars::LiveryCompositor::make_preset_livery(sres.selected_livery);
         cars::LiveryCompositor comp;
@@ -6374,13 +6550,16 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (actions.hot_swap_car_delta != 0 && !swappable_cars.empty()) {
         const size_t n = swappable_cars.size();
         current_car_swap_idx = (current_car_swap_idx + n + size_t(actions.hot_swap_car_delta > 0 ? 1 : n - 1)) % n;
+        const std::array<float, 3> fallback_paint =
+            is_third_party ? kGridPaints[current_car_swap_idx % kGridPaints.size()] : mat_profile.default_hero_paint;
+        const std::array<float, 3> swap_paint =
+            resolve_oem_paint_for_car(catalog.get(), swappable_cars[current_car_swap_idx], fallback_paint);
         LoadedCarStats new_stats{};
         size_t new_idx = player_asset_idx;
         std::string swap_err;
         const bool swapped =
             is_third_party
-                ? gpu_host.upload_procedural_car(swappable_cars[current_car_swap_idx],
-                                                 kGridPaints[current_car_swap_idx % kGridPaints.size()], new_stats,
+                ? gpu_host.upload_procedural_car(swappable_cars[current_car_swap_idx], swap_paint, new_stats,
                                                  new_idx, swap_err)
                 : gpu_host.load_and_upload_car(vfs, *catalog, swappable_cars[current_car_swap_idx], default_car,
                                                mat_profile, new_stats, new_idx, swap_err);
@@ -6389,11 +6568,15 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           active_car_label = resolve_car_label(car_stats.media_name);
           player_asset_idx = new_idx;
           if (!car_asset_indices.empty()) car_asset_indices[0] = player_asset_idx;
-          if (is_third_party) car_paints[0] = kGridPaints[current_car_swap_idx % kGridPaints.size()];
+          if (!car_media_names.empty()) car_media_names[0] = car_stats.media_name;
+          if (!car_paints.empty()) {
+            car_paints[0] = resolve_oem_paint_for_car(catalog.get(), car_stats.media_name, fallback_paint);
+          }
           apply_swapped_car_physics(/*apply_shell_upgrades=*/false);
-          (void)audio_host.load_car_engine_bank(car_stats.media_name, vehicles[0]->params().redline_rpm);
-          std::printf("[%s] hot-swap car -> %s (real_xma_engine=%d bank=%s)\n", badge.c_str(),
-                      car_stats.media_name.c_str(), audio_host.using_real_xma_engine() ? 1 : 0,
+          (void)load_engine_audio_for_car(car_stats.media_name, vehicles[0]->params().redline_rpm);
+          std::printf("[%s] hot-swap car -> %s (paint=(%.2f,%.2f,%.2f) real_xma_engine=%d bank=%s)\n", badge.c_str(),
+                      car_stats.media_name.c_str(), car_paints[0][0], car_paints[0][1], car_paints[0][2],
+                      audio_host.using_real_xma_engine() ? 1 : 0,
                       audio_host.active_engine_bank_name().empty() ? "-" : audio_host.active_engine_bank_name().c_str());
         }
       }
@@ -6575,9 +6758,16 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const float gx = float(vehicles[0]->position().x);
         const float gy = float(vehicles[0]->position().y) + 0.55f;
         const float gz = float(vehicles[0]->position().z);
+        const float dx = view.eye[0] - gx, dy = view.eye[1] - gy, dz = view.eye[2] - gz;
+        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (game_shell.is_open()) {
           const float ang = 0.62f;
           eye = {gx + std::sin(ang) * 7.0f, gy + 1.35f, gz + std::cos(ang) * 7.0f};
+          build_vulkan_camera_vp(eye, {gx, gy, gz}, 38.0f, aspect, 0.15f, 1200.0f, vp);
+          cam_proj = compute_vulkan_proj_params(38.0f, aspect, 0.15f, 1200.0f);
+        } else if (dist < 3.6f || dist > 18.0f) {
+          const float ang = 0.65f + elapsed_sec * 0.25f;
+          eye = {gx + std::sin(ang) * 5.6f, gy + 1.25f, gz + std::cos(ang) * 5.6f};
           build_vulkan_camera_vp(eye, {gx, gy, gz}, 38.0f, aspect, 0.15f, 1200.0f, vp);
           cam_proj = compute_vulkan_proj_params(38.0f, aspect, 0.15f, 1200.0f);
         } else {

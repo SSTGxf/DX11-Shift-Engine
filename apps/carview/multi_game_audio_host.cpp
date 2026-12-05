@@ -119,92 +119,26 @@ bool is_excluded_non_engine_bank(std::string_view vpath) {
   return false;
 }
 
-std::vector<std::string> tokenize_identifier(std::string_view text) {
-  std::vector<std::string> tokens;
-  std::string cur;
-  for (char raw_c : text) {
-    const unsigned char uc = static_cast<unsigned char>(raw_c);
-    if (std::isalnum(uc)) {
-      cur.push_back(static_cast<char>(std::tolower(uc)));
-    } else if (!cur.empty()) {
-      if (cur.size() >= 2u) tokens.push_back(cur);
-      cur.clear();
-    }
+std::string format_engine_signature_tag(int cylinder_count,
+                                        char aspiration_code,
+                                        bool is_rotary,
+                                        std::string_view matched_label) {
+  if (cylinder_count > 0) {
+    char asp = static_cast<char>(std::toupper(static_cast<unsigned char>(aspiration_code)));
+    if (asp != 'N' && asp != 'T' && asp != 'S') asp = 'N';
+    std::string out = std::to_string(cylinder_count);
+    if (is_rotary) out.push_back('R');
+    out.push_back(asp);
+    return out;
   }
-  if (cur.size() >= 2u) tokens.push_back(cur);
-  return tokens;
-}
-
-bool is_all_digits(std::string_view s) {
-  if (s.empty()) return false;
-  for (char c : s) {
-    if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+  const auto parsed = detail::parse_fh2_engine_bank_signature(lower_ascii(matched_label));
+  if (parsed.valid) {
+    std::string out = std::to_string(parsed.cylinders);
+    if (parsed.is_rotary) out.push_back('R');
+    out.push_back(parsed.aspiration);
+    return out;
   }
-  return true;
-}
-
-int score_engine_bank_candidate(std::string_view candidate_label, std::string_view car_media_name) {
-  const std::string low = lower_ascii(candidate_label);
-  const size_t slash = low.find_last_of("/\\");
-  const std::string_view fname = (slash == std::string_view::npos) ? std::string_view(low)
-                                                                   : std::string_view(low).substr(slash + 1u);
-  int score = 10;
-
-  if (!car_media_name.empty()) {
-    const std::string low_car = lower_ascii(car_media_name);
-    if (low.find(low_car) != std::string::npos) {
-      score += 1000;
-    }
-    const auto car_tokens = tokenize_identifier(low_car);
-    static constexpr const char* kModelHints[] = {
-        "arx",     "integra", "huracan", "r8",     "fer",   "por",
-        "bmw",     "lam",     "aud",     "nis",    "sub",   "mit",
-        "mcl",     "che",     "dod",     "viper",  "gtr",   "italia",
-    };
-    for (const auto& tok : car_tokens) {
-      if (tok == "car" || tok == "veh" || tok == "the" || tok == "forza") continue;
-      if (fname.find(tok) != std::string_view::npos || low.find(tok) != std::string::npos) {
-        if (is_all_digits(tok) && tok.size() == 4u) {
-          score += 40;  // model year match
-        } else {
-          score += 280;
-          for (const char* hint : kModelHints) {
-            if (tok.find(hint) != std::string::npos) {
-              score += 120;
-              break;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  static constexpr const char* kEngineKeywords[] = {
-      "engine", "eng_", "exhaust", "car",  "veh",   "lmp",    "v8",    "v10",
-      "v12",    "i4",   "i6",      "flat6", "muscle", "exotic", "race",
-  };
-  int kw_hits = 0;
-  for (const char* kw : kEngineKeywords) {
-    if (low.find(kw) != std::string::npos) {
-      ++kw_hits;
-    }
-  }
-  if (kw_hits > 0) {
-    score += 140 + std::min(kw_hits - 1, 3) * 35;
-  }
-  if (low.find("/cars/engines/") != std::string::npos || low.find("cars/engines/") != std::string::npos) {
-    score += 220;
-  } else if (low.find("/cars/exhnoise/") != std::string::npos || low.find("cars/exhnoise/") != std::string::npos) {
-    score += 140;
-  } else if (low.find("/cars/") != std::string::npos || low.find("/engines/") != std::string::npos ||
-             low.find("/vehicles/") != std::string::npos) {
-    score += 25;
-  }
-  if (low.find("/superchargers/") != std::string::npos || low.find("/turbo/") != std::string::npos ||
-      low.find("/gearbox/") != std::string::npos || low.find("/transmission/") != std::string::npos) {
-    score -= 120;
-  }
-  return score;
+  return "auto";
 }
 
 float parse_nominal_rpm_from_name(std::string_view name) {
@@ -993,7 +927,11 @@ size_t MultiGameAudioHost::discovered_track_count() const {
   return tracks_.size();
 }
 
-bool MultiGameAudioHost::load_car_engine_bank(std::string_view car_media_name, double redline_rpm) {
+bool MultiGameAudioHost::load_car_engine_bank(std::string_view car_media_name,
+                                              double redline_rpm,
+                                              int cylinder_count,
+                                              char aspiration_code,
+                                              bool is_rotary) {
   if (!vfs_) return false;
   const double clamped_redline = std::clamp(redline_rpm, 3000.0, 16000.0);
 
@@ -1031,7 +969,7 @@ bool MultiGameAudioHost::load_car_engine_bank(std::string_view car_media_name, d
       BankCandidate c{};
       c.vfs_path = vpath;
       c.label = vpath;
-      c.score = score_engine_bank_candidate(vpath, car_media_name);
+      c.score = score_fh2_engine_bank_candidate(vpath, car_media_name, cylinder_count, aspiration_code, is_rotary);
       candidates.push_back(std::move(c));
     } else if (ends_with_ci(vpath, ".zip")) {
       if (!is_excluded_non_engine_bank(vpath)) {
@@ -1052,7 +990,7 @@ bool MultiGameAudioHost::load_car_engine_bank(std::string_view car_media_name, d
         c.vfs_path = zip_vpath;
         c.zip_member = member;
         c.label = zip_vpath + "::" + member;
-        c.score = score_engine_bank_candidate(c.label, car_media_name);
+        c.score = score_fh2_engine_bank_candidate(c.label, car_media_name, cylinder_count, aspiration_code, is_rotary);
         candidates.push_back(std::move(c));
       }
     }
@@ -1194,9 +1132,12 @@ bool MultiGameAudioHost::load_car_engine_bank(std::string_view car_media_name, d
       loaded_engine_loops_ = bank->on_load_loops.size() + bank->off_load_loops.size();
       engine_bank_ = bank;
       mixer_.set_engine_sample_bank(bank);
+      const std::string sig_tag =
+          format_engine_signature_tag(cylinder_count, aspiration_code, is_rotary, cand.label);
       std::fprintf(stderr,
-                   "carview(audio): loaded engine bank '%s' (%s) -- %zu XMA2 loops (on=%zu off=%zu, shift=%d turbo=%d tyre=%d)\n",
-                   bank->bank_name.c_str(), cand.label.c_str(), loaded_engine_loops_,
+                   "carview(audio): loaded engine bank '%s' (%s) [sig=%s score=%d] -- %zu XMA2 loops (on=%zu off=%zu, shift=%d turbo=%d tyre=%d)\n",
+                   bank->bank_name.c_str(), cand.label.c_str(), sig_tag.c_str(), cand.score,
+                   loaded_engine_loops_,
                    bank->on_load_loops.size(), bank->off_load_loops.size(),
                    bank->gearshift_pcm.empty() ? 0 : 1,
                    bank->turbo_blowoff_pcm.empty() ? 0 : 1,

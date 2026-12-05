@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <set>
 #include <unordered_set>
 
@@ -68,6 +70,110 @@ int32_t normalize_performance_index(double raw) {
 double normalize_curb_weight_kg(double raw) {
   if (!std::isfinite(raw) || raw <= 0.0) return 0.0;
   return (raw > 1.0 && raw < 100.0) ? (raw * 100.0) : raw;
+}
+
+struct CylinderInfo {
+  int32_t count = 0;
+  bool is_rotary = false;
+};
+
+CylinderInfo fallback_cylinder_info(int64_t id) {
+  switch (id) {
+    case 1:
+      return {4, false};
+    case 2:
+      return {5, false};
+    case 3:
+      return {6, false};
+    case 4:
+      return {8, false};
+    case 5:
+      return {10, false};
+    case 6:
+      return {12, false};
+    case 7:
+      return {16, false};
+    case 8:
+      return {2, true};
+    case 9:
+      return {3, true};
+    case 10:
+      return {0, false};
+    case 11:
+      return {3, false};
+    case 12:
+      return {4, true};
+    default:
+      return {0, false};
+  }
+}
+
+char fallback_aspiration_code(int64_t id) {
+  switch (id) {
+    case 2:
+    case 3:
+    case 4:
+    case 7:
+      return 'T';
+    case 5:
+    case 6:
+      return 'S';
+    case 1:
+    case 8:
+    default:
+      return 'N';
+  }
+}
+
+char decode_aspiration_name(std::string_view name, int64_t id) {
+  const std::string low = to_lower_ascii(name);
+  if (low.find("turbo") != std::string::npos) return 'T';
+  if (low.find("supercharg") != std::string::npos || low.find("dsc") != std::string::npos ||
+      low.find("csc") != std::string::npos || low.find("blower") != std::string::npos || low == "sc" ||
+      low.find(" sc") != std::string::npos || low.find("/sc") != std::string::npos) {
+    return 'S';
+  }
+  if (low.find("natural") != std::string::npos || low == "na" || low.find("none") != std::string::npos ||
+      low.find("electric") != std::string::npos) {
+    return 'N';
+  }
+  return fallback_aspiration_code(id);
+}
+
+bool decode_packed_rgb(sqlite3_stmt* st, int idx, std::array<float, 3>& out_rgb) {
+  if (!col_has_value(st, idx)) return false;
+  uint32_t packed = 0;
+  const int col_type = sqlite3_column_type(st, idx);
+  if (col_type == SQLITE_INTEGER || col_type == SQLITE_FLOAT) {
+    const int64_t raw = sqlite3_column_int64(st, idx);
+    if (raw < 0) return false;
+    packed = static_cast<uint32_t>(raw) & 0x00FFFFFFu;
+  } else if (col_type == SQLITE_TEXT) {
+    const std::string text = col_text(st, idx);
+    if (text.empty()) return false;
+    std::string_view sv = text;
+    if (sv.starts_with("#")) {
+      sv.remove_prefix(1);
+    } else if (sv.starts_with("0x") || sv.starts_with("0X")) {
+      sv.remove_prefix(2);
+    }
+    if (sv.empty()) return false;
+    char* end = nullptr;
+    const unsigned long val = std::strtoul(std::string(sv).c_str(), &end, 16);
+    if (!end || *end != '\0') return false;
+    packed = static_cast<uint32_t>(val) & 0x00FFFFFFu;
+  } else {
+    return false;
+  }
+  const uint32_t r = (packed >> 16) & 0xFFu;
+  const uint32_t g = (packed >> 8) & 0xFFu;
+  const uint32_t b = packed & 0xFFu;
+  out_rgb = {
+      static_cast<float>(r) / 255.0f,
+      static_cast<float>(g) / 255.0f,
+      static_cast<float>(b) / 255.0f,
+  };
+  return true;
 }
 
 std::vector<double> synthesize_gear_ratios(int32_t num_gears) {
@@ -435,6 +541,113 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
     }
   }
 
+  // 1b. Optional List_Cylinders, List_Aspiration, and Combo_Colors lookup maps for Data_Car.
+  std::unordered_map<int64_t, CylinderInfo> cylinders_by_id;
+  if (has_table("List_Cylinders")) {
+    auto it = state_->table_exact.find("list_cylinders");
+    auto cit = state_->cols_by_table_lower.find("list_cylinders");
+    if (it != state_->table_exact.end() && cit != state_->cols_by_table_lower.end()) {
+      ColSelector sel(cit->second);
+      const int c_id = sel.pick({"Id", "ID"});
+      const int c_num = sel.pick({"NumCylinders", "Cylinders"});
+      const int c_rot = sel.pick({"IsRotary", "Rotary"});
+      const int c_disp = sel.pick({"DisplayName", "Name"});
+      if (c_id >= 0 && c_num >= 0) {
+        const std::string sql = "SELECT " + sel.select_list() + " FROM " + quote_id(it->second);
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(state_->db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
+          while (sqlite3_step(st) == SQLITE_ROW) {
+            if (!col_has_value(st, c_id)) continue;
+            const int64_t id = col_i64(st, c_id);
+            CylinderInfo info;
+            info.count = static_cast<int32_t>(col_i64(st, c_num, 0));
+            if (c_rot >= 0 && col_has_value(st, c_rot)) {
+              info.is_rotary = col_i64(st, c_rot, 0) != 0;
+            } else if (c_disp >= 0) {
+              const std::string low = to_lower_ascii(col_text(st, c_disp));
+              info.is_rotary =
+                  (low.find("rotary") != std::string::npos || low.find("wankel") != std::string::npos);
+            }
+            cylinders_by_id[id] = info;
+          }
+          sqlite3_finalize(st);
+        }
+      }
+    }
+  }
+
+  std::unordered_map<int64_t, char> aspiration_by_id;
+  if (has_table("List_Aspiration")) {
+    auto it = state_->table_exact.find("list_aspiration");
+    auto cit = state_->cols_by_table_lower.find("list_aspiration");
+    if (it != state_->table_exact.end() && cit != state_->cols_by_table_lower.end()) {
+      ColSelector sel(cit->second);
+      const int c_id = sel.pick({"Id", "ID"});
+      const int c_name = sel.pick({"Name"});
+      const int c_disp = sel.pick({"DisplayName"});
+      if (c_id >= 0) {
+        const std::string sql = "SELECT " + sel.select_list() + " FROM " + quote_id(it->second);
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(state_->db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
+          while (sqlite3_step(st) == SQLITE_ROW) {
+            if (!col_has_value(st, c_id)) continue;
+            const int64_t id = col_i64(st, c_id);
+            std::string label = col_text(st, c_name);
+            if (label.empty()) label = col_text(st, c_disp);
+            aspiration_by_id[id] = decode_aspiration_name(label, id);
+          }
+          sqlite3_finalize(st);
+        }
+      }
+    }
+  }
+
+  struct HeroPaintInfo {
+    std::array<float, 3> rgb{0.82f, 0.14f, 0.12f};
+    bool metallic = true;
+    int64_t sequence = std::numeric_limits<int64_t>::max();
+  };
+  std::unordered_map<int64_t, HeroPaintInfo> hero_paint_by_car;
+  if (has_table("Combo_Colors")) {
+    auto it = state_->table_exact.find("combo_colors");
+    auto cit = state_->cols_by_table_lower.find("combo_colors");
+    if (it != state_->table_exact.end() && cit != state_->cols_by_table_lower.end()) {
+      ColSelector sel(cit->second);
+      const int c_ord = sel.pick({"Ordinal", "CarID", "CarId"});
+      const int c_seq = sel.pick({"Sequence"});
+      const int c_met = sel.pick({"Metallic"});
+      const int c_rgb = sel.pick({"RGB"});
+      if (c_ord >= 0 && c_rgb >= 0) {
+        std::string sql = "SELECT " + sel.select_list() + " FROM " + quote_id(it->second) + " WHERE " +
+                          quote_id(sel.selected[static_cast<size_t>(c_rgb)]) + " IS NOT NULL";
+        if (c_seq >= 0) {
+          sql += " ORDER BY COALESCE(" + quote_id(sel.selected[static_cast<size_t>(c_seq)]) + ", 2147483647) ASC";
+        }
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(state_->db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
+          while (sqlite3_step(st) == SQLITE_ROW) {
+            if (!col_has_value(st, c_ord)) continue;
+            std::array<float, 3> rgb{};
+            if (!decode_packed_rgb(st, c_rgb, rgb)) continue;
+            const int64_t ordinal = col_i64(st, c_ord);
+            const int64_t seq = (c_seq >= 0 && col_has_value(st, c_seq))
+                                    ? col_i64(st, c_seq)
+                                    : std::numeric_limits<int64_t>::max();
+            auto existing = hero_paint_by_car.find(ordinal);
+            if (existing == hero_paint_by_car.end() || seq < existing->second.sequence) {
+              HeroPaintInfo info;
+              info.rgb = rgb;
+              info.metallic = (c_met >= 0) ? (col_has_value(st, c_met) && col_f64(st, c_met, 0.0) != 0.0) : true;
+              info.sequence = seq;
+              hero_paint_by_car[ordinal] = info;
+            }
+          }
+          sqlite3_finalize(st);
+        }
+      }
+    }
+  }
+
   // 2. Data_Car
   if (auto it = state_->table_exact.find("data_car"); it != state_->table_exact.end()) {
     ColSelector sel(state_->cols_by_table_lower["data_car"]);
@@ -463,6 +676,10 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
     const int c_r_acc = sel.pick({"AccelerationRating"});
     const int c_r_lnc = sel.pick({"LaunchRating"});
     const int c_r_brk = sel.pick({"BrakingRating"});
+    const int c_cyl = has_column(it->second, "CylinderID") ? sel.pick({"CylinderID"}) : -1;
+    const int c_asp = has_column(it->second, "AspirationTypeId")
+                          ? sel.pick({"AspirationTypeId"})
+                          : (has_column(it->second, "AspirationID") ? sel.pick({"AspirationID"}) : -1);
     if (!sel.selected.empty()) {
       const std::string sql = "SELECT " + sel.select_list() + " FROM " + quote_id(it->second);
       sqlite3_stmt* st = nullptr;
@@ -503,6 +720,30 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
           c.ratings_0_10[3] = read_rating(c_r_lnc, any_rating);
           c.ratings_0_10[4] = read_rating(c_r_brk, any_rating);
           c.has_ratings = any_rating;
+          if (col_has_value(st, c_cyl)) {
+            const int64_t cyl_id = col_i64(st, c_cyl);
+            if (auto cyl_it = cylinders_by_id.find(cyl_id); cyl_it != cylinders_by_id.end()) {
+              c.cylinder_count = cyl_it->second.count;
+              c.is_rotary = cyl_it->second.is_rotary;
+            } else {
+              const CylinderInfo fb = fallback_cylinder_info(cyl_id);
+              c.cylinder_count = fb.count;
+              c.is_rotary = fb.is_rotary;
+            }
+          }
+          if (col_has_value(st, c_asp)) {
+            const int64_t asp_id = col_i64(st, c_asp);
+            if (auto asp_it = aspiration_by_id.find(asp_id); asp_it != aspiration_by_id.end()) {
+              c.aspiration_code = asp_it->second;
+            } else {
+              c.aspiration_code = fallback_aspiration_code(asp_id);
+            }
+          }
+          if (auto pit = hero_paint_by_car.find(c.id); pit != hero_paint_by_car.end()) {
+            c.oem_paint_rgb = pit->second.rgb;
+            c.has_oem_paint = true;
+            c.oem_paint_metallic = pit->second.metallic;
+          }
           car_by_id_[c.id] = cars_.size();
           if (!c.media_name.empty()) car_by_media_[to_lower_ascii(c.media_name)] = cars_.size();
           cars_.push_back(std::move(c));
@@ -923,6 +1164,44 @@ CatalogCarPhysics ForzaSqliteCatalog::query_car_physics(int64_t car_id) const {
   }
 
   out.loaded_from_db = got_core_physics;
+  return out;
+}
+
+std::vector<CatalogPaintSwatch> ForzaSqliteCatalog::query_car_oem_paints(int64_t car_id) const {
+  std::vector<CatalogPaintSwatch> out;
+  if (!state_->db || !has_table("Combo_Colors")) return out;
+
+  auto table_it = state_->table_exact.find("combo_colors");
+  auto cols_it = state_->cols_by_table_lower.find("combo_colors");
+  if (table_it == state_->table_exact.end() || cols_it == state_->cols_by_table_lower.end()) {
+    return out;
+  }
+
+  ColSelector sel(cols_it->second);
+  const int c_ord = sel.pick({"Ordinal", "CarID", "CarId"});
+  const int c_seq = sel.pick({"Sequence"});
+  const int c_met = sel.pick({"Metallic"});
+  const int c_rgb = sel.pick({"RGB"});
+  if (c_ord < 0 || c_rgb < 0) return out;
+
+  std::string sql = "SELECT " + sel.select_list() + " FROM " + quote_id(table_it->second) + " WHERE " +
+                    quote_id(sel.selected[static_cast<size_t>(c_ord)]) + " = ? AND " +
+                    quote_id(sel.selected[static_cast<size_t>(c_rgb)]) + " IS NOT NULL";
+  if (c_seq >= 0) {
+    sql += " ORDER BY COALESCE(" + quote_id(sel.selected[static_cast<size_t>(c_seq)]) + ", 2147483647) ASC";
+  }
+
+  sqlite3_stmt* st = nullptr;
+  if (sqlite3_prepare_v2(state_->db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return out;
+  sqlite3_bind_int64(st, 1, car_id);
+  while (sqlite3_step(st) == SQLITE_ROW) {
+    CatalogPaintSwatch swatch;
+    if (!decode_packed_rgb(st, c_rgb, swatch.rgb)) continue;
+    swatch.metallic = (c_met >= 0) ? (col_has_value(st, c_met) && col_f64(st, c_met, 0.0) != 0.0) : true;
+    swatch.sequence = (c_seq >= 0) ? static_cast<int32_t>(col_i64(st, c_seq, 0)) : 0;
+    out.push_back(swatch);
+  }
+  sqlite3_finalize(st);
   return out;
 }
 

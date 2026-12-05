@@ -55,6 +55,18 @@ struct CatalogCar {
   bool race_livery = false;
   std::array<float, 5> ratings_0_10{0.0f, 0.0f, 0.0f, 0.0f, 0.0f};  // Speed, Handling, Accel, Launch, Braking
   bool has_ratings = false;
+  int32_t cylinder_count = 0;        // 4, 5, 6, 8, 10, 12, 16, 2/3 (rotary), 0=unknown
+  bool is_rotary = false;
+  char aspiration_code = 'N';        // 'N'=Natural, 'T'=Turbo, 'S'=Supercharged
+  std::array<float, 3> oem_paint_rgb{0.82f, 0.14f, 0.12f};
+  bool has_oem_paint = false;
+  bool oem_paint_metallic = true;
+};
+
+struct CatalogPaintSwatch {
+  std::array<float, 3> rgb{0.82f, 0.14f, 0.12f};
+  bool metallic = true;
+  int32_t sequence = 0;
 };
 
 struct CatalogCarPhysics {
@@ -137,6 +149,7 @@ class IRacingCatalog {
   virtual const CatalogTrack* find_track(int64_t id) const = 0;
 
   virtual CatalogCarPhysics query_car_physics(int64_t /*car_id*/) const { return {}; }
+  virtual std::vector<CatalogPaintSwatch> query_car_oem_paints(int64_t /*car_id*/) const { return {}; }
 };
 
 // Schema-adaptive SQLite catalog for ForzaTech 360 & XB1 gamedb.slt files.
@@ -185,6 +198,7 @@ class ForzaSqliteCatalog final : public IRacingCatalog {
   const CatalogMake* find_make(int64_t id) const override;
   const CatalogTrack* find_track(int64_t id) const override;
   CatalogCarPhysics query_car_physics(int64_t car_id) const override;
+  std::vector<CatalogPaintSwatch> query_car_oem_paints(int64_t car_id) const override;
 
  private:
   struct SqliteState;

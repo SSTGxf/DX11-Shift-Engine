@@ -15,6 +15,9 @@
 #include "audio/live_multi_title_mixer.h"
 #include "audio/multi_title_audio.h"
 
+#define CARVIEW_AUDIO_HOST_SCORING_ONLY 1
+#include "../apps/carview/multi_game_audio_host.h"
+
 namespace {
 
 constexpr double kTwoPi = 6.283185307179586476925286766559;
@@ -874,6 +877,116 @@ void test_fh2_offroad_gravel_and_traffic_doppler() {
   CHECK(full_m.rms > 0.05f);
 }
 
+void test_fh2_engine_bank_signature_scoring() {
+  const std::string kPrefix = "Media/Audio/cars/Engines/Soundbanks/LOD1/";
+  const std::vector<std::string> catalog = {
+      kPrefix + "4N3_2ZZ_v2_Exh.fsb",
+      kPrefix + "Traffic_4N3_2ZZ_v2_Exh.fsb",
+      kPrefix + "4T1_STI_Exh.fsb",
+      kPrefix + "6N2_NSX_Exh.fsb",
+      kPrefix + "6T0_2JZ_Exh.fsb",
+      kPrefix + "6N0_VQ35_EngAmb.fsb",
+      kPrefix + "6N3_ALFAGTV6_Exh.fsb",
+      kPrefix + "8N2_430Scud_Exh.fsb",
+      kPrefix + "8N0_S4V8_Exh.fsb",
+      kPrefix + "8N1_SRT8_Exh.fsb",
+      kPrefix + "8N2_GT500_Int.fsb",
+      kPrefix + "8S2_LS2_EngAmb.fsb",
+      kPrefix + "8T3_SR9_Exh.fsb",
+      kPrefix + "10N3_E60M5_EngAmb.fsb",
+      kPrefix + "10N3_ViperGTS_EngAmb.fsb",
+      kPrefix + "10N1_M5_EngAmb.fsb",
+      kPrefix + "12N2_F365_Exh.fsb",
+      kPrefix + "12N3_DB7LB2_Int.fsb",
+      kPrefix + "12N2_VanWallV12_EngAmb.fsb",
+      kPrefix + "2RN3_FBRX7_EngAmb.fsb",
+  };
+
+  auto best_bank = [&](std::string_view car, int cyl, char asp, bool rotary) -> std::string {
+    std::string best;
+    int best_score = -1000000;
+    for (const auto& bank : catalog) {
+      const int s = carview::score_fh2_engine_bank_candidate(bank, car, cyl, asp, rotary);
+      if (s > best_score || (s == best_score && bank < best)) {
+        best_score = s;
+        best = bank;
+      }
+    }
+    return best;
+  };
+
+  // 1. 4-cyl NA Integra selects 4N bank over 12N Vanwall and over Traffic_4N.
+  const int integra_4n =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "4N3_2ZZ_v2_Exh.fsb", "ACU_IntegraR_01", 4, 'N', false);
+  const int integra_12n = carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_VanWallV12_EngAmb.fsb",
+                                                                   "ACU_IntegraR_01", 4, 'N', false);
+  const int integra_traffic = carview::score_fh2_engine_bank_candidate(kPrefix + "Traffic_4N3_2ZZ_v2_Exh.fsb",
+                                                                       "ACU_IntegraR_01", 4, 'N', false);
+  CHECK(integra_4n > integra_12n + 500);
+  CHECK(integra_4n >= integra_traffic + 400);
+  CHECK(best_bank("ACU_IntegraR_01", 4, 'N', false) == kPrefix + "4N3_2ZZ_v2_Exh.fsb");
+
+  // 2. V8 Twin-Turbo Ferrari F40 selects 8T bank over 12N Vanwall and over 8N.
+  const int f40_8t =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "8T3_SR9_Exh.fsb", "FER_F40_87", 8, 'T', false);
+  const int f40_8n =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "8N2_430Scud_Exh.fsb", "FER_F40_87", 8, 'T', false);
+  const int f40_12n =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_VanWallV12_EngAmb.fsb", "FER_F40_87", 8, 'T', false);
+  CHECK(f40_8t > f40_8n);
+  CHECK(f40_8n > f40_12n);
+  CHECK(best_bank("FER_F40_87", 8, 'T', false) == kPrefix + "8T3_SR9_Exh.fsb");
+
+  // 3. V10 NA Huracan & BMW E60 M5 select 10N banks (and E60 M5 selects exact E60M5 bank).
+  const int huracan_10n =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "10N3_ViperGTS_EngAmb.fsb", "LAM_Huracan_14", 10, 'N', false);
+  const int huracan_12n = carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_VanWallV12_EngAmb.fsb",
+                                                                   "LAM_Huracan_14", 10, 'N', false);
+  CHECK(huracan_10n > huracan_12n + 500);
+  const std::string huracan_best = best_bank("LAM_Huracan_14", 10, 'N', false);
+  CHECK(huracan_best.find("/10N") != std::string::npos);
+
+  const int m5_e60 =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "10N3_E60M5_EngAmb.fsb", "BMW_E60M5", 10, 'N', false);
+  const int m5_viper =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "10N3_ViperGTS_EngAmb.fsb", "BMW_E60M5", 10, 'N', false);
+  CHECK(m5_e60 > m5_viper);
+  CHECK(best_bank("BMW_E60M5", 10, 'N', false) == kPrefix + "10N3_E60M5_EngAmb.fsb");
+
+  // 4. V12 NA Ferrari Enzo selects 12N Ferrari bank (12N2_F365_Exh.fsb) over generic 12N Vanwall & Aston.
+  const int enzo_f365 =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_F365_Exh.fsb", "FER_Enzo_02", 12, 'N', false);
+  const int enzo_vanwall =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_VanWallV12_EngAmb.fsb", "FER_Enzo_02", 12, 'N', false);
+  const int enzo_db7 =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "12N3_DB7LB2_Int.fsb", "FER_Enzo_02", 12, 'N', false);
+  CHECK(enzo_f365 > enzo_vanwall);
+  CHECK(enzo_f365 > enzo_db7);
+  CHECK(best_bank("FER_Enzo_02", 12, 'N', false) == kPrefix + "12N2_F365_Exh.fsb");
+
+  // 5. 2-rotor rotary RX-7 selects 2RN rotary bank cleanly over all piston banks.
+  const int rx7_rotary =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "2RN3_FBRX7_EngAmb.fsb", "MAZ_RX7_97", 2, 'N', true);
+  const int rx7_4n =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "4N3_2ZZ_v2_Exh.fsb", "MAZ_RX7_97", 2, 'N', true);
+  CHECK(rx7_rotary > rx7_4n + 800);
+  CHECK(best_bank("MAZ_RX7_97", 2, 'N', true) == kPrefix + "2RN3_FBRX7_EngAmb.fsb");
+
+  // 6. Supercharged V8 & player variant ordering (_EngAmb > _Exh > _Int > Traffic_).
+  CHECK(best_bank("FOR_GT_05", 8, 'S', false) == kPrefix + "8S2_LS2_EngAmb.fsb");
+  const int s_engamb =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "8N2_Test_EngAmb.fsb", "GEN_Car_01", 8, 'N', false);
+  const int s_exh =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "8N2_Test_Exh.fsb", "GEN_Car_01", 8, 'N', false);
+  const int s_int =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "8N2_Test_Int.fsb", "GEN_Car_01", 8, 'N', false);
+  const int s_traffic =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "Traffic_8N2_Test_EngAmb.fsb", "GEN_Car_01", 8, 'N', false);
+  CHECK(s_engamb > s_exh);
+  CHECK(s_exh > s_int);
+  CHECK(s_int > s_traffic);
+}
+
 }  // namespace
 
 int main() {
@@ -887,6 +1000,7 @@ int main() {
   test_render_wav_capture();
   test_fh2_radio_lst_parsing();
   test_fh2_offroad_gravel_and_traffic_doppler();
+  test_fh2_engine_bank_signature_scoring();
 
   if (g_failures == 0) {
     std::printf("multi_game_audio_tests: ALL PASSED\n");

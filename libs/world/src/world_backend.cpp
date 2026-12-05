@@ -1253,7 +1253,8 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
   }
 }
 
-float compute_showroom_floor_y(const std::vector<WorldVisualBatch>& batches) {
+bool try_compute_showroom_floor_y(const std::vector<WorldVisualBatch>& batches, float& out_y,
+                                  float min_y = -2.0f, float max_y = 1.5f) {
   bool found = false;
   float best_y = -std::numeric_limits<float>::infinity();
   for (const auto& b : batches) {
@@ -1267,10 +1268,16 @@ float compute_showroom_floor_y(const std::vector<WorldVisualBatch>& batches) {
       const float cx = (p0[0] + p1[0] + p2[0]) / 3.0f;
       const float cy = (p0[1] + p1[1] + p2[1]) / 3.0f;
       const float cz = (p0[2] + p1[2] + p2[2]) / 3.0f;
-      // Ignore showroom ceilings, overhead rigs, and underground basements; turntables sit near y = 0.
-      if (cy < -2.0f || cy > 1.5f) continue;
-      const bool near_origin = (cx * cx + cz * cz <= 16.0f) || (p0[0] * p0[0] + p0[2] * p0[2] <= 16.0f) ||
-                               (p1[0] * p1[0] + p1[2] * p1[2] <= 16.0f) || (p2[0] * p2[0] + p2[2] * p2[2] <= 16.0f);
+      if (cy < min_y || cy > max_y) continue;
+      const float min_x = std::min({p0[0], p1[0], p2[0]});
+      const float max_x = std::max({p0[0], p1[0], p2[0]});
+      const float min_z = std::min({p0[2], p1[2], p2[2]});
+      const float max_z = std::max({p0[2], p1[2], p2[2]});
+      const bool covers_origin = (min_x <= 1.5f && max_x >= -1.5f && min_z <= 1.5f && max_z >= -1.5f);
+      const bool near_origin = covers_origin || (cx * cx + cz * cz <= 16.0f) ||
+                               (p0[0] * p0[0] + p0[2] * p0[2] <= 16.0f) ||
+                               (p1[0] * p1[0] + p1[2] * p1[2] <= 16.0f) ||
+                               (p2[0] * p2[0] + p2[2] * p2[2] <= 16.0f);
       if (!near_origin) continue;
       if (!found || cy > best_y) {
         best_y = cy;
@@ -1278,7 +1285,16 @@ float compute_showroom_floor_y(const std::vector<WorldVisualBatch>& batches) {
       }
     }
   }
-  return found && std::isfinite(best_y) ? best_y : 0.0f;
+  if (found && std::isfinite(best_y)) {
+    out_y = best_y;
+    return true;
+  }
+  return false;
+}
+
+float compute_showroom_floor_y(const std::vector<WorldVisualBatch>& batches) {
+  float y = 0.0f;
+  return try_compute_showroom_floor_y(batches, y) ? y : 0.0f;
 }
 
 bool try_load_crowd_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
@@ -2244,7 +2260,21 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
     (void)stream_visual_batches(eff_fx, eff_fz, radius_m);
   }
 
-  // 6. Showroom / fallback collision ground when no .fiz tiles were loaded.
+  // 6. Showroom / fallback collision ground when no .fiz tiles were loaded, OR when a showroom's
+  //    .fiz bounding shell returns an overhead roof/ceiling height with no visual floor beneath it
+  //    (e.g. FH2 uiworkshop / uipaintshop where the studio floor sits near y=0 under a 10m canopy).
+  if (manifest_.is_showroom && !tiles.empty() && floor_y_ > 2.5f) {
+    float near_fiz_floor = 0.0f;
+    float low_studio_floor = 0.0f;
+    const bool has_visual_floor_at_fiz =
+        try_compute_showroom_floor_y(visual_batches_, near_fiz_floor, floor_y_ - 0.85f, floor_y_ + 0.85f);
+    if (!has_visual_floor_at_fiz &&
+        try_compute_showroom_floor_y(visual_batches_, low_studio_floor, -2.0f, 2.5f)) {
+      floor_y_ = low_studio_floor;
+      collision_.build_flat_fallback(200.0f, floor_y_);
+      manifest_.default_spawn = {0.0f, floor_y_ + 0.35f, 0.0f};
+    }
+  }
   if (tiles.empty()) {
     if (manifest_.is_showroom) {
       floor_y_ = compute_showroom_floor_y(visual_batches_);
