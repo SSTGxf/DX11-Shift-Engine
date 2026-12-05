@@ -219,6 +219,9 @@ struct DriveConfig {
   std::string intro_video_vpath;  // optional explicit VFS video path override
   std::filesystem::path disc2_path;  // --disc2 <dir|iso>: mount FM3/FM4 Disc 2 STFS content & DB merge overlay
   std::filesystem::path tu_path;     // --tu <zip|stfs|dir>: Title Update STFS overlay mount (FH2/FM3/FM4)
+  std::filesystem::path dlc_dir;     // --dlc-dir <dir>: mount directory of FM4/FM3/FH1 STFS DLC packs
+  std::string tod_preset;            // --tod <morning|noon|afternoon|dusk|night>: FM4 Multi-TOD IBL lighting preset
+  bool sim_steering = false;         // --sim-steering: enable FM4 Simulation Steering mode
   std::string showcase_name;         // --showcase <index|name>: FH2 Showcase Event selector
   std::string livery_preset;         // --livery <motorsport|horizon|gulf|file>: bake 1000-layer vinyl livery onto player car
   std::string hub_name;              // --hub <Nice|Sisteron|Montellino|Castelletto|SanGiovanni|SaintMartin>: FH2 hub spawn

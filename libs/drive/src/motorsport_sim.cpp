@@ -35,6 +35,37 @@ double psi_grip_curve(double psi) {
   return std::clamp(1.0 - 0.0025 * std::max(0.0, diff - 2.0), 0.88, 1.02);
 }
 
+double pirelli_thermal_grip_curve(double temp_c, double optimal_c, double flex_gain) {
+  const double delta = temp_c - optimal_c;
+  if (delta < 0.0) {
+    const double cold = std::clamp(-delta / 68.0, 0.0, 1.0);
+    return 1.0 - 0.17 * cold * cold;
+  }
+  const double hot = std::clamp(delta / 70.0, 0.0, 1.0);
+  double mult = 1.0 - 0.22 * hot * hot;
+  // Sharper Pirelli thermal dropoff beyond the 115 C overheating threshold.
+  if (temp_c > 115.0) {
+    const double over = std::clamp((temp_c - 115.0) / 45.0, 0.0, 1.0);
+    const double cliff_scale = 0.24 + 0.35 * std::max(0.0, flex_gain);
+    mult -= cliff_scale * over * over;
+  }
+  return std::clamp(mult, 0.50, 1.0);
+}
+
+double pirelli_camber_grip_bonus(double camber_deg, double sensitivity, double lat_load) {
+  if (sensitivity <= 0.0) return 0.0;
+  const double sens_norm = std::clamp(sensitivity / 0.14, 0.0, 1.5);
+  if (camber_deg >= 0.0) {
+    // Positive camber reduces cornering contact patch.
+    return -std::clamp(camber_deg * 0.012 * sens_norm, 0.0, 0.05);
+  }
+  // Smooth contact-patch gain peaking at -2.0 deg (strong across -1.5..-2.5 deg), 0 at 0 deg.
+  const double neg = -camber_deg;
+  const double peak_shape = (neg / 2.0) * std::exp(1.0 - neg / 2.0);
+  const double load_engagement = std::clamp(0.45 + 0.55 * lat_load, 0.45, 1.0);
+  return 0.05 * sens_norm * peak_shape * load_engagement;
+}
+
 }  // namespace
 
 HandlingPolicyConfig handling_policy_for_game(std::string_view game_id) {
@@ -66,6 +97,9 @@ HandlingPolicyConfig handling_policy_for_game(std::string_view game_id) {
     cfg.fuel_burn_scale = 1.0;
     cfg.optimal_tyre_temp_c = 96.0;
     cfg.grip_drop_at_full_wear = 0.32;
+    cfg.simulation_steering = false;
+    cfg.pirelli_camber_sensitivity = 0.14;
+    cfg.pirelli_carcass_flex_gain = 0.18;
     return cfg;
   }
   if (id == "demo_arcade" || id == "arcade") {
@@ -86,6 +120,27 @@ HandlingPolicyConfig handling_policy_for_game(std::string_view game_id) {
   cfg.enable_brake_fade = false;
   cfg.enable_drafting = true;
   return cfg;
+}
+
+double shape_simulation_steering(double raw_steer, double speed_mps, double yaw_rate_rad_s, bool simulation_mode) {
+  const double s = std::clamp(raw_steer, -1.0, 1.0);
+  if (simulation_mode) {
+    // FM4 Simulation Steering: direct 1:1 unassisted steering linearity with no speed attenuation
+    // or artificial counter-steer damping buffer.
+    return s;
+  }
+  // Normal Steering: subtle speed-dependent smoothing/attenuation + gentle counter-steer damping.
+  const double speed = std::max(0.0, std::fabs(speed_mps));
+  const double speed_t = std::clamp((speed - 12.0) / 58.0, 0.0, 1.0);
+  const double speed_atten = 1.0 - 0.28 * speed_t;
+  const double smoothed = s * (0.80 + 0.20 * s * s);
+  double out = smoothed * speed_atten;
+  const double yaw_mag = std::min(2.5, std::fabs(yaw_rate_rad_s));
+  if (s * yaw_rate_rad_s < 0.0 && yaw_mag > 0.05) {
+    const double counter_damp = std::clamp(1.0 - 0.14 * std::min(1.0, yaw_mag), 0.80, 1.0);
+    out *= counter_damp;
+  }
+  return std::clamp(out, -1.0, 1.0);
 }
 
 void apply_tuning_to_car_params(const MotorsportTuning& t, CarParams& p) {
@@ -291,18 +346,44 @@ void step_consumables(ConsumablesState& state, const Vehicle& vehicle, const Mot
     // Slip energy + rolling carcass flexing heats tyres; airflow cools them toward ambient.
     const double slip_mag = std::min(2.5, std::hypot(w.slip_ratio, w.slip_angle));
     const double load_norm = std::clamp(w.load / 4000.0, 0.0, 2.5);
-    const double heat_in =
-        w.contact ? (0.45 * speed * 0.04 + 14.5 * slip_mag * load_norm) * policy.thermal_heat_rate : 0.0;
     const double cool_rate = 0.035 + 0.0022 * speed;
+    const bool is_pirelli = (policy.kind == HandlingPolicyKind::kMotorsportPirelli);
 
-    // Camber & lateral cornering load shift heat between inner, middle, and outer tread zones.
-    const double camber_bias = std::clamp(-camber_deg * 0.12, -0.35, 0.35);  // negative camber warms inner shoulder
-    const double corner_outer_bias = std::clamp((is_right ? -lat_g : lat_g) * 0.25, -0.30, 0.30);
-    const double psi_crown_bias = std::clamp((ts.pressure_psi - 32.0) * 0.03, -0.20, 0.25);
+    double heat_in = 0.0;
+    double w_in = 1.0;
+    double w_mid = 1.0;
+    double w_out = 1.0;
+    double pirelli_lat_load = 0.0;
 
-    const double w_in = std::clamp(1.0 + camber_bias - corner_outer_bias, 0.45, 1.75);
-    const double w_mid = std::clamp(1.0 + psi_crown_bias, 0.65, 1.55);
-    const double w_out = std::clamp(1.0 - camber_bias + corner_outer_bias, 0.45, 1.75);
+    if (is_pirelli) {
+      // FM4 Pirelli 360 Hz carcass model: camber angle + lateral slip load drive inner/mid/outer thermal gradient.
+      const double lat_slip = std::min(1.5, std::fabs(w.slip_angle));
+      pirelli_lat_load = std::clamp(std::fabs(lat_g) + lat_slip * 1.8, 0.0, 3.0);
+      const double flex_heat = 1.0 + policy.pirelli_carcass_flex_gain * lat_slip * (0.6 + 0.4 * load_norm);
+      heat_in = w.contact ? (0.45 * speed * 0.04 + 14.5 * slip_mag * load_norm) * policy.thermal_heat_rate * flex_heat
+                          : 0.0;
+      const double pirelli_camber_scale =
+          0.12 + policy.pirelli_camber_sensitivity * (0.65 + 0.55 * pirelli_lat_load);
+      const double camber_bias = std::clamp(-camber_deg * pirelli_camber_scale, -0.52, 0.52);
+      const double corner_outer_bias =
+          std::clamp((is_right ? -lat_g : lat_g) * (0.25 + 0.20 * policy.pirelli_carcass_flex_gain), -0.38, 0.38);
+      const double psi_crown_bias = std::clamp((ts.pressure_psi - 32.0) * 0.03, -0.20, 0.25);
+
+      w_in = std::clamp(1.0 + camber_bias - corner_outer_bias * 0.85, 0.40, 1.95);
+      w_mid = std::clamp(1.0 + psi_crown_bias + 0.08 * policy.pirelli_carcass_flex_gain * pirelli_lat_load, 0.65, 1.65);
+      w_out = std::clamp(1.0 - camber_bias + corner_outer_bias, 0.40, 1.95);
+    } else {
+      heat_in =
+          w.contact ? (0.45 * speed * 0.04 + 14.5 * slip_mag * load_norm) * policy.thermal_heat_rate : 0.0;
+      // Camber & lateral cornering load shift heat between inner, middle, and outer tread zones.
+      const double camber_bias = std::clamp(-camber_deg * 0.12, -0.35, 0.35);  // negative camber warms inner shoulder
+      const double corner_outer_bias = std::clamp((is_right ? -lat_g : lat_g) * 0.25, -0.30, 0.30);
+      const double psi_crown_bias = std::clamp((ts.pressure_psi - 32.0) * 0.03, -0.20, 0.25);
+
+      w_in = std::clamp(1.0 + camber_bias - corner_outer_bias, 0.45, 1.75);
+      w_mid = std::clamp(1.0 + psi_crown_bias, 0.65, 1.55);
+      w_out = std::clamp(1.0 - camber_bias + corner_outer_bias, 0.45, 1.75);
+    }
 
     ts.temp_inner_c += (heat_in * w_in - (ts.temp_inner_c - ambient_c) * cool_rate) * dt;
     ts.temp_mid_c += (heat_in * w_mid - (ts.temp_mid_c - ambient_c) * cool_rate) * dt;
@@ -324,8 +405,21 @@ void step_consumables(ConsumablesState& state, const Vehicle& vehicle, const Mot
       const double wear_delta = (0.000018 * speed + 0.0018 * slip_mag * load_norm) * overheat * policy.wear_rate_scale * dt;
       ts.wear = std::clamp(ts.wear + wear_delta, 0.0, 1.0);
       const double wear_mult = 1.0 - policy.grip_drop_at_full_wear * ts.wear;
-      ts.grip_multiplier =
-          thermal_grip_curve(mean_t, policy.optimal_tyre_temp_c) * psi_grip_curve(ts.pressure_psi) * wear_mult;
+      if (is_pirelli) {
+        const double slip_a = std::fabs(w.slip_angle);
+        const double flex_peak =
+            (slip_a > 0.01) ? std::exp(-std::pow((slip_a - 0.11) / 0.11, 2.0)) : 0.0;
+        const double flex_bonus =
+            0.015 * std::clamp(policy.pirelli_carcass_flex_gain / 0.18, 0.0, 1.5) * flex_peak;
+        const double camber_mult =
+            1.0 + pirelli_camber_grip_bonus(camber_deg, policy.pirelli_camber_sensitivity, pirelli_lat_load) + flex_bonus;
+        ts.grip_multiplier =
+            pirelli_thermal_grip_curve(mean_t, policy.optimal_tyre_temp_c, policy.pirelli_carcass_flex_gain) *
+            psi_grip_curve(ts.pressure_psi) * wear_mult * camber_mult;
+      } else {
+        ts.grip_multiplier =
+            thermal_grip_curve(mean_t, policy.optimal_tyre_temp_c) * psi_grip_curve(ts.pressure_psi) * wear_mult;
+      }
     } else {
       ts.grip_multiplier = 1.0;
     }

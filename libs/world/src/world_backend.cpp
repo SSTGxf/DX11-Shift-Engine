@@ -2475,7 +2475,9 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
     const std::vector<std::string> rmb_list =
         have_bin_zip ? bin_zip_->list_members_with_suffix(".rmb.bin") : loose_rmb_list;
     const bool use_fm3_instances = !pvs_table_.fm3_instances.empty();
-    const bool default_negate_z = (fpvs_version_ == 24u || lower_ascii(manifest_.game_id) == "fm3");
+    const bool default_negate_z = (fpvs_version_ == 24u || fpvs_version_ == 27u ||
+                                   lower_ascii(manifest_.game_id) == "fm3" ||
+                                   lower_ascii(manifest_.game_id) == "fm4");
 
     std::unordered_map<uint16_t, std::vector<size_t>> inst_by_member;
     if (use_fm3_instances) {

@@ -245,8 +245,13 @@ bool try_parse_fm3_object_table(std::span<const uint8_t> d, PvsObjectTable& out)
   const size_t after_shaders = names_end(d, sh_start, &shaders);
   if (!after_shaders || after_shaders + 4 > d.size()) return false;
 
+  const bool is_fm4_pvs = (out.version == 27u);
+  const size_t inst_stride = is_fm4_pvs ? 68u : 56u;
+  const size_t pos_off = is_fm4_pvs ? 38u : 26u;
+  const size_t mat_off = is_fm4_pvs ? 50u : 38u;
+
   const uint32_t n_inst = load_be32(&d[after_shaders]);
-  if (n_inst == 0 || n_inst > (d.size() - after_shaders - 4) / 56) return false;
+  if (n_inst == 0 || n_inst > (d.size() - after_shaders - 4) / inst_stride) return false;
 
   out.record_table_offset = tex_start;
   out.record_count = n_tex;
@@ -280,37 +285,50 @@ bool try_parse_fm3_object_table(std::span<const uint8_t> d, PvsObjectTable& out)
     auto& inst = out.fm3_instances[i];
     inst.member = member;
     inst.flags = flags;
-    inst.position = {load_bef32(q + 26), load_bef32(q + 30), load_bef32(q + 34)};
+    inst.position = {load_bef32(q + pos_off), load_bef32(q + pos_off + 4), load_bef32(q + pos_off + 8)};
     for (int k = 0; k < 9; ++k) {
-      inst.linear_col[size_t(k)] = half_to_float(load_be16(q + 38 + size_t(k) * 2));
+      inst.linear_col[size_t(k)] = half_to_float(load_be16(q + mat_off + size_t(k) * 2));
     }
     inst.is_world_origin = (std::fabs(inst.position[0]) < 1e-3f && std::fabs(inst.position[1]) < 1e-3f &&
                             std::fabs(inst.position[2]) < 1e-3f);
-    q += 56;
+    q += inst_stride;
   }
 
-  try {
-    BeReader r(d, size_t(q - d.data()));
-    const uint32_t lists = r.u32();
-    if (lists == 0 || lists > (1u << 20)) throw FormatError(std::to_string(lists) + " model lists");
-    out.model_textures.resize(lists);
-    out.model_effects.resize(lists);
-    for (uint32_t j = 0; j < lists; ++j) {
-      const uint32_t t = r.u32();
-      if (t > r.remaining() / 4) throw FormatError("texture indices run past the end");
-      out.model_textures[j].resize(t);
-      for (auto& v : out.model_textures[j]) v = r.u32();
-      const uint32_t k = r.u32();
-      if (k > r.remaining() / 4) throw FormatError("effect indices run past the end");
-      out.model_effects[j].resize(k);
-      for (auto& v : out.model_effects[j]) v = r.u32();
-      if (r.remaining() < 20 * 4) throw FormatError("model OBB runs past the end");
-      r.skip(20 * 4);
+  const size_t lists_start = size_t(q - d.data());
+  auto try_parse_model_lists = [&](size_t obb_floats) -> bool {
+    try {
+      BeReader r(d, lists_start);
+      const uint32_t lists = r.u32();
+      if (lists == 0 || lists > (1u << 20)) throw FormatError(std::to_string(lists) + " model lists");
+      std::vector<std::vector<uint32_t>> mtex(lists);
+      std::vector<std::vector<uint32_t>> meff(lists);
+      for (uint32_t j = 0; j < lists; ++j) {
+        const uint32_t t = r.u32();
+        if (t > 4096u || t > r.remaining() / 4) throw FormatError("texture indices run past the end");
+        mtex[j].resize(t);
+        for (auto& v : mtex[j]) v = r.u32();
+        const uint32_t k = r.u32();
+        if (k > 4096u || k > r.remaining() / 4) throw FormatError("effect indices run past the end");
+        meff[j].resize(k);
+        for (auto& v : meff[j]) v = r.u32();
+        if (r.remaining() < obb_floats * 4) throw FormatError("model OBB runs past the end");
+        r.skip(obb_floats * 4);
+      }
+      out.model_textures = std::move(mtex);
+      out.model_effects = std::move(meff);
+      out.texture_list_error.clear();
+      return true;
+    } catch (const FormatError& e) {
+      out.model_textures.clear();
+      out.model_effects.clear();
+      out.texture_list_error = e.what();
+      return false;
     }
-  } catch (const FormatError& e) {
-    out.model_textures.clear();
-    out.model_effects.clear();
-    out.texture_list_error = e.what();
+  };
+  if (!try_parse_model_lists(is_fm4_pvs ? 15u : 20u)) {
+    if (!try_parse_model_lists(is_fm4_pvs ? 20u : 15u)) {
+      (void)try_parse_model_lists(16u);
+    }
   }
   return true;
 }
@@ -323,8 +341,8 @@ bool parse_object_table(std::span<const uint8_t> d, PvsObjectTable& out, std::st
     return fail(error, "not an FPVS file (no magic)");
   out.version = load_be32(&d[4]);
 
-  // FM3 FPVS 0x18 fast path (28-byte texture table with atlas sub-rects + 56-byte placements + 20-float model OBBs).
-  if (out.version == 24u && try_parse_fm3_object_table(d, out)) {
+  // FM3 FPVS 0x18 (56B placements) & FM4 FPVS 0x1B (68B placements) fast path.
+  if ((out.version == 24u || out.version == 27u) && try_parse_fm3_object_table(d, out)) {
     return true;
   }
 

@@ -30,6 +30,7 @@
 #include "games/fh2/fh2_showcases.h"
 #include "games/fm3/fm3_module.h"
 #include "games/fm3/fm3_session.h"
+#include "games/fm4/fm4_module.h"
 #include "minimap_hud.h"
 #include "multi_game_audio_host.h"
 #include "multi_game_cameras.h"
@@ -438,8 +439,10 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   }
 
   const bool is_fm3 = (badge == "FM3");
+  const bool is_fm4 = (badge == "FM4");
   const bool is_arcade = (badge == "ARC");
-  const uint32_t accent = is_fm3      ? ui::rgba(220, 44, 40, 255)
+  const uint32_t accent = is_fm4      ? ui::rgba(198, 28, 42, 255)
+                          : is_fm3    ? ui::rgba(220, 44, 40, 255)
                           : is_arcade ? ui::rgba(44, 206, 252, 255)
                                       : ui::rgba(246, 152, 24, 255);
 
@@ -664,20 +667,27 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   const bool is_third_party = (format_family == shift::FormatFamilyKind::kThirdParty);
   const bool is_fh2 = (game_id == "fh2");
   const bool is_fm3 = (game_id == "fm3");
-  if (!is_fh2 && !is_fm3 && !is_third_party) {
+  const bool is_fm4 = (game_id == "fm4");
+  if (!is_fh2 && !is_fm3 && !is_fm4 && !is_third_party) {
     std::fprintf(stderr, "carview: unsupported multi-game id '%s'\n", game_id.c_str());
     return 2;
   }
 
   fs::path game_root = cfg.game_root_given;
+  fs::path fm4_dlc_root = cfg.dlc_dir;
+  if (is_fm4 && fm4_dlc_root.empty()) {
+    if (const char* env_dlc = std::getenv("SHIFT_FM4_DLC_DIR"); env_dlc && *env_dlc) fm4_dlc_root = env_dlc;
+  }
   if (!is_third_party && game_root.empty()) {
-    const char* env_primary = is_fh2 ? std::getenv("SHIFT_FH2_ISO") : std::getenv("SHIFT_FM3_ROOT");
-    const char* env_alt = is_fh2 ? std::getenv("SHIFT_FH2_ROOT") : nullptr;
+    const char* env_primary = is_fh2 ? std::getenv("SHIFT_FH2_ISO")
+                                     : (is_fm4 ? std::getenv("SHIFT_FM4_ROOT") : std::getenv("SHIFT_FM3_ROOT"));
+    const char* env_alt = is_fh2 ? std::getenv("SHIFT_FH2_ROOT") : (is_fm4 ? std::getenv("SHIFT_FM4_ISO") : nullptr);
     if (env_primary && *env_primary) game_root = env_primary;
     else if (env_alt && *env_alt) game_root = env_alt;
   }
-  if (!is_third_party && game_root.empty()) {
-    std::fprintf(stderr, "carview: --game %s requires --game-dir <disc-dir-or-iso>\n", game_id.c_str());
+  if (!is_third_party && game_root.empty() && !(is_fm4 && (!fm4_dlc_root.empty() || !cfg.tu_path.empty()))) {
+    std::fprintf(stderr, "carview: --game %s requires --game-dir <disc-dir-or-iso>%s\n", game_id.c_str(),
+                 is_fm4 ? " (or --dlc-dir <stfs-dir>)" : "");
     return 2;
   }
 
@@ -688,11 +698,15 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   const std::string default_car = game_module.default_car_media_name();
   const std::string default_world = game_module.default_world_name();
   const world::MaterialProfile mat_profile = world::material_profile_for_game(game_id);
-  const drive::HandlingPolicyConfig handling_policy = drive::handling_policy_for_game(game_id);
+  drive::HandlingPolicyConfig handling_policy = drive::handling_policy_for_game(game_id);
+  if (cfg.sim_steering) {
+    handling_policy.simulation_steering = true;
+  }
   drive::MotorsportTuning tuning{};
 
   shift::games::fh2::Fh2GameModule fh2_mod;
   shift::games::fm3::Fm3GameModule fm3_mod;
+  shift::games::fm4::Fm4GameModule fm4_mod;
 
   if (is_fh2) {
     layout = fh2_mod.layout();
@@ -724,6 +738,29 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     if (d2_ptr) {
       std::printf("[FM3] disc2: mounted STFS overlay (%s)\n", disc2_root.filename().string().c_str());
     }
+  } else if (is_fm4) {
+    layout = fm4_mod.layout();
+    fs::path disc2_root = cfg.disc2_path;
+    if (disc2_root.empty()) {
+      if (const char* env_d2 = std::getenv("SHIFT_FM4_DISC2"); env_d2 && *env_d2) disc2_root = env_d2;
+    }
+    fs::path tu_root = cfg.tu_path;
+    if (tu_root.empty()) {
+      if (const char* env_tu = std::getenv("SHIFT_FM4_TU"); env_tu && *env_tu) tu_root = env_tu;
+    }
+    const fs::path* d2_ptr = disc2_root.empty() ? nullptr : &disc2_root;
+    const fs::path* tu_ptr = tu_root.empty() ? nullptr : &tu_root;
+    const fs::path* dlc_ptr = fm4_dlc_root.empty() ? nullptr : &fm4_dlc_root;
+    shift::games::fm4::Fm4MountStats fm4_mstats{};
+    if (!fm4_mod.mount_content(vfs, game_root, d2_ptr, tu_ptr, dlc_ptr, &cfg.resolved_state_paths.root, &fm4_mstats,
+                               &err)) {
+      std::fprintf(stderr, "carview(fm4): mount failed: %s\n", err.c_str());
+      return 1;
+    }
+    std::printf("[FM4] mount: disc1=%d disc2=%d tu=%d dlc_pkgs=%zu dlc_files=%zu cars=%zu tracks=%zu\n",
+                fm4_mstats.disc1_mounted ? 1 : 0, fm4_mstats.disc2_mounted ? 1 : 0, fm4_mstats.tu_mounted ? 1 : 0,
+                fm4_mstats.dlc_packages_mounted, fm4_mstats.dlc_files_mounted, fm4_mstats.cars_discovered,
+                fm4_mstats.tracks_discovered);
   }
 
   // 1. Open polymorphic IRacingCatalog (JSON-backed for third-party cartridges, schema-adaptive SQLite for ForzaTech).
@@ -742,6 +779,13 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       return 1;
     }
     catalog = std::move(sql_cat);
+  } else if (is_fm4) {
+    auto fm4_cat = fm4_mod.open_catalog(vfs, &err);
+    if (!fm4_cat) {
+      std::fprintf(stderr, "carview(fm4): catalog load failed: %s\n", err.c_str());
+      return 1;
+    }
+    catalog = std::move(fm4_cat);
   } else {
     auto sql_cat = std::make_unique<shift::catalog::ForzaSqliteCatalog>();
     if (!sql_cat->load_from_vfs(vfs, layout, &err)) {
@@ -800,8 +844,92 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     showroom_room = requested_world_name;
   }
   if (showroom_room.empty()) {
-    showroom_room = is_fh2 ? "uiautoshow" : (is_fm3 ? "UITrack" : default_world);
+    showroom_room = is_fh2 ? "uiautoshow" : (is_fm4 ? "Homespace" : (is_fm3 ? "UITrack" : default_world));
   }
+
+  auto build_fallback_circuit_mlp_from_collision = [&](const world::IWorldBackend& wb, std::string_view stem,
+                                                       race::MlpCircuitData& out_mlp) -> bool {
+    const auto b = wb.bounds();
+    if (!b.valid) return false;
+    // Sample a coarse grid across collision bounds to locate the flattest wide drivable asphalt pad.
+    const double min_x = b.min_pt[0], max_x = b.max_pt[0];
+    const double min_z = b.min_pt[2], max_z = b.max_pt[2];
+    const double span_x = max_x - min_x;
+    const double span_z = max_z - min_z;
+    if (span_x < 40.0 || span_z < 40.0) return false;
+
+    double best_cx = 0.5 * (min_x + max_x);
+    double best_cz = 0.5 * (min_z + max_z);
+    double best_rx = std::clamp(span_x * 0.24, 45.0, 220.0);
+    double best_rz = std::clamp(span_z * 0.24, 35.0, 140.0);
+    int best_score = -1;
+
+    // Probe candidate oval centers & radii for maximum grounded drivable samples with gentle slope.
+    for (int gy = 0; gy <= 4; ++gy) {
+      for (int gx = 0; gx <= 4; ++gx) {
+        const double cx = min_x + span_x * (0.25 + 0.125 * double(gx));
+        const double cz = min_z + span_z * (0.25 + 0.125 * double(gy));
+        for (double scale : {0.28, 0.20, 0.14}) {
+          const double rx = std::clamp(span_x * scale, 40.0, 220.0);
+          const double rz = std::clamp(span_z * scale, 30.0, 140.0);
+          int hits = 0;
+          double y_min = 1e9, y_max = -1e9;
+          for (int k = 0; k < 24; ++k) {
+            const double ang = double(k) * (2.0 * 3.14159265358979323846 / 24.0);
+            const double px = cx + std::cos(ang) * rx;
+            const double pz = cz + std::sin(ang) * rz;
+            double hy = 0.0;
+            if (wb.collision().sample_height(px, pz, hy)) {
+              ++hits;
+              y_min = std::min(y_min, hy);
+              y_max = std::max(y_max, hy);
+            }
+          }
+          if (hits >= 20) {
+            const double elev_span = y_max - y_min;
+            const int score = hits * 100 - int(std::min(elev_span, 20.0) * 10.0) + int(rx * 0.15);
+            if (score > best_score) {
+              best_score = score;
+              best_cx = cx;
+              best_cz = cz;
+              best_rx = rx;
+              best_rz = rz;
+            }
+          }
+        }
+      }
+    }
+
+    if (best_score < 0) return false;
+    out_mlp = race::MlpCircuitData{};
+    out_mlp.track_stem = std::string(stem);
+    out_mlp.line.version = 1;
+    out_mlp.line.closed = true;
+    constexpr int kPts = 96;
+    out_mlp.line.points.reserve(kPts);
+    for (int i = 0; i < kPts; ++i) {
+      const double ang = double(i) * (2.0 * 3.14159265358979323846 / double(kPts));
+      const double px = best_cx + std::cos(ang) * best_rx;
+      const double pz = best_cz + std::sin(ang) * best_rz;
+      double hy = double(wb.floor_y());
+      (void)wb.collision().sample_height(px, pz, hy);
+      // Tangent along increasing angle: (-sin(ang)*rx, cos(ang)*rz); left lateral is (-tz, tx) normalized * half_width.
+      const double tx = -std::sin(ang) * best_rx;
+      const double tz = std::cos(ang) * best_rz;
+      const double tlen = std::max(1e-6, std::hypot(tx, tz));
+      const double half_w = 9.0;
+      race::AiLinePoint cp{};
+      cp.x = float(px);
+      cp.y = float(hy);
+      cp.z = float(pz);
+      cp.lx = float((-tz / tlen) * half_w);
+      cp.ly = 0.0f;
+      cp.lz = float((tx / tlen) * half_w);
+      cp.offset = 0.0f;
+      out_mlp.line.points.push_back(cp);
+    }
+    return !out_mlp.line.points.empty();
+  };
 
   if (is_third_party) {
     auto arc_world = std::make_unique<shift::games::demo_arcade::DemoArcadeWorldBackend>();
@@ -844,6 +972,60 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     track_label = showroom_mode ? ("Showroom: " + showroom_room)
                                 : (cfg.hub_name.empty() ? default_world : (default_world + " (" + cfg.hub_name + ")"));
     backend = std::move(ow);
+  } else if (is_fm4) {
+    std::string track_name =
+        showroom_mode ? showroom_room : (requested_world_name.empty() ? default_world : requested_world_name);
+    const auto avail_fm4_tracks = fm4_mod.discover_tracks(vfs);
+    auto fm4_track_exists = [&](std::string_view candidate) -> bool {
+      const std::string clo = lower_ascii(candidate);
+      for (const auto& t : avail_fm4_tracks) {
+        if (lower_ascii(t) == clo) return true;
+      }
+      return false;
+    };
+    if (!fm4_track_exists(track_name) && !avail_fm4_tracks.empty()) {
+      // In standalone DLC/TU mode (e.g. Launch Track Pack without Disc 1), prefer PhysicsTrack (Benchmark High Speed Ring).
+      track_name = avail_fm4_tracks.front();
+      for (const auto& t : avail_fm4_tracks) {
+        if (lower_ascii(t) == "physicstrack") {
+          track_name = t;
+          break;
+        }
+      }
+    }
+    auto ct = std::make_unique<world::CircuitTrackBackend>();
+    const auto manifest =
+        showroom_mode ? fm4_mod.showroom_manifest(track_name) : fm4_mod.circuit_manifest(track_name, "ribbon_00");
+    if (!ct->open_from_vfs(vfs, manifest, /*max_rmb_models=*/0, &err)) {
+      std::fprintf(stderr, "carview(fm4): track '%s' load failed: %s\n", track_name.c_str(), err.c_str());
+      return 1;
+    }
+    track_label = showroom_mode ? ("Showroom: " + track_name) : track_name;
+
+    if (!showroom_mode) {
+      std::vector<uint8_t> geo_bytes;
+      const std::string geo_vp = "media/ai/tracks/" + lower_ascii(manifest.mlp_stem) + ".geo";
+      if (vfs.read_file(geo_vp, geo_bytes, nullptr) && race::parse_mlp_geo(geo_bytes, mlp, nullptr)) {
+        mlp.track_stem = manifest.mlp_stem;
+        has_mlp = !mlp.line.points.empty();
+        std::vector<uint8_t> seg_bytes, pit_bytes;
+        if (vfs.read_file("media/ai/tracks/" + lower_ascii(manifest.mlp_stem) + ".seg", seg_bytes, nullptr)) {
+          (void)race::parse_mlp_seg(seg_bytes, mlp.sectors, nullptr);
+        }
+        if (vfs.read_file("media/ai/tracks/" + lower_ascii(manifest.mlp_stem) + ".pit", pit_bytes, nullptr)) {
+          (void)race::parse_mlp_pit(pit_bytes, mlp.pit_lane, nullptr);
+        }
+      } else if (build_fallback_circuit_mlp_from_collision(*ct, manifest.mlp_stem, mlp)) {
+        has_mlp = !mlp.line.points.empty();
+      }
+      if (has_mlp) {
+        mlp_provider = std::make_unique<race::MlpRacingLineProvider>(mlp);
+        racing_line = mlp_provider.get();
+        std::printf("[FM4] mlp: stem=%s pts=%zu len=%.1fm\n", mlp.track_stem.c_str(), mlp.line.points.size(),
+                    race::centre_length(mlp.line));
+      }
+    }
+    backend = std::move(ct);
   } else {
     std::string track_name = showroom_mode ? showroom_room : (requested_world_name.empty() ? default_world : requested_world_name);
     auto ct = std::make_unique<world::CircuitTrackBackend>();
@@ -894,10 +1076,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
     (void)sky_assets.load_from_vfs(vfs, "media/realtimesky.zip", nullptr);
   }
+  const world::IblTodPreset tod_preset = world::parse_ibl_tod_preset(cfg.tod_preset);
   const auto sky_model = world::create_sky_lighting_model(
-      backend->manifest(), &backend->lighting(), world::IblTodPreset::kNoon, has_tod ? &tod_system : nullptr);
+      backend->manifest(), &backend->lighting(), tod_preset, has_tod ? &tod_system : nullptr);
   const world::SkyLightingSample sky_sample = sky_model->evaluate(float(cfg.hour));
-  std::printf("[%s] sky: %s (hour=%.1f, tod=%d, rtsky=%d)\n", badge.c_str(), std::string(sky_model->name()).c_str(),
+  std::printf("[%s] sky: %s (preset=%s, hour=%.1f, tod=%d, rtsky=%d)\n", badge.c_str(),
+              std::string(sky_model->name()).c_str(), std::string(world::ibl_tod_preset_name(tod_preset)).c_str(),
               cfg.hour, has_tod ? 1 : 0, sky_assets.loaded() ? 1 : 0);
 
   MultiGameShowroomCamera showroom_cam;
@@ -1049,6 +1233,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         swappable_cars.push_back(c.media_name);
       }
     }
+  } else if (is_fm4) {
+    swappable_cars = fm4_mod.discover_cars(vfs);
   } else {
     for (const auto& f : vfs.list_files("media/cars")) {
       const std::string fl = lower_ascii(f);
@@ -1119,7 +1305,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   const size_t total_cars = showroom_mode ? 1u : (1u + size_t(std::clamp(cfg.ai_count, 0, 15)));
   std::vector<size_t> car_asset_indices(total_cars, player_asset_idx);
   if (!showroom_mode && total_cars > 1 && !swappable_cars.empty()) {
-    const size_t max_rivals = std::min(total_cars - 1u, size_t(7));
+    const size_t max_rivals = std::min(total_cars - 1u, is_fm4 ? size_t(11) : size_t(7));
     const std::string player_media_lo = lower_ascii(car_stats.media_name);
     const auto* player_cat = catalog->find_car_by_media(car_stats.media_name);
     const int32_t player_class = player_cat ? player_cat->class_id : 0;
@@ -1202,7 +1388,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       base_params.mass = cat_car->curb_weight;
     }
   }
-  if (is_fm3) drive::apply_tuning_to_car_params(tuning, base_params);
+  if (is_fm3 || is_fm4) drive::apply_tuning_to_car_params(tuning, base_params);
 
   race::RaceDirector director;
   std::vector<race::GridSlotPose> grid;
@@ -1255,7 +1441,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   // Load real FM3 Media/Physics/surfaceTypes.xml or FH2 off-road surface physics table (FM3-14, FH2-16).
   drive::SurfacePhysicsTable surface_table =
       is_fh2 ? drive::SurfacePhysicsTable::make_fh2_offroad_defaults() : drive::SurfacePhysicsTable::make_fm3_defaults();
-  if (is_fm3) {
+  if (is_fm3 || is_fm4) {
     std::vector<uint8_t> surf_xml;
     if (vfs.read_file("media/physics/surfacetypes.xml", surf_xml, nullptr)) {
       drive::SurfacePhysicsTable parsed_surf;
@@ -1264,7 +1450,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
               nullptr) &&
           parsed_surf.size() > 0) {
         surface_table = std::move(parsed_surf);
-        std::printf("[FM3] surfaces: parsed Media/Physics/surfaceTypes.xml (%zu entries)\n", surface_table.size());
+        std::printf("[%s] surfaces: parsed Media/Physics/surfaceTypes.xml (%zu entries)\n", badge.c_str(),
+                    surface_table.size());
       }
     }
   }
@@ -2457,9 +2644,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       return true;
     }
 
-    // FM3 circuit hot-reload.
+    // FM3 / FM4 circuit hot-reload.
     auto ct = std::make_unique<world::CircuitTrackBackend>();
-    const auto manifest = fm3_mod.circuit_manifest(std::string(target_name), "ribbon_00");
+    const auto manifest = is_fm4 ? fm4_mod.circuit_manifest(std::string(target_name), "ribbon_00")
+                                 : fm3_mod.circuit_manifest(std::string(target_name), "ribbon_00");
     if (!ct->open_from_vfs(vfs, manifest, /*max_rmb_models=*/0, &rerr)) {
       std::fprintf(stderr, "[%s] hot-reload track '%.*s' failed: %s\n", badge.c_str(), int(target_name.size()),
                    target_name.data(), rerr.c_str());
@@ -2486,6 +2674,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (vfs.read_file("media/ai/tracks/" + lower_ascii(manifest.mlp_stem) + ".pit", pit_bytes, nullptr)) {
         (void)race::parse_mlp_pit(pit_bytes, mlp.pit_lane, nullptr);
       }
+      if (has_mlp) {
+        mlp_provider = std::make_unique<race::MlpRacingLineProvider>(mlp);
+        racing_line = mlp_provider.get();
+      }
+    } else if (is_fm4 && build_fallback_circuit_mlp_from_collision(*backend, manifest.mlp_stem, mlp)) {
+      has_mlp = !mlp.line.points.empty();
       if (has_mlp) {
         mlp_provider = std::make_unique<race::MlpRacingLineProvider>(mlp);
         racing_line = mlp_provider.get();
@@ -2545,7 +2739,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   const std::vector<std::string> hot_swap_tracks =
       is_fh2 ? std::vector<std::string>{"Nice", "Sisteron", "Montellino", "Castelletto", "SanGiovanni", "SaintMartin"}
-             : std::vector<std::string>{"LagunaSeca", "MapleValley", "LeMans", "Tsukuba", "FujimiKaido"};
+             : (is_fm4 ? fm4_mod.discover_tracks(vfs)
+                       : std::vector<std::string>{"LagunaSeca", "MapleValley", "LeMans", "Tsukuba", "FujimiKaido"});
   size_t hot_swap_track_idx = 0;
   for (size_t i = 0; i < hot_swap_tracks.size(); ++i) {
     if (lower_ascii(track_label).find(lower_ascii(hot_swap_tracks[i])) != std::string::npos) {
@@ -2856,6 +3051,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           sim_accum += dt;
           int steps_this_frame = 0;
           drive::Input effective_in = actions.drive_input;
+          if (is_fm4 || handling_policy.simulation_steering) {
+            effective_in.steer = drive::shape_simulation_steering(
+                effective_in.steer, vehicles[0]->speed(), vehicles[0]->angular_velocity().y,
+                handling_policy.simulation_steering);
+          }
           if (race_flow.controls_locked()) {
             effective_in.brake = 1.0;
             effective_in.handbrake = 1.0;
@@ -3000,7 +3200,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                       audio_host.active_vo_subtitle(), career_line, mode_ov, rw, rh, cfg.metric_units, ui_list);
         const std::string cd_label = race_flow.countdown_label();
         if (!cd_label.empty()) {
-          const uint32_t cd_acc = is_fm3 ? ui::rgba(220, 44, 40, 255) : ui::rgba(246, 152, 24, 255);
+          const uint32_t cd_acc = is_fm4 ? ui::rgba(198, 28, 42, 255)
+                                         : (is_fm3 ? ui::rgba(220, 44, 40, 255) : ui::rgba(246, 152, 24, 255));
           game_shell.render_countdown_overlay(ui_list, rw, rh, cd_label, race_flow.countdown_progress_01(), cd_acc);
         }
       }

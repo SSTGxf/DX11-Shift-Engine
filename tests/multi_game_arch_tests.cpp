@@ -10,6 +10,7 @@
 #include <sqlite3.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -2595,6 +2596,215 @@ void test_fm3_disc2_stfs_and_catalog_overlay() {
   }
 }
 
+void test_fm4_multi_tod_ibl_and_pirelli_physics() {
+  // 1. FM4-13/14: parse_ibl_tod_preset + ibl_tod_preset_name + MultiTodIblLightingModel calibration.
+  {
+    CHECK(world::parse_ibl_tod_preset("morning") == world::IblTodPreset::kMorning);
+    CHECK(world::parse_ibl_tod_preset("DAWN") == world::IblTodPreset::kMorning);
+    CHECK(world::parse_ibl_tod_preset("sunrise") == world::IblTodPreset::kMorning);
+    CHECK(world::parse_ibl_tod_preset("noon") == world::IblTodPreset::kNoon);
+    CHECK(world::parse_ibl_tod_preset("Midday") == world::IblTodPreset::kNoon);
+    CHECK(world::parse_ibl_tod_preset("afternoon") == world::IblTodPreset::kAfternoon);
+    CHECK(world::parse_ibl_tod_preset("golden") == world::IblTodPreset::kAfternoon);
+    CHECK(world::parse_ibl_tod_preset("dusk") == world::IblTodPreset::kDusk);
+    CHECK(world::parse_ibl_tod_preset("Sunset") == world::IblTodPreset::kDusk);
+    CHECK(world::parse_ibl_tod_preset("night") == world::IblTodPreset::kNight);
+    CHECK(world::parse_ibl_tod_preset("twilight") == world::IblTodPreset::kNight);
+    CHECK(world::parse_ibl_tod_preset("") == world::IblTodPreset::kNoon);
+    CHECK(world::parse_ibl_tod_preset("unknown") == world::IblTodPreset::kNoon);
+
+    CHECK(std::string_view(world::ibl_tod_preset_name(world::IblTodPreset::kMorning)) == "morning");
+    CHECK(std::string_view(world::ibl_tod_preset_name(world::IblTodPreset::kNoon)) == "noon");
+    CHECK(std::string_view(world::ibl_tod_preset_name(world::IblTodPreset::kAfternoon)) == "afternoon");
+    CHECK(std::string_view(world::ibl_tod_preset_name(world::IblTodPreset::kDusk)) == "dusk");
+    CHECK(std::string_view(world::ibl_tod_preset_name(world::IblTodPreset::kNight)) == "night");
+
+    world::WorldManifest fm4_manifest{};
+    fm4_manifest.game_id = "fm4";
+    fm4_manifest.world_name = "BerneseAlps";
+    fm4_manifest.kind = world::WorldKind::kCircuit;
+    fm4_manifest.cubemap_vpath = "media/tracks/bernesealps/staticcarcubemap.xpr";
+
+    auto m_morning = world::create_sky_lighting_model(fm4_manifest, nullptr, world::IblTodPreset::kMorning);
+    auto m_noon = world::create_sky_lighting_model(fm4_manifest, nullptr, world::IblTodPreset::kNoon);
+    auto m_afternoon = world::create_sky_lighting_model(fm4_manifest, nullptr, world::IblTodPreset::kAfternoon);
+    auto m_dusk = world::create_sky_lighting_model(fm4_manifest, nullptr, world::IblTodPreset::kDusk);
+    auto m_night = world::create_sky_lighting_model(fm4_manifest, nullptr, world::IblTodPreset::kNight);
+
+    CHECK(m_morning && m_morning->kind() == world::SkyLightingKind::kMultiTodIbl);
+    CHECK(m_noon && m_noon->kind() == world::SkyLightingKind::kMultiTodIbl);
+    CHECK(m_afternoon && m_afternoon->kind() == world::SkyLightingKind::kMultiTodIbl);
+    CHECK(m_dusk && m_dusk->kind() == world::SkyLightingKind::kMultiTodIbl);
+    CHECK(m_night && m_night->kind() == world::SkyLightingKind::kMultiTodIbl);
+
+    const auto s_morning = m_morning->evaluate(8.0f);
+    const auto s_noon = m_noon->evaluate(12.0f);
+    const auto s_afternoon = m_afternoon->evaluate(16.0f);
+    const auto s_dusk = m_dusk->evaluate(19.0f);
+    const auto s_night = m_night->evaluate(23.0f);
+
+    CHECK(s_morning.cubemap_vpath == fm4_manifest.cubemap_vpath);
+
+    // Sun elevations: Noon (~58 deg) > Afternoon (~30 deg) > Morning (~18 deg) > Dusk (~8 deg).
+    constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
+    const float e_morning = std::asin(s_morning.sun_direction[1]) * kRadToDeg;
+    const float e_noon = std::asin(s_noon.sun_direction[1]) * kRadToDeg;
+    const float e_afternoon = std::asin(s_afternoon.sun_direction[1]) * kRadToDeg;
+    const float e_dusk = std::asin(s_dusk.sun_direction[1]) * kRadToDeg;
+    CHECK(e_morning > 15.0f && e_morning < 21.0f);
+    CHECK(e_noon > 54.0f && e_noon < 62.0f);
+    CHECK(e_afternoon > 27.0f && e_afternoon < 33.0f);
+    CHECK(e_dusk > 5.0f && e_dusk < 11.0f);
+    CHECK(e_noon > e_afternoon && e_afternoon > e_morning && e_morning > e_dusk);
+    CHECK(s_morning.sun_direction[0] > 0.0f && s_dusk.sun_direction[0] < 0.0f);
+
+    // Distinct sky/horizon/SH/fog/exposure calibration across Morning, Noon, Afternoon, Dusk, Night.
+    CHECK(std::fabs(s_morning.exposure - 1.04f) < 1e-4f);
+    CHECK(std::fabs(s_noon.exposure - 1.00f) < 1e-4f);
+    CHECK(std::fabs(s_afternoon.exposure - 1.02f) < 1e-4f);
+    CHECK(std::fabs(s_dusk.exposure - 1.08f) < 1e-4f);
+    CHECK(s_dusk.fog_density > s_morning.fog_density && s_morning.fog_density > s_noon.fog_density);
+    CHECK(s_noon.sky_horizon_rgb[2] > s_noon.sky_horizon_rgb[0]);          // clean white-blue noon horizon
+    CHECK(s_afternoon.sky_horizon_rgb[0] > s_afternoon.sky_horizon_rgb[2]);  // warm golden afternoon horizon
+    CHECK((s_dusk.sky_horizon_rgb[0] - s_dusk.sky_horizon_rgb[2]) >
+          (s_morning.sky_horizon_rgb[0] - s_morning.sky_horizon_rgb[2]));  // dusk sunset much redder than morning mist
+    CHECK(s_morning.sky_top_rgb[2] > s_dusk.sky_top_rgb[2]);               // morning zenith brighter blue than dusk
+    CHECK(s_dusk.sky_top_rgb[2] > s_night.sky_top_rgb[2]);                 // night sky darkest navy
+    CHECK(s_morning.sh_top_rgb[2] > s_morning.sh_bottom_rgb[2]);           // distinct hemisphere SH top vs bottom
+    CHECK(s_dusk.sh_bottom_rgb[0] > s_dusk.sh_bottom_rgb[2]);              // warm dusk bounce SH bottom
+  }
+
+  // 2. FM4-18: handling_policy_for_game("fm4") Pirelli 360 Hz calibration & 3-zone camber thermal/grip gain vs FM3.
+  {
+    const auto p_fm4 = drive::handling_policy_for_game("fm4");
+    const auto p_fm3 = drive::handling_policy_for_game("fm3");
+    const auto p_fh1 = drive::handling_policy_for_game("fh1");
+    CHECK(p_fm4.kind == drive::HandlingPolicyKind::kMotorsportPirelli);
+    CHECK(std::fabs(p_fm4.substep_hz - 360.0) < 1e-6);
+    CHECK(p_fm4.enable_thermal_wear && p_fm4.enable_fuel_mass && p_fm4.enable_brake_fade);
+    CHECK(!p_fm4.simulation_steering);
+    CHECK(std::fabs(p_fm4.optimal_tyre_temp_c - 96.0) < 1e-6);
+    CHECK(std::fabs(p_fm4.pirelli_camber_sensitivity - 0.14) < 1e-6);
+    CHECK(std::fabs(p_fm4.pirelli_carcass_flex_gain - 0.18) < 1e-6);
+    CHECK(p_fm3.pirelli_camber_sensitivity == 0.0 && p_fm3.pirelli_carcass_flex_gain == 0.0);
+    CHECK(p_fh1.pirelli_camber_sensitivity == 0.0 && !p_fh1.enable_thermal_wear);
+
+    auto make_test_car = []() {
+      drive::CarParams cp{};
+      const double r = 0.33;
+      cp.wheel_centres = {drive::Vec3{-0.78, r, 1.30}, drive::Vec3{0.78, r, 1.30}, drive::Vec3{-0.79, r, -1.25},
+                          drive::Vec3{0.79, r, -1.25}};
+      cp.tyre_radius = {r, r, r, r};
+      cp.centre_of_mass = {0.0, 0.48, 0.04};
+      cp.physics_hz = 360.0;
+      return cp;
+    };
+
+    drive::MotorsportTuning tune_opt{};
+    tune_opt.camber_front_deg = -2.0;
+    tune_opt.camber_rear_deg = -1.8;
+
+    drive::MotorsportTuning tune_zero{};
+    tune_zero.camber_front_deg = 0.0;
+    tune_zero.camber_rear_deg = 0.0;
+
+    drive::CarParams cp_opt = make_test_car();
+    drive::apply_tuning_to_car_params(tune_opt, cp_opt);
+    drive::CarParams cp_zero = make_test_car();
+    drive::apply_tuning_to_car_params(tune_zero, cp_zero);
+
+    drive::Vehicle v_fm4(cp_opt), v_fm3(cp_opt), v_fm4_zero(cp_zero);
+    v_fm4.launch(drive::Vec3{0.0, 0.0, 0.0}, 0.0, 42.0);
+    v_fm3.launch(drive::Vec3{0.0, 0.0, 0.0}, 0.0, 42.0);
+    v_fm4_zero.launch(drive::Vec3{0.0, 0.0, 0.0}, 0.0, 42.0);
+
+    drive::ConsumablesState c_fm4{}, c_fm3{}, c_fm4_zero{};
+    drive::init_consumables(c_fm4, cp_opt, tune_opt, 55.0);
+    drive::init_consumables(c_fm3, cp_opt, tune_opt, 55.0);
+    drive::init_consumables(c_fm4_zero, cp_zero, tune_zero, 55.0);
+
+    // Pre-warm all tyres near the optimal operating window (~92 C) to measure pure camber + carcass behavior.
+    for (size_t i = 0; i < drive::kWheels; ++i) {
+      c_fm4.tyres[i].temp_inner_c = c_fm4.tyres[i].temp_mid_c = c_fm4.tyres[i].temp_outer_c = 92.0;
+      c_fm3.tyres[i].temp_inner_c = c_fm3.tyres[i].temp_mid_c = c_fm3.tyres[i].temp_outer_c = 92.0;
+      c_fm4_zero.tyres[i].temp_inner_c = c_fm4_zero.tyres[i].temp_mid_c = c_fm4_zero.tyres[i].temp_outer_c = 92.0;
+    }
+
+    drive::FlatGround flat(0.0);
+    drive::Input corner{};
+    corner.throttle = 0.85;
+    corner.steer = 0.24;
+    for (int step = 0; step < 240; ++step) {
+      v_fm4.step(corner, flat);
+      v_fm3.step(corner, flat);
+      v_fm4_zero.step(corner, flat);
+      drive::step_consumables(c_fm4, v_fm4, tune_opt, p_fm4, drive::Vehicle::kStep);
+      drive::step_consumables(c_fm3, v_fm3, tune_opt, p_fm3, drive::Vehicle::kStep);
+      drive::step_consumables(c_fm4_zero, v_fm4_zero, tune_zero, p_fm4, drive::Vehicle::kStep);
+    }
+
+    // Pirelli inner-to-outer thermal gradient under -2.0 deg camber is stronger than FM3 baseline.
+    const double fm4_front_spread =
+        ((c_fm4.tyres[0].temp_inner_c - c_fm4.tyres[0].temp_outer_c) +
+         (c_fm4.tyres[1].temp_inner_c - c_fm4.tyres[1].temp_outer_c)) *
+        0.5;
+    const double fm3_front_spread =
+        ((c_fm3.tyres[0].temp_inner_c - c_fm3.tyres[0].temp_outer_c) +
+         (c_fm3.tyres[1].temp_inner_c - c_fm3.tyres[1].temp_outer_c)) *
+        0.5;
+    CHECK(fm4_front_spread > fm3_front_spread);
+
+    // Optimal -2.0 deg negative camber yields measurable Pirelli grip bonus vs both FM3 baseline and 0 deg camber.
+    const double fm4_front_grip = 0.5 * (c_fm4.tyres[0].grip_multiplier + c_fm4.tyres[1].grip_multiplier);
+    const double fm3_front_grip = 0.5 * (c_fm3.tyres[0].grip_multiplier + c_fm3.tyres[1].grip_multiplier);
+    const double fm4_zero_grip = 0.5 * (c_fm4_zero.tyres[0].grip_multiplier + c_fm4_zero.tyres[1].grip_multiplier);
+    CHECK(fm4_front_grip > fm3_front_grip + 0.015);
+    CHECK(fm4_front_grip > fm4_zero_grip + 0.015);
+    CHECK(fm4_front_grip <= 1.08);
+
+    // Overheated Pirelli tyres (> 115 C) exhibit realistic sharper thermal dropoff than optimal window & FM3.
+    drive::ConsumablesState c_hot_fm4 = c_fm4;
+    drive::ConsumablesState c_hot_fm3 = c_fm3;
+    for (size_t i = 0; i < drive::kWheels; ++i) {
+      c_hot_fm4.tyres[i].temp_inner_c = c_hot_fm4.tyres[i].temp_mid_c = c_hot_fm4.tyres[i].temp_outer_c = 148.0;
+      c_hot_fm3.tyres[i].temp_inner_c = c_hot_fm3.tyres[i].temp_mid_c = c_hot_fm3.tyres[i].temp_outer_c = 148.0;
+    }
+    drive::step_consumables(c_hot_fm4, v_fm4, tune_opt, p_fm4, drive::Vehicle::kStep);
+    drive::step_consumables(c_hot_fm3, v_fm3, tune_opt, p_fm3, drive::Vehicle::kStep);
+    CHECK(c_hot_fm4.tyres[0].grip_multiplier < fm4_front_grip - 0.15);
+    CHECK(c_hot_fm4.tyres[0].grip_multiplier < c_hot_fm3.tyres[0].grip_multiplier);
+  }
+
+  // 3. FM4-19: shape_simulation_steering Normal vs Simulation Steering behavior.
+  {
+    CHECK(std::fabs(drive::shape_simulation_steering(0.0, 40.0, 0.5, false)) < 1e-9);
+    CHECK(std::fabs(drive::shape_simulation_steering(0.0, 40.0, 0.5, true)) < 1e-9);
+
+    // Direct 1:1 authority at high speed in Simulation Steering vs speed-smoothed Normal mode.
+    const double sim_hi = drive::shape_simulation_steering(0.7, 55.0, 0.0, true);
+    const double norm_hi = drive::shape_simulation_steering(0.7, 55.0, 0.0, false);
+    CHECK(std::fabs(sim_hi - 0.7) < 1e-9);
+    CHECK(norm_hi > 0.35 && norm_hi < sim_hi - 0.10);
+
+    // Unassisted counter-steer linearity in Simulation Steering vs damped counter-steer in Normal mode.
+    const double sim_cs_half = drive::shape_simulation_steering(-0.4, 40.0, 0.9, true);
+    const double sim_cs_full = drive::shape_simulation_steering(-0.8, 40.0, 0.9, true);
+    CHECK(std::fabs(sim_cs_half + 0.4) < 1e-9);
+    CHECK(std::fabs(sim_cs_full + 0.8) < 1e-9);
+    CHECK(std::fabs(sim_cs_full - 2.0 * sim_cs_half) < 1e-9);
+
+    const double norm_no_yaw = drive::shape_simulation_steering(-0.6, 40.0, 0.0, false);
+    const double norm_counter = drive::shape_simulation_steering(-0.6, 40.0, 0.9, false);
+    const double sim_counter = drive::shape_simulation_steering(-0.6, 40.0, 0.9, true);
+    CHECK(std::fabs(norm_counter) < std::fabs(norm_no_yaw));
+    CHECK(std::fabs(norm_no_yaw) < std::fabs(sim_counter));
+
+    // Out-of-range inputs clamp cleanly to [-1, +1].
+    CHECK(std::fabs(drive::shape_simulation_steering(1.5, 20.0, 0.0, true) - 1.0) < 1e-9);
+    CHECK(std::fabs(drive::shape_simulation_steering(-1.5, 20.0, 0.0, false) + 1.0) < 0.35);
+  }
+}
+
 int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     if (std::string_view(argv[i]) == "--corpus") {
@@ -2613,6 +2823,7 @@ int main(int argc, char** argv) {
   test_pillar1a_crowd_vfs_tod_lighting_showrooms();
   test_mg1_unified_lifecycle_and_layering();
   test_fm3_disc2_stfs_and_catalog_overlay();
+  test_fm4_multi_tod_ibl_and_pirelli_physics();
   if (g_failures) {
     std::fprintf(stderr, "multi_game_arch_tests: %d failure(s)\n", g_failures);
     return 1;

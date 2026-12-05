@@ -250,8 +250,10 @@ ClassifiedCarMat classify_car_pbr(std::string_view material, std::string_view pa
     out.klass = kMatClassChrome;
     return out;
   }
-  if (m.find("carbon") != std::string::npos) {
+  if (m.find("carbon") != std::string::npos || m.find("grill") != std::string::npos ||
+      m.find("mesh") != std::string::npos) {
     out.klass = kMatClassCarbon;
+    out.flags = kCarFlagNoSlot0;
     return out;
   }
   if (m.find("caliper") != std::string::npos || m.find("rotor") != std::string::npos) {
@@ -2231,6 +2233,8 @@ void MultiGameGpuHost::draw_pbr_car_part(VkCommandBuffer cmd, const GpuCarAsset&
         flags |= kCarFlagLampEmissive;
         pc.tint[0] = 1.2f; pc.tint[1] = 1.2f; pc.tint[2] = 1.15f;
       }
+    } else if (sd.material_class == kMatClassCarbon) {
+      pc.tint[0] = 0.06f; pc.tint[1] = 0.065f; pc.tint[2] = 0.072f; pc.tint[3] = 1.0f;
     } else if (sd.material_class == kMatClassCaliper) {
       const float g = std::clamp(rotor_glow, 0.0f, 1.0f);
       pc.tint[0] = 0.34f + g * 1.40f;
@@ -3454,18 +3458,30 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   }
 
   std::string zip_vpath;
-  auto try_car_zip = [&](std::string_view name) -> bool {
-    const std::string cand = "media/cars/" + lower_ascii(name) + ".zip";
+  std::string loose_dir_vpath;
+  auto try_car_source = [&](std::string_view name) -> bool {
+    if (name.empty()) return false;
+    const std::string lo = lower_ascii(name);
+    const std::string cand = "media/cars/" + lo + ".zip";
     if (vfs.exists(cand)) {
       zip_vpath = cand;
       return true;
     }
+    const std::string dir_prefix = "media/cars/" + lo;
+    const auto dir_files = vfs.list_files(dir_prefix);
+    for (const auto& df : dir_files) {
+      if (ends_with_ci(df, ".carbin")) {
+        loose_dir_vpath = dir_prefix;
+        return true;
+      }
+    }
     return false;
   };
-  if (!try_car_zip(chosen_media)) {
-    if (!try_car_zip(default_car)) {
+  if (!try_car_source(chosen_media)) {
+    if (!try_car_source(default_car)) {
       for (const auto& f : vfs.list_files("media/cars")) {
-        if (ends_with_ci(f, ".zip") && f.find("null") == std::string::npos) {
+        const std::string fl = lower_ascii(f);
+        if (ends_with_ci(fl, ".zip") && fl.find("null") == std::string::npos) {
           zip_vpath = f;
           const auto slash = f.find_last_of('/');
           const auto dot = f.find_last_of('.');
@@ -3474,17 +3490,31 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
           }
           break;
         }
+        if (ends_with_ci(fl, ".carbin") && fl.find("null") == std::string::npos &&
+            fl.find("_slod/") == std::string::npos) {
+          // Loose directory car (e.g. FM4 DLC `media/cars/<media>/<media>.carbin`).
+          constexpr std::string_view kCarsPrefix = "media/cars/";
+          if (fl.size() > kCarsPrefix.size() && fl.compare(0, kCarsPrefix.size(), kCarsPrefix) == 0) {
+            const size_t slash = f.find('/', kCarsPrefix.size());
+            if (slash != std::string::npos && slash > kCarsPrefix.size()) {
+              chosen_media = f.substr(kCarsPrefix.size(), slash - kCarsPrefix.size());
+              loose_dir_vpath = "media/cars/" + lower_ascii(chosen_media);
+              break;
+            }
+          }
+        }
       }
     } else {
       chosen_media = std::string(default_car);
     }
   }
-  if (zip_vpath.empty()) {
+  if (zip_vpath.empty() && loose_dir_vpath.empty()) {
     error = "no playable car archive found in media/cars/";
     return false;
   }
 
-  const std::string cache_key = lower_ascii(zip_vpath);
+  const bool using_loose_dir = !loose_dir_vpath.empty();
+  const std::string cache_key = lower_ascii(using_loose_dir ? loose_dir_vpath : zip_vpath);
   if (auto it = car_asset_cache_.find(cache_key); it != car_asset_cache_.end() && it->second < cars_.size()) {
     out_asset_index = it->second;
     out_stats = cars_[it->second].stats;
@@ -3492,10 +3522,27 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   }
 
   std::vector<uint8_t> zip_bytes;
-  if (!vfs.read_file(zip_vpath, zip_bytes, &error)) return false;
+  std::vector<std::string> member_names;
+  if (using_loose_dir) {
+    member_names = vfs.list_files(loose_dir_vpath);
+    if (member_names.empty()) {
+      error = "empty loose car directory: " + loose_dir_vpath;
+      return false;
+    }
+  } else {
+    if (!vfs.read_file(zip_vpath, zip_bytes, &error)) return false;
+    std::vector<shift::vfs::ZipMemberInfo> members;
+    if (!shift::vfs::list_zip_members_from_bytes(zip_bytes, members, &error)) return false;
+    member_names.reserve(members.size());
+    for (const auto& mi : members) member_names.push_back(mi.name);
+  }
 
-  std::vector<shift::vfs::ZipMemberInfo> members;
-  if (!shift::vfs::list_zip_members_from_bytes(zip_bytes, members, &error)) return false;
+  auto read_car_member = [&](const std::string& mem, std::vector<uint8_t>& out, std::string* err_out) -> bool {
+    if (using_loose_dir) {
+      return vfs.read_file(mem, out, err_out);
+    }
+    return shift::vfs::read_zip_member_from_bytes(zip_bytes, mem, out, err_out);
+  };
 
   std::string best_carbin;
   std::string cockpit_carbin;
@@ -3505,13 +3552,14 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   int best_xds_score = -1;
   int lights_score = -1;
   int interior_score = -1;
-  for (const auto& mi : members) {
-    const std::string& m = mi.name;
+  for (const auto& m : member_names) {
     const std::string ml = lower_ascii(m);
     if (ends_with_ci(ml, ".carbin")) {
       if (ml.find("cockpit") != std::string::npos && ml.find("damage") == std::string::npos) {
         if (cockpit_carbin.empty() || ml.size() < cockpit_carbin.size()) cockpit_carbin = m;
-      } else if (ml.find("damage") == std::string::npos && ml.find("decal") == std::string::npos) {
+      } else if (ml.find("damage") == std::string::npos && ml.find("decal") == std::string::npos &&
+                 ml.find("wheel") == std::string::npos && ml.find("rotor") == std::string::npos &&
+                 ml.find("caliper") == std::string::npos && ml.find("brake") == std::string::npos) {
         if (best_carbin.empty() || ml.size() < best_carbin.size()) best_carbin = m;
       }
     }
@@ -3540,20 +3588,20 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     }
   }
   if (best_carbin.empty()) {
-    for (const auto& mi : members) {
-      if (ends_with_ci(mi.name, ".carbin")) {
-        best_carbin = mi.name;
+    for (const auto& m : member_names) {
+      if (ends_with_ci(m, ".carbin")) {
+        best_carbin = m;
         break;
       }
     }
   }
   if (best_carbin.empty()) {
-    error = "no .carbin found inside " + zip_vpath;
+    error = "no .carbin found inside " + (using_loose_dir ? loose_dir_vpath : zip_vpath);
     return false;
   }
 
   std::vector<uint8_t> carbin_bytes;
-  if (!shift::vfs::read_zip_member_from_bytes(zip_bytes, best_carbin, carbin_bytes, &error)) return false;
+  if (!read_car_member(best_carbin, carbin_bytes, &error)) return false;
 
   fh1::Carbin carbin;
   if (!fh1::parse_carbin(carbin_bytes, carbin, &error)) return false;
@@ -3561,7 +3609,7 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   auto decode_member_xds = [&](const std::string& mem, std::vector<fh1::RgbaImage>& out_levels) -> bool {
     if (mem.empty()) return false;
     std::vector<uint8_t> xbytes;
-    if (!shift::vfs::read_zip_member_from_bytes(zip_bytes, mem, xbytes, nullptr)) return false;
+    if (!read_car_member(mem, xbytes, nullptr)) return false;
     fh1::XdsResult dec = fh1::decode_xds(xbytes, /*base_only=*/false);
     if (dec.levels.empty()) return false;
     out_levels = std::move(dec.levels);
@@ -3750,7 +3798,7 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   if (pbr_steer_b.verts.empty() && !cockpit_carbin.empty()) {
     std::vector<uint8_t> cbytes;
     fh1::Carbin ccb;
-    if (shift::vfs::read_zip_member_from_bytes(zip_bytes, cockpit_carbin, cbytes, nullptr) &&
+    if (read_car_member(cockpit_carbin, cbytes, nullptr) &&
         fh1::parse_carbin(cbytes, ccb, nullptr)) {
       for (const auto& part : ccb.parts) {
         if (is_steering_wheel_part(part.name)) append_carbin_part(part, /*force_steer=*/true);
@@ -4462,6 +4510,10 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
         su.sun_obj_col[k] = sky_sample_.sun_rgb[size_t(k)];
         su.fog_color[k] = sky_sample_.fog_rgb[size_t(k)];
       }
+      su.atmo_top[3] = 0.65f;
+      su.atmo_bottom[3] = 0.0f;
+      su.atmo_haze[3] = 1.0f;
+      su.sun_dir[3] = std::clamp(sky_sample_.exposure, 0.55f, 1.35f);
     }
     su.fog_sky[2] = has_sky_assets_ ? 1.0f : 0.0f;
     su.far_scroll[0] = std::fmod(real_time_sec_ * 0.0025f, 1.0f);

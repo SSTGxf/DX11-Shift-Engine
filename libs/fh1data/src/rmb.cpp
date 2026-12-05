@@ -53,8 +53,8 @@ void parse_submesh(BeReader& r, const RmbObject& object, uint32_t model_kind, Rm
   r.skip(16);  // reserved, zero
   for (float& c : s.colour) c = r.f32();
   for (float& c : s.sphere) c = r.f32();
-  r.skip(4);  // version word (4 in FH1/FH2, 3 in FM3)
-  if (model_kind == kModelKind) r.skip(4);  // FH1/FH2 zero word before index count
+  const uint32_t sub_ver = r.u32();  // version word (4 in FH1/FH2, 3 in FM3/FM4)
+  if (model_kind == kModelKind && sub_ver >= 4u) r.skip(4);  // FH1/FH2 zero word before index count
   const uint32_t count = r.u32();
   s.index_size = r.u32();
   if (s.index_size != 2 && s.index_size != 4)
@@ -89,7 +89,22 @@ void parse_object(BeReader& r, uint32_t model_kind, RmbObject& o) {
   o.stride = r.u32();
   if (o.stride < 12 || o.stride > 256)
     throw FormatError("vertex stride " + std::to_string(o.stride) + " in " + o.name);
-  if (model_kind == kModelKind) expect(r, 0, "word after the stride");
+  if (model_kind == kModelKind) {
+    // FH1/FH2 insert a 0 word after stride; FM4 (kind == 6) omits it when vertex data immediately follows.
+    const size_t after_stride = r.at();
+    const size_t vbytes = size_t(o.vertex_count) * o.stride;
+    bool has_zero_pad = false;
+    if (r.remaining() >= 4u + vbytes + 4u) {
+      const uint32_t maybe_zero = r.u32();
+      if (maybe_zero == 0u) {
+        r.skip(vbytes);
+        const uint32_t maybe_one = r.u32();
+        if (maybe_one == 1u) has_zero_pad = true;
+      }
+      r.seek(after_stride);
+    }
+    if (has_zero_pad) expect(r, 0, "word after the stride");
+  }
   if (o.vertex_count > r.remaining() / o.stride)
     throw FormatError(std::to_string(o.vertex_count) + " vertices run past the end in " + o.name);
   const auto bytes = r.raw(size_t(o.vertex_count) * o.stride);
@@ -252,8 +267,8 @@ bool parse_render_materials(std::span<const uint8_t> data, RenderModel& m, std::
           // PM4 Type-2 filler/NOP (1 dword).
           at += 4;
         } else if (ptype == 0u || ptype == 3u) {
-          const uint32_t count = ((pkt >> 16) & 0x3FFFu) + 1u;
-          const size_t step = 4 + size_t(count) * 4;
+          const uint32_t pkt_count = ((pkt >> 16) & 0x3FFFu) + 1u;
+          const size_t step = 4 + size_t(pkt_count) * 4;
           if (at + step > data.size()) {
             clean_walk = false;
             break;
@@ -357,10 +372,10 @@ RmbVertexLayout rmb_vertex_layout_from_decl(std::span<const RmbVertexElement> el
   RmbVertexLayout l;
   bool has_pos = false;
   for (const RmbVertexElement& el : elements) {
-    if (el.offset + 4 > stride) continue;
+    if (uint32_t(el.offset) + 4u > stride) continue;
     switch (el.usage) {
       case RmbElementUsage::kPosition:
-        if (el.offset == 0 && el.offset + 12 <= stride) has_pos = true;
+        if (el.offset == 0 && uint32_t(el.offset) + 12u <= stride) has_pos = true;
         break;
       case RmbElementUsage::kNormal:
         if (el.usage_index == 0) l.normal = int(el.offset);

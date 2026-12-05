@@ -36,9 +36,16 @@ struct HandlingPolicyConfig {
   double optimal_tyre_temp_c = 92.0;
   double grip_drop_at_full_wear = 0.30;  // 30% grip loss at wear == 1.0
   double boost_torque_mult = 1.0;        // >1.0 for arcade nitrous/boost
+  bool simulation_steering = false;      // FM4 Simulation Steering (direct 1:1 unassisted steering)
+  double pirelli_camber_sensitivity = 0.0;  // >0 for kMotorsportPirelli: negative camber thermal/grip coupling
+  double pirelli_carcass_flex_gain = 0.0;   // >0 for kMotorsportPirelli: progressive slip peak & hot cliff
 };
 
 HandlingPolicyConfig handling_policy_for_game(std::string_view game_id);
+
+// FM4 Normal vs Simulation Steering shaper: Normal applies subtle speed-dependent smoothing
+// and counter-steer damping; Simulation Steering delivers direct 1:1 unassisted linearity.
+double shape_simulation_steering(double raw_steer, double speed_mps, double yaw_rate_rad_s, bool simulation_mode);
 
 // Full Motorsport Tuning Setup (ARCH-36) — persisted per car & applied directly to CarParams.
 struct MotorsportTuning {

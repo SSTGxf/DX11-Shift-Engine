@@ -29,6 +29,9 @@ enum class IblTodPreset : uint8_t {
   kNight = 4,
 };
 
+IblTodPreset parse_ibl_tod_preset(std::string_view s);
+const char* ibl_tod_preset_name(IblTodPreset preset);
+
 struct SkyLightingSample {
   SkyLightingKind kind = SkyLightingKind::kDynamic24h;
   std::array<float, 3> sky_top_rgb{0.18f, 0.42f, 0.78f};
@@ -89,18 +92,22 @@ class Dynamic24hSkyModel final : public ISkyLightingModel {
   std::string tod_name_;
 };
 
-// FM4 Multi-TOD IBL lighting model (Morning / Noon / Afternoon / Dusk probes).
+// FM4 Multi-TOD IBL lighting model (Morning / Noon / Afternoon / Dusk / Night probes).
 class MultiTodIblLightingModel final : public ISkyLightingModel {
  public:
-  explicit MultiTodIblLightingModel(IblTodPreset preset = IblTodPreset::kNoon, std::string probe_vpath = {});
+  explicit MultiTodIblLightingModel(IblTodPreset preset = IblTodPreset::kNoon, std::string probe_vpath = {},
+                                    const CircuitTrackLighting* track_settings = nullptr);
 
   SkyLightingKind kind() const override { return SkyLightingKind::kMultiTodIbl; }
-  std::string_view name() const override { return "MultiTodIbl"; }
+  std::string_view name() const override { return name_; }
+  IblTodPreset preset() const { return preset_; }
   SkyLightingSample evaluate(float hour_of_day = 12.0f) const override;
 
  private:
   IblTodPreset preset_ = IblTodPreset::kNoon;
   std::string probe_vpath_;
+  std::string name_;
+  float skybox_height_offset_ = 0.0f;
 };
 
 // Factory selecting the canonical lighting model for any supported title id.

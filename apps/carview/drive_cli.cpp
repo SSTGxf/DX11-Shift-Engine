@@ -18,6 +18,7 @@
 #include "games/fh1/fh1_module.h"
 #include "games/fh2/fh2_module.h"
 #include "games/fm3/fm3_module.h"
+#include "games/fm4/fm4_module.h"
 #include "hud_screen.h"
 #include "hud.h"
 #include "platform_support.h"
@@ -76,7 +77,8 @@ void drive_usage() {
                "  ray tracing: --rt off|hybrid|pt|photo-pt --rt-bounces 1..4 --rt-spp 1..16 --rt-denoise|--no-rt-denoise\n"
                "  graphics api: --backend auto|vulkan|metal|dx12 --list-backends\n"
                "  multi-game: --game fh1|fh2|fm3|fm4|demo_arcade (or <dir>; aliases: --title <id>, --game-dir <dir>) --list-games\n"
-               "           --tu <zip|stfs|dir> --disc2 <dir|iso> --showcase <index|name> --mode <...|showcase>\n"
+               "           --tu <zip|stfs|dir> --disc2 <dir|iso> --dlc-dir <dir> --tod morning|noon|afternoon|dusk|night\n"
+               "           --sim-steering --showcase <index|name> --mode <...|showcase>\n"
                "           --showroom [room] --cam-preset <name> --cam-seq <name> --ui-screen hud|pause|map|season|prerace|postrace\n"
                "  other modes: carview --bake <dir> --car <media> (showroom), carview --game-root <dir> (disc viewer),\n"
                "           carview --world ... (world viewer), carview --xds-png ...\n");
@@ -116,12 +118,14 @@ void print_rhi_backends() {
 void register_all_carview_games(shift::TitleRegistry& reg) {
   if (reg.find("fh1") && reg.find("fh2") && reg.find("fm3") && reg.find("fm4") && reg.find("demo_arcade") &&
       reg.find("fh1")->playable_runtime_ready() && reg.find("fh2")->playable_runtime_ready() &&
-      reg.find("fm3")->playable_runtime_ready() && reg.find("demo_arcade")->playable_runtime_ready()) {
+      reg.find("fm3")->playable_runtime_ready() && reg.find("fm4")->playable_runtime_ready() &&
+      reg.find("demo_arcade")->playable_runtime_ready()) {
     return;
   }
-  shift::games::fh1::register_all_builtin_games(reg);  // registers playable fh1 + descriptor-only fm4 (and fh2/fm3 defaults)
+  shift::games::fh1::register_all_builtin_games(reg);
   shift::games::fh2::register_fh2_module(reg);
   shift::games::fm3::register_fm3_module(reg);
+  shift::games::fm4::register_fm4_module(reg);
   shift::games::demo_arcade::register_demo_arcade_module(reg);
 }
 
@@ -346,6 +350,18 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
     else if (a == "--tu") {
       tu_path = next();
+    }
+    else if (a == "--dlc-dir") {
+      dlc_dir = next();
+    }
+    else if (a == "--tod") {
+      tod_preset = next();
+    }
+    else if (a == "--sim-steering") {
+      sim_steering = true;
+    }
+    else if (a == "--no-sim-steering") {
+      sim_steering = false;
     }
     else if (a == "--showcase") {
       showcase_name = next();

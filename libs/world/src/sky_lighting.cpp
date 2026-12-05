@@ -26,7 +26,39 @@ std::array<float, 3> normalize3(std::array<float, 3> v) {
   return {0.0f, 1.0f, 0.0f};
 }
 
+std::array<float, 3> sun_dir_from_elev_az_deg(float elev_deg, float az_deg) {
+  const float elev = elev_deg * (kPi / 180.0f);
+  const float az = az_deg * (kPi / 180.0f);
+  const float cos_e = std::cos(elev);
+  return normalize3({std::cos(az) * cos_e, std::sin(elev), std::sin(az) * cos_e});
+}
+
 }  // namespace
+
+IblTodPreset parse_ibl_tod_preset(std::string_view s) {
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+  const std::string lo = lower_ascii(s);
+  if (lo == "morning" || lo == "dawn" || lo == "sunrise") return IblTodPreset::kMorning;
+  if (lo == "noon" || lo == "midday" || lo == "day" || lo == "daylight") return IblTodPreset::kNoon;
+  if (lo == "afternoon" || lo == "golden" || lo == "golden_hour" || lo == "golden-hour") {
+    return IblTodPreset::kAfternoon;
+  }
+  if (lo == "dusk" || lo == "sunset" || lo == "evening") return IblTodPreset::kDusk;
+  if (lo == "night" || lo == "twilight" || lo == "midnight") return IblTodPreset::kNight;
+  return IblTodPreset::kNoon;
+}
+
+const char* ibl_tod_preset_name(IblTodPreset preset) {
+  switch (preset) {
+    case IblTodPreset::kMorning: return "morning";
+    case IblTodPreset::kNoon: return "noon";
+    case IblTodPreset::kAfternoon: return "afternoon";
+    case IblTodPreset::kDusk: return "dusk";
+    case IblTodPreset::kNight: return "night";
+  }
+  return "noon";
+}
 
 BakedTrackLightingModel::BakedTrackLightingModel(const CircuitTrackLighting& settings, std::string cubemap_vpath)
     : settings_(settings), cubemap_vpath_(std::move(cubemap_vpath)) {}
@@ -164,56 +196,91 @@ SkyLightingSample Dynamic24hSkyModel::evaluate(float hour_of_day) const {
   return s;
 }
 
-MultiTodIblLightingModel::MultiTodIblLightingModel(IblTodPreset preset, std::string probe_vpath)
-    : preset_(preset), probe_vpath_(std::move(probe_vpath)) {}
+MultiTodIblLightingModel::MultiTodIblLightingModel(IblTodPreset preset, std::string probe_vpath,
+                                                   const CircuitTrackLighting* track_settings)
+    : preset_(preset),
+      probe_vpath_(std::move(probe_vpath)),
+      name_(std::string("MultiTodIbl(") + ibl_tod_preset_name(preset) + ")"),
+      skybox_height_offset_((track_settings && track_settings->parsed) ? track_settings->skybox_height_offset : 0.0f) {}
 
 SkyLightingSample MultiTodIblLightingModel::evaluate(float /*hour_of_day*/) const {
   SkyLightingSample s{};
   s.kind = SkyLightingKind::kMultiTodIbl;
   s.cubemap_vpath = probe_vpath_;
+  s.skybox_height_offset = skybox_height_offset_;
   switch (preset_) {
     case IblTodPreset::kMorning:
-      s.sky_top_rgb = {0.20f, 0.40f, 0.70f};
-      s.sky_horizon_rgb = {0.88f, 0.80f, 0.68f};
-      s.sun_direction = normalize3({0.75f, 0.38f, -0.52f});
-      s.sun_rgb = {1.05f, 0.88f, 0.68f};
-      s.ambient_rgb = {0.26f, 0.28f, 0.32f};
-      break;
-    case IblTodPreset::kDusk:
-      s.sky_top_rgb = {0.14f, 0.22f, 0.46f};
-      s.sky_horizon_rgb = {0.92f, 0.56f, 0.34f};
-      s.sun_direction = normalize3({-0.78f, 0.24f, -0.58f});
-      s.sun_rgb = {1.08f, 0.68f, 0.40f};
-      s.ambient_rgb = {0.22f, 0.20f, 0.24f};
-      break;
-    case IblTodPreset::kNight:
-      s.sky_top_rgb = {0.03f, 0.05f, 0.12f};
-      s.sky_horizon_rgb = {0.08f, 0.11f, 0.20f};
-      s.sun_direction = normalize3({0.30f, 0.65f, -0.70f});
-      s.sun_rgb = {0.32f, 0.38f, 0.55f};
-      s.ambient_rgb = {0.10f, 0.12f, 0.18f};
+      // Crisp low-elevation warm-gold sun (~18 deg), cool-blue zenith, soft misty pale-gold horizon.
+      s.sky_top_rgb = {0.16f, 0.38f, 0.72f};
+      s.sky_horizon_rgb = {0.90f, 0.82f, 0.68f};
+      s.ground_bounce_rgb = {0.22f, 0.20f, 0.17f};
+      s.sun_direction = sun_dir_from_elev_az_deg(18.0f, -35.0f);
+      s.sun_rgb = {1.12f, 0.90f, 0.66f};
+      s.ambient_rgb = {0.26f, 0.29f, 0.35f};
+      s.sh_top_rgb = {0.34f, 0.50f, 0.78f};
+      s.sh_bottom_rgb = {0.22f, 0.19f, 0.15f};
+      s.fog_rgb = {0.86f, 0.80f, 0.70f};
+      s.fog_density = 0.00062f;
+      s.exposure = 1.04f;
       break;
     case IblTodPreset::kAfternoon:
-      s.sky_top_rgb = {0.16f, 0.42f, 0.78f};
-      s.sky_horizon_rgb = {0.84f, 0.82f, 0.76f};
-      s.sun_direction = normalize3({-0.45f, 0.68f, -0.58f});
-      s.sun_rgb = {1.08f, 0.94f, 0.78f};
-      s.ambient_rgb = {0.29f, 0.30f, 0.32f};
+      // Warm late-afternoon amber sun (~30 deg), rich azure zenith, warm golden horizon haze.
+      s.sky_top_rgb = {0.15f, 0.40f, 0.78f};
+      s.sky_horizon_rgb = {0.92f, 0.78f, 0.56f};
+      s.ground_bounce_rgb = {0.26f, 0.22f, 0.16f};
+      s.sun_direction = sun_dir_from_elev_az_deg(30.0f, -135.0f);
+      s.sun_rgb = {1.14f, 0.90f, 0.64f};
+      s.ambient_rgb = {0.30f, 0.29f, 0.28f};
+      s.sh_top_rgb = {0.36f, 0.52f, 0.78f};
+      s.sh_bottom_rgb = {0.25f, 0.20f, 0.14f};
+      s.fog_rgb = {0.90f, 0.78f, 0.58f};
+      s.fog_density = 0.00055f;
+      s.exposure = 1.02f;
+      break;
+    case IblTodPreset::kDusk:
+      // Dramatic low sunset sun (~8 deg), deep indigo-violet zenith, vivid orange-crimson horizon.
+      s.sky_top_rgb = {0.11f, 0.14f, 0.36f};
+      s.sky_horizon_rgb = {0.96f, 0.46f, 0.26f};
+      s.ground_bounce_rgb = {0.28f, 0.16f, 0.11f};
+      s.sun_direction = sun_dir_from_elev_az_deg(8.0f, -145.0f);
+      s.sun_rgb = {1.18f, 0.56f, 0.28f};
+      s.ambient_rgb = {0.21f, 0.18f, 0.24f};
+      s.sh_top_rgb = {0.22f, 0.20f, 0.42f};
+      s.sh_bottom_rgb = {0.30f, 0.16f, 0.10f};
+      s.fog_rgb = {0.88f, 0.46f, 0.30f};
+      s.fog_density = 0.00082f;
+      s.exposure = 1.08f;
+      break;
+    case IblTodPreset::kNight:
+      // Moonlight zenith, deep navy sky, subtle stadium ambient fill.
+      s.sky_top_rgb = {0.02f, 0.04f, 0.11f};
+      s.sky_horizon_rgb = {0.07f, 0.10f, 0.20f};
+      s.ground_bounce_rgb = {0.06f, 0.07f, 0.10f};
+      s.sun_direction = sun_dir_from_elev_az_deg(52.0f, -60.0f);
+      s.sun_rgb = {0.30f, 0.38f, 0.58f};
+      s.ambient_rgb = {0.11f, 0.13f, 0.19f};
+      s.sh_top_rgb = {0.08f, 0.12f, 0.24f};
+      s.sh_bottom_rgb = {0.07f, 0.08f, 0.11f};
+      s.fog_rgb = {0.06f, 0.09f, 0.17f};
+      s.fog_density = 0.00090f;
+      s.exposure = 1.12f;
       break;
     case IblTodPreset::kNoon:
     default:
-      s.sky_top_rgb = {0.16f, 0.44f, 0.80f};
-      s.sky_horizon_rgb = {0.76f, 0.83f, 0.90f};
-      s.sun_direction = normalize3({0.36f, 0.85f, -0.38f});
-      s.sun_rgb = {1.06f, 1.00f, 0.92f};
-      s.ambient_rgb = {0.30f, 0.32f, 0.36f};
+      // High neutral daylight sun (~58 deg), bright alpine blue sky, clean white-blue horizon.
+      s.sky_top_rgb = {0.14f, 0.44f, 0.84f};
+      s.sky_horizon_rgb = {0.78f, 0.85f, 0.93f};
+      s.ground_bounce_rgb = {0.24f, 0.24f, 0.22f};
+      s.sun_direction = sun_dir_from_elev_az_deg(58.0f, -48.0f);
+      s.sun_rgb = {1.06f, 1.01f, 0.94f};
+      s.ambient_rgb = {0.31f, 0.34f, 0.38f};
+      s.sh_top_rgb = {0.42f, 0.58f, 0.86f};
+      s.sh_bottom_rgb = {0.20f, 0.20f, 0.18f};
+      s.fog_rgb = {0.78f, 0.84f, 0.91f};
+      s.fog_density = 0.00042f;
+      s.exposure = 1.00f;
       break;
   }
-  s.sh_top_rgb = s.sky_top_rgb;
-  s.sh_bottom_rgb = s.ground_bounce_rgb;
-  s.fog_rgb = s.sky_horizon_rgb;
-  s.fog_density = 0.00050f;
-  s.exposure = 1.02f;
   return s;
 }
 
@@ -230,8 +297,10 @@ std::unique_ptr<ISkyLightingModel> create_sky_lighting_model(std::string_view ga
     return std::make_unique<BakedTrackLightingModel>(track_settings ? *track_settings : CircuitTrackLighting{},
                                                      std::move(cube));
   }
-  if (id == "fm4") {
-    return std::make_unique<MultiTodIblLightingModel>(tod_preset, std::string(cubemap_vpath));
+  if (id == "fm4" || id == "forza4" || id == "motorsport4") {
+    std::string cube = cubemap_vpath.empty() ? std::string("media/tracks/staticcarcubemap.xpr")
+                                             : std::string(cubemap_vpath);
+    return std::make_unique<MultiTodIblLightingModel>(tod_preset, std::move(cube), track_settings);
   }
   if (id == "fh2") {
     return std::make_unique<Dynamic24hSkyModel>(/*mediterranean_palette=*/true, tod_system, std::string(world_label));
