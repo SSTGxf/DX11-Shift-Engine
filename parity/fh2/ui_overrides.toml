@@ -1,0 +1,41 @@
+# Intentional Shift Engine Enhancement Overrides (SPVA Pillar 4 & Pillar 5 — FH2)
+#
+# Use this manifest ONLY for screens or UI regions that are intentionally
+# different from Xbox 360 retail because Shift Engine adds enhancements on top
+# (extra Graphics/RT/HDR/Upscaler settings, Touch Controls, Mods manager,
+# multi-profile launcher, etc.).
+
+[[override]]
+suite = "ui"
+shot = "settings*"
+mode = "exempt"
+category = "shift_enhancement"
+reason = "Shift Engine extends retail Options with Graphics Preset, Ray Tracing, HDR, Upscaling, Touch Controls, and Mods settings"
+
+[[override]]
+suite = "ui"
+shot = "*options*"
+mode = "exempt"
+category = "shift_enhancement"
+reason = "Shift Engine extends retail Options screens with PC/macOS/Android graphics, input, and mod configuration"
+
+[[override]]
+suite = "ui"
+shot = "mods*"
+mode = "exempt"
+category = "shift_enhancement"
+reason = "Native Shift Engine mod manager screen (not present on Xbox 360 retail)"
+
+[[override]]
+suite = "ui"
+shot = "launcher*"
+mode = "exempt"
+category = "shift_enhancement"
+reason = "Shift Engine multi-game and multi-profile launcher shell (not present on Xbox 360 retail)"
+
+[[override]]
+suite = "ui"
+shot = "profile_select*"
+mode = "exempt"
+category = "shift_enhancement"
+reason = "Shift Engine local profile switcher overlay (replaces Xbox Live Guide sign-in blade)"

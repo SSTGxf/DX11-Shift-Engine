@@ -2841,11 +2841,11 @@ void Vehicle::substep(double dt, const Ground& ground) {
   for (int i = 0; i < kWheels; ++i) {
     WheelState& w = w_[i];
     double o = w.omega + dt * (tc_wheel_side * G * weight_[i] + lsd[i] - p.tyre_radius[i] * fx0[i]) / j_eff[i];
-    // TCS stage 2: wheel speed trim during launch when driven slip exceeds takeoff target.
-    if (tcs_cut < 1.0 && state_ == GearState::kLaunch && weight_[i] > 0 && tcs_avg_slip > (ai_ ? 1.0 : p.tcs_slip_takeoff)) {
-      const double trim = (1.0 - (ai_ ? 1.0 : p.tcs_slip_takeoff) / std::max(1e-3, tcs_avg_slip)) *
-                          std::fabs(tc_wheel_side * G * weight_[i]) * dt / std::max(0.1, p.wheel_inertia);
-      o -= sign(o) * std::min(std::fabs(o), trim);
+    const double s_tgt = ai_ ? 1.0 : p.tcs_slip_takeoff, ow = vx[i] / p.tyre_radius[i];
+    if (tcs_cut < 1.0 && state_ == GearState::kLaunch && weight_[i] > 0 && tcs_avg_slip > s_tgt && (o - ow) * G > 0) {
+      const double trim = (1.0 - s_tgt / std::max(1e-3, tcs_avg_slip)) * std::fabs(tc_wheel_side * G * weight_[i]) *
+                          dt / std::max(0.1, p.wheel_inertia);
+      o = (G > 0) ? std::max(ow, o - trim) : std::min(ow, o + trim);
     }
     const double b = brake_eff[i] * dt / j_eff[i];
     o = std::fabs(o) <= b ? 0 : o - sign(o) * b;

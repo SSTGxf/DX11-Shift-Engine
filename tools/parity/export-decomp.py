@@ -34,7 +34,8 @@ _RE_OFFSET_ADDR_PAIR = re.compile(
 
 
 def expand_path(raw: str) -> Path:
-    return Path(os.path.expandvars(raw)).expanduser()
+    p = Path(os.path.expandvars(raw)).expanduser()
+    return p if p.is_absolute() else (ROOT / p)
 
 
 def find_one(base: Path, pattern: str) -> Path | None:

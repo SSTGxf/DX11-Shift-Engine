@@ -558,11 +558,17 @@ def compare_audio_pair(
     d_rms = abs(rms_db_1d(sa_eval) - rms_db_1d(sb_eval))
     d_peak = abs(peak_db(sa_eval) - peak_db(sb_eval))
 
+    dur_o = len(sa) / float(sr_o)
+    dur_s = len(sb) / float(sr_o)
+    dur_delta_s = abs(dur_o - dur_s)
+    duration_mismatch = dur_delta_s > 0.25
+
     o_o, o_s = onset_ms(sr_o, sa_eval), onset_ms(sr_o, sb_eval)
     onset_error = None
+    continuous_stream = (0.0 <= o_o < 50.0) and (0.0 <= o_s < 50.0)
     if o_o >= 0.0 and o_s >= 0.0:
         d_onset: float | None = abs(o_o - o_s)
-        onset_score = max(0.0, min(100.0, 100.0 - max(0.0, d_onset - 30.0) * 0.5))
+        onset_score = None if continuous_stream else max(0.0, min(100.0, 100.0 - max(0.0, d_onset - 30.0) * 0.5))
     elif o_o >= 0.0 and o_s < 0.0:
         d_onset = None
         onset_score = 0.0
@@ -591,22 +597,33 @@ def compare_audio_pair(
         stereo_pen += 50.0
     stereo_score = max(0.0, min(100.0, 100.0 - stereo_pen))
 
-    score_pct = round(
-        0.25 * lufs_score
-        + 0.20 * (env_corr * 100.0)
-        + 0.10 * onset_score
-        + 0.15 * stereo_score
-        + 0.15 * oct_score
-        + 0.15 * centroid_score,
-        2,
-    )
-    if onset_error is not None:
-        # Missing/spurious cue hard-caps score and forces passed=False.
+    if onset_score is None:
+        # Continuous steady-state stream: redistribute onset's 10% weight across LUFS/env/oct/centroid.
+        score_pct = round(
+            0.28 * lufs_score
+            + 0.24 * (env_corr * 100.0)
+            + 0.14 * stereo_score
+            + 0.17 * oct_score
+            + 0.17 * centroid_score,
+            2,
+        )
+    else:
+        score_pct = round(
+            0.25 * lufs_score
+            + 0.20 * (env_corr * 100.0)
+            + 0.10 * onset_score
+            + 0.15 * stereo_score
+            + 0.15 * oct_score
+            + 0.15 * centroid_score,
+            2,
+        )
+    if onset_error is not None or duration_mismatch:
         score_pct = min(score_pct, 45.0)
 
     passed = (
-        onset_error is None
-        and onset_score > 0.0
+        not duration_mismatch
+        and onset_error is None
+        and (onset_score is None or onset_score > 0.0)
         and d_lufs <= max_lufs_delta_db
         and env_corr >= 0.85
         and max_oct_d <= 3.0
@@ -626,10 +643,14 @@ def compare_audio_pair(
         "lufs_delta_db": round(d_lufs, 3),
         "rms_delta_db": round(d_rms, 2),
         "peak_delta_db": round(d_peak, 2),
+        "oracle_duration_s": round(dur_o, 3),
+        "shift_duration_s": round(dur_s, 3),
+        "duration_delta_s": round(dur_delta_s, 3),
+        "duration_mismatch": duration_mismatch,
         "onset_oracle_ms": round(o_o, 1) if o_o >= 0 else None,
         "onset_shift_ms": round(o_s, 1) if o_s >= 0 else None,
         "onset_delta_ms": round(d_onset, 1) if d_onset is not None else None,
-        "onset_score": round(onset_score, 2),
+        "onset_score": round(onset_score, 2) if onset_score is not None else None,
         "onset_error": onset_error,
         "envelope_corr": round(env_corr, 4),
         "centroid_rel_err_pct": centroid_err_pct,

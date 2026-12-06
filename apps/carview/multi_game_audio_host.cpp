@@ -1168,7 +1168,7 @@ bool MultiGameAudioHost::render_wav_capture(const std::filesystem::path& wav_pat
                                             std::string* error) {
   std::shared_ptr<const std::vector<float>> music_pcm;
   int music_rate = kSampleRate;
-  if (!tracks_.empty() && current_track_index_ < tracks_.size()) {
+  if (!muted() && !tracks_.empty() && current_track_index_ < tracks_.size()) {
     auto& tr = tracks_[current_track_index_];
     ensure_track_decoded(tr);
     music_pcm = tr.decoded_pcm;

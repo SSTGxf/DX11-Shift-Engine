@@ -176,7 +176,8 @@ LampChannel classify_lamp_technique(std::string_view technique) {
     return LampChannel::kBrake;
   }
   // Running tail lamps.
-  if (t == "taillightst" || t == "lights_gls_taillightst") return LampChannel::kTail;
+  if (t == "taillightst" || t == "lights_gls_taillightst" || t == "lights_red") return LampChannel::kTail;
+  if (t == "lights_amber") return LampChannel::kSideLightOrange;
   // Two-stage tail/brake (including rare per-side LOD0 taillight techniques).
   if (t == "taillight2s" || t == "lights_gls_taillight2s" ||
       t == "taillightl_lod0" || t == "taillightr_lod0") {

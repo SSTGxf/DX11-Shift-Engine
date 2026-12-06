@@ -414,13 +414,16 @@ bool write_ui_tree_json(const std::filesystem::path& path, std::string_view capt
     char tex_id[96] = "", row[640];
     if (it.kind == ui::kImage || it.kind == ui::kImageMasked)
       std::snprintf(tex_id, sizeof(tex_id), "atlas:%.4f,%.4f,%.4f,%.4f", it.q[0], it.q[1], it.q[2], it.q[3]);
+    const float bx0 = std::min(it.rect[0], it.rect[2]);
+    const float by0 = std::min(it.rect[1], it.rect[3]);
+    const float bx1 = std::max(it.rect[0], it.rect[2]);
+    const float by1 = std::max(it.rect[1], it.rect[3]);
     std::snprintf(row, sizeof(row),
                   "    {\"index\":%zu,\"path\":\"draw/%s/%zu\",\"kind\":\"%s\",\"visible\":%s,"
                   "\"x0\":%.2f,\"y0\":%.2f,\"x1\":%.2f,\"y1\":%.2f,\"screen_bbox\":[%.2f,%.2f,%.2f,%.2f],"
                   "\"color\":\"0x%08X\",\"opacity\":%.4f,\"texture_id\":\"%s\"}%s\n",
-                  i, kind, i, kind, visible ? "true" : "false", it.rect[0], it.rect[1], it.rect[2], it.rect[3],
-                  it.rect[0], it.rect[1], it.rect[2], it.rect[3], it.color, double((it.color >> 24) & 0xFFu) / 255.0,
-                  tex_id, (++emitted < total_nodes) ? "," : "");
+                  i, kind, i, kind, visible ? "true" : "false", bx0, by0, bx1, by1, bx0, by0, bx1, by1, it.color,
+                  double((it.color >> 24) & 0xFFu) / 255.0, tex_id, (++emitted < total_nodes) ? "," : "");
     out << row;
   }
   out << "  ]\n}\n";

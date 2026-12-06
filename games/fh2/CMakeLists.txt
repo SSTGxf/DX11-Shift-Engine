@@ -7,6 +7,13 @@ add_library(shift_game_fh2 STATIC
   src/fh2_progression.cpp
   src/fh2_collectibles.cpp
   src/fh2_save.cpp
+  src/fh2_profile_export.cpp
+  src/fh2_parity_tables.cpp
+  src/fh2_ui4_registry.cpp
+  src/fh2_audio_master.cpp
+  src/fh2_retail_audio_session.cpp
+  src/fh2_xml_world_track.cpp
+  src/fh2_xml_gameplay_ui.cpp
   src/fh2_session.cpp
   src/fh2_showcases.cpp
 )
@@ -25,6 +32,8 @@ target_link_libraries(shift_game_fh2 PUBLIC
   shift_garage
   shift_profile
   shift_audio
+  shift_cars
+  shift_drive
   shift_sqlite3
 )
 set_target_properties(shift_game_fh2 PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

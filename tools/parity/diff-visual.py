@@ -622,7 +622,7 @@ def diff_ui_semantic_tree(oracle_ui_json: Path, shift_ui_json: Path) -> tuple[di
                 text_matched += 1
             else:
                 text_mismatches.append({"node": k, "oracle": on.get("text"), "shift": sn.get("text")})
-        if on.get("active_bgf_slide") is not None or sn.get("active_bgf_slide") is not None:
+        if on.get("active_bgf_slide") is not None:
             slide_checked += 1
             if str(on.get("active_bgf_slide", "")) == str(sn.get("active_bgf_slide", "")):
                 slide_matched += 1

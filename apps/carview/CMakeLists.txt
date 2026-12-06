@@ -280,6 +280,7 @@ set(carview_sources
   display_hdr_win.cpp
   ui4_gpu_bridge.cpp
   fh2_retail_ui.cpp
+  fh2_retail_ui_tiles.cpp
   fh2_road_gameplay.cpp
   wave_d_physics_bridge.cpp
   telemetry_hud.cpp
@@ -293,6 +294,7 @@ set(carview_sources
   multi_game_photo_mode.cpp
   fm4_autovista.cpp
   multi_game_shell.cpp
+  multi_game_parity_headless.cpp
   multi_game_boot.cpp)
 # Android (M7): libmain.so for SDL's activity (tools/android-apk.py makes the
 # APK); SHIFT_ANDROID_EXECUTABLE keeps the executable run over adb.

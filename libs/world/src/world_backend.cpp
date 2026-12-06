@@ -12,6 +12,7 @@
 
 #include "fh1data/archive.h"
 #include "fh1data/bytes.h"
+#include "fh2_pgeo_billboards.h"
 #include "world/world.h"
 #include "world/world_anim.h"
 
@@ -1251,8 +1252,8 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
         mm.normal_map = file_slot_tokens[1];
         mm.layer_b = file_slot_tokens[2];
       }
-      // 4. FH2 foliage effects (H_FOLIAGE*).
-      if (norm_eff.find("FOLIAGE") != std::string::npos) {
+      // 4. FH2 foliage effects (H_FOLIAGE*, DIFF_TREEBEND*, TREE_DIFF_*).
+      if (norm_eff.find("FOLIAGE") != std::string::npos || norm_eff.find("TREE") != std::string::npos) {
         if (mm.blend == Blend::kOpaque) mm.blend = Blend::kCoverage;
         if (norm_eff.find("_NORM") != std::string::npos && mm.normal_map == kNoTexture &&
             file_slot_tokens[1] != kNoTexture) {
@@ -2718,8 +2719,8 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
   visual_batches_.clear();
 
   constexpr size_t kMaxWorldChunks = 720;
-  constexpr size_t kMaxPlacedProps = 1100;
-  constexpr size_t kMaxVisualTris = 2600000;
+  constexpr size_t kMaxPlacedProps = 4000;
+  constexpr size_t kMaxVisualTris = 4000000;
   const double prop_rad = std::min(std::max(radius_m, 420.0), 640.0);
   size_t loaded_world_chunks = 0;
   size_t loaded_placed_props = 0;
@@ -2862,6 +2863,7 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
     };
 
     std::unordered_set<uint32_t> seen_pgeo_files;
+    PgeoBillboardCollector bb_collector;
     constexpr double kF[3] = {1.0, 1.0, -1.0};
     auto route_visible = [&](const std::vector<uint8_t>& routes, bool has_routes) -> bool {
       if (active_route_ < 0 || !has_routes || routes.empty()) return true;
@@ -2926,28 +2928,24 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
           }
         }
 
-        // Parse primary (ring1..ring3) and secondary (ring1..ring2) .pgeo external refs for placed
-        // Mediterranean cypress trees, stone walls, villas, lampposts, and vineyard trellises.
         if (allow_props && !filename_map_.empty() && !pvs_table_.objects.empty()) {
           auto process_pgeo_refs = [&](const std::vector<fh1data::PvszExternalRef>& refs) {
             for (const auto& ext : refs) {
-              if (ext.type != 2u) continue;
-              if (!seen_pgeo_files.insert(ext.filename_map_index).second) continue;
+              if (ext.type != 2u || !seen_pgeo_files.insert(ext.filename_map_index).second) continue;
               const std::string_view pgeo_name = filename_map_.at(ext.filename_map_index);
-              if (pgeo_name.empty()) continue;
               std::string pgeo_mem;
-              if (!bin_zip_->find_by_basename(pgeo_name, pgeo_mem)) continue;
               std::vector<uint8_t> pgeo_bytes;
-              if (!bin_zip_->read_member(pgeo_mem, pgeo_bytes, nullptr)) continue;
               fh1::PgeoTile tile;
-              if (!fh1::parse_pgeo_any(pgeo_bytes, tile, nullptr)) continue;
-              if (!route_visible(tile.routes, tile.has_routes)) {
+              if (pgeo_name.empty() || !bin_zip_->find_by_basename(pgeo_name, pgeo_mem) ||
+                  !bin_zip_->read_member(pgeo_mem, pgeo_bytes, nullptr) ||
+                  !fh1::parse_pgeo_any(pgeo_bytes, tile, nullptr) || !route_visible(tile.routes, tile.has_routes)) {
                 continue;
               }
-              // Spatial reject .pgeo tiles far outside streaming prop radius.
               const double dx = std::max({0.0, double(tile.box_min[0]) - focus_x, focus_x - double(tile.box_max[0])});
               const double dz = std::max({0.0, double(tile.box_min[2]) - focus_z, focus_z - double(tile.box_max[2])});
-              if (dx * dx + dz * dz > prop_rad * prop_rad) continue;
+              const double td2 = dx * dx + dz * dz;
+              if (td2 <= 1500.0 * 1500.0) bb_collector.append_tile(tile, pvs_table_, focus_x, focus_z, 1500.0);
+              if (td2 > prop_rad * prop_rad) continue;
 
               for (const auto& grp : tile.groups) {
                 if (grp.model_record >= tile.models.size() || grp.instances.empty()) continue;
@@ -2966,9 +2964,7 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
             }
           };
           process_pgeo_refs(z.primary_external_refs);
-          if (allow_secondary_pgeo) {
-            process_pgeo_refs(z.secondary_external_refs);
-          }
+          if (allow_secondary_pgeo) process_pgeo_refs(z.secondary_external_refs);
         }
       } else {
         fh1::PvszZone old_z;
@@ -3012,6 +3008,7 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
       if (it == rmb_by_number_.end()) continue;
       (void)emit_rmb_member(it->second, &item.placement, /*require_world_space=*/false, /*check_radius=*/false);
     }
+    bb_collector.flush_into(visual_batches_);
   }
 
   // 2. Fallback: load showroom models directly, OR probe world-space .rmb.bin chunks near focus if hex PVS yielded none.

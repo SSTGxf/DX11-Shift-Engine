@@ -17,6 +17,7 @@
 #include "audio/xml.h"
 #include "fh1data/ui_scene.h"
 #include "fh1data/xds.h"
+#include "fh2_retail_ui_tiles.h"
 #include "game_hud.h"
 #include "hud_scene.h"
 #include "scene_screen.h"
@@ -752,17 +753,25 @@ bool update_map_viewport_composite(Fh2RetailUiBridge& bridge, const shift::vfs::
   const float du = (vis_u1 - vis_u0) / float(W);
   const float dv = (vis_v1 - vis_v0) / float(H);
 
+  const auto& map_gamma = fh2_map_gamma_lut();
+  static constexpr float kTap[4][2] = {{-0.25f, -0.25f}, {0.25f, -0.25f}, {-0.25f, 0.25f}, {0.25f, 0.25f}};
   for (uint32_t y = 0; y < H; ++y) {
     const float v = vis_v0 + (float(y) + 0.5f) * dv;
     uint8_t* row = &bridge.viewport_rgba[size_t(y) * size_t(W) * 4u];
     for (uint32_t x = 0; x < W; ++x) {
       const float u = vis_u0 + (float(x) + 0.5f) * du;
-      uint8_t rgb[3];
-      (void)sample_map_uv_rgb(bridge, u, v, rgb);
+      int acc[3] = {0, 0, 0};
+      for (const auto& t : kTap) {
+        uint8_t rgb[3];
+        (void)sample_map_uv_rgb(bridge, u + t[0] * du, v + t[1] * dv, rgb);
+        acc[0] += rgb[0];
+        acc[1] += rgb[1];
+        acc[2] += rgb[2];
+      }
       uint8_t* dst = row + size_t(x) * 4u;
-      dst[0] = rgb[0];
-      dst[1] = rgb[1];
-      dst[2] = rgb[2];
+      dst[0] = map_gamma[acc[0] >> 2];
+      dst[1] = map_gamma[acc[1] >> 2];
+      dst[2] = map_gamma[acc[2] >> 2];
       dst[3] = 255u;
     }
   }
@@ -817,7 +826,7 @@ void bind_anthem_player_bar(SceneScreen& sc, int player_bar, const Fh2RetailMenu
       const int cr_ico = child(sd, cr, "CreditIcon_38px");
       sc.text(cr_txt, cr_str);
       const float cr_w = (cr_txt >= 0) ? sd.measure(cr_txt, cr_str) : 64.0f;
-      const float target_cr_x = 1234.0f - cr_w;
+      const float target_cr_x = 1200.0f - cr_w;
       const float orig_cr_x = (cr_txt >= 0) ? sd.at(cr_txt)[0] : 1205.0f;
       const float shift_cr = target_cr_x - orig_cr_x;
       sc.at(cr).dx = shift_cr;
@@ -838,9 +847,13 @@ void bind_anthem_player_bar(SceneScreen& sc, int player_bar, const Fh2RetailMenu
       sc.at(pi).dx = target_p_x - orig_p_x;
       if (const int wb = child(sd, pi, "Wristband"); wb >= 0) {
         sc.show(wb, 1.0f);
-        if (const int lv = sd.find("Text", wb); lv >= 0) {
-          sc.text(lv, std::to_string(std::max(1, ctx.driver_level)));
-        }
+        const std::string wb_tex = fh2_wristband_pb_texture(ctx.driver_level);
+        std::function<void(int)> set_wb = [&](int n) {
+          if (sd.object_name(n) != "Text" && !sd.texture_key_of(n).empty()) sc.at(n).texture = wb_tex;
+          for (int c : sd.children_of(n)) set_wb(c);
+        };
+        set_wb(wb);
+        if (const int lv = sd.find("Text", wb); lv >= 0) sc.text(lv, std::to_string(std::max(1, ctx.driver_level)));
       }
     }
     sc.hide(child(sd, bot, "TokenInfo"));
@@ -864,43 +877,37 @@ void draw_fh2_help_bar(ui::List& out_ui, float fw, float fh,
   const float s = fh / 720.0f;
   const SceneFrame f = hud_frame(HudAnchor::kBottomLeft, fw, fh, s);
   const float cy = 668.0f;
-  const float r = 11.0f;
+  const float r = 9.5f;
   float x = 76.0f;
 
   ui::TextStyle st{};
-  st.font = ui::Font::kE;
-  st.size = 13.5f * s;
+  st.font = ui::Font::kB;
+  st.size = 13.8f * s;
   st.color = ui::rgba(246, 248, 252, 248);
+  st.keep_case = true;
 
   int hit_idx = 0;
   for (const auto& [btn, label] : prompts) {
     if (label.empty()) continue;
     const float hw = ui4::button_glyph_half_width(btn.c_str(), r);
-    const float gcx = x + hw;
-    const float lbl_x = gcx + hw + 8.0f;
-    const float tw_px = ui::List::measure(label, st);
-    const float tw_c = tw_px / std::max(0.1f, s);
-
-    const float px0 = f.x(x - 6.0f);
-    const float py0 = f.y(cy - 14.0f);
-    const float px1 = f.x(lbl_x + tw_c + 12.0f);
-    const float py1 = f.y(cy + 14.0f);
-    out_ui.rect(px0, py0, px1, py1, ui::rgba(10, 14, 22, 170), 4.0f * s);
-    out_ui.add_hit(px0, py0, px1, py1, kFh2HitHelpBtn, hit_idx++);
+    const float gcx = x + hw, lbl_x = gcx + hw + 8.0f;
+    const float tw_c = ui::List::measure(label, st) / std::max(0.1f, s);
+    out_ui.add_hit(f.x(x - 6.0f), f.y(cy - 14.0f), f.x(lbl_x + tw_c + 12.0f), f.y(cy + 14.0f), kFh2HitHelpBtn,
+                   hit_idx++);
     ui4::button_glyph(out_ui, f.x(gcx), f.y(cy), r * s, btn.c_str());
-    out_ui.text(f.x(lbl_x), f.y(cy - 6.5f), label, st);
+    out_ui.text(f.x(lbl_x), f.y(cy - 7.5f), label, st);
     x = lbl_x + tw_c + 24.0f;
   }
 }
 
 // --- 947_HUD GAUGE_ANALOG (FH2 Anthem) ------------------------------------
 
-constexpr float kFh2DialZero = 2.34f;
-constexpr float kFh2BandInner = 59.0f;
-constexpr float kFh2BandOuter = 84.0f;
+constexpr float kFh2DialZero = 2.20f;
+constexpr float kFh2BandInner = 73.6f;
+constexpr float kFh2BandOuter = 86.4f;
 constexpr int kFh2BandSteps = 8;
 constexpr uint32_t kFh2Orange = ui::rgba(255, 138, 0, 255);
-constexpr uint32_t kFh2RedZone = ui::rgba(255, 42, 42, 255);
+constexpr uint32_t kFh2RedZone = ui::rgba(235, 83, 37, 255);
 constexpr uint32_t kFh2LeadingZero = ui::rgba(215, 215, 220, 82);
 constexpr uint32_t kFh2White = ui::rgba(255, 255, 255, 255);
 
@@ -943,8 +950,8 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     small.push_back(fh2_dial_angle((i + 0.75) * ds.step, ds));
   }
   fh2_place_slots(sc, child(sd, elements, "Large_Hatches"), large);
-  fh2_place_slots(sc, child(sd, elements, "Mid_Hatches"), mid);
-  fh2_place_slots(sc, child(sd, elements, "Small_Hatches"), small);
+  sc.hide(child(sd, elements, "Mid_Hatches"));
+  sc.hide(child(sd, elements, "Small_Hatches"));
 
   const int numbers = child(sd, elements, "Numbers");
   const std::vector<int> num_slots = sd.children_of(numbers);
@@ -967,26 +974,12 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     sc.hide(child(sd, needle, "rotation"));
     sc.hide(child(sd, needle, "rotation2"));
     sc.hide(child(sd, needle, "Redline"));
-    sc.at(needle).turn = fh2_dial_angle(in.rpm / 1000.0, ds);
+    sc.at(needle).turn = (fh2_dial_angle(in.rpm / 1000.0, ds) - kFh2DialZero) - sd.angle(needle);
     if (const int bar = child_path(sd, needle, "Group/Rectangle"); bar >= 0) {
       sc.at(bar).dy = -14.0f;
     }
-    const int swooshes = child_path(sd, needle, "Group/Swooshes");
-    const float rate = float(std::clamp(in.rpm_rate / 6000.0, -1.0, 1.0));
-    if (const int up = child_path(sd, swooshes, "Up/Uptrail"); up >= 0) {
-      sc.at(up).alpha = std::max(0.0f, rate);
-      sc.at(up).dx = 18.0f;
-      sc.at(up).dy = 1.0f;
-    }
-    if (const int dn = child_path(sd, swooshes, "Down/DownTrail"); dn >= 0) {
-      sc.at(dn).alpha = std::max(0.0f, -rate);
-      sc.at(dn).dx = -18.0f;
-      sc.at(dn).dy = 1.0f;
-    }
   }
-  if (const int rpm_mph = child(sd, elements, "RPM_and_MPH"); rpm_mph >= 0) {
-    sc.hide(child(sd, rpm_mph, "Redline"));
-  }
+  clean_fh2_gauge_redline_nodes(sc, gauge, needle, in.rpm, in.redline_rpm, in.rpm_rate);
 
   // Speed: 3 digits, dimmed leading zeros.
   const double shown = in.metric_units ? std::fabs(in.speed_kmh) : std::fabs(in.speed_kmh) * 0.62137119;
@@ -1015,9 +1008,13 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
   std::function<void(int)> bind_gear_sprites = [&](int n) {
     const std::string tk = lower_ascii(sd.texture_key_of(n));
     if (tk.find("hud_dial_digital_gear_") != std::string::npos) {
-      sc.show(n, 1.0f);
-      sc.at(n).texture = gear_tex;
-      bound_gear_sprite = true;
+      if (!bound_gear_sprite) {
+        sc.show(n, 1.0f);
+        sc.at(n).texture = gear_tex;
+        bound_gear_sprite = true;
+      } else {
+        sc.hide(n);
+      }
     }
     for (int c : sd.children_of(n)) bind_gear_sprites(c);
   };
@@ -1038,11 +1035,18 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
       return;
     }
     sc.show(a, 1.0f);
-    sc.hide(child(sd, a, off_name));
-    sc.hide(child(sd, a, "Rectangle_OFF"));
-    if (const int on = child(sd, a, "Rectangle_ON"); on >= 0) {
-      sc.show(on, active ? 1.0f : 0.35f);
-      sc.at(on).tint = active ? kFh2White : ui::rgba(136, 142, 152, 255);
+    const int off_n = child(sd, a, off_name);
+    const int on_n = child(sd, a, "Rectangle_ON");
+    if (active) {
+      sc.hide(off_n);
+      sc.hide(child(sd, a, "Rectangle_OFF"));
+      if (on_n >= 0) sc.show(on_n, 1.0f);
+    } else {
+      sc.hide(on_n);
+      if (off_n >= 0)
+        sc.show(off_n, 0.85f);
+      else
+        sc.show(child(sd, a, "Rectangle_OFF"), 0.85f);
     }
     if (const int glow = child(sd, a, "Glow"); glow >= 0) {
       if (active) sc.show(glow, 0.85f);
@@ -1076,21 +1080,13 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     for (int i = 0; i < kFh2BandSteps; ++i) {
       const float k = float(i) / float(kFh2BandSteps - 1);
       const float r = kFh2BandInner + (kFh2BandOuter - kFh2BandInner) * (float(i) + 0.5f) / float(kFh2BandSteps);
-      const float a = 0.14f + 0.44f * k;
       l.arc(hx, hy, r * f.s, ((kFh2BandOuter - kFh2BandInner) / float(kFh2BandSteps)) * f.s + 0.5f, a_start, fill_end,
-            ui::fade(kFh2Orange, a), true);
+            ui::fade(kFh2White, 0.55f + 0.42f * k), true);
     }
-    l.arc(hx, hy, (kFh2BandOuter + 1.25f) * f.s, 2.5f * f.s, a_start, fill_end, ui::fade(kFh2White, 0.92f), true);
+    l.arc(hx, hy, (kFh2BandOuter + 1.25f) * f.s, 2.5f * f.s, a_start, fill_end, ui::fade(kFh2White, 0.96f), true);
   }
   if (a_end > a_red0 + 0.02f) {
-    for (int i = 0; i < kFh2BandSteps; ++i) {
-      const float k = float(i) / float(kFh2BandSteps - 1);
-      const float r = kFh2BandInner + (kFh2BandOuter - kFh2BandInner) * (float(i) + 0.5f) / float(kFh2BandSteps);
-      const float a = 0.28f + 0.56f * k;
-      l.arc(hx, hy, r * f.s, ((kFh2BandOuter - kFh2BandInner) / float(kFh2BandSteps)) * f.s + 0.5f, a_red0, a_end,
-            ui::fade(kFh2RedZone, a), true);
-    }
-    l.arc(hx, hy, (kFh2BandOuter + 1.25f) * f.s, 2.5f * f.s, a_red0, a_end, ui::fade(kFh2RedZone, 0.98f), true);
+    l.arc(hx, hy, 80.0f * f.s, 12.8f * f.s, a_red0, a_end, ui::fade(kFh2RedZone, 0.96f), true);
   }
 
   for (int n : over) {
@@ -1766,24 +1762,27 @@ void raster_minimap_capsule(std::vector<uint8_t>& buf, uint32_t sz, float ax, fl
       const float a = cov * base_a;
       if (a <= 1e-3f) continue;
       uint8_t* dst = row + size_t(x) * 4u;
-      const float inv = 1.0f - a;
-      dst[0] = uint8_t(std::clamp(int(dst[0] * inv + float(cr) * a + 0.5f), 0, 255));
-      dst[1] = uint8_t(std::clamp(int(dst[1] * inv + float(cg) * a + 0.5f), 0, 255));
-      dst[2] = uint8_t(std::clamp(int(dst[2] * inv + float(cb) * a + 0.5f), 0, 255));
+      const float dst_a = float(dst[3]) / 255.0f;
+      const float out_a = a + dst_a * (1.0f - a);
+      const float k = (out_a > 1e-4f) ? (1.0f / out_a) : 0.0f;
+      const float dmul = dst_a * (1.0f - a);
+      dst[0] = uint8_t(std::clamp(int((float(dst[0]) * dmul + float(cr) * a) * k + 0.5f), 0, 255));
+      dst[1] = uint8_t(std::clamp(int((float(dst[1]) * dmul + float(cg) * a) * k + 0.5f), 0, 255));
+      dst[2] = uint8_t(std::clamp(int((float(dst[2]) * dmul + float(cb) * a) * k + 0.5f), 0, 255));
+      dst[3] = uint8_t(std::clamp(int(out_a * 255.0f + 0.5f), 0, 255));
     }
   }
 }
 
 void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
   (void)fw;
-  const float rad = 76.0f * sc_val;
-  const float cx = 42.0f * sc_val + rad;
-  const float cy = fh - 34.0f * sc_val - rad;
+  const float rad = 104.0f * sc_val;
+  const float cx = 179.0f * sc_val;
+  const float cy = 537.0f * sc_val;
 
   constexpr uint32_t kSz = Fh2RetailUiBridge::kMinimapSize;
   const float half_sz = 0.5f * float(kSz);
-  const double range_m = in.in_race ? 235.0 : 275.0;
-  const float px_per_m = (half_sz - 6.0f) / float(range_m);
+  const double range_m = in.in_race ? 160.0 : 155.0;
 
   // Heading-up basis: forward=(sin h, cos h), right=(cos h, -sin h) in ForzaTech (+X right, +Z north).
   const double fwd_x = std::sin(in.player_heading_rad);
@@ -1794,10 +1793,7 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
   auto world_to_buf = [&](double wx, double wz, float& bx, float& by) {
     const double dx = wx - in.player_x;
     const double dz = wz - in.player_z;
-    const double local_r = dx * right_x + dz * right_z;
-    const double local_f = dx * fwd_x + dz * fwd_z;
-    bx = half_sz + float(local_r) * px_per_m;
-    by = half_sz - float(local_f) * px_per_m;
+    fh2_minimap_project_persp(dx * right_x + dz * right_z, dx * fwd_x + dz * fwd_z, range_m, half_sz, bx, by);
   };
 
   auto bridge = g_active_bridge.lock();
@@ -1821,40 +1817,9 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
   std::vector<uint8_t>& buf = bridge ? bridge->minimap_rgba : local_buf;
   buf.assign(size_t(kSz) * size_t(kSz) * 4u, 0u);
 
-  // 1. Sample 3x5 high-res map tiles (with low-0-0 fallback) into the circular radar disc.
+  // 1. Retail FH2 translucent feathered road radar (transparent background, no opaque satellite disc).
   const float disc_r = half_sz - 2.0f;
-  const float feather_r0 = disc_r - 12.0f;
-  const double m_per_px = 1.0 / double(px_per_m);
-
-  for (uint32_t y = 0; y < kSz; ++y) {
-    const float dy_px = (float(y) + 0.5f) - half_sz;
-    const float dy2 = dy_px * dy_px;
-    const double local_f = -double(dy_px) * m_per_px;
-    uint8_t* row = &buf[size_t(y) * size_t(kSz) * 4u];
-    for (uint32_t x = 0; x < kSz; ++x) {
-      const float dx_px = (float(x) + 0.5f) - half_sz;
-      const float r = std::sqrt(dx_px * dx_px + dy2);
-      if (r >= disc_r) continue;
-      const double local_r = double(dx_px) * m_per_px;
-      const double wx = in.player_x + local_r * right_x + local_f * fwd_x;
-      const double wz = in.player_z + local_r * right_z + local_f * fwd_z;
-      uint8_t rgb[3] = {20, 30, 42};
-      float u = 0.5f, v = 0.5f;
-      if (bridge && fh2_map_world_to_uv(wx, wz, u, v) && u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
-        (void)sample_map_uv_rgb(*bridge, u, v, rgb);
-        // Subtle Horizon dark-slate tint so bright roads & GPS lines remain legible.
-        rgb[0] = uint8_t((uint32_t(rgb[0]) * 185u + 16u * 70u) / 255u);
-        rgb[1] = uint8_t((uint32_t(rgb[1]) * 185u + 22u * 70u) / 255u);
-        rgb[2] = uint8_t((uint32_t(rgb[2]) * 185u + 30u * 70u) / 255u);
-      }
-      const float edge_a = (r <= feather_r0) ? 1.0f : std::clamp((disc_r - r) / (disc_r - feather_r0), 0.0f, 1.0f);
-      uint8_t* dst = row + size_t(x) * 4u;
-      dst[0] = rgb[0];
-      dst[1] = rgb[1];
-      dst[2] = rgb[2];
-      dst[3] = uint8_t(std::clamp(int(edge_a * 228.0f + 0.5f), 0, 255));
-    }
-  }
+  const float feather_r0 = disc_r * 0.58f;
 
   // 2. Rasterize real nav_roads segments around the player (free roam & races).
   if (in.nav_roads && !in.nav_roads->roads().empty()) {
@@ -1870,16 +1835,11 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
         world_to_buf(rd.points[size_t(si + 1)].x, rd.points[size_t(si + 1)].z, bx, by);
         const bool is_dirt = lower_ascii(rd.type).find("dirt") != std::string::npos;
         const bool is_hwy = lower_ascii(rd.type).find("freeway") != std::string::npos;
-        float w = is_hwy ? 5.6f : (is_dirt ? 3.2f : 4.2f);
-        ProfileColor col = (pass == 0) ? ProfileColor{18, 22, 30, 220}
-                                       : (is_dirt ? ProfileColor{186, 152, 114, 235} : ProfileColor{224, 228, 236, 240});
-        if (bridge && bridge->mini_profile.parsed) {
-          if (auto it = bridge->mini_profile.roads.find(lower_ascii(rd.type)); it != bridge->mini_profile.roads.end()) {
-            w = std::clamp(it->second.width * 0.45f, 2.5f, 7.5f);
-            col = (pass == 0) ? it->second.edge : it->second.core;
-          }
-        }
-        raster_minimap_capsule(buf, kSz, ax, ay, bx, by, pass == 0 ? (w + 2.4f) : w, col.r, col.g, col.b, col.a);
+        float w = is_hwy ? 18.0f : (is_dirt ? 11.5f : 15.5f);
+        ProfileColor col = (pass == 0)
+                               ? ProfileColor{14, 18, 26, 200}
+                               : (is_dirt ? ProfileColor{215, 198, 174, 248} : ProfileColor{246, 248, 252, 252});
+        raster_minimap_capsule(buf, kSz, ax, ay, bx, by, pass == 0 ? (w + 4.0f) : w, col.r, col.g, col.b, col.a);
       }
     }
   }
@@ -1924,7 +1884,7 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
     }
   }
 
-  // Re-apply circular alpha mask after line rasterization so roads feather cleanly at the radar rim.
+  // Re-apply radial feather mask so roads fade smoothly into the 3D scene toward the outer rim.
   for (uint32_t y = 0; y < kSz; ++y) {
     const float dy_px = (float(y) + 0.5f) - half_sz;
     const float dy2 = dy_px * dy_px;
@@ -1932,11 +1892,12 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
     for (uint32_t x = 0; x < kSz; ++x) {
       const float dx_px = (float(x) + 0.5f) - half_sz;
       const float r = std::sqrt(dx_px * dx_px + dy2);
+      uint8_t& a = row[size_t(x) * 4u + 3u];
       if (r >= disc_r) {
-        row[size_t(x) * 4u + 3u] = 0u;
-      } else if (r > feather_r0) {
+        a = 0u;
+      } else if (r > feather_r0 && a > 0u) {
         const float edge_a = std::clamp((disc_r - r) / (disc_r - feather_r0), 0.0f, 1.0f);
-        row[size_t(x) * 4u + 3u] = uint8_t(std::clamp(int(edge_a * 228.0f + 0.5f), 0, 255));
+        a = uint8_t(std::clamp(int(float(a) * edge_a + 0.5f), 0, 255));
       }
     }
   }
@@ -1945,29 +1906,6 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
   if (ui::atlas_update("fh2.hud.minimap", kSz, kSz, buf, mm_uv)) {
     if (bridge) bridge->minimap_uv = mm_uv;
     l.image(cx - rad, cy - rad, cx + rad, cy + rad, mm_uv, ui::rgba(255, 255, 255, 255));
-  } else {
-    l.rect(cx - rad, cy - rad, cx + rad, cy + rad, ui::rgba(10, 14, 22, 165), rad);
-  }
-
-  // Crisp Horizon radar outer bezel rings.
-  l.frame(cx - rad - 1.5f * sc_val, cy - rad - 1.5f * sc_val, cx + rad + 1.5f * sc_val, cy + rad + 1.5f * sc_val,
-          ui::rgba(255, 255, 255, 200), 2.0f * sc_val, rad + 1.5f * sc_val);
-  l.frame(cx - rad + 1.5f * sc_val, cy - rad + 1.5f * sc_val, cx + rad - 1.5f * sc_val, cy + rad - 1.5f * sc_val,
-          ui::rgba(18, 24, 34, 175), 1.0f * sc_val, rad - 1.5f * sc_val);
-
-  // Rotating North compass indicator on radar rim.
-  {
-    const float nx = cx - float(std::sin(in.player_heading_rad)) * (rad + 1.0f * sc_val);
-    const float ny = cy - float(std::cos(in.player_heading_rad)) * (rad + 1.0f * sc_val);
-    const float nr = 8.5f * sc_val;
-    l.circle(nx, ny, nr + 1.2f * sc_val, ui::rgba(10, 14, 22, 235));
-    l.circle(nx, ny, nr, ui::rgba(246, 134, 18, 248));
-    ui::TextStyle nst{};
-    nst.font = ui::Font::kE;
-    nst.size = 9.5f * sc_val;
-    nst.align = ui::Align::kCenter;
-    nst.color = ui::rgba(255, 255, 255, 255);
-    l.text(nx, ny - 4.6f * sc_val, "N", nst);
   }
 
   // Rival car dots inside radar.
@@ -1993,18 +1931,7 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
     }
   }
 
-  // Player directional chevron at radar center (pointing UP).
-  if (bridge && bridge->has_icon_sheet_small) {
-    const auto cell = resolve_profile_icon_cell(bridge->mini_profile, "player_local", 2, 3);
-    const float ir = 11.0f * sc_val;
-    l.image(cx - ir, cy - ir, cx + ir, cy + ir, map_icon_cell_uv(bridge->icon_sheet_small_uv, cell.first, cell.second),
-            ui::rgba(255, 224, 96, 255));
-  } else {
-    const float a = 7.5f * sc_val;
-    l.line(cx, cy - a, cx - a * 0.72f, cy + a * 0.75f, 2.6f * sc_val, ui::rgba(255, 162, 20, 255));
-    l.line(cx, cy - a, cx + a * 0.72f, cy + a * 0.75f, 2.6f * sc_val, ui::rgba(255, 162, 20, 255));
-    l.circle(cx, cy, 3.2f * sc_val, ui::rgba(255, 224, 80, 255));
-  }
+  draw_fh2_hud_minimap_overlays(l, in, cx, cy, rad, range_m, fw, fh, sc_val);
 }
 
 // --- Retail FH2 Overlay & Menu Scenes -------------------------------------
@@ -2235,21 +2162,23 @@ std::vector<PauseTileSpec> build_fh2_pause_tab_tiles(int tab, const Fh2RetailMen
   const std::string ctrl_sub =
       loc_lang_fallback(ctx.lang, "GAMEPAD LAYOUT", "MANDOS Y TECLAS", "COMMANDES", "STEUERUNG", "COMANDI");
   switch (std::clamp(tab, 0, 5)) {
-    case 0:  // HOME
+    case 0:  // HOME (exact Anark Grid_Menu_01 slot order: 0=TL, 1=BL, 2=TM yellow, 3=BM yellow, 4=TR, 5=BR-L, 6=BR-R)
       return {
-          {loc_upper(loc, "PauseMenu", "IDS_Resume", "RESUME"), upper_ascii(ctx.hub_name), 328.0f},
-          {loc_upper(loc, "PauseMenu", "IDS_Map", "WORLD MAP"),
-           loc_upper(loc, "PauseMenu", "IDS_MapDesc", "FAST TRAVEL & EVENTS"), 328.0f},
-          {loc_upper(loc, "PauseMenu", "IDS_CareerEvents", "CAREER EVENTS"),
-           loc_upper(loc, "PauseMenu", "IDS_CareerEventsDesc", "CHAMPIONSHIPS"), 154.0f},
+          {loc_upper(loc, "PauseMenu", "IDS_Map", "WORLD MAP"), upper_ascii(ctx.hub_name), 328.0f},
           {loc_upper(loc, "AN_Roadtrip", "IDS_RoadTrip", "ROAD TRIP"),
            std::to_string(ctx.hubs_unlocked) + " / " + std::to_string(std::max(1, ctx.hubs_total)) + " " +
                loc_upper(loc, "Map", "IDS_Hubs", "HUBS"),
+           328.0f},
+          {loc_upper(loc, "PauseMenu", "IDS_OverallCompletion", "OVERALL COMPLETION"),
+           std::to_string(std::max(0, ctx.championships_won)) + " / " +
+               std::to_string(std::max(1, ctx.championships_total)),
            154.0f},
-          {loc_upper(loc, "InGame", "IDS_BucketList", "BUCKET LISTS"),
-           loc_upper(loc, "PauseMenu", "IDS_BucketListDesc", "OPEN-ROAD CHALLENGES"), 328.0f},
+          {loc_upper(loc, "Map", "IDS_BarnFinds", "BARN FINDS FOUND"),
+           std::to_string(ctx.barns_found) + " / " + std::to_string(std::max(1, ctx.barns_total)), 154.0f},
+          {loc_upper(loc, "AN_PauseMenu", "IDS_BuyCars", "BUY CARS"),
+           loc_upper(loc, "Garage", "IDS_Autoshow", "AUTOSHOW"), 328.0f},
           {loc_upper(loc, "AN_PauseMenu", "IDS_PhotoMode", "PHOTO MODE"), free_cam_sub, 154.0f},
-          {loc_upper(loc, "PauseMenu", "IDS_Controls", "CONTROLS"), ctrl_sub, 154.0f},
+          {loc_upper(loc, "PauseMenu", "IDS_Tab_Options", "SETTINGS"), ctrl_sub, 154.0f},
       };
     case 1:  // MAP
       return {
@@ -2325,15 +2254,13 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
   sc.hide(sc.node("EndOfRaceCountdown"));
   sc.hide(sc.node("ScreenTitle"));
 
-  const std::array<std::string, 6> tab_labels = {
+  const std::array<std::string, 4> tab_labels = {
       loc_upper(ctx.loc, "PauseMenu", "IDS_Tab_Home", "HOME"),
-      loc_upper(ctx.loc, "PauseMenu", "IDS_Map", "MAP"),
-      loc_upper(ctx.loc, "AN_PauseMenu", "IDS_Autoshow", "CARS"),
       loc_upper(ctx.loc, "PauseMenu", "IDS_Tab_Social", "SOCIAL"),
+      loc_upper(ctx.loc, "AN_PauseMenu", "IDS_Autoshow", "CARS"),
       loc_upper(ctx.loc, "AN_PauseMenu", "IDS_Progress", "PROGRESS"),
-      loc_upper(ctx.loc, "PauseMenu", "IDS_Tab_Options", "OPTIONS"),
   };
-  const int active_tab = std::clamp(ctx.pause_tab, 0, 5);
+  const int active_tab = std::clamp(ctx.pause_tab, 0, 3);
   const int pending_ws = std::max(ctx.pending_wheelspins, shell ? shell->context().fh2_pending_wheelspins : 0);
 
   struct DeferredHit {
@@ -2349,13 +2276,17 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
   if (const int tc = sc.node("ANTH_TabControl_New"); tc >= 0) {
     sc.show(tc, 1.0f);
     const int items = child(sd, tc, "GROUP_ITEMS");
-    float cur_x = 176.0f;
+    float cur_x = 248.0f;
     for (int i = 0; i < 6; ++i) {
       const int tab = child(sd, items, "Tab_" + std::to_string(i + 1));
       if (tab < 0) continue;
+      if (i >= 4) {
+        sc.hide(tab);
+        continue;
+      }
       sc.show(tab, 1.0f);
       const int notif = child(sd, tab, "Notification");
-      if (i == 4 && pending_ws > 0 && notif >= 0) {
+      if (i == 3 && pending_ws > 0 && notif >= 0) {
         show_subtree_raised(sc, notif, 1.0f);
       } else {
         sc.hide(notif);
@@ -2366,7 +2297,7 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
       const bool sel = (i == active_tab);
       sc.text(txt, tab_labels[size_t(i)]);
       const float tw = (txt >= 0) ? sd.measure(txt, tab_labels[size_t(i)]) : 64.0f;
-      const float tab_w = std::max(84.0f, tw + 34.0f);
+      const float tab_w = std::max(80.0f, tw + 28.0f);
       const auto bg_r = (bg >= 0) ? sd.rect(bg) : std::array<float, 4>{250.0f, 0.0f, 330.0f, 40.0f};
       const float orig_bg_w = std::max(24.0f, bg_r[2] - bg_r[0]);
       const float orig_bg_cx = 0.5f * (bg_r[0] + bg_r[2]);
@@ -2375,24 +2306,28 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
       const float bg_sx = tab_w / orig_bg_w;
       sc.at(tab).dx = tab_dx;
       if (bg >= 0) {
-        sc.at(bg).tint = sel ? ui::rgba(246, 134, 18, 255) : ui::rgba(28, 32, 42, 230);
-        sc.at(bg).alpha = sel ? 0.98f : 0.85f;
+        sc.at(bg).tint = sel ? ui::rgba(255, 241, 57, 255) : ui::rgba(20, 24, 30, 180);
+        sc.at(bg).alpha = sel ? 0.99f : 0.72f;
         sc.at(bg).stretch_x = bg_sx;
         hits.push_back({bg, ui::kHitTab, i, tab_dx, 0.0f, bg_sx});
       } else {
         hits.push_back({tab, ui::kHitTab, i, tab_dx, 0.0f, 1.0f});
       }
       if (txt >= 0) {
-        sc.at(txt).tint = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(210, 218, 228, 235);
-        // Center Text_Tab (left-aligned in FBF) inside the stretched TabBg box.
+        sc.at(txt).tint = sel ? ui::rgba(14, 16, 20, 255) : ui::rgba(232, 236, 242, 235);
         const float target_txt_x = cur_x + 0.5f * (tab_w - tw);
         sc.at(txt).dx = target_txt_x - (sd.at(txt)[0] + tab_dx);
       }
-      if (div >= 0) sc.hide(div);
-      cur_x += tab_w + 6.0f;
+      if (div >= 0) sc.show(div, 0.55f);
+      cur_x += tab_w + 4.0f;
     }
-    sc.hide(child(sd, tc, "GROUP_LB"));
-    sc.hide(child(sd, tc, "Component_RB"));
+    if (const int lb = child(sd, tc, "GROUP_LB"); lb >= 0) {
+      sc.show(lb, 0.92f);
+      sc.at(lb).dx = 0.0f;
+    }
+    if (const int rb = child(sd, tc, "Component_RB"); rb >= 0) {
+      sc.hide(rb);
+    }
   }
 
   const std::vector<PauseTileSpec> tiles = build_fh2_pause_tab_tiles(active_tab, ctx, shell);
@@ -2429,18 +2364,22 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
       if (const int hl = child(sd, btn, "Orange_HL"); hl >= 0) {
         if (sel) {
           sc.show(hl, 1.0f);
-          sc.at(hl).tint = ui::rgba(255, 136, 14, 255);
+          sc.at(hl).tint = ui::rgba(255, 112, 24, 255);
           sc.at(hl).dy = -40.0f;
         } else {
           sc.hide(hl);
         }
       }
       if (const int sh = child(sd, btn, "Shadow"); sh >= 0) {
-        sc.show(sh, sel ? 0.90f : 0.45f);
+        sc.show(sh, sel ? 0.85f : 0.40f);
       }
-      const uint32_t card_bg = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(240, 242, 246, 236);
-      const uint32_t title_ink = sel ? ui::rgba(20, 22, 28, 255) : ui::rgba(36, 40, 48, 255);
-      const uint32_t desc_ink = ui::rgba(82, 88, 102, 255);
+      const bool yellow_card = (active_tab == 0 && (i == 2u || i == 3u));
+      const bool dark_photo_card = (active_tab == 0 && i == 0u);
+      const uint32_t card_bg = yellow_card
+                                   ? ui::rgba(255, 241, 57, 255)
+                                   : (dark_photo_card ? ui::rgba(46, 52, 48, 242) : ui::rgba(255, 255, 255, 255));
+      const uint32_t title_ink = dark_photo_card ? ui::rgba(248, 250, 252, 255) : ui::rgba(18, 20, 24, 255);
+      const uint32_t desc_ink = dark_photo_card ? ui::rgba(205, 212, 218, 220) : ui::rgba(58, 62, 70, 230);
       const PauseTileSpec& sp = tiles[i];
 
       auto bind_fitted_tile_text = [&](int n, const std::string& raw_txt, float max_w, uint32_t ink) {
@@ -2482,10 +2421,15 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
     }
   }
 
+  bind_fh2_pause_home_tiles(sc, gm1, active_tab,
+                            std::clamp(ctx.pause_tile, 0, int(std::max<size_t>(1, tiles.size())) - 1), ctx);
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
 
   const int drawn = sc.draw(out_ui, f);
+  draw_fh2_pause_home_overlays(out_ui, sd, f, gm1, sc.node("ANTH_TabControl_New"), active_tab,
+                               std::clamp(ctx.pause_tile, 0, int(std::max<size_t>(1, tiles.size())) - 1), pending_ws,
+                               ctx);
   for (const auto& h : hits) {
     (void)emit_node_hit(out_ui, sd, f, h.node, h.group, h.index, h.dx, h.dy, h.stretch_x);
   }
@@ -2505,10 +2449,8 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
   }
 
   draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", loc_upper(ctx.loc, "HelpButtons", "IDS_Select", "SELECT")},
-                     {"B", loc_upper(ctx.loc, "PauseMenu", "IDS_Resume", "RESUME")},
-                     {"LB", loc_upper(ctx.loc, "Common", "IDS_PrevTab", "PREV TAB")},
-                     {"RB", loc_upper(ctx.loc, "Common", "IDS_NextTab", "NEXT TAB")}});
+                    {{"A", loc_table(ctx.loc, "HelpButtons", "IDS_Select", "Select")},
+                     {"B", loc_table(ctx.loc, "PauseMenu", "IDS_Resume", "Resume")}});
   return drawn > 0;
 }
 
@@ -2524,7 +2466,6 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
 
   const auto& mstate = ui4_host.fh2_map_state();
   const int sel_idx = std::clamp(mstate.selected_hub_idx, 0, 5);
-  const float zoom = std::clamp(mstate.zoom, 1.0f, 2.6f);
   const float pan_u = std::clamp(mstate.pan_u, -0.35f, 0.35f);
   const float pan_v = std::clamp(mstate.pan_v, -0.35f, 0.35f);
   const int filter_mode = std::clamp(mstate.filter_mode, 0, 2);
@@ -2550,13 +2491,11 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
     hub_uv[i] = {std::clamp(hu, 0.02f, 0.98f), std::clamp(hv, 0.02f, 0.98f)};
   }
 
-  // Compute visible UV window centered on selected hub + pan offset, clamped to [0..1].
-  const float half_u = 0.5f / zoom;
-  const float half_v = 0.5f / zoom;
-  const float center_u = std::clamp(0.5f + pan_u + (zoom > 1.05f ? (hub_uv[size_t(sel_idx)][0] - 0.5f) * 0.65f : 0.0f),
-                                    half_u, 1.0f - half_u);
-  const float center_v = std::clamp(0.5f + pan_v + (zoom > 1.05f ? (hub_uv[size_t(sel_idx)][1] - 0.5f) * 0.65f : 0.0f),
-                                    half_v, 1.0f - half_v);
+  const auto mf = fh2_default_map_framing(mstate.zoom, pan_u, pan_v);
+  const float center_u = mf[0];
+  const float center_v = mf[1];
+  const float half_u = mf[2];
+  const float half_v = mf[3];
   const float vis_u0 = center_u - half_u;
   const float vis_u1 = center_u + half_u;
   const float vis_v0 = center_v - half_v;
@@ -2594,6 +2533,7 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
   }
 
   // Subtle top/bottom vignette so H_MAP's PlayerBar and ButtonBar stay legible.
+  draw_fh2_map_roads_and_player(out_ui, ctx, vis_u0, vis_v0, vis_u1, vis_v1, fw, fh, sc_val);
   out_ui.fullscreen_band(0.0f, 0.0f, fw, 92.0f * sc_val, ui::rgba(8, 12, 20, 185), ui::rgba(8, 12, 20, 0));
   out_ui.fullscreen_band(0.0f, fh - 96.0f * sc_val, fw, fh, ui::rgba(8, 12, 20, 0), ui::rgba(8, 12, 20, 200));
 
@@ -2705,28 +2645,13 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
     if (p[0] < 16.0f * sc_val || p[0] > fw - 16.0f * sc_val || p[1] < 64.0f * sc_val || p[1] > fh - 64.0f * sc_val) {
       continue;
     }
-    const float icon_r = (sel ? 21.0f : 16.5f) * sc_val;
-    if (sel) {
-      out_ui.arc(p[0], p[1], icon_r + 5.0f * sc_val, 2.4f * sc_val, 0.0f, 6.2831853f, ui::rgba(255, 198, 48, 245),
-                 false);
-    }
+    const float icon_r = 18.0f * sc_val;
     const int icx = kHubDefs[size_t(i)].festival ? 4 : 5;
     const int icy = kHubDefs[size_t(i)].festival ? 2 : 0;
     if (!draw_sheet_icon(p[0], p[1], icon_r, icx, icy, ui::rgba(255, 255, 255, 255))) {
-      const float r = (sel ? 12.0f : 8.5f) * sc_val;
-      const uint32_t col = sel ? ui::rgba(255, 136, 14, 255) : ui::rgba(244, 62, 98, 240);
-      out_ui.circle(p[0], p[1], r + 2.5f * sc_val, ui::rgba(10, 14, 22, 220));
-      out_ui.circle(p[0], p[1], r, col);
+      out_ui.circle(p[0], p[1], 8.5f * sc_val, ui::rgba(244, 62, 98, 240));
     }
-    const float tw = ui::List::measure(kHubDefs[size_t(i)].name, pin_st);
-    const float pill_y0 = p[1] + icon_r + 2.0f * sc_val;
-    out_ui.rect(p[0] - 0.5f * tw - 7.0f * sc_val, pill_y0, p[0] + 0.5f * tw + 7.0f * sc_val, pill_y0 + 18.0f * sc_val,
-                sel ? ui::rgba(246, 134, 18, 232) : ui::rgba(12, 16, 24, 212), 3.0f * sc_val);
-    out_ui.text(p[0], pill_y0 + 3.0f * sc_val, kHubDefs[size_t(i)].name, pin_st);
-
-    const float hit_r = std::max(icon_r + 6.0f * sc_val, 0.5f * tw + 8.0f * sc_val);
-    out_ui.add_hit(p[0] - hit_r, p[1] - icon_r - 4.0f * sc_val, p[0] + hit_r, pill_y0 + 20.0f * sc_val, kFh2HitMapHub,
-                   i);
+    out_ui.add_hit(p[0] - icon_r, p[1] - icon_r, p[0] + icon_r, p[1] + icon_r, kFh2HitMapHub, i);
   }
 
   // Real player chevron at fh2_map_world_to_uv(ctx.map_player_x, ctx.map_player_z).
@@ -2777,91 +2702,17 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
     const float sel_cx = (sel_screen[0] - f.ox) / std::max(0.1f, f.s);
     const float sel_cy = (sel_screen[1] - f.oy) / std::max(0.1f, f.s);
     if (const int cur = child(sd, ov, "CURSOR"); cur >= 0) {
-      show_subtree_raised(sc, cur, 0.90f);
-      sc.at(cur).dx = sel_cx - sd.at(cur)[0];
-      sc.at(cur).dy = sel_cy - sd.at(cur)[1];
+      sc.hide(cur);
     }
     if (const int snap = child(sd, ov, "CURSOR_SNAP"); snap >= 0) {
-      show_subtree_raised(sc, snap, 0.78f);
-      sc.at(snap).dx = sel_cx - sd.at(snap)[0];
-      sc.at(snap).dy = sel_cy - sd.at(snap)[1];
+      sc.hide(snap);
     }
 
-    const std::string sel_hub = MultiGameUi4Host::fh2_map_hub_name(sel_idx);
-    const std::string filt_str =
-        (filter_mode == 1) ? loc_upper(ctx.loc, "Map", "IDS_Filter_HubsEvents", "HUBS & EVENTS")
-        : (filter_mode == 2) ? loc_upper(ctx.loc, "Map", "IDS_Filter_Collectibles", "COLLECTIBLES")
-                             : loc_upper(ctx.loc, "InGame", "IDS_Filter_All", "ALL");
     if (const int cp = child(sd, ov, "CONTEXT_POPUP"); cp >= 0) {
-      sc.show(cp, 1.0f);
-      sc.hide(child(sd, cp, "InfoBoxClass"));
-      if (const int ib = child(sd, cp, "InfoBox"); ib >= 0) {
-        sc.show(ib, 1.0f);
-        const std::string info_s =
-            upper_ascii(sel_hub) + "  -  " + loc_upper(ctx.loc, "Map", "IDS_RoadTripHub", "ROAD TRIP HUB") + "  [" +
-            filt_str + "]";
-        const int info_txt = child(sd, ib, "TEXT_INFO");
-        sc.text(info_txt, info_s);
-        if (const int pill = child(sd, ib, "Pill"); pill >= 0) {
-          const float iw = (info_txt >= 0) ? sd.measure(info_txt, info_s) : 280.0f;
-          sc.at(pill).tint = ui::rgba(14, 18, 26, 232);
-          sc.at(pill).visible_width = std::clamp(iw + 36.0f, 260.0f, 480.0f);
-        }
-      }
+      sc.hide(cp);
     }
-
-    const std::string ft_cost_s = ctx.fast_travel_free ? loc_upper(ctx.loc, "Main", "IDS_Free", "FREE")
-                                                       : (format_credits(ctx.fast_travel_cost_cr) + " CR");
     if (const int st = child(sd, ov, "STATISTICS"); st >= 0) {
-      sc.show(st, 1.0f);
-      const int grp = child(sd, st, "Group");
-      sc.hide(child(sd, grp, "MapIcon"));
-      sc.text(child(sd, grp, "TEXT_TITLE"), loc_upper(ctx.loc, "Map", "IDS_HorizonEurope", "HORIZON EUROPE"));
-      if (const int tbar = child(sd, grp, "MapEventTitleBar"); tbar >= 0) {
-        for (int c : sd.children_of(tbar)) sc.at(c).tint = ui::rgba(246, 134, 18, 240);
-      }
-      struct StatRow {
-        std::string name;
-        std::string val;
-      };
-      const std::array<StatRow, 6> stats = {{
-          {loc_upper(ctx.loc, "Map", "IDS_Stat_Hubs", "ROAD TRIP HUBS"),
-           std::to_string(ctx.hubs_unlocked) + " / " + std::to_string(std::max(1, ctx.hubs_total))},
-          {loc_upper(ctx.loc, "Map", "IDS_Stat_Championships", "CHAMPIONSHIPS"),
-           std::to_string(ctx.championships_won) + " / " + std::to_string(std::max(1, ctx.championships_total))},
-          {loc_upper(ctx.loc, "Map", "IDS_Stat_BonusBoards", "BONUS BOARDS"),
-           std::to_string(ctx.boards_smashed) + " / " + std::to_string(std::max(1, ctx.boards_total))},
-          {loc_upper(ctx.loc, "Map", "IDS_Stat_BarnFinds", "BARN FINDS"),
-           std::to_string(ctx.barns_found) + " / " + std::to_string(std::max(1, ctx.barns_total))},
-          {loc_upper(ctx.loc, "Map", "IDS_Stat_SpeedTraps", "SPEED TRAPS"),
-           std::to_string(ctx.speed_traps_cleared) + " / " + std::to_string(std::max(1, ctx.speed_traps_total))},
-          {loc_upper(ctx.loc, "PauseMenu", "IDS_FastTravel", "FAST TRAVEL"), ft_cost_s},
-      }};
-      for (int i = 0; i < 6; ++i) {
-        const int srow = child(sd, grp, "Stat" + std::to_string(i + 1));
-        if (srow < 0) continue;
-        sc.show(srow, 1.0f);
-        const int name_n = child_path(sd, srow, "NameGroup/TEXT_NAME");
-        const int val_n = child_path(sd, srow, "ValueGroup/TEXT_VALUE");
-        // Clamp label width cleanly inside the 280px bar so zero label ever collides with its right-aligned value.
-        if (name_n >= 0) {
-          const float nw = sd.measure(name_n, stats[size_t(i)].name);
-          const float max_name_w = 176.0f;
-          float nsc = 1.0f;
-          if (nw > max_name_w && nw > 1.0f) {
-            nsc = std::clamp(max_name_w / nw, 0.72f, 1.0f);
-            sc.at(name_n).scale = nsc;
-          }
-          const std::string& raw_name = stats[size_t(i)].name;
-          const std::string out_name =
-              (nw * nsc <= max_name_w + 1.0f) ? raw_name : clamp_text_width(sd, name_n, raw_name, (max_name_w / nsc) + 1.0f);
-          sc.text(name_n, out_name);
-        }
-        sc.text(val_n, stats[size_t(i)].val);
-        if (const int bar = child(sd, srow, "MapEventBar"); bar >= 0) {
-          for (int c : sd.children_of(bar)) sc.at(c).tint = ui::rgba(14, 18, 26, 228);
-        }
-      }
+      sc.hide(st);
     }
 
     if (const int det = child(sd, ov, "DETAIL"); det >= 0) {
@@ -2873,19 +2724,10 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
   sc.hide(sc.node("Tip"));
 
   const int drawn = sc.draw(out_ui, f);
-  const std::string ft_cost_btn = ctx.fast_travel_free ? loc_upper(ctx.loc, "Main", "IDS_Free", "FREE")
-                                                       : (format_credits(ctx.fast_travel_cost_cr) + " CR");
-  std::string ft_prompt = loc_table_raw(ctx.loc, "HelpButtons", "IDS_FastTravel");
-  if (!ft_prompt.empty() && ft_prompt.find("{0}") != std::string::npos) {
-    ft_prompt = upper_ascii(loc_format_1(ft_prompt, ft_cost_btn));
-  } else {
-    ft_prompt = loc_upper(ctx.loc, "PauseMenu", "IDS_FastTravel", "FAST TRAVEL") + " (" + ft_cost_btn + ")";
-  }
   draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", ft_prompt},
-                     {"X", loc_upper(ctx.loc, "HelpButtons", "IDS_SetDestination", "SET GPS")},
-                     {"Y", loc_upper(ctx.loc, "Map", "IDS_Filter", "FILTER")},
-                     {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "CLOSE MAP")}});
+                    {{"A", loc_table(ctx.loc, "HelpButtons", "IDS_SetDestination", "Set Route")},
+                     {"B", loc_table(ctx.loc, "Map", "IDS_ExitMap", "Exit Map")},
+                     {"LB", loc_table(ctx.loc, "Map", "IDS_Filter", "Filter")}});
   return drew_bg || (drawn > 0);
 }
 

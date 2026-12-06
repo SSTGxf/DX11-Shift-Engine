@@ -1,0 +1,134 @@
+# SPVA Pillar 1 — Machine-Verified Parser Scopes & Dynamic Token Bindings (FH2)
+
+[xml_scopes]
+carchallenges = [
+  "libs/freeroam/src/club.cpp",
+  "games/fh2/src/fh2_challenges.cpp",
+  "games/fh2/src/fh2_session.cpp",
+  "games/fh2/src/fh2_catalog.cpp",
+  "games/fh2/src/fh2_parity_tables.cpp",
+  "games/fh2/src/fh2_xml_gameplay_ui.cpp",
+]
+gamemodes = [
+  "games/fh2/src/fh2_road_trip.cpp",
+  "games/fh2/src/fh2_challenges.cpp",
+  "games/fh2/src/fh2_collectibles.cpp",
+  "games/fh2/src/fh2_progression.cpp",
+  "games/fh2/src/fh2_showcases.cpp",
+  "games/fh2/src/fh2_session.cpp",
+  "games/fh2/src/fh2_catalog.cpp",
+  "games/fh2/src/fh2_xml_gameplay_ui.cpp",
+  "libs/race/src/career.cpp",
+  "libs/race/src/campaign_flow.cpp",
+  "libs/race/src/event.cpp",
+  "libs/race/src/reset_rules.cpp",
+  "libs/freeroam/src/collectibles.cpp",
+  "libs/freeroam/src/speed_zones.cpp",
+  "libs/freeroam/src/skills.cpp",
+  "libs/traffic/src/config.cpp",
+  "libs/cutscene/src/cutscene.cpp",
+]
+physics_xml = [
+  "games/fh2/src/fh2_xml_gameplay_ui.cpp",
+  "libs/drive/src/from_physics.cpp",
+  "libs/drive/src/vehicle.cpp",
+  "libs/drive/src/motorsport_sim.cpp",
+  "libs/drive/src/surface_types.cpp",
+  "libs/drive/src/cameras.cpp",
+  "libs/drive/src/damage.cpp",
+  "libs/cars/src/physics.cpp",
+  "libs/world/src/collision.cpp",
+  "libs/world/src/smashables.cpp",
+  "libs/world/src/world.cpp",
+]
+track_xml = [
+  "games/fh2/src/fh2_xml_world_track.cpp",
+  "libs/world/src/world_backend.cpp",
+  "libs/world/src/world.cpp",
+  "libs/world/src/tod.cpp",
+  "libs/world/src/sky_lighting.cpp",
+  "libs/world/src/vfx.cpp",
+  "libs/world/src/world_anim.cpp",
+  "libs/world/src/smashables.cpp",
+  "libs/audio/src/world_acoustics.cpp",
+  "libs/cutscene/src/cutscene.cpp",
+  "libs/race/src/career.cpp",
+  "games/fh2/src/fh2_navigation.cpp",
+  "games/fh2/src/fh2_collectibles.cpp",
+  "games/fh2/src/fh2_catalog.cpp",
+]
+ui_xml = [
+  "games/fh2/src/fh2_xml_gameplay_ui.cpp",
+  "apps/carview/ui4_chrome.cpp",
+  "apps/carview/ui4_gpu_bridge.cpp",
+  "apps/carview/fh2_retail_ui.cpp",
+  "apps/carview/map_view.cpp",
+  "games/fh2/src/fh2_ui4_registry.cpp",
+  "libs/ui/src/anark_runtime.cpp",
+  "libs/ui/src/overlay_theme.cpp",
+  "libs/audio/src/vo_player.cpp",
+]
+effects_xml = [
+  "games/fh2/src/fh2_xml_world_track.cpp",
+  "apps/carview/showroom_vfx.cpp",
+  "libs/audio/src/event_configs.cpp",
+  "libs/audio/src/world_acoustics.cpp",
+  "libs/audio/src/snapshots.cpp",
+  "libs/world/src/vfx.cpp",
+  "libs/world/src/tod.cpp",
+]
+
+[sql_scopes]
+files = [
+  "games/fh2/src/fh2_parity_tables.cpp",
+  "games/fh2/src/fh2_catalog.cpp",
+  "games/fh2/src/fh2_save.cpp",
+  "games/fh2/src/fh2_profile_export.cpp",
+  "games/fh2/src/fh2_road_trip.cpp",
+  "games/fh2/src/fh2_progression.cpp",
+  "games/fh2/src/fh2_challenges.cpp",
+  "libs/cars/src/database.cpp",
+  "libs/cars/src/db_patch.cpp",
+  "libs/catalog/src/racing_catalog.cpp",
+  "libs/garage/src/garage.cpp",
+  "libs/garage/src/auto_upgrade.cpp",
+  "libs/garage/src/pi_calc.cpp",
+  "libs/race/src/career.cpp",
+  "libs/race/src/rewards.cpp",
+  "libs/profile/src/profile.cpp",
+]
+
+[[binding]]
+kind = "xml_attr"
+category = "carchallenges"
+tokens = ["desc_param0", "desc_param1", "desc_param2", "desc_param3", "desc_param4"]
+file = "libs/freeroam/src/club.cpp"
+pattern = '"desc_param" + std::to_string(idx)'
+note = "Indexed loop reads desc_param0..4 dynamically in collect_desc_params()"
+
+[[binding]]
+kind = "db_column"
+tokens = [
+  "Data_Car.Time:0-60-sec",
+  "Data_Car.Time:0-100-sec",
+  "Data_Car.QuarterMileTime-sec",
+  "Data_Car.QuarterMileSpeed-mph",
+  "Data_Car.TopSpeed-mph",
+]
+file = "games/fh2/src/fh2_parity_tables.cpp"
+pattern = '\"Time:0-60-sec\", \"Time:0-100-sec\", \"QuarterMileTime-sec\"'
+note = "Quoted SQLite hyphen/colon column names queried directly from Data_Car in Fh2ParityTables::query_key_tables()"
+
+[[binding]]
+kind = "db_column"
+tokens = ["Data_Engine.EngineMass-kg", "Data_Engine.StockBoost-bar"]
+file = "games/fh2/src/fh2_parity_tables.cpp"
+pattern = '\"EngineMass-kg\"'
+note = "Quoted SQLite hyphenated column names queried directly from Data_Engine in Fh2ParityTables::query_key_core_tables()"
+
+[[binding]]
+kind = "db_column"
+tokens = ["DestinationEventSets.Order", "RoadTrips.Order"]
+file = "games/fh2/src/fh2_parity_tables.cpp"
+pattern = '\"Order\"'
+note = "SQLite reserved-keyword quoted column \"Order\" queried directly from DestinationEventSets and RoadTrips"

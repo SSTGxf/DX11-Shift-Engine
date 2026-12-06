@@ -1,0 +1,251 @@
+{
+  "game": "fh2",
+  "name": "Forza Horizon 2 (Xbox 360)",
+  "oracle_kind": "recomp",
+  "generated_at": "2026-12-06T18:55:05.457659+00:00",
+  "overall_archival_pct": 81.26,
+  "overall_measured_pct": 81.26,
+  "overall_gates_passed": false,
+  "failed_gates": [
+    "p4_visual_render (ms_ssim=0.5555>=0.88, dE00=8.13<=4.0, p05_tile=0.000>=0.65)",
+    "p5_ui_ux (mean=0.5560>=0.98, min=0.3008>=0.95, anchor=0.00px<=2.0px)",
+    "p6_audio_mix (lufs=0.94dB<=1.5dB, score=75.3%>=90%, env=0.126>=0.85, oct=3.43dB<=3.0dB, cent=24.8%<=15%)"
+  ],
+  "weights": {
+    "p1_coverage": 0.15,
+    "p2_code_trace": 0.1,
+    "p3_physics_gameplay": 0.25,
+    "p4_visual_render": 0.2,
+    "p5_ui_ux": 0.15,
+    "p6_audio_mix": 0.15
+  },
+  "gates": {
+    "p1_coverage": 100.0,
+    "p2_code_trace": 95.0,
+    "p3_physics": 92.0,
+    "p3_gameplay": 99.0,
+    "p4_visual_ms_ssim": 0.88,
+    "p4_visual_delta_e00": 4.0,
+    "p4_visual_p05_tile": 0.65,
+    "p5_ui_mean_ssim": 0.98,
+    "p5_ui_min_ssim": 0.95,
+    "p5_ui_median_anchor_px": 2.0,
+    "p6_audio_lufs_delta_db": 1.5,
+    "p6_audio_envelope_corr": 0.85,
+    "p6_audio_max_oct_band_db": 3.0,
+    "p6_audio_centroid_err_pct": 15.0,
+    "p6_audio_min_score": 90.0
+  },
+  "pillars": {
+    "p1_coverage": {
+      "status": "measured",
+      "score_pct": 100.0,
+      "staged_unwired_count": 11,
+      "staged_unwired_files": [
+        "libs/drive/src/driving_line.cpp",
+        "libs/drive/src/profile_ground.cpp",
+        "libs/drive/src/rumble.cpp",
+        "libs/freeroam/src/fast_travel.cpp",
+        "libs/freeroam/src/freeroam_challenges.cpp",
+        "libs/freeroam/src/outposts.cpp",
+        "libs/freeroam/src/tunables.cpp",
+        "libs/race/src/driving_tutor.cpp",
+        "libs/race/src/rally_dialogue.cpp",
+        "libs/traffic/src/scripted.cpp",
+        "libs/vfs/src/codecs.cpp"
+      ],
+      "subscores": {
+        "ui4_scenes": {
+          "covered": 107,
+          "total": 107,
+          "unused_verified": 80,
+          "dead_on_disc": 67,
+          "pct": 100.0
+        },
+        "xml_club_challenges": {
+          "files": 136,
+          "scoped_parser_files": 6,
+          "checked": 110,
+          "covered": 110,
+          "pct": 100.0,
+          "missing_tags": [],
+          "missing_attrs": []
+        },
+        "xml_all_schemas": {
+          "covered": 2516,
+          "total": 2516,
+          "pct": 100.0
+        },
+        "db_key_tables": {
+          "covered": 35,
+          "total": 35,
+          "not_in_manifest": 0,
+          "pct": 100.0
+        },
+        "db_key_columns": {
+          "covered": 484,
+          "total": 484,
+          "pct": 100.0
+        },
+        "db_all_tables": {
+          "covered": 241,
+          "total": 241,
+          "pct": 100.0
+        },
+        "string_tables": {
+          "covered": 114,
+          "total": 114,
+          "unused_verified": 12,
+          "locales": 12,
+          "pct": 100.0
+        },
+        "audio_fev_banks": {
+          "covered": 42,
+          "total": 42,
+          "unused_verified": 0,
+          "locale_collapsed": 15,
+          "fev_events_total": 1093,
+          "pct": 100.0
+        }
+      },
+      "gate_passed": true,
+      "gate_detail": "100.00% >= 100.0%"
+    },
+    "p2_code_trace": {
+      "status": "measured",
+      "mode": "executable_subsystem_contracts",
+      "score_pct": 100.0,
+      "contracts_total": 33,
+      "valid_mapped": 33,
+      "mapped": 33,
+      "verified": 33,
+      "partial": 0,
+      "missing": 0,
+      "invalid_entries": [],
+      "downgraded_entries": [],
+      "ctest_targets_registered": 128,
+      "ctest_log": "build/Testing/Temporary/LastTest.log",
+      "subsystems": {
+        "physics": {
+          "total": 6,
+          "verified": 6,
+          "partial": 0,
+          "missing": 0,
+          "invalid": 0
+        },
+        "gameplay": {
+          "total": 8,
+          "verified": 8,
+          "partial": 0,
+          "missing": 0,
+          "invalid": 0
+        },
+        "data": {
+          "total": 3,
+          "verified": 3,
+          "partial": 0,
+          "missing": 0,
+          "invalid": 0
+        },
+        "save": {
+          "total": 2,
+          "verified": 2,
+          "partial": 0,
+          "missing": 0,
+          "invalid": 0
+        },
+        "catalog": {
+          "total": 1,
+          "verified": 1,
+          "partial": 0,
+          "missing": 0,
+          "invalid": 0
+        },
+        "ui": {
+          "total": 4,
+          "verified": 4,
+          "partial": 0,
+          "missing": 0,
+          "invalid": 0
+        },
+        "harness": {
+          "total": 1,
+          "verified": 1,
+          "partial": 0,
+          "missing": 0,
+          "invalid": 0
+        },
+        "render": {
+          "total": 3,
+          "verified": 3,
+          "partial": 0,
+          "missing": 0,
+          "invalid": 0
+        },
+        "audio": {
+          "total": 5,
+          "verified": 5,
+          "partial": 0,
+          "missing": 0,
+          "invalid": 0
+        }
+      },
+      "legacy_functions_mapped": 0,
+      "inventory_denominator": 33,
+      "findings_func_addrs": 0,
+      "mod_symbols_count": 0,
+      "decomp_files": 5363,
+      "ghidra_total_funcs": 85666,
+      "ghidra_named_funcs": 775,
+      "gate_passed": true,
+      "gate_detail": "100.00% >= 95.0% (invalid=0, downgraded=0)"
+    },
+    "p3_physics_gameplay": {
+      "status": "measured",
+      "score_pct": 95.38,
+      "physics_status": "measured",
+      "physics_score_pct": 92.48,
+      "gameplay_status": "measured",
+      "gameplay_score_pct": 99.72,
+      "gate_passed": true,
+      "gate_detail": "physics(92.48%>=92.0%), gameplay(99.72%>=99.0%)"
+    },
+    "p4_visual_render": {
+      "status": "measured",
+      "score_pct": 55.55,
+      "mean_ms_ssim": 0.5555,
+      "min_ms_ssim": 0.5183,
+      "mean_p05_tile_ms_ssim": 0.0,
+      "mean_ssim": 0.5932,
+      "min_ssim": 0.5747,
+      "mean_delta_e00": 8.134,
+      "hud_excluded_pct": 0.0,
+      "passed": false,
+      "gate_passed": false,
+      "gate_detail": "ms_ssim=0.5555>=0.88, dE00=8.13<=4.0, p05_tile=0.000>=0.65"
+    },
+    "p5_ui_ux": {
+      "status": "measured",
+      "score_pct": 66.7,
+      "mean_ssim": 0.556,
+      "min_ssim": 0.3008,
+      "anchor_measured": true,
+      "anchor_ok": true,
+      "median_anchor_px": 0.0,
+      "passed": false,
+      "gate_passed": false,
+      "gate_detail": "mean=0.5560>=0.98, min=0.3008>=0.95, anchor=0.00px<=2.0px"
+    },
+    "p6_audio_mix": {
+      "status": "measured",
+      "score_pct": 75.31,
+      "max_lufs_delta_db": 0.941,
+      "min_envelope_corr": 0.1258,
+      "max_oct_band_delta_db": 3.427,
+      "max_centroid_rel_err_pct": 24.75,
+      "passed": false,
+      "gate_passed": false,
+      "gate_detail": "lufs=0.94dB<=1.5dB, score=75.3%>=90%, env=0.126>=0.85, oct=3.43dB<=3.0dB, cent=24.8%<=15%"
+    }
+  }
+}

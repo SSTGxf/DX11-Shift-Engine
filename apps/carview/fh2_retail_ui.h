@@ -188,6 +188,7 @@ struct Fh2RetailMenuContext {
   int barns_total = 10;
   int championships_won = 0;
   int championships_total = 28;
+  int completion_pct = 0;
   int speed_traps_cleared = 0;
   int speed_traps_total = 28;
   int skill_points_avail = 2;

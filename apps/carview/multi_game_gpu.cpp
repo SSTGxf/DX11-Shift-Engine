@@ -38,6 +38,7 @@
 #include "drive/lamps.h"
 #include "fh1data/archive.h"
 #include "fh1data/carbin.h"
+#include "multi_game_parity_headless.h"
 #include "world/world_anim.h"
 
 namespace carview {
@@ -113,7 +114,7 @@ void mat4_from_pose(const drive::Vec3& pos, const drive::Quat& rot, float out[16
 
 struct WorldPush {
   float model[16];
-  float sun[4];
+  float sun[4] = {0.0f, 0.0f, 0.0f, 2.0f};
   float up[4];
   float tint[4];
   float params[4];
@@ -6133,12 +6134,7 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
         sflags |= kWfGrass;
       }
       if ((b.material_flags & world::kMatEmissive) && b.is_emissive_map == 0 && pass != 2 && pass != 3) {
-        const float ex = b.aabb_max[0] - b.aabb_min[0];
-        const float ey = b.aabb_max[1] - b.aabb_min[1];
-        const float ez = b.aabb_max[2] - b.aabb_min[2];
-        if (std::max({ex, ey, ez}) < 12.0f) {
-          sflags |= kWfEmissiveMap;
-        }
+        sflags |= kWfEmissiveMap;
       }
 
       const float cx = 0.5f * (b.aabb_min[0] + b.aabb_max[0]);
@@ -6781,19 +6777,7 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     if (!ends_with_ci(base, ".xds")) continue;
     const bool is_lod0_tex = (base.find("lod0") != std::string::npos);
 
-    // Body atlas
-    int score = 0;
-    if (base == "nodamage_lod0.xds") score = loaded_lod0 ? 110 : 80;
-    else if (base == "nodamage.xds") score = loaded_lod0 ? 85 : 110;
-    else if (base.find("nodamage_lod0") != std::string::npos) score = loaded_lod0 ? 100 : 75;
-    else if (base.find("nodamage") != std::string::npos) score = loaded_lod0 ? 80 : 100;
-    else if (base.find("exterior") != std::string::npos) score = (is_lod0_tex == loaded_lod0) ? 72 : 62;
-    else if (base.find("damage") == std::string::npos && base.find("interior") == std::string::npos &&
-             base.find("light") == std::string::npos && base.find("wood") == std::string::npos &&
-             base.find("cockpit") == std::string::npos && base.find("dirt") == std::string::npos &&
-             base.find("livery") == std::string::npos) {
-      score = (is_lod0_tex == loaded_lod0) ? 55 : 40;
-    }
+    const int score = score_car_body_atlas(base, chosen_media, loaded_lod0);
     if (score > best_xds_score) {
       best_xds_score = score;
       best_xds = m;
@@ -6939,13 +6923,13 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
         }
       }
     }
-    asset.active_paint_params = met_fin;
-    if (const auto* ov = asset.shader_overrides.find_color_override(1, 1)) {
-      asset.active_paint_params = *ov;
-    }
+    const auto* cat_car = catalog.find_car_by_media(chosen_media);
+    const bool cat_metallic = (!cat_car || !cat_car->has_oem_paint || cat_car->oem_paint_metallic);
+    asset.active_paint_params = cat_metallic ? met_fin : base_fin;
+    if (const auto* ov = asset.shader_overrides.find_color_override(1, 1)) asset.active_paint_params = *ov;
     asset.paint_is_matte =
         (asset.active_paint_params.fresnel_scalar < 0.45f && asset.active_paint_params.specular_cube_scalar < 0.45f);
-    asset.paint_is_metallic = !asset.paint_is_matte;
+    asset.paint_is_metallic = cat_metallic && !asset.paint_is_matte;
   }
 
   // 4. Parse kind-5 exterior .carbin lamp points (prefer non-LOD0 exterior carbin, matching showroom_lights.cpp).
@@ -8827,24 +8811,18 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     const float elev_smooth = elev_u * elev_u * (3.0f - 2.0f * elev_u);
     const float raw_sw = std::clamp(t.shadow_intensity, 0.0f, 1.0f);
     const float shadow_w = t.is_moon ? 0.0f : (raw_sw * elev_smooth);
-    f.sun_color[0] = t.sun_color[0];
-    f.sun_color[1] = t.sun_color[1];
-    f.sun_color[2] = t.sun_color[2];
+    const float nl_g[2] = {1.0f + 2.6f * night_amt, 1.0f + 1.35f * night_amt};
+    const float nl_tint[3] = {1.0f - 0.14f * night_amt, 1.0f, 1.0f + 0.28f * night_amt};
+    for (int k = 0; k < 3; ++k) {
+      f.sun_color[k] = t.sun_color[k] * nl_g[0] * nl_tint[k];
+      f.sky_color[k] = t.hl_top[k] * nl_g[1] * nl_tint[k];
+      f.ground_color[k] = t.hl_bottom[k] * nl_g[1] * nl_tint[k];
+      f.ambient_color[k] = t.ambient_color[k] * nl_g[1] * nl_tint[k];
+      f.fog_color[k] = t.fog_color[k] * nl_g[0] * nl_tint[k];
+    }
     f.sun_color[3] = (cascades > 0) ? shadow_w : 0.0f;
-
-    f.sky_color[0] = t.hl_top[0];
-    f.sky_color[1] = t.hl_top[1];
-    f.sky_color[2] = t.hl_top[2];
     f.sky_color[3] = night_amt;
-
-    f.ground_color[0] = t.hl_bottom[0];
-    f.ground_color[1] = t.hl_bottom[1];
-    f.ground_color[2] = t.hl_bottom[2];
     f.ground_color[3] = std::clamp(t.day_night_post, 0.0f, 1.0f);
-
-    f.ambient_color[0] = t.ambient_color[0];
-    f.ambient_color[1] = t.ambient_color[1];
-    f.ambient_color[2] = t.ambient_color[2];
     f.ambient_color[3] = std::max(0.05f, t.ibl_ambient_scale);
 
     f.car_light_top[0] = t.car_hl_top[0];
@@ -8861,10 +8839,6 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     f.car_sun_color[1] = t.car_sun_color[1];
     f.car_sun_color[2] = t.car_sun_color[2];
     f.car_sun_color[3] = t.ibl_direct_car;
-
-    f.fog_color[0] = t.fog_color[0];
-    f.fog_color[1] = t.fog_color[1];
-    f.fog_color[2] = t.fog_color[2];
     f.fog_color[3] = t.fog_start;
 
     f.fog_scatter[0] = t.fog_sun_scatter_color[0];
@@ -9261,7 +9235,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     }
     std::sort(cands.begin(), cands.end(), [](const BeamCarCand& a, const BeamCarCand& b) { return a.dist2 < b.dist2; });
 
-    const float tan_x = std::tan(38.0f * (kPi / 180.0f));
+    const float tan_x = std::tan(52.0f * (kPi / 180.0f));
     const float tan_y = std::tan(18.5f * (kPi / 180.0f));
     const float pitch_rad = -5.5f * (kPi / 180.0f);
     const float cp = std::cos(pitch_rad), sp = std::sin(pitch_rad);
@@ -9275,7 +9249,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
       const float lamp_y = std::clamp(asset.bmin[1] + 0.52f, 0.55f, 0.85f);
       const float lamp_z = std::clamp(asset.bmax[2] + 0.04f, 1.45f, 2.65f);
       const float range_m = (cand.index == 0) ? 68.0f : 58.0f;
-      const float power = (cand.index == 0) ? (hdr_post ? 4.4f : 3.2f) : (hdr_post ? 3.2f : 2.4f);
+      const float power = (cand.index == 0) ? (hdr_post ? 5.20f : 4.00f) : (hdr_post ? 3.00f : 2.20f);
 
       for (int side : {-1, 1}) {
         if (beam_count >= kMaxBeams) break;
@@ -9301,7 +9275,10 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
         b.proj[3] = b_fwd.x;           b.proj[7] = b_fwd.y;           b.proj[11] = b_fwd.z;           b.proj[15] = dz;
         b.origin_range[0] = origin.x; b.origin_range[1] = origin.y; b.origin_range[2] = origin.z; b.origin_range[3] = range_m;
         b.dir_power[0] = b_fwd.x;     b.dir_power[1] = b_fwd.y;     b.dir_power[2] = b_fwd.z;     b.dir_power[3] = power;
-        b.color[0] = 1.0f; b.color[1] = 0.96f; b.color[2] = 0.88f; b.color[3] = 1.0f;
+        b.color[0] = 0.70f;
+        b.color[1] = 0.84f;
+        b.color[2] = 1.24f;
+        b.color[3] = 1.0f;
       }
     }
     const float beam_gate = (night_amt > 0.01f) ? std::clamp(std::max(night_amt, any_explicit ? 0.85f : 0.0f), 0.0f, 1.0f)
@@ -9373,7 +9350,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     if (has_tod_state_) {
       const auto& t = tod_state_;
       su.sun_dir[0] = t.sun_dir[0]; su.sun_dir[1] = t.sun_dir[1]; su.sun_dir[2] = t.sun_dir[2];
-      su.sun_dir[3] = std::clamp(t.sky_gain, 0.0f, 4.0f);
+      su.sun_dir[3] = std::clamp(t.sky_gain * (1.0f + 14.5f * night_amt), 0.0f, 22.0f);
       const float disc_rad = std::clamp(t.sun_object_size * 0.0032f, 0.025f, 0.11f);
       su.sun_obj_dir[0] = t.sun_object_dir[0]; su.sun_obj_dir[1] = t.sun_object_dir[1];
       su.sun_obj_dir[2] = t.sun_object_dir[2]; su.sun_obj_dir[3] = disc_rad;
@@ -9410,12 +9387,13 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
       su.sun_obj_col[3] = t.sun_object_alpha;
       su.far_dense[3] = t.far_thin_intensity;
       su.far_thin[3] = t.far_alpha_power;
-      su.far_params[0] = t.far_centre_alpha;
-      su.far_params[1] = t.far_edge_alpha;
+      const float nc = 1.0f - 0.65f * night_amt;
+      su.far_params[0] = t.far_centre_alpha * nc;
+      su.far_params[1] = t.far_edge_alpha * nc;
       su.far_params[2] = t.far_coverage;
       su.far_params[3] = t.far_back_coverage;
-      su.far_back_dense[3] = t.far_back_centre_alpha;
-      su.far_back_thin[3] = t.far_back_edge_alpha;
+      su.far_back_dense[3] = t.far_back_centre_alpha * nc;
+      su.far_back_thin[3] = t.far_back_edge_alpha * nc;
       su.close_top_col[3] = t.close_top_power;
       su.close_bot_col[3] = t.close_bottom_power;
       su.close_back_col[3] = t.close_back_power;
@@ -9429,8 +9407,8 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
       su.close_masks[1] = t.close_bottom_mask_power;
       su.close_masks[2] = t.close_top_alpha;
       su.close_masks[3] = t.close_bottom_alpha;
-      su.close_layers[0] = t.close_front_alpha;
-      su.close_layers[1] = t.close_back_alpha;
+      su.close_layers[0] = t.close_front_alpha * nc;
+      su.close_layers[1] = t.close_back_alpha * nc;
       su.close_back_dense_col[3] = 1.0f;
       su.close_back_thin_col[3] = t.close_back_bottom_intensity;
       su.close_back_bot_col[3] = t.close_back_bottom_power;
@@ -10070,7 +10048,7 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
                                    : ((sky_sample_.sun_direction[1] < 0.08f || sky_top_sum < 0.30f) ? 1.0f : 0.0f);
     const bool night_emissive_on = (night_amount > 0.20f);
     const float night_emissive_force =
-        night_emissive_on ? (std::clamp((night_amount - 0.20f) / 0.55f, 0.0f, 1.0f) * 0.28f) : 0.0f;
+        night_emissive_on ? (std::clamp((night_amount - 0.20f) / 0.55f, 0.0f, 1.0f) * 0.85f) : 0.0f;
 
     auto draw_pass = [&](uint8_t pass, VkPipeline pipe, float default_blend_mode) {
       if (!pipe) return;
@@ -10596,7 +10574,10 @@ void MultiGameGpuHost::draw_vehicles(VkCommandBuffer cmd, const float vp[16], co
 
         WorldPush dpc{};
         motion_math::mat4_mul(car_model, seat_tr, dpc.model);
-        dpc.sun[0] = push_sun.x; dpc.sun[1] = push_sun.y; dpc.sun[2] = push_sun.z; dpc.sun[3] = 0.0f;
+        dpc.sun[0] = push_sun.x;
+        dpc.sun[1] = push_sun.y;
+        dpc.sun[2] = push_sun.z;
+        dpc.sun[3] = 2.0f;
         dpc.up[0] = 0.0f; dpc.up[1] = 1.0f; dpc.up[2] = 0.0f; dpc.up[3] = 1.0f;
         dpc.tint[0] = dpc.tint[1] = dpc.tint[2] = dpc.tint[3] = 1.0f;
         dpc.params[0] = 0.0f;

@@ -25,7 +25,8 @@ SHIFT_GHIDRA_SCRIPTS = Path(__file__).resolve().parent / "ghidra"
 
 
 def expand_path(raw: str) -> Path:
-    return Path(os.path.expandvars(raw)).expanduser()
+    p = Path(os.path.expandvars(raw)).expanduser()
+    return p if p.is_absolute() else (ROOT / p)
 
 
 def find_one(base: Path, pattern: str) -> Path | None:
@@ -57,8 +58,13 @@ def _norm_hex8(addr: str) -> str | None:
 
 
 def locate_tu4_init_cpp(oracle_repo: Path) -> Path | None:
-    for sub in ("generated-v4", "generated-v4-probe", "generated-tu4"):
-        cand = oracle_repo / ".local" / sub / "default" / "pinyon_shift_init.cpp"
+    for sub, fname in (
+        ("generated-v4", "pinyon_shift_init.cpp"),
+        ("generated-v4-probe", "pinyon_shift_init.cpp"),
+        ("generated-tu4", "pinyon_shift_init.cpp"),
+        ("generated", "lavender_shift_init.cpp"),
+    ):
+        cand = oracle_repo / ".local" / sub / "default" / fname
         if cand.is_file():
             return cand
     return None
@@ -138,23 +144,59 @@ def build_tu4_tsv(cfg: dict[str, Any], code_root: Path, out_tsv: Path) -> dict[s
             rows.append(f"name\t{t_hex}\t{clean}\t{conf}")
             counts["name"] += 1
 
-    # 3. Direct v4 addresses recorded in horizon1-recomp/site/findings/*.toml.
-    findings_dir = oracle_repo / "site" / "findings"
-    if findings_dir.is_dir():
+    # 3. Direct v4/v2 addresses recorded in oracle findings and symbols TOMLs.
+    for findings_dir in (oracle_repo / "site" / "findings", oracle_repo / "docs" / "findings"):
+        if not findings_dir.is_dir():
+            continue
         for toml_path in sorted(findings_dir.glob("*.toml")):
             try:
                 doc = tomllib.loads(toml_path.read_text(encoding="utf-8"))
             except Exception:
                 continue
             for item in doc.get("finding", []):
-                v4_raw = str(item.get("v4_address") or item.get("tu4_address") or "")
-                v4_hex = _norm_hex8(v4_raw)
                 name = " ".join(str(item.get("name", "")).split())
-                if not v4_hex or not name:
+                if not name:
                     continue
                 conf = str(item.get("confidence", "probable"))
-                rows.append(f"name\t{v4_hex}\t{name}\t{conf}")
-                counts["direct_v4_findings"] += 1
+                v4_raw = str(item.get("v4_address") or item.get("tu4_address") or "")
+                v4_hex = _norm_hex8(v4_raw)
+                if v4_hex:
+                    rows.append(f"name\t{v4_hex}\t{name}\t{conf}")
+                    counts["direct_v4_findings"] += 1
+                v2_raw = str(item.get("v2", ""))
+                if v2_raw:
+                    for m in re.finditer(r"(?:sub_|0x)(8[23][0-9A-Fa-f]{6})\b", v2_raw):
+                        rows.append(f"note\t{m.group(1).upper()}\t{name}\t{conf}")
+                        counts["note"] += 1
+
+    for sym_toml in (
+        oracle_repo / "config" / "fh2-symbols.toml",
+        oracle_repo / "config" / "mod" / "fh1-symbols.toml",
+    ):
+        if sym_toml.is_file():
+            try:
+                st = tomllib.loads(sym_toml.read_text(encoding="utf-8"))
+                for sym_k, sym_v in st.get("symbols", {}).items():
+                    vals = sym_v if isinstance(sym_v, list) else [sym_v]
+                    for val in vals:
+                        if isinstance(val, int) and 0x82000000 <= val <= 0x84000000:
+                            rows.append(f"name\t{val:08X}\t{sym_k}\tconfirmed")
+                            counts["name"] += 1
+            except Exception:
+                pass
+
+    classes_raw = cfg.get("ghidra_tu_classes_json") or cfg.get("ghidra_classes_json") or ""
+    classes_path = expand_path(classes_raw) if classes_raw else (oracle_repo / ".local" / "generated" / "default" / "classes.json")
+    if classes_path.is_file():
+        try:
+            for entry in json.loads(classes_path.read_text(encoding="utf-8")):
+                vt = _norm_hex8(str(entry.get("vtable", "")))
+                cls = str(entry.get("class", "")).strip()
+                if vt and cls:
+                    rows.append(f"vtable\t{vt}\t{cls}")
+                    counts["vtable"] += 1
+        except Exception:
+            pass
 
     out_tsv.parent.mkdir(parents=True, exist_ok=True)
     out_tsv.write_text("\n".join(rows) + "\n", encoding="utf-8")

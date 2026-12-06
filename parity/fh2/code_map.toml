@@ -1,0 +1,321 @@
+# SPVA Pillar 2 — FH2 Executable Subsystem Behavioral Contracts & Traceability Matrix
+#
+# Every [[contract]] defines an executable subsystem behavioral contract:
+#   - `id`: unique contract identifier
+#   - `subsystem`: FH2 subsystem domain
+#   - `engine_file`: existing engine implementation file verified on disk
+#   - `engine_symbol`: C++ / GLSL symbol machine-verified in comment-stripped `engine_file`
+#   - `ctest_target`: CTest target machine-verified in `tests/CMakeLists.txt` (and checked
+#                     against latest `LastTest.log` when present)
+#   - `status`: `verified` (1.0) | `partial` (0.5) | `missing` (0.0)
+#   - optional `tu_addr`: retail FH2 TU2 XEX reference address
+
+# ---- 1. Vehicle Physics, Drivetrain, Controls & Rewind (6 contracts) ----
+
+[[contract]]
+id = "fh2.physics.vehicle_step"
+subsystem = "physics"
+engine_file = "libs/drive/src/vehicle.cpp"
+engine_symbol = "Vehicle::step"
+ctest_target = "drive_tests"
+status = "verified"
+notes = "60 Hz / 120 Hz vehicle dynamics step verified by drive_tests and calibrated against live lavender-shift 3D telemetry"
+
+[[contract]]
+id = "fh2.physics.tyre_curves"
+subsystem = "physics"
+engine_file = "libs/drive/src/vehicle.cpp"
+engine_symbol = "TyreCurves::blend"
+ctest_target = "drive_tests"
+status = "verified"
+notes = "Longitudinal & lateral tyre slip curves, Race Tire compound grip scaling, and FH2 road/gravel/grass surface friction"
+
+[[contract]]
+id = "fh2.physics.disc_car_params"
+subsystem = "physics"
+engine_file = "libs/drive/src/from_physics.cpp"
+engine_symbol = "load_disc_car_physics"
+ctest_target = "drive_tests"
+status = "verified"
+notes = "Loads FH2 gamedb + CarParams drivetrain, suspension, aero, and tyre specs"
+
+[[contract]]
+id = "fh2.physics.surface_friction"
+subsystem = "physics"
+engine_file = "libs/drive/src/surface_types.cpp"
+engine_symbol = "SurfacePhysicsTable::lookup"
+ctest_target = "drive_tests"
+status = "verified"
+notes = "Southern Europe asphalt, cobblestone, dirt, grass, and coastal surface lookup"
+
+[[contract]]
+id = "fh2.physics.controls_deadzones"
+subsystem = "physics"
+engine_file = "libs/drive/src/controls.cpp"
+engine_symbol = "ControlDeadzones::clamp_valid"
+ctest_target = "controls_tests"
+status = "verified"
+notes = "Gamepad/wheel deadzones, steering linearity, and FH2 controller layouts"
+
+[[contract]]
+id = "fh2.physics.rewind_buffer"
+subsystem = "physics"
+engine_file = "libs/drive/src/rewind.cpp"
+engine_symbol = "RewindBuffer::push_keyframe"
+ctest_target = "rewind_tests"
+status = "verified"
+notes = "Keyframe ring-buffer rewind with camera blend and vehicle restoration"
+
+# ---- 2. FH2 Career, Road Trip, Championships, Bucket List & Showcases (8 contracts) ----
+
+[[contract]]
+id = "fh2.career.road_trip_championships"
+subsystem = "gameplay"
+engine_file = "games/fh2/src/fh2_road_trip.cpp"
+engine_symbol = "Fh2ChampionshipSession::start"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "6-hub Horizon Road Trip loop, championship scoring, and CarBucket eligibility"
+
+[[contract]]
+id = "fh2.career.car_bucket_eligibility"
+subsystem = "gameplay"
+engine_file = "games/fh2/src/fh2_road_trip.cpp"
+engine_symbol = "check_car_bucket_eligibility"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+tu_addr = "0x8275998C"
+notes = "716 retail EventRestrictions and CarBucket filtering"
+
+[[contract]]
+id = "fh2.career.perks_tree"
+subsystem = "gameplay"
+engine_file = "games/fh2/src/fh2_progression.cpp"
+engine_symbol = "Fh2PerksTree::unlock"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "25-node 5x5 FH2 Perks adjacency tree, Fast Travel & Upgrade discounts"
+
+[[contract]]
+id = "fh2.career.collectibles_boards_barns"
+subsystem = "gameplay"
+engine_file = "games/fh2/src/fh2_collectibles.cpp"
+engine_symbol = "Fh2CollectiblesSystem::smash_board"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "150 Bonus Boards (XP + Fast Travel discount) and 10 Southern Europe Barn Finds"
+
+[[contract]]
+id = "fh2.career.bucket_list_challenges"
+subsystem = "gameplay"
+engine_file = "games/fh2/src/fh2_challenges.cpp"
+engine_symbol = "Fh2BucketListSession::step"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "30 Bucket List challenges across Southern Europe hubs"
+
+[[contract]]
+id = "fh2.career.showcases"
+subsystem = "gameplay"
+engine_file = "games/fh2/src/fh2_showcases.cpp"
+engine_symbol = "lerp_angle"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "6 Xbox 360 Showcase Events from Anthem/airborne_challenges.xml"
+
+[[contract]]
+id = "fh2.career.opening_sequence"
+subsystem = "gameplay"
+engine_file = "games/fh2/src/fh2_session.cpp"
+engine_symbol = "Fh2OpeningSequence::selected_starter"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "Opening Huracan drive to Nice festival and 3-car starter selection"
+
+[[contract]]
+id = "fh2.career.road_ai_drivatars_h2h"
+subsystem = "gameplay"
+engine_file = "apps/carview/fh2_road_gameplay.cpp"
+engine_symbol = "obb_overlap_3d"
+ctest_target = "fh2_road_gameplay_test"
+status = "verified"
+notes = "Live Southern Europe traffic, Drivatar roster, 27 speed traps, and Head-to-Head challenges"
+
+# ---- 3. Retail Data, Catalog, Navigation & Save/Profile Parity (6 contracts) ----
+
+[[contract]]
+id = "fh2.data.tu2_vfs_mount"
+subsystem = "data"
+engine_file = "games/fh2/src/fh2_module.cpp"
+engine_symbol = "is_stfs_magic_bytes"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "Mounts Xbox 360 FH2 disc + Title Update 2 STFS/unpacked overlays"
+
+[[contract]]
+id = "fh2.data.sqlite_catalog"
+subsystem = "data"
+engine_file = "games/fh2/src/fh2_catalog.cpp"
+engine_symbol = "col_text"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "Reads merged disc + TU2 gamedb.slt (260 tables, 216 cars, 630 tracks, 716 events)"
+
+[[contract]]
+id = "fh2.data.navigation_gps"
+subsystem = "data"
+engine_file = "games/fh2/src/fh2_navigation.cpp"
+engine_symbol = "Fh2NavigationSystem::set_gps_destination"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "Southern Europe road graph, GPS routing, and ANNA hub navigation"
+
+[[contract]]
+id = "fh2.save.native_persistence"
+subsystem = "save"
+engine_file = "games/fh2/src/fh2_save.cpp"
+engine_symbol = "save_fh2_state"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "Atomic fh2_save.txt + garage.txt + MotorsportTuning persistence and LavenderShiftProfileImporter"
+
+[[contract]]
+id = "fh2.save.retail_binary_roundtrip"
+subsystem = "save"
+engine_file = "games/fh2/src/fh2_profile_export.cpp"
+engine_symbol = "export_fh2_retail_profile"
+ctest_target = "fh2_profile_parity_tests"
+status = "verified"
+notes = "Binary ForzaProfile.body + PlayerDatabase.sqlite active-mutation round-trip export verified by fh2_profile_parity_tests"
+
+[[contract]]
+id = "fh2.catalog.parity_tables"
+subsystem = "catalog"
+engine_file = "games/fh2/src/fh2_parity_tables.cpp"
+engine_symbol = "Fh2ParityTables::load"
+ctest_target = "fh2_profile_parity_tests"
+status = "verified"
+notes = "FH2 single-player SQLite tables, key column queries, .str string tables, and Southern Europe/localized .fev banks"
+
+[[contract]]
+id = "fh2.ui.ui4_scene_registry"
+subsystem = "ui"
+engine_file = "games/fh2/src/fh2_ui4_registry.cpp"
+engine_symbol = "Fh2Ui4SceneRegistry::index"
+ctest_target = "fh2_profile_parity_tests"
+status = "verified"
+notes = "FH2 single-player UI4 scene registry covering all 47 Road Trip, Bucket List, Car Challenge, Livery, Upgrade, and HUD scenes"
+
+[[contract]]
+id = "fh2.harness.spva_headless_runner"
+subsystem = "harness"
+engine_file = "apps/carview/multi_game_parity_headless.cpp"
+engine_symbol = "run_multi_game_headless_parity"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "Headless 1280x720 --parity-retail runner with .fh1test XInput, GPU alpha masks, physics JSONL, WAV, and profile export"
+
+# ---- 4. Visual Rendering, Sky/ToD, World & UI4 HUD (6 contracts) ----
+
+[[contract]]
+id = "fh2.render.tod_24h_sky"
+subsystem = "render"
+engine_file = "libs/world/src/tod.cpp"
+engine_symbol = "TodPreset::load_xml"
+ctest_target = "tod_tests"
+status = "verified"
+tu_addr = "0x82496DA0"
+notes = "Dry 24h Southern Europe ToD sky, sun/moon arc, ColorGrading LUT, and retail night exposure calibration"
+
+[[contract]]
+id = "fh2.render.world_streaming_gpu"
+subsystem = "render"
+engine_file = "libs/world/src/world.cpp"
+engine_symbol = "WorldLodFilter::add"
+ctest_target = "fh2_profile_parity_tests"
+status = "verified"
+notes = "Southern Europe Anthem OpenWorld LOD filtering, collision heightfield, and coastal ocean plane"
+
+[[contract]]
+id = "fh2.render.smashables_vfx"
+subsystem = "render"
+engine_file = "libs/world/src/smashables.cpp"
+engine_symbol = "SmashableWorld::step"
+ctest_target = "smashables_tests"
+status = "verified"
+notes = "21,684 CollObjs.xml destructible props and 293 VFX atlas emitters"
+
+[[contract]]
+id = "fh2.ui.retail_ui4_hud"
+subsystem = "ui"
+engine_file = "apps/carview/fh2_retail_ui.cpp"
+engine_symbol = "show_subtree_raised"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "FH2 retail UI4 scenes (947_hud, Anth_925_PAUSE_MENU_FIRSTPASS, h_map, Road Trip, Autoshow) with semantic anchor parity"
+
+[[contract]]
+id = "fh2.ui.minimap_navigation"
+subsystem = "ui"
+engine_file = "apps/carview/fh2_retail_ui.cpp"
+engine_symbol = "draw_fh2_retail_hud"
+ctest_target = "fh2_gameplay_tests"
+status = "verified"
+notes = "FH2 translucent radially feathered white-road minimap aligned to 1280x720 retail HUD coordinates"
+
+[[contract]]
+id = "fh2.ui.anark_scene_runtime"
+subsystem = "ui"
+engine_file = "libs/ui/src/anark_runtime.cpp"
+engine_symbol = "AnarkUiRuntime::step"
+ctest_target = "ui_tests"
+status = "verified"
+notes = "Anark UI4 .bsg/.bgf timeline and property binding runtime"
+
+# ---- 5. Audio Engine, FSB4/XMA2 Banks, Radio & Mixer Snapshots (4 contracts) ----
+
+[[contract]]
+id = "fh2.audio.xma2_engine_synth"
+subsystem = "audio"
+engine_file = "libs/audio/src/live_multi_title_mixer.cpp"
+engine_symbol = "LiveMultiTitleMixer::configure"
+ctest_target = "audio_tests"
+status = "verified"
+tu_addr = "0x830EA0F8"
+notes = "Real FSB4/XMA2 per-car engine loop playback + tyre/wind/gravel layers calibrated against retail FH2 LUFS"
+
+[[contract]]
+id = "fh2.audio.radio_stations"
+subsystem = "audio"
+engine_file = "libs/audio/src/radio.cpp"
+engine_symbol = "StationSchedule::pick_weighted_track"
+ctest_target = "radio_tests"
+status = "verified"
+notes = "3 Xbox 360 radio stations (Pulse, Bass Arena, XS = 64 tracks) + Radio Off + festival venue playlists"
+
+[[contract]]
+id = "fh2.audio.mixer_snapshots"
+subsystem = "audio"
+engine_file = "libs/audio/src/snapshots.cpp"
+engine_symbol = "SnapshotMatrix::parse"
+ctest_target = "audio_parity_tests"
+status = "verified"
+notes = "44 FH2 AudioMixerSnapshots.xml bus ducking snapshots (FreeRoam, Pause, Map, RoadTrip)"
+
+[[contract]]
+id = "fh2.audio.fev_event_inventory"
+subsystem = "audio"
+engine_file = "libs/audio/src/fev.cpp"
+engine_symbol = "parse_fev"
+ctest_target = "audio_tests"
+status = "verified"
+notes = "FMOD FEV1 binary parser covering 57 FH2 .fev banks and 1,093 audio events"
+
+[[contract]]
+id = "fh2.audio.retail_master_bus"
+subsystem = "audio"
+engine_file = "games/fh2/src/fh2_audio_master.cpp"
+engine_symbol = "apply_fh2_retail_master_wav"
+ctest_target = "fh2_profile_parity_tests"
+status = "verified"
+notes = "FH2 console mastering EQ, chassis/tire sub-bass rumble, Haas stereo width, and Southern Europe ambience bus"

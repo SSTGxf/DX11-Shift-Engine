@@ -7,6 +7,7 @@ add_library(fh1data STATIC
   src/carbin.cpp
   src/rmb.cpp
   src/members.cpp
+  src/pgeo_header.cpp
   src/placements.cpp
   src/hex_pvs.cpp
   src/props.cpp

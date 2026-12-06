@@ -1,0 +1,877 @@
+{
+  "game": "fh2",
+  "pillar": "p1_coverage",
+  "status": "measured",
+  "method": "reachable_runtime_literals_and_table_scoped_sql_ast",
+  "generated_at": "2026-12-06T18:54:57.058818+00:00",
+  "score_pct": 100.0,
+  "staged_unwired_count": 11,
+  "staged_unwired_files": [
+    "libs/drive/src/driving_line.cpp",
+    "libs/drive/src/profile_ground.cpp",
+    "libs/drive/src/rumble.cpp",
+    "libs/freeroam/src/fast_travel.cpp",
+    "libs/freeroam/src/freeroam_challenges.cpp",
+    "libs/freeroam/src/outposts.cpp",
+    "libs/freeroam/src/tunables.cpp",
+    "libs/race/src/driving_tutor.cpp",
+    "libs/race/src/rally_dialogue.cpp",
+    "libs/traffic/src/scripted.cpp",
+    "libs/vfs/src/codecs.cpp"
+  ],
+  "subscores": {
+    "ui4_scenes": {
+      "covered": 107,
+      "total": 107,
+      "unused_verified": 80,
+      "dead_on_disc": 67,
+      "pct": 100.0
+    },
+    "xml_club_challenges": {
+      "files": 136,
+      "scoped_parser_files": 6,
+      "checked": 110,
+      "covered": 110,
+      "pct": 100.0,
+      "missing_tags": [],
+      "missing_attrs": []
+    },
+    "xml_all_schemas": {
+      "covered": 2516,
+      "total": 2516,
+      "pct": 100.0
+    },
+    "db_key_tables": {
+      "covered": 35,
+      "total": 35,
+      "not_in_manifest": 0,
+      "pct": 100.0
+    },
+    "db_key_columns": {
+      "covered": 484,
+      "total": 484,
+      "pct": 100.0
+    },
+    "db_all_tables": {
+      "covered": 241,
+      "total": 241,
+      "pct": 100.0
+    },
+    "string_tables": {
+      "covered": 114,
+      "total": 114,
+      "unused_verified": 12,
+      "locales": 12,
+      "pct": 100.0
+    },
+    "audio_fev_banks": {
+      "covered": 42,
+      "total": 42,
+      "unused_verified": 0,
+      "locale_collapsed": 15,
+      "fev_events_total": 1093,
+      "pct": 100.0
+    }
+  },
+  "invalid_parser_bindings": [],
+  "gaps": {
+    "ui4_scenes_missing": [],
+    "ui4_scenes_verified_unused": [
+      {
+        "scene": "039_I_SPINNER_LIST",
+        "reason": "Xbox Live Multiplayer lobby option spinner list"
+      },
+      {
+        "scene": "040_D_WMV_Exporter",
+        "reason": "Xbox 360 WMV replay exporter for Forzamotorsport.net"
+      },
+      {
+        "scene": "042_D_POP_RATE_ITEM",
+        "reason": "Xbox Live Storefront community rating dialog"
+      },
+      {
+        "scene": "044_D_POP_UP",
+        "reason": "Xbox Live RaceCentral/Rivals popup dialog"
+      },
+      {
+        "scene": "050_D_POP_TOKEN",
+        "reason": "Xbox Live Car Token microtransaction popup"
+      },
+      {
+        "scene": "122_F_TRK_LOCSELECT",
+        "reason": "Xbox Live DLCCentre expansion pack location selector"
+      },
+      {
+        "scene": "122_F_TRK_LOCSELECT_2",
+        "reason": "Unused TU duplicate of 122_F_TRK_LOCSELECT"
+      },
+      {
+        "scene": "123_F_TRK_TRACKSELECT",
+        "reason": "FM4 circuit track selector leftover (FH2 uses H_MAP)"
+      },
+      {
+        "scene": "124_MARKETPLACE_HOME",
+        "reason": "Xbox Live In-Game Marketplace home screen"
+      },
+      {
+        "scene": "17_DYNAMIC_LOADING_FREEPLAY",
+        "reason": "FM4 Free Play dynamic loading screen leftover"
+      },
+      {
+        "scene": "18_DYNAMIC_LOADING_KINECT",
+        "reason": "FM4 Kinect dynamic loading leftover"
+      },
+      {
+        "scene": "19_DYNAMIC_LOADING_WORLDTOUR",
+        "reason": "FM4 World Tour dynamic loading screen leftover"
+      },
+      {
+        "scene": "200_WORLD_TOUR",
+        "reason": "FM4 World Tour career screen leftover"
+      },
+      {
+        "scene": "201_SPECIAL_EVENT_DIALOG",
+        "reason": "FM4 World Tour special event dialog leftover"
+      },
+      {
+        "scene": "202_WORLD_TOUR_START",
+        "reason": "FM4 World Tour start screen leftover"
+      },
+      {
+        "scene": "207_SEASON_LIST_DIALOG",
+        "reason": "FM4 World Tour season list dialog leftover"
+      },
+      {
+        "scene": "208_SEASON_END",
+        "reason": "FM4 World Tour season end screen leftover"
+      },
+      {
+        "scene": "20_DYNAMIC_LOADING_MULTIPLAYER",
+        "reason": "Xbox Live Multiplayer dynamic loading screen"
+      },
+      {
+        "scene": "308_C_OPT_RESTRICTIONS",
+        "reason": "Xbox Live Multiplayer lobby car/event restrictions editor"
+      },
+      {
+        "scene": "317_LOB_PUBLIC_HOPPER",
+        "reason": "Xbox Live Multiplayer Public Hopper lobby"
+      },
+      {
+        "scene": "318_USER_CREATED_HOPPER",
+        "reason": "Xbox Live Multiplayer User-Created Custom Lobby"
+      },
+      {
+        "scene": "3_DEMO_INI_IE_LOADING",
+        "reason": "Retail Demo / E3 loading screen unused in full game"
+      },
+      {
+        "scene": "427_TIME_TRIAL_VS",
+        "reason": "Xbox Live Rivals asynchronous ghost Time Trial VS screen"
+      },
+      {
+        "scene": "430_COMMUNITY_FIND_FRIENDS",
+        "reason": "Xbox Live Community Find Friends / Club invite screen"
+      },
+      {
+        "scene": "450_MY_CLUB",
+        "reason": "Xbox Live Online Car Club hub"
+      },
+      {
+        "scene": "452_CLUB_POP_DIALOG",
+        "reason": "Xbox Live Online Car Club popup dialog"
+      },
+      {
+        "scene": "455_PUBLIC_LOBBY_SELECT",
+        "reason": "Xbox Live Multiplayer Public Lobby matchmaking selector"
+      },
+      {
+        "scene": "5_SALE_UNLOADING",
+        "reason": "Retail Demo / Trial upsell unloading screen"
+      },
+      {
+        "scene": "603_d_file_details",
+        "reason": "Xbox Live Storefront community file details dialog"
+      },
+      {
+        "scene": "605_X_MYS_MY_STOREFRONT",
+        "reason": "Xbox Live My Storefront browser"
+      },
+      {
+        "scene": "610_X_MYS_Share_Files",
+        "reason": "Xbox Live Storefront design/vinyl upload dialog"
+      },
+      {
+        "scene": "6_DEMO_EXIT",
+        "reason": "Retail Demo / E3 exit upsell screen"
+      },
+      {
+        "scene": "700_KINECT_CAR_SELECT",
+        "reason": "FM4 Kinect gesture car selector leftover"
+      },
+      {
+        "scene": "701_HOMESPACE",
+        "reason": "FM4 Kinect/Autovista homespace leftover"
+      },
+      {
+        "scene": "704_KINECT_MAIN_MENU",
+        "reason": "FM4 Kinect gesture main menu leftover"
+      },
+      {
+        "scene": "705_MESSAGE_BOX",
+        "reason": "FM4 Kinect message box leftover"
+      },
+      {
+        "scene": "706_MESSAGE_BOX_SPLIT",
+        "reason": "FM4 Split-Screen message box leftover"
+      },
+      {
+        "scene": "708_PAUSE",
+        "reason": "FM4 Kinect pause menu leftover"
+      },
+      {
+        "scene": "710_POST_RACE",
+        "reason": "FM4 Kinect post-race screen leftover"
+      },
+      {
+        "scene": "711_PRE_RACE",
+        "reason": "FM4 Kinect pre-race screen leftover"
+      },
+      {
+        "scene": "713_CURSORS",
+        "reason": "FM4 Kinect hand-tracking cursor overlay leftover"
+      },
+      {
+        "scene": "714_KINECT_VOICE",
+        "reason": "FM4 Kinect voice command overlay leftover"
+      },
+      {
+        "scene": "715_KINECT_ENVIRONMENT_SELECT",
+        "reason": "FM4 Kinect environment selector leftover"
+      },
+      {
+        "scene": "716_KINECT_RIBBON_SELECT",
+        "reason": "FM4 Kinect ribbon selector leftover"
+      },
+      {
+        "scene": "717_KINECT_MFR_SELECT",
+        "reason": "FM4 Kinect manufacturer selector leftover"
+      },
+      {
+        "scene": "835_C_MULTISCREEN_SETUP",
+        "reason": "FM4 multi-Xbox LAN Multi-Screen setup leftover"
+      },
+      {
+        "scene": "838_I_PRO_OPTIONS_SET_DIFFICULTY",
+        "reason": "Xbox Live Multiplayer lobby difficulty dialog"
+      },
+      {
+        "scene": "839_D_PLAYERCARD",
+        "reason": "Xbox Live Gamertag Playercard overlay"
+      },
+      {
+        "scene": "948_HUD_Split_Screen",
+        "reason": "FM4 Split-Screen HUD leftover (FH2 has no split-screen)"
+      },
+      {
+        "scene": "999_DEV_ATTRACT",
+        "reason": "Internal development attract loop unused in retail"
+      },
+      {
+        "scene": "AMBIENT_LEADERBOARD",
+        "reason": "Xbox Live online speed trap/zone leaderboard"
+      },
+      {
+        "scene": "Anth_Awards_Party",
+        "reason": "Xbox Live Online Party Awards screen"
+      },
+      {
+        "scene": "Anth_CLUB_OVERVIEW",
+        "reason": "Xbox Live Online Car Club overview hub"
+      },
+      {
+        "scene": "Anth_Co_op_Challenges",
+        "reason": "Xbox Live Online Co-op Bucket List challenges"
+      },
+      {
+        "scene": "Anth_Online_Friendlist",
+        "reason": "Xbox Live Online Friendlist invite overlay"
+      },
+      {
+        "scene": "Anth_Rivals_Roadtrip_Select",
+        "reason": "Xbox Live Online Rivals Road Trip selector"
+      },
+      {
+        "scene": "ClubMenu",
+        "reason": "Xbox Live Online Car Club menu"
+      },
+      {
+        "scene": "DEV_IMPORT_PROFILE",
+        "reason": "Internal development debug profile importer"
+      },
+      {
+        "scene": "DEV_WATERMARK",
+        "reason": "Internal pre-release build watermark overlay"
+      },
+      {
+        "scene": "E3_PlaceHolderSellSheet",
+        "reason": "E3 2014 demo placeholder sell sheet"
+      },
+      {
+        "scene": "EMPTY_SCENE",
+        "reason": "Internal empty placeholder scene"
+      },
+      {
+        "scene": "H_CAR_CHALLENGE_LEADERBOARD",
+        "reason": "Xbox Live Online Car Challenge leaderboard"
+      },
+      {
+        "scene": "H_LOBBY_PI_VOTE",
+        "reason": "Xbox Live Multiplayer lobby PI class vote screen"
+      },
+      {
+        "scene": "H_PARTY_LOBBY",
+        "reason": "Xbox Live Multiplayer Party Lobby screen"
+      },
+      {
+        "scene": "H_POPULARITY_BAR_DEMO",
+        "reason": "E3 demo popularity bar widget"
+      },
+      {
+        "scene": "H_POST_RACE_ONLINE_XP",
+        "reason": "Xbox Live Multiplayer Post-Race Online XP screen"
+      },
+      {
+        "scene": "H_RALLY_EVENT_SUMMARY",
+        "reason": "FH1 Horizon Rally DLC leftover unused in FH2"
+      },
+      {
+        "scene": "H_RALLY_HUB",
+        "reason": "FH1 Horizon Rally DLC leftover unused in FH2"
+      },
+      {
+        "scene": "H_RIVAL_OFFER_CAREER_EVENT",
+        "reason": "Xbox Live post-race Rivals ghost challenge offer"
+      },
+      {
+        "scene": "H_RIVAL_VS",
+        "reason": "Xbox Live Rivals VS ghost comparison screen"
+      },
+      {
+        "scene": "H_RIVALS_CHALLENGE_DESCRIPTION",
+        "reason": "Xbox Live Rivals challenge briefing screen"
+      },
+      {
+        "scene": "H_RIVALS_CHALLENGE_RESULTS",
+        "reason": "Xbox Live Rivals post-run results screen"
+      },
+      {
+        "scene": "LAP_TIME_LEADERBOARD",
+        "reason": "Xbox Live online lap/event leaderboard"
+      },
+      {
+        "scene": "LEADERBOARD_EVENT_SELECT",
+        "reason": "Xbox Live Online Leaderboards event selector"
+      },
+      {
+        "scene": "LEADERBOARD_SELECT",
+        "reason": "Xbox Live Online Leaderboards hub selector"
+      },
+      {
+        "scene": "NATAL_VO_WHEEL",
+        "reason": "FM4 Project Natal radial voice wheel leftover"
+      },
+      {
+        "scene": "NotImplemented",
+        "reason": "Internal placeholder NotImplemented debug screen"
+      },
+      {
+        "scene": "ONLINE_LEADERBOARD",
+        "reason": "Xbox Live Online Leaderboards table screen"
+      },
+      {
+        "scene": "RESULTS_LEADERBOARD",
+        "reason": "Xbox Live online post-event leaderboard comparison"
+      },
+      {
+        "scene": "WRISTBAND_LEADERBOARD",
+        "reason": "Xbox Live Online Wristband leaderboard"
+      }
+    ],
+    "ui4_scenes_dead_on_disc": [
+      {
+        "scene": "030_BONUS_CONTENT",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "036B_D_POPUP",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "037_D_POP_DIALOG",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "039_D_SPINNER_LIST",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "043_D_POP_UP",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "076_I_PLAYERCARD_MENU",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "1000_HorizonTest",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "106_C_CAR_LIST",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "118_D_MNU_ASSISTS",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "205_D_CAL_MESSAGE",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "206_SEASON_WELCOME",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "209_SPECIAL_EVENT_PAYOUT",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "243_C_CAL_YEAR_END",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "244_C_CAL_EVENTRESULTS",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "300_C_OPT_ASSISTS_DIFFICULTY",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "313_M_LOB_LOBBY",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "316_D_HOPPER",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "3_C_INI_IE_LOADING",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "451_CLUB_SETTINGS",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "526_C_LIV_PHOTOMODE",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "554_D_INSTALL_UPGRADES",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "569_C_UPG_WIZ_RECOMMEND",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "703_LOADING",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "704_NATAL_MAIN_MENU",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "709_PHOTO_MODE",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "720_KINECT_PHOTO_SELECT",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "7_E3_LOADING",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "802_C_MESSAGE_CENTER",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "833_C_VIEW_SAVED",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "833_I_VIEW_SAVED",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "837_C_AUDIO_OPTIONS",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "837_C_OPT_AUDIO",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "837_I_OPT_AUDIO",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "838_C_PRO_OPTIONS_SET_DIFFICULTY",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "839_I_D_PLAYERCARD",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "997_DEV_WELCOME_VIDEO",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "998_LOADING",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "Anth_Challenge_Dest_Select",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "Anth_Challenge_Select",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "Anth_Destination_Select_Menu",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "Anth_RoadtripProgress_Menu",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "C_UPG_WORKSHOP",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "CAREER_REWARD_CAR",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "CrashTest",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEBUG_FOCUS_GROUP_TEST",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEBUG_SCROLLING_TEXT_TEST",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEBUG_TEMPLATE",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEBUG_THUMBNAIL_EDITOR",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEBUG_THUMBNAIL_POPUP",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEV_REPLAY_HUD_TRIAL",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "FontTest",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "H_CAR_CHALLENGE_SCREEN",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "H_FIXED_SETTING_LIST",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "H_HORIZON_RALLY_CHAMPION",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "H_MESSAGE_POPUP_MENU",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "H_POST_RACE_ENCOUNTER_CREDITS_BREAKDOWN",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "H_POST_RACE_RALLY_FINISHED",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "H_SPLASH_SCREENS",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "Headline_Champion_Placeholder",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "MER_SLSAMG_11_BRAKES_TIRES",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "MER_SLSAMG_11_DRIVETRAIN",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "MER_SLSAMG_11_ENGINE",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "MER_SLSAMG_11_TOUR",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "MIN_MEMORY",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "POST_RACE_CAREER_XP",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "PRE_CAREER_EVENT_TITLE",
+        "reason": "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+      },
+      {
+        "scene": "TEST_OPACITY",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      }
+    ],
+    "db_key_tables_missing": [],
+    "db_key_tables_not_in_manifest": [],
+    "db_key_columns_missing_sample": [],
+    "db_all_tables_unreferenced_top": [],
+    "string_tables_missing": [],
+    "string_tables_verified_unused": [
+      {
+        "table": "auctionhouse",
+        "reason": "Xbox Live Auction House (online service retired; unreachable offline)"
+      },
+      {
+        "table": "clan",
+        "reason": "Xbox Live Car Clubs / Clans (requires Xbox Live servers)"
+      },
+      {
+        "table": "freeroamchallenges",
+        "reason": "Xbox Live Online Free Roam Co-op Challenges (requires Xbox Live multiplayer)"
+      },
+      {
+        "table": "horizontest",
+        "reason": "Internal Playground/Sumo debug test strings (unreachable in retail SP)"
+      },
+      {
+        "table": "ingamemarketplace",
+        "reason": "Xbox Live In-Game Marketplace & DLC billing (unreachable offline)"
+      },
+      {
+        "table": "menu_scoreboards",
+        "reason": "Xbox Live Online Leaderboards / Scoreboards (requires LSP servers)"
+      },
+      {
+        "table": "menu_xboxlive",
+        "reason": "Xbox Live multiplayer lobby/matchmaking menus (unreachable offline)"
+      },
+      {
+        "table": "multidisccontentpacks",
+        "reason": "FM4 Multi-Disc Disc-2 installer strings unused on single-disc FH2"
+      },
+      {
+        "table": "rallywristbandlevels",
+        "reason": "FH1 Horizon Rally DLC leftover string table unused in FH2"
+      },
+      {
+        "table": "rivalschallengeui",
+        "reason": "Xbox Live Rivals asynchronous online ghost UI (requires Xbox Live)"
+      },
+      {
+        "table": "storefront",
+        "reason": "Xbox Live Storefront community share browser (unreachable offline)"
+      },
+      {
+        "table": "wmv_export",
+        "reason": "Xbox 360 WMV replay upload exporter for Forzamotorsport.net"
+      }
+    ],
+    "audio_fev_missing": [],
+    "audio_fev_verified_unused": [],
+    "audio_fev_locale_collapsed": [
+      {
+        "fev": "SatNav_BR.fev",
+        "family": "satnav",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts SatNav_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "SatNav_FR.fev",
+        "family": "satnav",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts SatNav_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "SatNav_MX.fev",
+        "family": "satnav",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts SatNav_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "TU1_VO_BR.fev",
+        "family": "tu1_vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts TU1_VO_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "TU1_VO_DE.fev",
+        "family": "tu1_vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts TU1_VO_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "TU1_VO_ES.fev",
+        "family": "tu1_vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts TU1_VO_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "TU1_VO_FR.fev",
+        "family": "tu1_vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts TU1_VO_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "TU1_VO_IT.fev",
+        "family": "tu1_vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts TU1_VO_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "TU1_VO_JP.fev",
+        "family": "tu1_vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts TU1_VO_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "TU1_VO_MX.fev",
+        "family": "tu1_vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts TU1_VO_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "TU1_VO_PL.fev",
+        "family": "tu1_vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts TU1_VO_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "TU1_VO_RU.fev",
+        "family": "tu1_vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts TU1_VO_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "VO_BR.fev",
+        "family": "vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts VO_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "VO_FR.fev",
+        "family": "vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts VO_<LOC>.fev for all shipping locales"
+      },
+      {
+        "fev": "VO_MX.fev",
+        "family": "vo",
+        "file": "games/fh2/src/fh2_parity_tables.cpp",
+        "reason": "Runtime locale bank resolver dynamically mounts VO_<LOC>.fev for all shipping locales"
+      }
+    ],
+    "xml_by_category": {
+      "carchallenges": {
+        "files": 136,
+        "scoped_parser_files": 6,
+        "checked": 110,
+        "covered": 110,
+        "pct": 100.0,
+        "missing_tags": [],
+        "missing_attrs": []
+      },
+      "effects_xml": {
+        "files": 293,
+        "scoped_parser_files": 7,
+        "checked": 203,
+        "covered": 203,
+        "pct": 100.0,
+        "missing_tags": [],
+        "missing_attrs": []
+      },
+      "gamemodes": {
+        "files": 201,
+        "scoped_parser_files": 17,
+        "checked": 628,
+        "covered": 628,
+        "pct": 100.0,
+        "missing_tags": [],
+        "missing_attrs": []
+      },
+      "physics_xml": {
+        "files": 8,
+        "scoped_parser_files": 11,
+        "checked": 460,
+        "covered": 460,
+        "pct": 100.0,
+        "missing_tags": [],
+        "missing_attrs": []
+      },
+      "track_xml": {
+        "files": 256,
+        "scoped_parser_files": 14,
+        "checked": 998,
+        "covered": 998,
+        "pct": 100.0,
+        "missing_tags": [],
+        "missing_attrs": []
+      },
+      "ui_xml": {
+        "files": 18,
+        "scoped_parser_files": 9,
+        "checked": 117,
+        "covered": 117,
+        "pct": 100.0,
+        "missing_tags": [],
+        "missing_attrs": []
+      }
+    }
+  }
+}

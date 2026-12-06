@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "fh1data/bytes.h"
+#include "fh1data/pgeo_header.h"
 
 namespace fh1 {
 namespace {
@@ -435,15 +436,9 @@ bool parse_pgeo(std::span<const uint8_t> d, PgeoTile& out, std::string* error) {
       throw FormatError("stated size " + std::to_string(total) + ", file " + std::to_string(d.size()));
     if (out.trailing_size > d.size()) throw FormatError("trailing block larger than the file");
     if (name_size > kMaximumString) throw FormatError("name of " + std::to_string(name_size) + " bytes");
-    // Our reading: the header is 0x60 bytes, or 0x98 when the word at
-    // +0x58 is set (the name then follows a longer header).
-    out.header_size = load_be32(&d[0x58]) ? 0x98 : 0x60;
-    if (out.header_size == 0x98) {
-      if (d.size() < 0x98) throw FormatError("kind-7 long header runs past the end");
-      const uint8_t n = d[0x84];
-      if (0x85 + size_t(n) > 0x98) throw FormatError("route list of " + std::to_string(n) + " bytes");
-      out.has_routes = true;
-      out.routes.assign(d.begin() + 0x85, d.begin() + 0x85 + n);
+    // The header is 0x60 bytes, or 0x98 (FH1) / 0xAC (FH2) when the word at +0x58 is set.
+    if (!parse_pgeo_header_layout(d, name_size, out.header_size, out.has_routes, out.routes, true)) {
+      throw FormatError("kind-7 long header or route list runs past the end");
     }
     r.seek(out.header_size);
     const auto name = r.raw(name_size);
@@ -582,14 +577,8 @@ bool parse_pgeo_any(std::span<const uint8_t> d, PgeoTile& out, std::string* erro
     }
     if (out.trailing_size > d.size()) throw FormatError("trailing block larger than the file");
     if (name_size > kMaximumString) throw FormatError("name of " + std::to_string(name_size) + " bytes");
-    out.header_size = load_be32(&d[0x58]) ? 0x98 : 0x60;
-    if (out.header_size == 0x98) {
-      if (d.size() < 0x98) throw FormatError("pgeo long header runs past the end");
-      const uint8_t n = d[0x84];
-      if (0x85 + size_t(n) <= 0x98) {
-        out.has_routes = true;
-        out.routes.assign(d.begin() + 0x85, d.begin() + 0x85 + n);
-      }
+    if (!parse_pgeo_header_layout(d, name_size, out.header_size, out.has_routes, out.routes, false)) {
+      throw FormatError("pgeo long header runs past the end");
     }
     r.seek(out.header_size);
     if (name_size > 0 && name_size <= r.remaining()) {
