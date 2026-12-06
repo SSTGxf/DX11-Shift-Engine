@@ -4,6 +4,15 @@ target_include_directories(fh1data_tests PRIVATE ../apps/carview)
 target_link_libraries(fh1data_tests PRIVATE fh1data shift_cars)
 add_test(NAME fh1data_tests COMMAND fh1data_tests)
 
+add_executable(db_parity_tables_tests db_parity_tables_tests.cpp)
+target_link_libraries(db_parity_tables_tests PRIVATE fh1data shift_sqlite3)
+if(MSVC)
+  target_compile_options(db_parity_tables_tests PRIVATE /W4)
+else()
+  target_compile_options(db_parity_tables_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME db_parity_tables_tests COMMAND db_parity_tables_tests)
+
 # The title update's UI files over the disc's (fh1data/ui_overlay.h); the
 # corpus run needs SHIFT_GAME_ROOT and SHIFT_STATE_ROOT (exit 77 without).
 add_executable(ui_overlay_tests ui_overlay_tests.cpp)

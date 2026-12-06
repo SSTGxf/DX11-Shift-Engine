@@ -5,6 +5,11 @@
 # Note: FM4 / Kinect / Natal / Autovista / Demo / Debug UI4 scenes with 0 XML
 # and 0 XEX string references are automatically classified as `dead_on_disc`
 # by `tools/parity/setup-truth.py`.
+#
+# Note on `.str` string tables: 32/35 retail string tables are wired for
+# single-player gameplay; the remaining 3 (`ingamemarketplace.str`,
+# `storefront.str`, `wmv_export.str`) are Xbox Live Marketplace, Storefront,
+# and Xbox 360 WMV replay-upload tables unreachable offline.
 
 [ui4_scenes]
 # Confirmed 0 callers in TU4 gamemodes/*.xml & BSG/BGF inspection:
@@ -12,6 +17,124 @@ h_car_challenge_screen = "Unused legacy 2-list hub layout in TU4; superseded by 
 h_post_race_rally_finished = "Unused duplicate of H_POST_RACE_FINISHED; CShowPostRaceFinishPositionScreen binds H_POST_RACE_FINISHED"
 h_horizon_rally_champion = "Unused duplicate of H_HORIZON_CHAMPION; RallyChampionSequence binds H_HORIZON_CHAMPION"
 h_rally_event_summary = "Defined in ui_show_screens.xml but has 0 callers; career_event_activations.xml routes straight to H_RALLY_HUB"
+
+# Xbox Live In-Game Marketplace & Car Token microtransactions (unreachable offline):
+050_d_pop_token = "Xbox Live Car Token purchase popup (DLCCentre/AutoshowInt/CarChallenges in TU4 respack.xml; requires Xbox Live billing)"
+122_f_trk_locselect = "Xbox Live DLCCentre expansion pack location selector (only in DLCCentre package in TU4 respack.xml; SP uses H_MAP)"
+122_f_trk_locselect_2 = "Unused TU duplicate of 122_F_TRK_LOCSELECT (identical 21575 B BSG, 0 XML/XEX references)"
+124_marketplace_home = "Xbox Live In-Game Marketplace home screen (DLCCentre package in TU4 respack.xml; CShowMarketplaceScreen)"
+
+# Xbox Live Storefront & WMV Video Exporter (unreachable offline):
+040_d_wmv_exporter = "Xbox 360 WMV replay video exporter for Forzamotorsport.net upload (wmv_export.str; 0 TU4 respack/gamemode refs)"
+042_d_pop_rate_item = "Xbox Live Storefront item rating popup (5-star community rating dialog; 0 SP gamemode refs)"
+603_d_file_details = "Xbox Live Storefront community file details dialog (60x Storefront suite; unreachable offline)"
+605_x_mys_my_storefront = "Xbox Live My Storefront browser/management screen (CShowMyStorefrontScreen; unreachable offline)"
+610_x_mys_share_files = "Xbox Live Storefront design/vinyl share upload dialog (PaintshopInt X_MYS share flow; unreachable offline)"
+
+# Xbox Live Multiplayer, Matchmaking, Hoppers & Online XP (unreachable offline):
+039_i_spinner_list = "Xbox Live Multiplayer lobby option spinner list (only in PreGame multiplayer package in TU4 respack.xml)"
+20_dynamic_loading_multiplayer = "FM4/Multiplayer dynamic loading screen (2012-05-14 UI.zip; 0 XML refs; multiplayer only)"
+308_c_opt_restrictions = "Xbox Live Multiplayer lobby car/event restrictions editor (only in PreGame multiplayer package in TU4 respack.xml)"
+313_m_lob_lobby = "FM4 legacy Multiplayer lobby scene (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by h_party_lobby)"
+316_d_hopper = "FM4 legacy Multiplayer hopper dialog (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 317_LOB_PUBLIC_HOPPER)"
+317_lob_public_hopper = "Xbox Live Multiplayer Public Hopper lobby (PreGame multiplayer package in TU4 respack.xml)"
+318_user_created_hopper = "Xbox Live Multiplayer User-Created Custom Lobby/Hopper (PreGame multiplayer package in TU4 respack.xml)"
+455_public_lobby_select = "Xbox Live Multiplayer Public Lobby matchmaking selector (PreGame multiplayer package in TU4 respack.xml)"
+838_i_pro_options_set_difficulty = "Multiplayer PreGame lobby difficulty/assists dialog (only in PreGame package in TU4 respack.xml; SP uses 300_I_OPT_ASSISTS_DIFFICULTY)"
+h_lobby_pi_vote = "Xbox Live Multiplayer lobby PI class vote screen (PreGame multiplayer package in TU4 respack.xml)"
+h_party_lobby = "Xbox Live Multiplayer Party Lobby screen (PreGame multiplayer package in TU4 respack.xml)"
+h_post_race_online_xp = "Xbox Live Multiplayer Post-Race Online XP screen (PostOnlineEvent package in TU4 respack.xml; CShowOnlineXPScoreboard)"
+
+# Xbox Live Online Car Clubs, Community Friends & Playercards (unreachable offline):
+076_i_playercard_menu = "FM4 Xbox Live Playercard menu leftover (2012-05-14 UI.zip, 0 XML/XEX refs)"
+430_community_find_friends = "Xbox Live Community Find Friends / Club invite screen (CarClub package in TU4 respack.xml; CShowInviteCarClubMemberScreen)"
+450_my_club = "Xbox Live Online Car Club hub (CarClub package in TU4 respack.xml; CShowCarClubScreen)"
+451_club_settings = "FM4 Online Car Club settings screen (2012-05-14 UI.zip, 0 XML/XEX refs)"
+452_club_pop_dialog = "Xbox Live Online Car Club popup dialog (0 TU4 respack/gamemode refs; club management only)"
+839_d_playercard = "Xbox Live Gamertag Playercard overlay (online social/club/lobby profile card)"
+839_i_d_playercard = "Legacy FM4 Playercard overlay duplicate (2012-05-14 UI.zip, 0 XML/XEX refs)"
+
+# Xbox Live Rivals & Online Leaderboards (unreachable offline; SP Star Showdown uses h_nemesis_summary):
+044_d_pop_up = "RaceCentral online Rivals/Leaderboard popup dialog (only in RaceCentral package in TU4 respack.xml)"
+427_time_trial_vs = "Xbox Live Rivals asynchronous ghost Time Trial VS screen (RaceCentral package in TU4 respack.xml)"
+ambient_leaderboard = "Xbox Live online speed trap/zone Ambient Challenge leaderboard (CShowAmbientChallengeScoreboard; requires LSP server)"
+h_rival_offer_career_event = "Post-race Xbox Live Rivals ghost challenge offer (PostCareerEvent package; CShowUIScreen_RivalsOfferCareerEvent; requires Xbox Live)"
+h_rival_vs = "Xbox Live Rivals VS ghost comparison screen (CShowRivalsVS; requires Xbox Live Rivals server)"
+h_rivals_challenge_description = "Xbox Live Rivals challenge briefing screen (requires Xbox Live Rivals server)"
+h_rivals_challenge_results = "Xbox Live Rivals post-run comparison results screen (requires Xbox Live Rivals server)"
+lap_time_leaderboard = "Xbox Live online lap/event time leaderboard (CShowLapTimeScoreboard; requires LSP server)"
+leaderboard_event_select = "Xbox Live Online Leaderboards event selector (RaceCentral/CarClub packages in TU4 respack.xml)"
+leaderboard_select = "Xbox Live Online Leaderboards hub selector (carclubs.xml & race_central.xml; CShowLeaderboardSelectScreen)"
+online_leaderboard = "Xbox Live Online Leaderboards table screen (requires LSP server)"
+results_leaderboard = "Xbox Live online post-event leaderboard comparison (SP post-race uses h_post_race_results)"
+wristband_leaderboard = "Xbox Live Online Wristband progression leaderboard (RaceCentral/CarClub packages in TU4 respack.xml)"
+
+# FM4 Kinect / Project Natal UI suite (700-series leftovers from FM4 branch, 2012-05-14 UI.zip, 0 XML refs):
+18_dynamic_loading_kinect = "FM4 Kinect mode dynamic loading screen (2012-05-14 UI.zip, 0 XML refs; FH1 has no Kinect menu mode)"
+700_kinect_car_select = "FM4 Kinect gesture car selector (2012-05-14 UI.zip, 0 XML refs)"
+701_homespace = "FM4 Kinect/Autovista 700-series homespace (2012-05-14 UI.zip, 0 XML refs; FH1 uses 075_SHOWROOM_HOMESPACE)"
+703_loading = "FM4 Kinect 700-series loading overlay (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses 2_C_INI_LOADING)"
+704_kinect_main_menu = "FM4 Kinect gesture main menu (2012-05-14 UI.zip, 0 XML refs)"
+705_message_box = "FM4 Kinect 700-series message box (2012-05-14 UI.zip, 0 XML refs; FH1 uses H_MESSAGE_POPUP)"
+706_message_box_split = "FM4 Split-Screen/Kinect 700-series message box (2012-02-14 UI.zip, 0 XML refs; FH1 has no split-screen)"
+708_pause = "FM4 Kinect 700-series pause menu (2012-05-14 UI.zip, 0 XML refs; FH1 uses 925_pause_menu)"
+709_photo_mode = "FM4 Kinect 700-series photo mode (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses 516_I_EFFECTSMODE)"
+710_post_race = "FM4 Kinect 700-series post-race screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses 924_POST_RACE / H_POST_RACE_*)"
+711_pre_race = "FM4 Kinect 700-series pre-race screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses PRE_AND_POST_RACE)"
+713_cursors = "FM4 Kinect 700-series hand-tracking cursor overlay (2012-05-14 UI.zip, 0 XML refs)"
+714_kinect_voice = "FM4 Kinect voice command overlay (2012-05-14 UI.zip, 0 XML refs)"
+715_kinect_environment_select = "FM4 Kinect track environment selector (2012-05-14 UI.zip, 0 XML refs)"
+716_kinect_ribbon_select = "FM4 Kinect track ribbon selector (2012-05-14 UI.zip, 0 XML refs)"
+717_kinect_mfr_select = "FM4 Kinect manufacturer selector (2012-05-14 UI.zip, 0 XML refs)"
+natal_vo_wheel = "FM4 Project Natal (Kinect) voice-over radial wheel (2012-05-14 UI.zip, 0 XML refs)"
+
+# FM4 Motorsport-only Career, World Tour, Track Select, Split-Screen & Multi-Screen leftovers (2012-05-14 UI.zip, 0 XML refs):
+030_bonus_content = "FM4 Bonus Content / Launch DLC promo screen (2012-05-14 UI.zip, 0 XML/XEX refs)"
+036b_d_popup = "FM4 legacy generic popup dialog (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses H_MESSAGE_POPUP)"
+037_d_pop_dialog = "FM4 legacy confirmation popup dialog (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses H_MESSAGE_POPUP)"
+039_d_spinner_list = "FM4 legacy spinner list dialog (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 039_I_SPINNER_LIST)"
+043_d_pop_up = "FM4 legacy popup dialog (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 043_I_D_POP_UP)"
+118_d_mnu_assists = "FM4 legacy assists dialog (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses 300_I_OPT_ASSISTS_DIFFICULTY)"
+123_f_trk_trackselect = "FM4 circuit track/ribbon selector (2012-05-14 UI.zip, 0 XML refs; FH1 is open-world Colorado via H_MAP)"
+17_dynamic_loading_freeplay = "FM4 Free Play mode dynamic loading screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses 2_C_INI_LOADING)"
+19_dynamic_loading_worldtour = "FM4 World Tour mode dynamic loading screen (2012-05-14 UI.zip, 0 XML refs; FH1 has no World Tour)"
+200_world_tour = "FM4 10-season World Tour career map (2012-05-14 UI.zip, 0 XML refs; FH1 uses Wristband Festival progression)"
+201_special_event_dialog = "FM4 World Tour special event dialog (2012-05-14 UI.zip, 0 XML refs)"
+202_world_tour_start = "FM4 World Tour start screen (2012-05-14 UI.zip, 0 XML refs)"
+204_c_race_info = "FM4 Motorsport circuit race info briefing (2012-05-14 UI.zip, 0 XML refs; FH1 uses PRE_AND_POST_RACE / h_event_summary)"
+207_season_list_dialog = "FM4 World Tour season calendar list dialog (2012-05-14 UI.zip, 0 XML refs)"
+208_season_end = "FM4 World Tour end-of-season summary (2012-05-14 UI.zip, 0 XML refs)"
+209_special_event_payout = "FM4 World Tour special event payout dialog (2012-05-14 UI.zip, 0 XML/XEX refs)"
+242_c_cal_grid = "FM4 Event List calendar grid (2012-05-14 UI.zip, 0 XML refs)"
+245_c_cal_giftcar = "FM4 Xbox Live / Career Gift Car screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses H_POST_RACE_WON_CAR)"
+300_c_opt_assists_difficulty = "FM4 legacy assists/difficulty screen (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 300_I_OPT_ASSISTS_DIFFICULTY)"
+3_c_ini_ie_loading = "FM4 legacy in-event loading screen (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses 2_C_INI_LOADING)"
+4_c_ini_prerace = "FM4 legacy pre-race loading screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses PRE_AND_POST_RACE)"
+554_d_install_upgrades = "FM4 legacy install upgrades dialog (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 554_i_install_upgrades)"
+569_c_upg_wiz_recommend = "FM4 legacy auto-upgrade recommend screen (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 569_I_UPG_WIZ_RECOMMEND)"
+6_c_ini_unloading = "FM4 legacy race unloading screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses EMPTY_SCENE / 2_C_INI_LOADING)"
+802_c_message_center = "FM4 legacy Message Center screen (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 802_MESSAGE_CENTER)"
+833_c_view_saved = "FM4 legacy View Saved media browser (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses H_LOAD_SAVE / 926_REPLAY_HUD)"
+833_i_view_saved = "FM4 legacy View Saved in-game browser (2012-05-14 UI.zip, 0 XML/XEX refs)"
+835_c_multiscreen_setup = "FM4 Multi-Xbox System Link multi-screen setup (2012-05-14 UI.zip, 0 XML refs; requires multi-console LAN)"
+837_c_audio_options = "FM4 legacy audio options screen (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 837_I_AUDIO_OPTIONS)"
+837_c_opt_audio = "FM4 legacy audio options variant (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 837_I_AUDIO_OPTIONS)"
+837_i_opt_audio = "FM4 legacy in-game audio options variant (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 837_I_AUDIO_OPTIONS)"
+838_c_pro_options_set_difficulty = "FM4 legacy profile difficulty setup (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 300_I_OPT_ASSISTS_DIFFICULTY)"
+948_hud_split_screen = "FM4 2-player local Split-Screen HUD (2012-05-14 UI.zip, 0 XML refs; FH1 has no split-screen mode)"
+998_loading = "FM4 legacy loading screen (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses 2_C_INI_LOADING)"
+post_race_finish = "Early 2011-11-08 prototype finish banner (0 XML/XEX refs; superseded by H_POST_RACE_FINISHED)"
+
+# Retail Demo / E3 / Sales Kiosk & Dev / Debug / Unimplemented stubs:
+3_demo_ini_ie_loading = "Retail Demo build loading screen (2012-05-14 UI.zip, 0 XML refs)"
+5_sale_unloading = "Kiosk/Demo upsell unloading screen (2012-05-14 UI.zip, 0 XML refs)"
+6_demo_exit = "Retail Demo build exit screen (2012-05-14 UI.zip, 0 XML refs)"
+999_dev_attract = "Developer attract-mode test scene (0 XML refs; dev-only)"
+dev_import_profile = "Developer debug profile import scene (2012-05-14 UI.zip, 0 XML refs; dev-only)"
+dev_watermark = "Developer build watermark overlay (0 XML refs; dev-only)"
+e3_placeholdersellsheet = "E3 2012 demo placeholder sell-sheet screen (CShowE3SellSheet; demo-only)"
+h_popularity_bar_demo = "Demo-only popularity bar showcase screen (CShowPopularityBarDemoScreen; 0 retail career refs)"
+notimplemented = "Unimplemented placeholder stub scene (0 XML refs; dev-only)"
 
 [xml_attributes]
 max_grad = "Retail typo for max_grade in one 1000 Club XML; ignored per SPEC-V4-CONTENT"

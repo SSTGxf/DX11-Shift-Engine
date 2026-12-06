@@ -9,7 +9,9 @@ namespace {
 uint32_t be32(std::span<const uint8_t> b, size_t at) {
   return uint32_t(b[at]) << 24 | uint32_t(b[at + 1]) << 16 | uint32_t(b[at + 2]) << 8 | uint32_t(b[at + 3]);
 }
-uint16_t be16(std::span<const uint8_t> b, size_t at) { return uint16_t(b[at] << 8 | b[at + 1]); }
+uint16_t be16(std::span<const uint8_t> b, size_t at) {
+  return uint16_t(b[at] << 8 | b[at + 1]);
+}
 
 bool fail(std::string* error, const std::string& why) {
   if (error) *error = why;
@@ -130,6 +132,23 @@ std::optional<std::string> StringTables::resolve(std::string_view ref) const {
   const std::u16string* s = t->second.find(uint16_t(n & 0xFFFF));
   if (!s) return std::nullopt;
   return utf16_to_utf8(*s);
+}
+
+std::optional<std::string> StringTables::resolve_by_key(std::string_view table_name, uint16_t key_hash) const {
+  if (table_name.size() > 4) {
+    std::string tail(table_name.substr(table_name.size() - 4));
+    for (char& c : tail) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (tail == ".str") table_name.remove_suffix(4);
+  }
+  auto it = tables_.find(string_hash(table_name));
+  if (it == tables_.end()) return std::nullopt;
+  const std::u16string* s = it->second.find(key_hash);
+  if (!s) return std::nullopt;
+  return utf16_to_utf8(*s);
+}
+
+std::optional<std::string> StringTables::resolve_by_id(std::string_view table_name, std::string_view key_id) const {
+  return resolve_by_key(table_name, string_hash(key_id));
 }
 
 }  // namespace fh1

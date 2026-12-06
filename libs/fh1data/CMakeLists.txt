@@ -20,7 +20,8 @@ add_library(fh1data STATIC
   src/native_cache.cpp
   src/layout.cpp
   src/car_recording.cpp
-  src/crowd.cpp)
+  src/crowd.cpp
+  src/db_parity_tables.cpp)
 add_library(shift_forzatech360 ALIAS fh1data)
 add_library(shift::forzatech360 ALIAS fh1data)
 if(SHIFT_HAVE_X64_ASM)
@@ -29,7 +30,7 @@ elseif(SHIFT_HAVE_ARM64_ASM)
   target_sources(fh1data PRIVATE src/vfont_neon.S)
 endif()
 target_include_directories(fh1data PUBLIC include)
-target_link_libraries(fh1data PRIVATE shift_mspack_lzxd)
+target_link_libraries(fh1data PRIVATE shift_mspack_lzxd shift_sqlite3)
 if(MSVC)
   target_compile_options(fh1data PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:/W4>)
 else()

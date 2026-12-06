@@ -21,8 +21,8 @@ uint16_t string_hash(std::string_view name);
 
 // One table's strings chunk: key -> UTF-16 code units (no terminator).
 struct StringTable {
-  std::vector<uint16_t> keys;                // ascending
-  std::vector<std::u16string> text;          // parallel to keys
+  std::vector<uint16_t> keys;        // ascending
+  std::vector<std::u16string> text;  // parallel to keys
   const std::u16string* find(uint16_t key) const;
 };
 
@@ -46,6 +46,10 @@ class StringTables {
   // `_&N` (or a bare N) -> the text in UTF-8; nullopt when the table or the
   // key is missing, or `ref` is not a reference.
   std::optional<std::string> resolve(std::string_view ref) const;
+  // Resolves a `(table_name, key_hash)` pair directly to UTF-8.
+  std::optional<std::string> resolve_by_key(std::string_view table_name, uint16_t key_hash) const;
+  // Resolves a `(table_name, key_id)` pair (e.g. `"upgradecar"`, `"IDS_Install"`) to UTF-8.
+  std::optional<std::string> resolve_by_id(std::string_view table_name, std::string_view key_id) const;
   // Whether `s` has the reference's shape.
   static bool is_reference(std::string_view s);
 

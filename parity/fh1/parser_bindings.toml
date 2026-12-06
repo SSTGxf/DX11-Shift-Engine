@@ -66,6 +66,7 @@ effects_xml = [
 [sql_scopes]
 # Primary C++ files executing SQLite queries against gamedb.slt / DLC merges.
 files = [
+  "libs/fh1data/src/db_parity_tables.cpp",
   "libs/cars/src/database.cpp",
   "libs/cars/src/db_patch.cpp",
   "libs/catalog/src/racing_catalog.cpp",

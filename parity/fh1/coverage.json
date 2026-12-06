@@ -3,15 +3,15 @@
   "pillar": "p1_coverage",
   "status": "measured",
   "method": "comment_stripped_literals_and_sql_ast",
-  "generated_at": "2026-12-05T23:46:22.449479+00:00",
-  "score_pct": 46.93,
+  "generated_at": "2026-12-06T02:43:26.601392+00:00",
+  "score_pct": 64.65,
   "subscores": {
     "ui4_scenes": {
       "covered": 62,
-      "total": 191,
-      "unused_verified": 4,
+      "total": 89,
+      "unused_verified": 106,
       "dead_on_disc": 24,
-      "pct": 32.46
+      "pct": 69.66
     },
     "xml_club_challenges": {
       "files": 218,
@@ -28,26 +28,26 @@
       "pct": 25.3
     },
     "db_key_tables": {
-      "covered": 24,
+      "covered": 31,
       "total": 31,
       "not_in_manifest": 0,
-      "pct": 77.42
+      "pct": 100.0
     },
     "db_key_columns": {
-      "covered": 207,
+      "covered": 275,
       "total": 464,
-      "pct": 44.61
+      "pct": 59.27
     },
     "db_all_tables": {
-      "covered": 83,
+      "covered": 90,
       "total": 230,
-      "pct": 36.09
+      "pct": 39.13
     },
     "string_tables": {
-      "covered": 28,
+      "covered": 32,
       "total": 35,
       "locales": 20,
-      "pct": 80.0
+      "pct": 91.43
     },
     "audio_fev_banks": {
       "covered": 30,
@@ -60,67 +60,12 @@
   "gaps": {
     "ui4_scenes_missing": [
       {
-        "scene": "030_BONUS_CONTENT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
         "scene": "032_d_pop_message",
         "source": "tu",
         "has_bgf": false
       },
       {
-        "scene": "036B_D_POPUP",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "037_D_POP_DIALOG",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "039_D_SPINNER_LIST",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "039_I_SPINNER_LIST",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "040_D_WMV_Exporter",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "042_D_POP_RATE_ITEM",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "043_D_POP_UP",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
         "scene": "043_I_D_POP_UP",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "044_D_POP_UP",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "050_D_POP_TOKEN",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "076_I_PLAYERCARD_MENU",
         "source": "disc_zip",
         "has_bgf": true
       },
@@ -135,172 +80,7 @@
         "has_bgf": true
       },
       {
-        "scene": "118_D_MNU_ASSISTS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "122_F_TRK_LOCSELECT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "122_f_trk_locselect_2",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "123_F_TRK_TRACKSELECT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "124_marketplace_home",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "17_DYNAMIC_LOADING_FREEPLAY",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "18_DYNAMIC_LOADING_KINECT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "19_DYNAMIC_LOADING_WORLDTOUR",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
         "scene": "1_C_INI_IE_LOADING",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "200_WORLD_TOUR",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "201_SPECIAL_EVENT_DIALOG",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "202_WORLD_TOUR_START",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "204_C_RACE_INFO",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "207_SEASON_LIST_DIALOG",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "208_SEASON_END",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "209_SPECIAL_EVENT_PAYOUT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "20_DYNAMIC_LOADING_MULTIPLAYER",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "242_C_CAL_GRID",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "245_C_CAL_GIFTCAR",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "300_C_OPT_ASSISTS_DIFFICULTY",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "308_C_OPT_RESTRICTIONS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "313_M_LOB_LOBBY",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "316_D_HOPPER",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "317_LOB_PUBLIC_HOPPER",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "318_user_created_hopper",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "3_C_INI_IE_LOADING",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "3_DEMO_INI_IE_LOADING",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "427_TIME_TRIAL_VS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "430_COMMUNITY_FIND_FRIENDS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "450_MY_CLUB",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "451_CLUB_SETTINGS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "452_CLUB_POP_DIALOG",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "455_public_lobby_select",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "4_C_INI_PRERACE",
         "source": "disc_zip",
         "has_bgf": true
       },
@@ -330,37 +110,12 @@
         "has_bgf": true
       },
       {
-        "scene": "554_D_INSTALL_UPGRADES",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
         "scene": "554_i_install_upgrades",
         "source": "tu",
         "has_bgf": true
       },
       {
-        "scene": "569_C_UPG_WIZ_RECOMMEND",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
         "scene": "569_I_UPG_WIZ_RECOMMEND",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "5_SALE_UNLOADING",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "603_d_file_details",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "605_X_MYS_MY_STOREFRONT",
         "source": "disc_zip",
         "has_bgf": true
       },
@@ -370,172 +125,7 @@
         "has_bgf": true
       },
       {
-        "scene": "610_x_mys_share_files",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "6_C_INI_UNLOADING",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "6_DEMO_EXIT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "700_KINECT_CAR_SELECT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "701_HOMESPACE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "703_LOADING",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "704_KINECT_MAIN_MENU",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "705_MESSAGE_BOX",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "706_MESSAGE_BOX_SPLIT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "708_PAUSE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "709_PHOTO_MODE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "710_POST_RACE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "711_PRE_RACE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "713_CURSORS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "714_KINECT_VOICE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "715_KINECT_ENVIRONMENT_SELECT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "716_KINECT_RIBBON_SELECT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "717_KINECT_MFR_SELECT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "802_C_MESSAGE_CENTER",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "833_C_VIEW_SAVED",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "833_I_VIEW_SAVED",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "835_C_MULTISCREEN_SETUP",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "837_C_AUDIO_OPTIONS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "837_C_OPT_AUDIO",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "837_I_OPT_AUDIO",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "838_C_PRO_OPTIONS_SET_DIFFICULTY",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "838_I_PRO_OPTIONS_SET_DIFFICULTY",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "839_D_PLAYERCARD",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "839_I_D_PLAYERCARD",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "948_HUD_Split_Screen",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
         "scene": "968_TELEMETRY",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "998_LOADING",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "999_DEV_ATTRACT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "AMBIENT_LEADERBOARD",
         "source": "disc_zip",
         "has_bgf": true
       },
@@ -546,21 +136,6 @@
       },
       {
         "scene": "CAREER_REWARD_CAR",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "DEV_IMPORT_PROFILE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "DEV_WATERMARK",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "E3_PlaceHolderSellSheet",
         "source": "disc_zip",
         "has_bgf": true
       },
@@ -585,11 +160,6 @@
         "has_bgf": true
       },
       {
-        "scene": "H_LOBBY_PI_VOTE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
         "scene": "H_MESSAGE_POPUP_MENU",
         "source": "disc_zip",
         "has_bgf": true
@@ -597,16 +167,6 @@
       {
         "scene": "h_nemesis_summary",
         "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "h_party_lobby",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "H_POPULARITY_BAR_DEMO",
-        "source": "disc_zip",
         "has_bgf": true
       },
       {
@@ -620,62 +180,7 @@
         "has_bgf": true
       },
       {
-        "scene": "H_POST_RACE_ONLINE_XP",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "H_RIVAL_OFFER_CAREER_EVENT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "H_RIVAL_VS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "H_RIVALS_CHALLENGE_DESCRIPTION",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "H_RIVALS_CHALLENGE_RESULTS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
         "scene": "H_SPLASH_SCREENS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "LAP_TIME_LEADERBOARD",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "LEADERBOARD_EVENT_SELECT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "LEADERBOARD_SELECT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "NATAL_VO_WHEEL",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "NotImplemented",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "ONLINE_LEADERBOARD",
         "source": "disc_zip",
         "has_bgf": true
       },
@@ -685,27 +190,352 @@
         "has_bgf": true
       },
       {
-        "scene": "POST_RACE_FINISH",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
         "scene": "PRE_CAREER_EVENT_TITLE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "RESULTS_LEADERBOARD",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "WRISTBAND_LEADERBOARD",
         "source": "disc_zip",
         "has_bgf": true
       }
     ],
     "ui4_scenes_verified_unused": [
+      {
+        "scene": "030_BONUS_CONTENT",
+        "reason": "FM4 Bonus Content / Launch DLC promo screen (2012-05-14 UI.zip, 0 XML/XEX refs)"
+      },
+      {
+        "scene": "036B_D_POPUP",
+        "reason": "FM4 legacy generic popup dialog (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses H_MESSAGE_POPUP)"
+      },
+      {
+        "scene": "037_D_POP_DIALOG",
+        "reason": "FM4 legacy confirmation popup dialog (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses H_MESSAGE_POPUP)"
+      },
+      {
+        "scene": "039_D_SPINNER_LIST",
+        "reason": "FM4 legacy spinner list dialog (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 039_I_SPINNER_LIST)"
+      },
+      {
+        "scene": "039_I_SPINNER_LIST",
+        "reason": "Xbox Live Multiplayer lobby option spinner list (only in PreGame multiplayer package in TU4 respack.xml)"
+      },
+      {
+        "scene": "040_D_WMV_Exporter",
+        "reason": "Xbox 360 WMV replay video exporter for Forzamotorsport.net upload (wmv_export.str; 0 TU4 respack/gamemode refs)"
+      },
+      {
+        "scene": "042_D_POP_RATE_ITEM",
+        "reason": "Xbox Live Storefront item rating popup (5-star community rating dialog; 0 SP gamemode refs)"
+      },
+      {
+        "scene": "043_D_POP_UP",
+        "reason": "FM4 legacy popup dialog (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 043_I_D_POP_UP)"
+      },
+      {
+        "scene": "044_D_POP_UP",
+        "reason": "RaceCentral online Rivals/Leaderboard popup dialog (only in RaceCentral package in TU4 respack.xml)"
+      },
+      {
+        "scene": "050_D_POP_TOKEN",
+        "reason": "Xbox Live Car Token purchase popup (DLCCentre/AutoshowInt/CarChallenges in TU4 respack.xml; requires Xbox Live billing)"
+      },
+      {
+        "scene": "076_I_PLAYERCARD_MENU",
+        "reason": "FM4 Xbox Live Playercard menu leftover (2012-05-14 UI.zip, 0 XML/XEX refs)"
+      },
+      {
+        "scene": "118_D_MNU_ASSISTS",
+        "reason": "FM4 legacy assists dialog (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses 300_I_OPT_ASSISTS_DIFFICULTY)"
+      },
+      {
+        "scene": "122_F_TRK_LOCSELECT",
+        "reason": "Xbox Live DLCCentre expansion pack location selector (only in DLCCentre package in TU4 respack.xml; SP uses H_MAP)"
+      },
+      {
+        "scene": "122_f_trk_locselect_2",
+        "reason": "Unused TU duplicate of 122_F_TRK_LOCSELECT (identical 21575 B BSG, 0 XML/XEX references)"
+      },
+      {
+        "scene": "123_F_TRK_TRACKSELECT",
+        "reason": "FM4 circuit track/ribbon selector (2012-05-14 UI.zip, 0 XML refs; FH1 is open-world Colorado via H_MAP)"
+      },
+      {
+        "scene": "124_marketplace_home",
+        "reason": "Xbox Live In-Game Marketplace home screen (DLCCentre package in TU4 respack.xml; CShowMarketplaceScreen)"
+      },
+      {
+        "scene": "17_DYNAMIC_LOADING_FREEPLAY",
+        "reason": "FM4 Free Play mode dynamic loading screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses 2_C_INI_LOADING)"
+      },
+      {
+        "scene": "18_DYNAMIC_LOADING_KINECT",
+        "reason": "FM4 Kinect mode dynamic loading screen (2012-05-14 UI.zip, 0 XML refs; FH1 has no Kinect menu mode)"
+      },
+      {
+        "scene": "19_DYNAMIC_LOADING_WORLDTOUR",
+        "reason": "FM4 World Tour mode dynamic loading screen (2012-05-14 UI.zip, 0 XML refs; FH1 has no World Tour)"
+      },
+      {
+        "scene": "200_WORLD_TOUR",
+        "reason": "FM4 10-season World Tour career map (2012-05-14 UI.zip, 0 XML refs; FH1 uses Wristband Festival progression)"
+      },
+      {
+        "scene": "201_SPECIAL_EVENT_DIALOG",
+        "reason": "FM4 World Tour special event dialog (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "202_WORLD_TOUR_START",
+        "reason": "FM4 World Tour start screen (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "204_C_RACE_INFO",
+        "reason": "FM4 Motorsport circuit race info briefing (2012-05-14 UI.zip, 0 XML refs; FH1 uses PRE_AND_POST_RACE / h_event_summary)"
+      },
+      {
+        "scene": "207_SEASON_LIST_DIALOG",
+        "reason": "FM4 World Tour season calendar list dialog (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "208_SEASON_END",
+        "reason": "FM4 World Tour end-of-season summary (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "209_SPECIAL_EVENT_PAYOUT",
+        "reason": "FM4 World Tour special event payout dialog (2012-05-14 UI.zip, 0 XML/XEX refs)"
+      },
+      {
+        "scene": "20_DYNAMIC_LOADING_MULTIPLAYER",
+        "reason": "FM4/Multiplayer dynamic loading screen (2012-05-14 UI.zip; 0 XML refs; multiplayer only)"
+      },
+      {
+        "scene": "242_C_CAL_GRID",
+        "reason": "FM4 Event List calendar grid (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "245_C_CAL_GIFTCAR",
+        "reason": "FM4 Xbox Live / Career Gift Car screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses H_POST_RACE_WON_CAR)"
+      },
+      {
+        "scene": "300_C_OPT_ASSISTS_DIFFICULTY",
+        "reason": "FM4 legacy assists/difficulty screen (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 300_I_OPT_ASSISTS_DIFFICULTY)"
+      },
+      {
+        "scene": "308_C_OPT_RESTRICTIONS",
+        "reason": "Xbox Live Multiplayer lobby car/event restrictions editor (only in PreGame multiplayer package in TU4 respack.xml)"
+      },
+      {
+        "scene": "313_M_LOB_LOBBY",
+        "reason": "FM4 legacy Multiplayer lobby scene (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by h_party_lobby)"
+      },
+      {
+        "scene": "316_D_HOPPER",
+        "reason": "FM4 legacy Multiplayer hopper dialog (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 317_LOB_PUBLIC_HOPPER)"
+      },
+      {
+        "scene": "317_LOB_PUBLIC_HOPPER",
+        "reason": "Xbox Live Multiplayer Public Hopper lobby (PreGame multiplayer package in TU4 respack.xml)"
+      },
+      {
+        "scene": "318_user_created_hopper",
+        "reason": "Xbox Live Multiplayer User-Created Custom Lobby/Hopper (PreGame multiplayer package in TU4 respack.xml)"
+      },
+      {
+        "scene": "3_C_INI_IE_LOADING",
+        "reason": "FM4 legacy in-event loading screen (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses 2_C_INI_LOADING)"
+      },
+      {
+        "scene": "3_DEMO_INI_IE_LOADING",
+        "reason": "Retail Demo build loading screen (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "427_TIME_TRIAL_VS",
+        "reason": "Xbox Live Rivals asynchronous ghost Time Trial VS screen (RaceCentral package in TU4 respack.xml)"
+      },
+      {
+        "scene": "430_COMMUNITY_FIND_FRIENDS",
+        "reason": "Xbox Live Community Find Friends / Club invite screen (CarClub package in TU4 respack.xml; CShowInviteCarClubMemberScreen)"
+      },
+      {
+        "scene": "450_MY_CLUB",
+        "reason": "Xbox Live Online Car Club hub (CarClub package in TU4 respack.xml; CShowCarClubScreen)"
+      },
+      {
+        "scene": "451_CLUB_SETTINGS",
+        "reason": "FM4 Online Car Club settings screen (2012-05-14 UI.zip, 0 XML/XEX refs)"
+      },
+      {
+        "scene": "452_CLUB_POP_DIALOG",
+        "reason": "Xbox Live Online Car Club popup dialog (0 TU4 respack/gamemode refs; club management only)"
+      },
+      {
+        "scene": "455_public_lobby_select",
+        "reason": "Xbox Live Multiplayer Public Lobby matchmaking selector (PreGame multiplayer package in TU4 respack.xml)"
+      },
+      {
+        "scene": "4_C_INI_PRERACE",
+        "reason": "FM4 legacy pre-race loading screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses PRE_AND_POST_RACE)"
+      },
+      {
+        "scene": "554_D_INSTALL_UPGRADES",
+        "reason": "FM4 legacy install upgrades dialog (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 554_i_install_upgrades)"
+      },
+      {
+        "scene": "569_C_UPG_WIZ_RECOMMEND",
+        "reason": "FM4 legacy auto-upgrade recommend screen (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 569_I_UPG_WIZ_RECOMMEND)"
+      },
+      {
+        "scene": "5_SALE_UNLOADING",
+        "reason": "Kiosk/Demo upsell unloading screen (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "603_d_file_details",
+        "reason": "Xbox Live Storefront community file details dialog (60x Storefront suite; unreachable offline)"
+      },
+      {
+        "scene": "605_X_MYS_MY_STOREFRONT",
+        "reason": "Xbox Live My Storefront browser/management screen (CShowMyStorefrontScreen; unreachable offline)"
+      },
+      {
+        "scene": "610_x_mys_share_files",
+        "reason": "Xbox Live Storefront design/vinyl share upload dialog (PaintshopInt X_MYS share flow; unreachable offline)"
+      },
+      {
+        "scene": "6_C_INI_UNLOADING",
+        "reason": "FM4 legacy race unloading screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses EMPTY_SCENE / 2_C_INI_LOADING)"
+      },
+      {
+        "scene": "6_DEMO_EXIT",
+        "reason": "Retail Demo build exit screen (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "700_KINECT_CAR_SELECT",
+        "reason": "FM4 Kinect gesture car selector (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "701_HOMESPACE",
+        "reason": "FM4 Kinect/Autovista 700-series homespace (2012-05-14 UI.zip, 0 XML refs; FH1 uses 075_SHOWROOM_HOMESPACE)"
+      },
+      {
+        "scene": "703_LOADING",
+        "reason": "FM4 Kinect 700-series loading overlay (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses 2_C_INI_LOADING)"
+      },
+      {
+        "scene": "704_KINECT_MAIN_MENU",
+        "reason": "FM4 Kinect gesture main menu (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "705_MESSAGE_BOX",
+        "reason": "FM4 Kinect 700-series message box (2012-05-14 UI.zip, 0 XML refs; FH1 uses H_MESSAGE_POPUP)"
+      },
+      {
+        "scene": "706_MESSAGE_BOX_SPLIT",
+        "reason": "FM4 Split-Screen/Kinect 700-series message box (2012-02-14 UI.zip, 0 XML refs; FH1 has no split-screen)"
+      },
+      {
+        "scene": "708_PAUSE",
+        "reason": "FM4 Kinect 700-series pause menu (2012-05-14 UI.zip, 0 XML refs; FH1 uses 925_pause_menu)"
+      },
+      {
+        "scene": "709_PHOTO_MODE",
+        "reason": "FM4 Kinect 700-series photo mode (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses 516_I_EFFECTSMODE)"
+      },
+      {
+        "scene": "710_POST_RACE",
+        "reason": "FM4 Kinect 700-series post-race screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses 924_POST_RACE / H_POST_RACE_*)"
+      },
+      {
+        "scene": "711_PRE_RACE",
+        "reason": "FM4 Kinect 700-series pre-race screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses PRE_AND_POST_RACE)"
+      },
+      {
+        "scene": "713_CURSORS",
+        "reason": "FM4 Kinect 700-series hand-tracking cursor overlay (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "714_KINECT_VOICE",
+        "reason": "FM4 Kinect voice command overlay (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "715_KINECT_ENVIRONMENT_SELECT",
+        "reason": "FM4 Kinect track environment selector (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "716_KINECT_RIBBON_SELECT",
+        "reason": "FM4 Kinect track ribbon selector (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "717_KINECT_MFR_SELECT",
+        "reason": "FM4 Kinect manufacturer selector (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "802_C_MESSAGE_CENTER",
+        "reason": "FM4 legacy Message Center screen (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 802_MESSAGE_CENTER)"
+      },
+      {
+        "scene": "833_C_VIEW_SAVED",
+        "reason": "FM4 legacy View Saved media browser (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses H_LOAD_SAVE / 926_REPLAY_HUD)"
+      },
+      {
+        "scene": "833_I_VIEW_SAVED",
+        "reason": "FM4 legacy View Saved in-game browser (2012-05-14 UI.zip, 0 XML/XEX refs)"
+      },
+      {
+        "scene": "835_C_MULTISCREEN_SETUP",
+        "reason": "FM4 Multi-Xbox System Link multi-screen setup (2012-05-14 UI.zip, 0 XML refs; requires multi-console LAN)"
+      },
+      {
+        "scene": "837_C_AUDIO_OPTIONS",
+        "reason": "FM4 legacy audio options screen (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 837_I_AUDIO_OPTIONS)"
+      },
+      {
+        "scene": "837_C_OPT_AUDIO",
+        "reason": "FM4 legacy audio options variant (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 837_I_AUDIO_OPTIONS)"
+      },
+      {
+        "scene": "837_I_OPT_AUDIO",
+        "reason": "FM4 legacy in-game audio options variant (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 837_I_AUDIO_OPTIONS)"
+      },
+      {
+        "scene": "838_C_PRO_OPTIONS_SET_DIFFICULTY",
+        "reason": "FM4 legacy profile difficulty setup (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 300_I_OPT_ASSISTS_DIFFICULTY)"
+      },
+      {
+        "scene": "838_I_PRO_OPTIONS_SET_DIFFICULTY",
+        "reason": "Multiplayer PreGame lobby difficulty/assists dialog (only in PreGame package in TU4 respack.xml; SP uses 300_I_OPT_ASSISTS_DIFFICULTY)"
+      },
+      {
+        "scene": "839_D_PLAYERCARD",
+        "reason": "Xbox Live Gamertag Playercard overlay (online social/club/lobby profile card)"
+      },
+      {
+        "scene": "839_I_D_PLAYERCARD",
+        "reason": "Legacy FM4 Playercard overlay duplicate (2012-05-14 UI.zip, 0 XML/XEX refs)"
+      },
+      {
+        "scene": "948_HUD_Split_Screen",
+        "reason": "FM4 2-player local Split-Screen HUD (2012-05-14 UI.zip, 0 XML refs; FH1 has no split-screen mode)"
+      },
+      {
+        "scene": "998_LOADING",
+        "reason": "FM4 legacy loading screen (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses 2_C_INI_LOADING)"
+      },
+      {
+        "scene": "999_DEV_ATTRACT",
+        "reason": "Developer attract-mode test scene (0 XML refs; dev-only)"
+      },
+      {
+        "scene": "AMBIENT_LEADERBOARD",
+        "reason": "Xbox Live online speed trap/zone Ambient Challenge leaderboard (CShowAmbientChallengeScoreboard; requires LSP server)"
+      },
+      {
+        "scene": "DEV_IMPORT_PROFILE",
+        "reason": "Developer debug profile import scene (2012-05-14 UI.zip, 0 XML refs; dev-only)"
+      },
+      {
+        "scene": "DEV_WATERMARK",
+        "reason": "Developer build watermark overlay (0 XML refs; dev-only)"
+      },
+      {
+        "scene": "E3_PlaceHolderSellSheet",
+        "reason": "E3 2012 demo placeholder sell-sheet screen (CShowE3SellSheet; demo-only)"
+      },
       {
         "scene": "h_car_challenge_screen",
         "reason": "Unused legacy 2-list hub layout in TU4; superseded by H_CAR_CHALLENGE_HUB in car_challenge_menus.xml"
@@ -715,12 +545,80 @@
         "reason": "Unused duplicate of H_HORIZON_CHAMPION; RallyChampionSequence binds H_HORIZON_CHAMPION"
       },
       {
+        "scene": "H_LOBBY_PI_VOTE",
+        "reason": "Xbox Live Multiplayer lobby PI class vote screen (PreGame multiplayer package in TU4 respack.xml)"
+      },
+      {
+        "scene": "h_party_lobby",
+        "reason": "Xbox Live Multiplayer Party Lobby screen (PreGame multiplayer package in TU4 respack.xml)"
+      },
+      {
+        "scene": "H_POPULARITY_BAR_DEMO",
+        "reason": "Demo-only popularity bar showcase screen (CShowPopularityBarDemoScreen; 0 retail career refs)"
+      },
+      {
+        "scene": "H_POST_RACE_ONLINE_XP",
+        "reason": "Xbox Live Multiplayer Post-Race Online XP screen (PostOnlineEvent package in TU4 respack.xml; CShowOnlineXPScoreboard)"
+      },
+      {
         "scene": "h_post_race_rally_finished",
         "reason": "Unused duplicate of H_POST_RACE_FINISHED; CShowPostRaceFinishPositionScreen binds H_POST_RACE_FINISHED"
       },
       {
         "scene": "h_rally_event_summary",
         "reason": "Defined in ui_show_screens.xml but has 0 callers; career_event_activations.xml routes straight to H_RALLY_HUB"
+      },
+      {
+        "scene": "H_RIVAL_OFFER_CAREER_EVENT",
+        "reason": "Post-race Xbox Live Rivals ghost challenge offer (PostCareerEvent package; CShowUIScreen_RivalsOfferCareerEvent; requires Xbox Live)"
+      },
+      {
+        "scene": "H_RIVAL_VS",
+        "reason": "Xbox Live Rivals VS ghost comparison screen (CShowRivalsVS; requires Xbox Live Rivals server)"
+      },
+      {
+        "scene": "H_RIVALS_CHALLENGE_DESCRIPTION",
+        "reason": "Xbox Live Rivals challenge briefing screen (requires Xbox Live Rivals server)"
+      },
+      {
+        "scene": "H_RIVALS_CHALLENGE_RESULTS",
+        "reason": "Xbox Live Rivals post-run comparison results screen (requires Xbox Live Rivals server)"
+      },
+      {
+        "scene": "LAP_TIME_LEADERBOARD",
+        "reason": "Xbox Live online lap/event time leaderboard (CShowLapTimeScoreboard; requires LSP server)"
+      },
+      {
+        "scene": "LEADERBOARD_EVENT_SELECT",
+        "reason": "Xbox Live Online Leaderboards event selector (RaceCentral/CarClub packages in TU4 respack.xml)"
+      },
+      {
+        "scene": "LEADERBOARD_SELECT",
+        "reason": "Xbox Live Online Leaderboards hub selector (carclubs.xml & race_central.xml; CShowLeaderboardSelectScreen)"
+      },
+      {
+        "scene": "NATAL_VO_WHEEL",
+        "reason": "FM4 Project Natal (Kinect) voice-over radial wheel (2012-05-14 UI.zip, 0 XML refs)"
+      },
+      {
+        "scene": "NotImplemented",
+        "reason": "Unimplemented placeholder stub scene (0 XML refs; dev-only)"
+      },
+      {
+        "scene": "ONLINE_LEADERBOARD",
+        "reason": "Xbox Live Online Leaderboards table screen (requires LSP server)"
+      },
+      {
+        "scene": "POST_RACE_FINISH",
+        "reason": "Early 2011-11-08 prototype finish banner (0 XML/XEX refs; superseded by H_POST_RACE_FINISHED)"
+      },
+      {
+        "scene": "RESULTS_LEADERBOARD",
+        "reason": "Xbox Live online post-event leaderboard comparison (SP post-race uses h_post_race_results)"
+      },
+      {
+        "scene": "WRISTBAND_LEADERBOARD",
+        "reason": "Xbox Live Online Wristband progression leaderboard (RaceCentral/CarClub packages in TU4 respack.xml)"
       }
     ],
     "ui4_scenes_dead_on_disc": [
@@ -821,15 +719,7 @@
         "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
       }
     ],
-    "db_key_tables_missing": [
-      "Environments",
-      "List_ColorClass",
-      "List_ColorFinish",
-      "List_UpgradeDrivetrainTransmission",
-      "List_UpgradeSpringDamper",
-      "MultiStageSeriesEvents",
-      "MultiStageSeriesRaces"
-    ],
+    "db_key_tables_missing": [],
     "db_key_tables_not_in_manifest": [],
     "db_key_columns_missing_sample": [
       "AIPlayers.UISkill",
@@ -846,18 +736,14 @@
       "CarChallengeTitles.ChallengeIndex",
       "CarChallengeTitles.LocHash",
       "CarChallenges.Total",
-      "CarClasses.Description",
       "CarClasses.CarImagePath",
       "CarClasses.ClassColor",
       "CarClasses.SecondaryColor",
       "CarClasses.BadgeTexturePathPrefix",
       "CarClasses.CareerMinEligiblePI",
-      "Combo_Colors.ColorClassId",
-      "ContentOffers.Description",
       "ContentOffers.LicenseLevel",
       "ContentOffers.LicenseMask",
       "ContentOffers.IsDLC",
-      "ContentOffers.ImagePath",
       "ContentOffers.ThumbPath",
       "ContentOffers.IsInstalled",
       "ContentOffers.IsPurchased",
@@ -870,7 +756,6 @@
       "Data_Car.MaterialTypeID",
       "Data_Car.PowertrainID",
       "Data_Car.WeightDistribution",
-      "Data_Car.NumGears",
       "Data_Car.TireBrandID",
       "Data_Car.BaseRarity",
       "Data_Car.Time:0-60-sec",
@@ -911,7 +796,12 @@
       "Data_Car.TireAeroHackMaxSpringLoad",
       "Data_Car.SimPeakAngVel",
       "Data_Car.SimPeakTorqueAngVel",
-      "Data_Car.SimRedlineAngVel"
+      "Data_Car.SimRedlineAngVel",
+      "Data_Car.SimTimeTo60MPH",
+      "Data_Car.SimTimeTo100MPH",
+      "Data_Car.SimTimeQuarterMile",
+      "Data_Car.SimTopSpeed",
+      "Data_Car.SimBrakeDistance100MPH"
     ],
     "db_all_tables_unreferenced_top": [
       {
@@ -932,16 +822,6 @@
       {
         "table": "GraffitiPoints",
         "rows": 2063,
-        "source": "disc"
-      },
-      {
-        "table": "List_UpgradeDrivetrainTransmission",
-        "rows": 1517,
-        "source": "disc"
-      },
-      {
-        "table": "List_UpgradeSpringDamper",
-        "rows": 1397,
         "source": "disc"
       },
       {
@@ -1113,19 +993,19 @@
         "table": "ArcadeCarList",
         "rows": 215,
         "source": "disc"
+      },
+      {
+        "table": "TrackStartingMerges",
+        "rows": 157,
+        "source": "disc"
+      },
+      {
+        "table": "GameOptionValues",
+        "rows": 148,
+        "source": "disc"
       }
     ],
     "string_tables_missing": [
-      {
-        "table": "carchallengeprogress",
-        "count": 1,
-        "source": "tu"
-      },
-      {
-        "table": "gameoptionpresets",
-        "count": 39,
-        "source": "tu"
-      },
       {
         "table": "ingamemarketplace",
         "count": 57,
@@ -1134,16 +1014,6 @@
       {
         "table": "storefront",
         "count": 258,
-        "source": "tu"
-      },
-      {
-        "table": "titleupdate2",
-        "count": 13,
-        "source": "tu"
-      },
-      {
-        "table": "upgradecar",
-        "count": 26,
         "source": "tu"
       },
       {
