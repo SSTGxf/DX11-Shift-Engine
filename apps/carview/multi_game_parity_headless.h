@@ -83,25 +83,16 @@ void init_fh2_parity_runtime(const shift::vfs::VirtualFileSystem& vfs, sqlite3* 
 // redline, tyre compound) onto CarParams so SPVA physics runs match the oracle car.
 void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u, drive::CarParams& params);
 
-// Applies FH2 retail night-exposure calibration under `--parity-retail`.
+// Applies FH2 night-exposure calibration uniformly (identical across live and automated runs).
 void apply_fh2_retail_render_calibration(const DriveConfig& cfg, const world::TodState& tod_state, PostSettings& ps);
 
-// Resolves FH2 retail garage paint color (e.g. burnt orange for active R8 / 2-Eleven).
-std::array<float, 3> resolve_fh2_retail_paint(const shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
-                                              std::string_view media_name, std::array<float, 3> fallback);
+// Scores a candidate car body .xds atlas member (honoring Combo_Colors BaseTexture variants).
+int score_car_body_atlas(std::string_view base_lower, std::string_view media_name, bool loaded_lod0);
 
 // Exports live-mutated FH2 retail profile snapshot (ForzaProfile.body + PlayerDatabase.sqlite).
 void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
                                  const std::string& active_car_label, double driven_m, double peak_spd_mps,
                                  const std::filesystem::path& out_dir, const std::filesystem::path& import_dir);
-
-// Scores a candidate car body .xds atlas member (honoring Combo_Colors BaseTexture variants).
-int score_car_body_atlas(std::string_view base_lower, std::string_view media_name, bool loaded_lod0);
-
-// Appends screen-accurate semantic FH2 UI anchor boxes for `.ui.json` verification.
-void append_fh2_ui_anchor_nodes(MultiGameUiScreen screen, uint32_t fb_w, uint32_t fb_h, double speed_disp, int gear,
-                                const std::string& car_label, const std::string& hub_name,
-                                std::vector<Fh1UiTextNode>& out_nodes);
 
 // Executes the multi-game headless loop (standard multi-shot OR lockstep `.fh1test`
 // SPVA parity capture) and returns 0 on success.

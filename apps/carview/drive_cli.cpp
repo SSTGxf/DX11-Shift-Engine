@@ -19,8 +19,9 @@
 #include "games/fh2/fh2_module.h"
 #include "games/fm3/fm3_module.h"
 #include "games/fm4/fm4_module.h"
-#include "hud_screen.h"
 #include "hud.h"
+#include "hud_screen.h"
+#include "multi_game_preset_config.h"
 #include "platform_support.h"
 #include "rhi/rhi.h"
 #include "settings.h"
@@ -542,7 +543,24 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--demo-touch-hud") demo_touch_hud_png = next(), headless = true;
     else if (a == "--demo-upgrade-shop") demo_upgrade_shop_png = next(), headless = true;
     else if (a == "--parity-retail") {
-      parity_retail = mods_off = true;
+      parity_retail = deterministic = mods_off = true;
+      graphics_preset = "retail_360";
+    } else if (a == "--deterministic") {
+      deterministic = mods_off = true;
+    } else if (a == "--graphics-preset") {
+      graphics_preset = next();
+    } else if (a == "--burst-frames") {
+      burst_frames = uint32_t(std::max(0, std::atoi(next())));
+    } else if (a == "--burst-out") {
+      burst_out_dir = next();
+    } else if (a == "--audit-out") {
+      audit_out_path = next();
+    } else if (a == "--audio-tap") {
+      audio_tap_path = next();
+    } else if (a == "--ftue-script") {
+      ftue_script_path = next();
+    } else if (a == "--ftue-out") {
+      ftue_out_dir = next();
     } else if (a == "--fh1test") {
       fh1test_script_path = next();
       headless = true;
@@ -944,48 +962,15 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
 #endif
   }
-  // Enforce --parity-retail after preset and resolution defaults.
-  if (parity_retail) {
-    mods_off = true;
-    if (!fh1test_script_path.empty()) hud = !cli_no_hud;
-    if (!cli_size_explicit) {
-      width = 1280;
-      height = 720;
-      size_given = true;
-    }
-    cli_graphics.scale = 1;
-    cli_graphics.base_540p = false;
-    cli_graphics.render_height = 720u;
-    cli_graphics.hdr = false;
-    cli_graphics.auto_hdr = false;
-    cli_graphics.vrs = false;
-    cli_graphics.dynamic_resolution = false;
-    cli_graphics.upscaler = carview::modern::Upscaler::kBilinear;
-    cli_graphics.sharpening = 0.0f;
-    cli_graphics.frame_gen = carview::modern::FrameGen::kOff;
-    cli_graphics.rt_mode = carview::rt::RtMode::kOff;
-    cli_graphics.aa = carview::modern::AaMode::kOff;
-    cli_graphics.ssao = carview::modern::SsaoQuality::kOff;
-    if (!cli_sscs_explicit) cli_graphics.contact_shadows = carview::modern::ContactShadows::kLow;
-    cli_graphics.hex_tiling = false;
-    cli_graphics.velocity_blur = carview::modern::VelocityBlur::kOff;
-    cli_graphics.shadow_pcss = carview::modern::ShadowPcss::kOff;
-    cli_graphics.ssr = carview::modern::SsrQuality::kOff;
-    cli_graphics.volumetric_fog = carview::modern::VolumetricFog::kOff;
-    cli_graphics.car_detail = false;
-    cli_graphics.hud_scale = 100.0f;
-    cli_graphics.safe_zone = 0.0f;
-    cli_graphics.hud_lock_16_9 = true;
-    cli_graphics.fps_cap = (game_id == "fh1" || game_id == "fh2") ? 30 : 60;
-    cli_perf_overlay = cli_frame_inspector = cli_dev_hints = debug_title = timed_autosave = false;
-    metric_units = true;
-    display_brightness = 50;
-    touch_controls.set_visibility(carview::TouchVisibility::kOff);
-    if (!cli_traffic_seed_explicit) traffic_seed = 1;
-    if (!cli_race_seed_explicit) race_options.seed = 1;
-    race_options.ai_mode = race::AiMode::kStock;
-    race_options.rubberband = true;
-    race_options.rubberband_tuning.enabled = true;
+  // Apply deterministic defaults & explicit graphics preset identically across
+  // interactive, launcher, and automated parity runs.
+  if (parity_retail && !fh1test_script_path.empty()) hud = !cli_no_hud;
+  if (deterministic || parity_retail) {
+    carview::apply_deterministic_runtime_defaults(*this, cli_traffic_seed_explicit, cli_race_seed_explicit);
+  }
+  if (!graphics_preset.empty()) {
+    carview::apply_multi_game_graphics_preset(*this, carview::parse_multi_game_graphics_preset(graphics_preset),
+                                              cli_size_explicit, cli_sscs_explicit);
   }
   // Apply deterministic defaults for named benchmark scenarios (--bench-scenario).
   if (bench_scenario_set) {

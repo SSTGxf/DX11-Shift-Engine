@@ -295,6 +295,9 @@ set(carview_sources
   fm4_autovista.cpp
   multi_game_shell.cpp
   multi_game_world_lights.cpp
+  multi_game_preset_config.cpp
+  multi_game_asset_audit.cpp
+  ui4_tree_export.cpp
   multi_game_parity_headless.cpp
   multi_game_boot.cpp)
 # Android (M7): libmain.so for SDL's activity (tools/android-apk.py makes the

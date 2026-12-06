@@ -244,6 +244,14 @@ struct DriveConfig {
   bool autovista = false;            // --autovista: launch FM4 interactive Autovista showroom inspection mode
   std::string autovista_hotspot;     // --autovista-hotspot <name|0..4>: initial Autovista inspection hotspot
   std::string menu_screen;           // --menu [main|events|garage|buy|upgrade|tuning|livery|prerace|postrace]: open interactive game shell
+  bool deterministic = false;        // --deterministic: fixed RNG/clock only (zero gameplay/shader/audio forks)
+  std::string graphics_preset;       // --graphics-preset <default|retail_360>: shared interactive/parity preset
+  uint32_t burst_frames = 0;         // --burst-frames N: capture N consecutive 60 Hz frames for flicker detection
+  std::filesystem::path burst_out_dir;     // --burst-out <dir>: output directory for temporal burst frames + meta
+  std::filesystem::path audit_out_path;    // --audit-out <json>: write C++ asset/geometry/texture integrity audit
+  std::filesystem::path audio_tap_path;    // --audio-tap <wav>: tap live SDL audio callback stereo PCM
+  std::filesystem::path ftue_script_path;  // --ftue-script <path>: run .shftue / .fh1test v2 gameplay script
+  std::filesystem::path ftue_out_dir;      // --ftue-out <dir>: output directory for FTUE milestone artifacts
   const shift::IGameModule* active_game = nullptr;
   shift::GameStatePaths resolved_state_paths;
 

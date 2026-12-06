@@ -12,6 +12,7 @@
 #include "games/fh2/fh2_retail_audio_session.h"
 #include "games/fh2/fh2_ui4_registry.h"
 #include "games/fh2/fh2_xml_schemas.h"
+#include "multi_game_asset_audit.h"
 #include "renderer.h"
 #include "shift/core/string_utils.h"
 #include "stb_image_write.h"
@@ -279,6 +280,139 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
   return 0;
 }
 
+std::array<float, 4> project_vehicle_screen_bbox(const drive::Vehicle* v, const float vp[16], uint32_t fb_w,
+                                                 uint32_t fb_h) {
+  if (!v) return {0.25f * float(fb_w), 0.35f * float(fb_h), 0.75f * float(fb_w), 0.85f * float(fb_h)};
+  const drive::Vec3 p = v->position();
+  float x0 = float(fb_w), y0 = float(fb_h), x1 = 0.0f, y1 = 0.0f;
+  bool any = false;
+  for (int ix = -1; ix <= 1; ix += 2) {
+    for (int iy = 0; iy <= 1; ++iy) {
+      for (int iz = -1; iz <= 1; iz += 2) {
+        const drive::Vec3 wp =
+            p + drive::rotate(v->orientation(), {float(ix) * 1.15f, float(iy) * 1.55f, float(iz) * 2.4f});
+        const float cx = vp[0] * float(wp.x) + vp[4] * float(wp.y) + vp[8] * float(wp.z) + vp[12];
+        const float cy = vp[1] * float(wp.x) + vp[5] * float(wp.y) + vp[9] * float(wp.z) + vp[13];
+        const float cw = vp[3] * float(wp.x) + vp[7] * float(wp.y) + vp[11] * float(wp.z) + vp[15];
+        if (cw <= 0.05f) continue;
+        const float sx = (cx / cw * 0.5f + 0.5f) * float(fb_w);
+        const float sy = (cy / cw * 0.5f + 0.5f) * float(fb_h);
+        x0 = std::min(x0, sx);
+        y0 = std::min(y0, sy);
+        x1 = std::max(x1, sx);
+        y1 = std::max(y1, sy);
+        any = true;
+      }
+    }
+  }
+  if (!any) return {0.25f * float(fb_w), 0.35f * float(fb_h), 0.75f * float(fb_w), 0.85f * float(fb_h)};
+  x0 = std::clamp(x0, 0.0f, float(fb_w));
+  y0 = std::clamp(y0, 0.0f, float(fb_h));
+  x1 = std::clamp(x1, x0 + 4.0f, float(fb_w));
+  y1 = std::clamp(y1, y0 + 4.0f, float(fb_h));
+  return {x0, y0, x1, y1};
+}
+
+int run_temporal_burst_capture(const DriveConfig& cfg, const std::string& game_id, const std::string& badge,
+                               uint32_t fb_w, uint32_t fb_h, const MultiGameHeadlessParityCallbacks& cb,
+                               const drive::CameraView* locked_view) {
+  const fs::path burst_dir = !cfg.burst_out_dir.empty() ? cfg.burst_out_dir : fs::path("out/burst");
+  std::error_code ec;
+  fs::create_directories(burst_dir, ec);
+  std::ofstream meta(burst_dir / "burst_meta.json", std::ios::trunc);
+  if (meta) {
+    meta << "{\n  \"game_id\": \"" << shift::core::json_escape(game_id) << "\",\n"
+         << "  \"car\": \"" << shift::core::json_escape(cfg.car) << "\",\n"
+         << "  \"width\": " << fb_w << ", \"height\": " << fb_h << ",\n"
+         << "  \"frame_count\": " << cfg.burst_frames << ",\n  \"frames\": [\n";
+  }
+  for (uint32_t f = 0; f < cfg.burst_frames; ++f) {
+    cb.step_sim(int(f + 1u), /*interactive_player=*/false, drive::Input{});
+    MultiGameParityFrame cam{};
+    cam.hide_hud = !cfg.hud;
+    drive::CameraView orbit_view{};
+    const drive::CameraView* use_view = locked_view;
+    if (!use_view && cb.player_vehicle && cb.player_vehicle()) {
+      const drive::Vec3 p = cb.player_vehicle()->position();
+      const double ang = double(f) / double(std::max<uint32_t>(1u, cfg.burst_frames)) * 6.28318530718;
+      orbit_view.eye = {p.x + std::sin(ang) * 4.4, p.y + 1.35, p.z + std::cos(ang) * 4.4};
+      const double dx = p.x - orbit_view.eye[0];
+      const double dy = (p.y + 0.65) - orbit_view.eye[1];
+      const double dz = p.z - orbit_view.eye[2];
+      const double dn = std::max(1e-6, std::sqrt(dx * dx + dy * dy + dz * dz));
+      orbit_view.forward = {dx / dn, dy / dn, dz / dn};
+      orbit_view.up = {0.0, 1.0, 0.0};
+      orbit_view.fov_degrees = 48.0;
+      use_view = &orbit_view;
+    }
+    cb.eval_camera(int(f + 1u), use_view, cam);
+    ui::List ui_list;
+    std::vector<Fh1UiTextNode> nodes;
+    if (!cam.hide_hud) cb.build_ui(int(f + 1u), cam, ui_list, nodes);
+    std::vector<uint8_t> rgba;
+    std::string err;
+    if (!cb.render_frame(int(f + 1u), cam, ui_list, rgba, err)) {
+      std::fprintf(stderr, "carview(%s): burst render failed at f=%u: %s\n", game_id.c_str(), f, err.c_str());
+      return 1;
+    }
+    char fname[32];
+    std::snprintf(fname, sizeof(fname), "frame_%03u.png", f);
+    if (!write_rgba_png(burst_dir / fname, fb_w, fb_h, rgba, err)) return 1;
+    const auto bbox =
+        project_vehicle_screen_bbox(cb.player_vehicle ? cb.player_vehicle() : nullptr, cam.vp, fb_w, fb_h);
+    if (meta) {
+      meta << "    {\"frame\": " << f << ", \"file\": \"" << fname << "\", \"car_bbox_screen\": [" << bbox[0] << ", "
+           << bbox[1] << ", " << bbox[2] << ", " << bbox[3] << "]}" << (f + 1u < cfg.burst_frames ? "," : "") << "\n";
+    }
+  }
+  if (meta) meta << "  ]\n}\n";
+  std::printf("[%s] burst-captured %u frames -> %s\n", badge.c_str(), cfg.burst_frames, burst_dir.string().c_str());
+  return 0;
+}
+
+bool capture_headless_shot(const DriveConfig& cfg, Renderer& renderer, const std::string& game_id,
+                           const std::string& badge, uint32_t fb_w, uint32_t fb_h, int step,
+                           const std::string& effective_out, int shots_written, bool multi_shot,
+                           const MultiGameHeadlessParityCallbacks& cb, const drive::CameraView* locked_view) {
+  MultiGameParityFrame cam{};
+  cam.hide_hud = cfg.photo_mode || (!cfg.hud && cfg.dump_ui_tree_dir.empty());
+  cb.eval_camera(step, locked_view, cam);
+  ui::List ui_list;
+  std::vector<Fh1UiTextNode> text_nodes;
+  if (!cam.hide_hud) cb.build_ui(step, cam, ui_list, text_nodes);
+  std::vector<uint8_t> rgba;
+  std::string err;
+  if (!cb.render_frame(step, cam, ui_list, rgba, err)) {
+    std::fprintf(stderr, "carview(%s): GPU render_offscreen failed: %s\n", game_id.c_str(), err.c_str());
+    return false;
+  }
+  const fs::path png_path = format_indexed_png(effective_out, shots_written, multi_shot);
+  if (!write_rgba_png(png_path, fb_w, fb_h, rgba, err)) {
+    std::fprintf(stderr, "carview(%s): %s\n", game_id.c_str(), err.c_str());
+    return false;
+  }
+  if (!cfg.dump_ui_tree_dir.empty() && !cam.hide_hud) {
+    fs::path ui_json_p, mask_png_p;
+    const bool map_open = cb.get_ui_screen && cb.get_ui_screen() == MultiGameUiScreen::kMapOrSeason;
+    write_ui_artifacts_if_requested(renderer, cfg.dump_ui_tree_dir, png_path.stem().string(), uint64_t(step), fb_w,
+                                    fb_h, ui_list, text_nodes, map_open, ui_json_p, mask_png_p);
+  }
+  std::printf("[%s] gpu-wrote %s (%ux%u, t=%.2fs, ui_items=%zu, photo=%d)\n", badge.c_str(), png_path.string().c_str(),
+              fb_w, fb_h, double(step) * drive::Vehicle::kStep, ui_list.items().size(), cfg.photo_mode ? 1 : 0);
+  return true;
+}
+
+void write_audit_if_requested(const DriveConfig& cfg, const std::string& badge) {
+  if (cfg.audit_out_path.empty()) return;
+  std::string aerr;
+  if (write_asset_audit_json(cfg.audit_out_path, active_multi_game_asset_audit(), aerr)) {
+    std::printf("[%s] asset-audit wrote %s (cars=%u, passed=%d)\n", badge.c_str(), cfg.audit_out_path.string().c_str(),
+                active_multi_game_asset_audit().cars_audited, active_multi_game_asset_audit().tier1_passed() ? 1 : 0);
+  } else {
+    std::fprintf(stderr, "[%s] asset-audit error: %s\n", badge.c_str(), aerr.c_str());
+  }
+}
+
 }  // namespace
 
 int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, const std::string& game_id,
@@ -294,8 +428,17 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
     }
   }
 
+  if (cfg.burst_frames > 0u) {
+    const drive::CameraView lv = cam_lock ? cam_lock->to_camera_view() : drive::CameraView{};
+    const int brc = run_temporal_burst_capture(cfg, game_id, badge, fb_w, fb_h, cb, cam_lock ? &lv : nullptr);
+    write_audit_if_requested(cfg, badge);
+    return brc;
+  }
+
   if (!cfg.fh1test_script_path.empty()) {
-    return run_fh1test_script_loop(cfg, renderer, game_id, badge, fb_w, fb_h, cb, cam_lock.get());
+    const int frc = run_fh1test_script_loop(cfg, renderer, game_id, badge, fb_w, fb_h, cb, cam_lock.get());
+    write_audit_if_requested(cfg, badge);
+    return frc;
   }
 
   const double total_sec = std::clamp(cfg.seconds > 0.0 ? cfg.seconds : 1.5, 0.05, 60.0);
@@ -342,35 +485,10 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
     }
 
     if (!effective_out.empty() && (step == next_shot_step || (step == total_steps && shots_written == 0))) {
-      MultiGameParityFrame cam{};
-      cam.hide_hud = cfg.photo_mode || (!cfg.hud && cfg.parity_retail && cfg.dump_ui_tree_dir.empty());
-      cb.eval_camera(step, cam_lock ? &locked_view : nullptr, cam);
-
-      ui::List ui_list;
-      std::vector<Fh1UiTextNode> text_nodes;
-      if (!cam.hide_hud) {
-        cb.build_ui(step, cam, ui_list, text_nodes);
-      }
-      std::vector<uint8_t> rgba;
-      std::string err;
-      if (!cb.render_frame(step, cam, ui_list, rgba, err)) {
-        std::fprintf(stderr, "carview(%s): GPU render_offscreen failed: %s\n", game_id.c_str(), err.c_str());
+      if (!capture_headless_shot(cfg, renderer, game_id, badge, fb_w, fb_h, step, effective_out, shots_written,
+                                 multi_shot, cb, cam_lock ? &locked_view : nullptr)) {
         return 1;
       }
-      const fs::path png_path = format_indexed_png(effective_out, shots_written, multi_shot);
-      if (!write_rgba_png(png_path, fb_w, fb_h, rgba, err)) {
-        std::fprintf(stderr, "carview(%s): %s\n", game_id.c_str(), err.c_str());
-        return 1;
-      }
-      if (!cfg.dump_ui_tree_dir.empty() && !cam.hide_hud) {
-        fs::path ui_json_p, mask_png_p;
-        const bool map_open = cb.get_ui_screen && cb.get_ui_screen() == MultiGameUiScreen::kMapOrSeason;
-        write_ui_artifacts_if_requested(renderer, cfg.dump_ui_tree_dir, png_path.stem().string(), uint64_t(step), fb_w,
-                                        fb_h, ui_list, text_nodes, map_open, ui_json_p, mask_png_p);
-      }
-      std::printf("[%s] gpu-wrote %s (%ux%u, t=%.2fs, ui_items=%zu, photo=%d)\n", badge.c_str(),
-                  png_path.string().c_str(), fb_w, fb_h, double(step) * drive::Vehicle::kStep, ui_list.items().size(),
-                  cfg.photo_mode ? 1 : 0);
       ++shots_written;
       next_shot_step += std::max(1, int(std::round(shot_every / drive::Vehicle::kStep)));
     }
@@ -395,6 +513,7 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
   if (!cfg.export_profile_out.empty() && cb.export_profile) {
     cb.export_profile(cfg.export_profile_out);
   }
+  write_audit_if_requested(cfg, badge);
   return 0;
 }
 
@@ -479,24 +598,12 @@ void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u
 }
 
 void apply_fh2_retail_render_calibration(const DriveConfig& cfg, const world::TodState& tod_state, PostSettings& ps) {
-  if (!cfg.parity_retail || cfg.exposure_given > 0.0) return;
+  if (cfg.exposure_given > 0.0) return;
   const float lights = std::clamp(tod_state.switch_on_lights, 0.0f, 1.0f);
   if (lights <= 0.05f) return;
-  // Calibrated retail FH2 twilight/night exposure (keeps foreground road/car balanced while
-  // letting lifted night sky_gain, moonlight hemisphere, and xenon headlights match Xbox 360).
   ps.auto_exposure = false;
   ps.exposure = 1.20f;
   ps.bloom_scale *= 0.85f;
-}
-
-std::array<float, 3> resolve_fh2_retail_paint(const shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
-                                              std::string_view media_name, std::array<float, 3> fallback) {
-  (void)mirror;
-  (void)has_mirror;
-  const std::string lower = shift::core::lower_ascii(media_name);
-  if (lower == "aud_r8plus_13") return {0.78f, 0.17f, 0.02f};
-  if (lower == "lot_2eleven_09") return {0.82f, 0.14f, 0.015f};
-  return fallback;
 }
 
 void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
@@ -515,13 +622,8 @@ void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirr
   }
 }
 
-int score_car_body_atlas(std::string_view base, std::string_view media_name, bool loaded_lod0) {
+int score_car_body_atlas(std::string_view base, std::string_view /*media_name*/, bool loaded_lod0) {
   const bool is_lod0_tex = (base.find("lod0") != std::string_view::npos);
-  const std::string mlo = shift::core::lower_ascii(media_name);
-  if (mlo == "lot_2eleven_09") {
-    if (base == "nodamageblack_lod0.xds") return loaded_lod0 ? 130 : 95;
-    if (base == "nodamageblack.xds") return loaded_lod0 ? 95 : 130;
-  }
   if (base == "nodamage_lod0.xds") return loaded_lod0 ? 110 : 80;
   if (base == "nodamage.xds") return loaded_lod0 ? 85 : 110;
   if (base.find("nodamage_lod0") != std::string_view::npos) return loaded_lod0 ? 100 : 75;
@@ -534,37 +636,6 @@ int score_car_body_atlas(std::string_view base, std::string_view media_name, boo
     return (is_lod0_tex == loaded_lod0) ? 55 : 40;
   }
   return 0;
-}
-
-void append_fh2_ui_anchor_nodes(MultiGameUiScreen screen, uint32_t fb_w, uint32_t fb_h, double speed_disp, int gear,
-                                const std::string& car_label, const std::string& hub_name,
-                                std::vector<Fh1UiTextNode>& out_nodes) {
-  const float sx = float(fb_w) / 1280.0f;
-  const float sy = float(fb_h) / 720.0f;
-  auto box = [sx, sy](float x0, float y0, float x1, float y1) -> std::array<float, 4> {
-    return {x0 * sx, y0 * sy, x1 * sx, y1 * sy};
-  };
-  if (screen == MultiGameUiScreen::kPause) {
-    out_nodes.push_back(
-        {"pause/top_bar", car_label, box(76.0f, 36.0f, 1204.0f, 70.0f), true, "anth_925_pause_menu_firstpass"});
-    out_nodes.push_back(
-        {"pause/tabs", "HOME", box(174.0f, 114.0f, 690.0f, 156.0f), true, "anth_925_pause_menu_firstpass"});
-    out_nodes.push_back(
-        {"pause/tile_grid", "WORLD MAP", box(160.0f, 168.0f, 1104.0f, 546.0f), true, "anth_925_pause_menu_firstpass"});
-    out_nodes.push_back(
-        {"pause/footer", "Select / Resume", box(64.0f, 654.0f, 250.0f, 684.0f), true, "anth_925_pause_menu_firstpass"});
-  } else if (screen == MultiGameUiScreen::kMapOrSeason) {
-    out_nodes.push_back({"map/top_bar", car_label, box(76.0f, 36.0f, 1204.0f, 70.0f), true, "h_map"});
-    out_nodes.push_back({"map/viewport", hub_name, box(0.0f, 0.0f, 1280.0f, 720.0f), true, "h_map"});
-    out_nodes.push_back({"map/footer", "Set Route / Exit Map", box(64.0f, 654.0f, 360.0f, 684.0f), true, "h_map"});
-  } else {
-    char spd_buf[16];
-    std::snprintf(spd_buf, sizeof(spd_buf), "%03d", std::clamp(int(std::lround(speed_disp)), 0, 999));
-    out_nodes.push_back({"hud/tachometer", spd_buf, box(1018.0f, 522.0f, 1212.0f, 704.0f), true, "947_hud"});
-    out_nodes.push_back(
-        {"hud/gear", std::to_string(std::max(1, gear)), box(1072.0f, 588.0f, 1094.0f, 626.0f), true, "947_hud"});
-    out_nodes.push_back({"hud/minimap", hub_name, box(64.0f, 488.0f, 266.0f, 694.0f), true, "947_hud"});
-  }
 }
 
 }  // namespace carview

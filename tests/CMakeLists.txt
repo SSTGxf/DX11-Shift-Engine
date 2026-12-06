@@ -875,4 +875,17 @@ if(SHIFT_BUILD_CARVIEW)
     target_compile_options(fh2_road_gameplay_test PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME fh2_road_gameplay_test COMMAND fh2_road_gameplay_test)
+
+  add_executable(parity_v2_tooling_tests parity_v2_tooling_tests.cpp
+    ../apps/carview/multi_game_preset_config.cpp
+    ../apps/carview/multi_game_asset_audit.cpp
+    ../apps/carview/ui4_tree_export.cpp)
+  target_include_directories(parity_v2_tooling_tests PRIVATE ../apps/carview)
+  target_link_libraries(parity_v2_tooling_tests PRIVATE carview_render carview_hud shift_core shift_ui shift_world)
+  if(MSVC)
+    target_compile_options(parity_v2_tooling_tests PRIVATE /W4)
+  else()
+    target_compile_options(parity_v2_tooling_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME parity_v2_tooling_tests COMMAND parity_v2_tooling_tests)
 endif()

@@ -39,6 +39,7 @@
 #include "games/fm4/fm4_career.h"
 #include "games/fm4/fm4_module.h"
 #include "minimap_hud.h"
+#include "multi_game_asset_audit.h"
 #include "multi_game_audio_host.h"
 #include "multi_game_cameras.h"
 #include "multi_game_controls.h"
@@ -59,6 +60,7 @@
 #include "telemetry_hud.h"
 #include "ui.h"
 #include "ui4_gpu_bridge.h"
+#include "ui4_tree_export.h"
 #include "wave_d_physics_bridge.h"
 #include "world/material_profile.h"
 #include "world/sky_lighting.h"
@@ -3310,8 +3312,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   }
 
   // 4. Initialize real hardware GPU Renderer (Vulkan 1.3 / DX12) + MultiGameGpuHost + UI4 DigitalGauge host.
-  const uint32_t fb_w = (cfg.parity_retail && !cfg.size_given) ? 1280u : std::clamp(cfg.width, 320u, 3840u);
-  const uint32_t fb_h = (cfg.parity_retail && !cfg.size_given) ? 720u : std::clamp(cfg.height, 180u, 2160u);
+  reset_multi_game_asset_audit(game_id);
+  const uint32_t fb_w = std::clamp(cfg.width, 320u, 3840u);
+  const uint32_t fb_h = std::clamp(cfg.height, 180u, 2160u);
 
   struct SdlWindowGuard {
     SDL_Window* win = nullptr;
@@ -3356,11 +3359,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   if (!cfg.cli_scale_explicit && ropts.graphics.render_height == 0u) {
     ropts.graphics.scale = 0;  // 1:1 native window / offscreen capture resolution
   }
-  if (!cfg.cli_ssao_explicit) {
-    ropts.graphics.ssao = cfg.parity_retail ? modern::SsaoQuality::kOff : modern::SsaoQuality::kHigh;
+  if (!cfg.cli_ssao_explicit && cfg.graphics_preset != "retail_360") {
+    ropts.graphics.ssao = modern::SsaoQuality::kHigh;
   }
-  if (!cfg.cli_sscs_explicit) {
-    ropts.graphics.contact_shadows = cfg.parity_retail ? modern::ContactShadows::kOff : modern::ContactShadows::kHigh;
+  if (!cfg.cli_sscs_explicit && cfg.graphics_preset != "retail_360") {
+    ropts.graphics.contact_shadows = modern::ContactShadows::kHigh;
   }
   if (!cfg.cli_aa_explicit) {
     ropts.graphics.aa = modern::AaMode::kFxaaWorld;
@@ -3770,7 +3773,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   }
   drive::CarParams player_stock_params = base_params;
   sync_tuning_defaults_from_car_params(player_stock_params, tuning);
-  if ((is_fh2 && !cfg.parity_retail) || is_fm3 || is_fm4) {
+  if (is_fh2 || is_fm3 || is_fm4) {
     drive::apply_motorsport_tuning_to_params(tuning, base_params);
   }
 
@@ -3862,13 +3865,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   for (size_t i = 0; i < total_cars; ++i) {
     drive::CarParams veh_params = base_params;
     if (i == 0) {
-      car_paints[i] =
-          has_livery_base_paint
-              ? livery_base_paint
-              : (is_fh2 && cfg.parity_retail
-                     ? resolve_fh2_retail_paint(fh2_retail_mirror, have_fh2_retail_mirror, car_stats.media_name,
-                                                mat_profile.default_hero_paint)
-                     : resolve_oem_paint_for_car(catalog.get(), car_stats.media_name, mat_profile.default_hero_paint));
+      car_paints[i] = has_livery_base_paint ? livery_base_paint
+                                            : resolve_oem_paint_for_car(catalog.get(), car_stats.media_name,
+                                                                        mat_profile.default_hero_paint);
       car_half_extents[i] = player_build_det.half_extents;
       car_offroad_front_grip[i] = player_offroad_front_grip;
       car_offroad_rear_grip[i] = player_offroad_rear_grip;
@@ -4228,7 +4227,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (dr.active) min_road_y = std::min(min_road_y, dr.position.y);
     }
     const float sea_level_y = std::min(-0.6f, float(min_road_y) - 2.4f);
-    gpu_host.set_ocean_plane(!(cfg.parity_retail && player_gy > 15.0), sea_level_y, {0.04f, 0.24f, 0.42f});
+    gpu_host.set_ocean_plane(player_gy <= 15.0, sea_level_y, {0.04f, 0.24f, 0.42f});
 
     if (log_startup) {
       std::printf("[FH2] post-zones: loaded=%zu active=%s\n", backend->post_zone_count(),
@@ -7331,7 +7330,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         gpu_host.set_bonus_boards(visible_boards);
 
         // Publish animated Horizon festival sail-banners & live Showcase rival prop (FH2-24).
-        if (has_festival_anchor && !cfg.parity_retail) {
+        if (has_festival_anchor) {
           const auto banners = shift::games::fh2::build_festival_banners(
               festival_anchor, festival_anchor_heading, float(vfx_time), 8u);
           std::vector<FestivalBannerGpuPose> gpu_banners;
@@ -8219,7 +8218,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         ov.banner_accent = ui::rgba(250, 184, 28, 255);
       } else {
         std::string hub_lbl;
-        if (!cfg.parity_retail && find_fh2_nearby_festival_or_hub(ppos.x, ppos.z, hub_lbl)) {
+        if (find_fh2_nearby_festival_or_hub(ppos.x, ppos.z, hub_lbl)) {
           ov.show_banner = true;
           ov.banner_top_right = false;
           ov.banner_title = "PRESS X TO ENTER HORIZON FESTIVAL";
@@ -10422,10 +10421,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                   racing_line, mm_cars, total_cars, tel_page, is_fh2, active_fh2_hub_name(), badge, active_car_label,
                   display_track_label, gpu_label, cam.cam_name, radio_line, audio_host.active_vo_subtitle(),
                   career_line, mode_ov, fb_w, fb_h, cfg.metric_units, out_ui, is_fh2 ? &fh2_mctx : nullptr);
-    const double spd_disp = std::fabs(vehicles[0]->speed()) * (cfg.metric_units ? 3.6 : 2.236936);
-    append_fh2_ui_anchor_nodes(ui4_host.active_screen(), fb_w, fb_h, spd_disp, vehicles[0]->gear(),
-                               is_fh2 ? fh2_mctx.car_name : active_car_label,
-                               is_fh2 ? fh2_mctx.hub_name : active_fh2_hub_name(), out_nodes);
+    export_real_ui4_nodes(out_ui.items(), ui4_host.active_scene_name(), fb_w, fb_h, out_nodes);
   };
   parity_cb.render_frame = [&](int step, const MultiGameParityFrame& cam, const ui::List& ui_items,
                                std::vector<uint8_t>& out_rgba, std::string& rerr) -> bool {

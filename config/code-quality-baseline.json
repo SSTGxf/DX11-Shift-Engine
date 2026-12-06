@@ -72,8 +72,8 @@
       "duplicate_helpers": 1
     },
     "apps/carview/drive_cli.cpp": {
-      "max_loc": 1259,
-      "max_func_loc": 903
+      "max_loc": 1244,
+      "max_func_loc": 887
     },
     "apps/carview/drive_cli.h": {
       "max_includes": 17
@@ -308,8 +308,8 @@
       "max_func_loc": 314
     },
     "apps/carview/multi_game_boot.cpp": {
-      "max_loc": 10478,
-      "max_func_loc": 7690,
+      "max_loc": 10474,
+      "max_func_loc": 7684,
       "max_capture_lambda_loc": 793,
       "max_nesting": 9,
       "duplicate_helpers": 3

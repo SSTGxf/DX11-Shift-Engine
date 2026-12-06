@@ -28,6 +28,15 @@ p6_audio_max_oct_band_db = 3.0
 p6_audio_centroid_err_pct = 15.0
 p6_audio_min_score = 90.0
 
+[tiers]
+tier0_cap_pct = 15.0
+tier1_cap_pct = 40.0
+tier1_max_car_flip_pct = 0.15
+tier1_max_world_flip_pct = 0.30
+tier1_min_cars_swept = 24
+tier1_require_live_audio_tap = true
+tier1_require_real_ui4_tree = true
+
 [games.fh1]
 name = "Forza Horizon (2012)"
 title_id = "4D5309C9"

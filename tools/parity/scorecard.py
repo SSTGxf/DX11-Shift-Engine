@@ -571,6 +571,94 @@ def evaluate_pillar_gate(pillar_key: str, pillar: dict[str, Any], gates: dict[st
     return None, "unknown_pillar"
 
 
+def evaluate_tiers(
+    game: str,
+    pillars: dict[str, Any],
+    raw_archival_pct: float,
+    tiers_cfg: dict[str, Any],
+    ftue_smoke: dict[str, Any] | None,
+    flicker: dict[str, Any] | None,
+    asset_audit: dict[str, Any] | None,
+    audio_raw: dict[str, Any] | None,
+    ui_raw: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Lexicographic Tier-0 / Tier-1 / Tier-2 gating preventing vanity scores on unplayable builds."""
+    tier0_reasons: list[str] = []
+    tier1_reasons: list[str] = []
+
+    # Tier 0 — Boot & Playability
+    if not ftue_smoke or not bool(ftue_smoke.get("boot_flow_passed", False)):
+        tier0_reasons.append("boot_flow_unverified_or_failed (no Splash->Title->Loading->Playable smoke)")
+    if ftue_smoke and int(ftue_smoke.get("crashes", 0)) > 0:
+        tier0_reasons.append(f"live_smoke_crashes={ftue_smoke.get('crashes')}")
+    p1 = pillars.get("p1_coverage", {})
+    unwired_files = p1.get("staged_unwired_files") or []
+    target_prefix = f"games/{game}/"
+    target_unwired = [f for f in unwired_files if str(f).replace("\\", "/").startswith(target_prefix)]
+    if target_unwired:
+        tier0_reasons.append(f"target_staged_unwired_tus={len(target_unwired)}")
+    tier0_passed = len(tier0_reasons) == 0
+
+    # Tier 1 — Stability & Integrity (Flicker, Asset Integrity, Live Audio Tap, Real UI4 Tree)
+    max_car_flip = float(tiers_cfg.get("tier1_max_car_flip_pct", 0.15))
+    max_world_flip = float(tiers_cfg.get("tier1_max_world_flip_pct", 0.30))
+    if not flicker:
+        tier1_reasons.append("flicker_parity_missing (no 60f temporal burst check)")
+    elif not bool(flicker.get("passed", False)):
+        tier1_reasons.append(
+            f"flicker_failed (car_flip={flicker.get('car_roi_flip_rate_pct')}%<={max_car_flip}%, "
+            f"world_flip={flicker.get('world_roi_flip_rate_pct')}%<={max_world_flip}%, "
+            f"spikes={flicker.get('lod_pop_spikes')})"
+        )
+
+    min_cars = int(tiers_cfg.get("tier1_min_cars_swept", 24))
+    if not asset_audit:
+        tier1_reasons.append("asset_audit_missing (no multi-car integrity sweep)")
+    else:
+        swept = int(asset_audit.get("cars_swept", asset_audit.get("cars_audited", 0)))
+        if swept < min_cars:
+            tier1_reasons.append(f"cars_swept={swept}<{min_cars}")
+        if not bool(asset_audit.get("passed", False)):
+            tier1_reasons.append(
+                f"asset_audit_failed (overlaps={asset_audit.get('car_upgrade_part_overlap_count')}, "
+                f"fallback_tex={asset_audit.get('car_fallback_texture_count')}, "
+                f"dropped_world={asset_audit.get('world_textures_dropped_by_cap')}, "
+                f"unswizzled={asset_audit.get('world_unswizzled_xds_uploads')})"
+            )
+
+    if bool(tiers_cfg.get("tier1_require_live_audio_tap", True)):
+        if not audio_raw or audio_raw.get("capture_source") != "live_sdl_tap":
+            tier1_reasons.append("audio_not_live_sdl_tap (offline-only audio bypass)")
+
+    if bool(tiers_cfg.get("tier1_require_real_ui4_tree", True)):
+        if ui_raw and bool(ui_raw.get("synthetic_ui_anchors", False)):
+            tier1_reasons.append("ui_uses_synthetic_anchors")
+
+    tier1_passed = len(tier1_reasons) == 0
+
+    tier0_cap = float(tiers_cfg.get("tier0_cap_pct", 15.0))
+    tier1_cap = float(tiers_cfg.get("tier1_cap_pct", 40.0))
+    if not tier0_passed:
+        verdict = "UNPLAYABLE"
+        headline_pct = min(raw_archival_pct, tier0_cap)
+    elif not tier1_passed:
+        verdict = "BROKEN_STABILITY"
+        headline_pct = min(raw_archival_pct, tier1_cap)
+    else:
+        verdict = "TIER2_ELIGIBLE"
+        headline_pct = raw_archival_pct
+
+    return {
+        "verdict": verdict,
+        "headline_pct": round(headline_pct, 2),
+        "raw_archival_pct": round(raw_archival_pct, 2),
+        "tier0_passed": tier0_passed,
+        "tier0_reasons": tier0_reasons,
+        "tier1_passed": tier1_passed,
+        "tier1_reasons": tier1_reasons,
+    }
+
+
 def render_html(scorecard: dict[str, Any], out_html: Path) -> None:
     out_html.parent.mkdir(parents=True, exist_ok=True)
     pillars = scorecard["pillars"]
@@ -629,9 +717,22 @@ def render_html(scorecard: dict[str, Any], out_html: Path) -> None:
         )
 
     p2 = pillars["p2_code_trace"]
-    gate_summary_color = "#22c55e" if gates_ok else "#ef4444"
-    gate_summary_text = "ALL MEASURED GATES PASS" if gates_ok else "GATES FAILING"
+    tier_info = scorecard.get("tiers", {})
+    verdict = tier_info.get("verdict", "UNPLAYABLE")
+    headline = float(tier_info.get("headline_pct", archival))
+    gate_summary_color = "#22c55e" if (gates_ok and verdict == "TIER2_ELIGIBLE") else "#ef4444"
+    gate_summary_text = f"{verdict} ({headline:.1f}%)"
     p2_card_val = f"{p2.get('verified', 0)}v + {p2.get('partial', 0)}p / {p2.get('contracts_total', p2.get('inventory_denominator', 0))}"
+
+    tier_block = ""
+    if tier_info:
+        t0 = "PASS" if tier_info.get("tier0_passed") else "FAIL: " + "; ".join(tier_info.get("tier0_reasons", []))
+        t1 = "PASS" if tier_info.get("tier1_passed") else "FAIL: " + "; ".join(tier_info.get("tier1_reasons", []))
+        tier_block = (
+            "<h2>Lexicographic Playability &amp; Stability Tiers</h2>"
+            f"<p><strong>Tier 0 (Boot &amp; Playability):</strong> <code>{html.escape(t0)}</code></p>"
+            f"<p><strong>Tier 1 (Stability &amp; Integrity):</strong> <code>{html.escape(t1)}</code></p>"
+        )
 
     doc = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>SPVA Parity Dashboard — {html.escape(scorecard['game'].upper())}</title>
@@ -656,11 +757,12 @@ code {{ background:#1e293b; padding:2px 6px; border-radius:4px; font-size:12px; 
 <h1>Shift Parity Verification Architecture — {html.escape(scorecard['name'])}</h1>
 <p>Generated {html.escape(scorecard['generated_at'])} · Oracle: <code>{html.escape(scorecard['oracle_kind'])}</code></p>
 <div class="kpi">
-  <div class="card"><div>Archival Parity (All 6 Pillars)</div><div class="big">{archival:.2f}%</div></div>
+  <div class="card"><div>Playability-Gated Headline</div><div class="big" style="color:{gate_summary_color}">{headline:.2f}%</div><div class="sub">Raw 6-pillar: {archival:.2f}%</div></div>
   <div class="card"><div>Measured Pillars Average</div><div class="big">{overall:.2f}%</div></div>
-  <div class="card"><div>P2 Subsystem Contracts</div><div class="big">{p2_card_val}</div><div class="sub">{p2.get('missing', 0)} missing · {len(p2.get('invalid_entries', []))} invalid</div></div>
-  <div class="card"><div>Release Gate Status</div><div class="big" style="color:{gate_summary_color};font-size:20px">{gate_summary_text}</div></div>
+  <div class="card"><div>P2 Subsystem Contracts</div><div class="big">{p2_card_val}</div><div class="sub">{p2.get('missing', 0)} missing · inv {p2.get('inventory_coverage_pct', 0.0):.2f}%</div></div>
+  <div class="card"><div>Build Verdict</div><div class="big" style="color:{gate_summary_color};font-size:20px">{gate_summary_text}</div></div>
 </div>
+{tier_block}
 <table>
   <thead><tr><th>Pillar</th><th>Status &amp; Gate</th><th>Progress</th><th class="num">Score</th></tr></thead>
   <tbody>{''.join(rows)}</tbody>
@@ -837,6 +939,48 @@ def run_self_test() -> int:
         f"p3_indep_gate_fail={p3_fail}, p5_nobox_fail={p5_fail_nobox}, p6_low_env_fail={p6_fail_env}, "
         f"fh1_contracts={fh1_p2['verified']}v+{fh1_p2['partial']}p/{fh1_p2['contracts_total']} ({fh1_p2['score_pct']}%)"
     )
+    # 5. Lexicographic Tier Gating: 81.77% raw MUST be capped at <=15% when Tier 0 fails and <=40% when Tier 1 fails!
+    tiers_cfg = reg.get("tiers", {})
+    t_unplayable = evaluate_tiers(
+        "fh2",
+        {"p1_coverage": {"staged_unwired_files": []}},
+        81.77,
+        tiers_cfg,
+        ftue_smoke=None,
+        flicker=None,
+        asset_audit=None,
+        audio_raw=None,
+        ui_raw=None,
+    )
+    assert t_unplayable["verdict"] == "UNPLAYABLE" and t_unplayable["headline_pct"] <= 15.0, t_unplayable
+
+    t_flicker = evaluate_tiers(
+        "fh2",
+        {"p1_coverage": {"staged_unwired_files": []}},
+        81.77,
+        tiers_cfg,
+        ftue_smoke={"boot_flow_passed": True, "crashes": 0},
+        flicker={"passed": False, "car_roi_flip_rate_pct": 12.5},
+        asset_audit={"passed": True, "cars_swept": 24},
+        audio_raw={"capture_source": "live_sdl_tap"},
+        ui_raw={"synthetic_ui_anchors": False},
+    )
+    assert t_flicker["verdict"] == "BROKEN_STABILITY" and t_flicker["headline_pct"] <= 40.0, t_flicker
+
+    t_ok = evaluate_tiers(
+        "fh2",
+        {"p1_coverage": {"staged_unwired_files": []}},
+        92.5,
+        tiers_cfg,
+        ftue_smoke={"boot_flow_passed": True, "crashes": 0},
+        flicker={"passed": True, "car_roi_flip_rate_pct": 0.04},
+        asset_audit={"passed": True, "cars_swept": 24},
+        audio_raw={"capture_source": "live_sdl_tap"},
+        ui_raw={"synthetic_ui_anchors": False},
+    )
+    assert t_ok["verdict"] == "TIER2_ELIGIBLE" and t_ok["headline_pct"] == 92.5, t_ok
+
+    print("scorecard self-test: PASSED")
     return 0
 
 
@@ -862,10 +1006,15 @@ def main() -> None:
     pdir = ROOT / "parity" / args.game
     p1 = load_json_if(pdir / "coverage.json")
     p2 = compute_code_trace(args.game, cfg)
+    inv_den = max(1, int(p2.get("ghidra_named_funcs") or p2.get("inventory_denominator") or 1))
+    p2["inventory_coverage_pct"] = round(100.0 * float(p2.get("verified", 0)) / float(inv_den), 2)
     p3 = load_json_if(pdir / "physics_gameplay.json")
     p4 = load_json_if(pdir / "render_parity.json")
     p5 = load_json_if(pdir / "ui_parity.json")
     p6 = load_json_if(pdir / "audio_parity.json")
+    ftue_smoke = load_json_if(pdir / "ftue_smoke.json")
+    flicker = load_json_if(pdir / "flicker_parity.json")
+    asset_audit = load_json_if(pdir / "asset_audit.json")
 
     keep_fields = (
         "subscores",
@@ -947,17 +1096,33 @@ def main() -> None:
                 if not gp:
                     failed_gates.append(f"{k} ({gdetail})")
 
-    overall_gates_passed = bool(measured_gate_results) and all(measured_gate_results)
+    tiers_cfg = reg.get("tiers", {})
+    tier_info = evaluate_tiers(
+        args.game, pillars, archival_sum, tiers_cfg, ftue_smoke, flicker, asset_audit, p6, p5
+    )
+    overall_gates_passed = (
+        bool(measured_gate_results)
+        and all(measured_gate_results)
+        and tier_info["tier0_passed"]
+        and tier_info["tier1_passed"]
+    )
+    if not tier_info["tier0_passed"]:
+        failed_gates.append("tier0 (" + "; ".join(tier_info["tier0_reasons"]) + ")")
+    if not tier_info["tier1_passed"]:
+        failed_gates.append("tier1 (" + "; ".join(tier_info["tier1_reasons"]) + ")")
 
     scorecard = {
         "game": args.game,
         "name": cfg["name"],
         "oracle_kind": cfg.get("oracle_kind", ""),
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "verdict": tier_info["verdict"],
+        "headline_pct": tier_info["headline_pct"],
         "overall_archival_pct": round(archival_sum, 2),
         "overall_measured_pct": round(meas_num / meas_den, 2) if meas_den > 0 else 0.0,
         "overall_gates_passed": overall_gates_passed,
         "failed_gates": failed_gates,
+        "tiers": tier_info,
         "weights": weights,
         "gates": gates,
         "pillars": pillars,
@@ -969,10 +1134,10 @@ def main() -> None:
     out_html = ROOT / ".local" / "truth" / args.game / "reports" / "latest" / "index.html"
     render_html(scorecard, out_html)
 
-    print(f"=== SPVA Scorecard ({args.game}) ===")
-    print(f"  Archival Parity (6 pillars): {scorecard['overall_archival_pct']:.2f}%")
-    print(f"  Measured Pillars Average:    {scorecard['overall_measured_pct']:.2f}%")
-    print(f"  Gates Passed (measured):     {overall_gates_passed}")
+    print(f"=== SPVA Scorecard v2 ({args.game}) ===")
+    print(f"  Build Verdict:               {tier_info['verdict']} (Headline: {tier_info['headline_pct']:.2f}%)")
+    print(f"  Raw 6-Pillar Average:        {scorecard['overall_archival_pct']:.2f}% (Tier 0={'PASS' if tier_info['tier0_passed'] else 'FAIL'}, Tier 1={'PASS' if tier_info['tier1_passed'] else 'FAIL'})")
+    print(f"  Gates Passed (all tiers):    {overall_gates_passed}")
     for k, p in pillars.items():
         g_str = "PASS" if p["gate_passed"] is True else ("FAIL" if p["gate_passed"] is False else "-")
         sc_str = f"{p['score_pct']:.2f}%" if p["score_pct"] is not None else "-"
