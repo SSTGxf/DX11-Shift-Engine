@@ -15,6 +15,7 @@
 
 #include "fh1data/db_car_specs.h"
 #include "fh1data/db_event_specs.h"
+#include "fh1data/db_new_profile_template.h"
 #include "fh1data/db_upgrade_catalog.h"
 #include "fh1data/db_world_livery_catalog.h"
 #include "fh1data/stringtables.h"
@@ -105,6 +106,7 @@ struct DbParityTables {
   DbEventSpecs event_specs;
   DbUpgradeCatalog upgrade_catalog;
   DbWorldLiveryCatalog world_livery_catalog;
+  DbNewProfileTemplate new_profile_template;
 
   // Merges overlay/TU/DLC rows by primary key (later entries replace matching IDs).
   void merge_from(const DbParityTables& overlay);

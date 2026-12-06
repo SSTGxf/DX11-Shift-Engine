@@ -7,7 +7,9 @@
 // - physics.tyre_curves (TyreCurves::blend & slip-curve response)
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -21,8 +23,13 @@
 #include "drive/cameras.h"
 #include "drive/vehicle.h"
 #include "fh1data/car_recording.h"
+#include "fh1data/collision.h"
 #include "fh1data/db_parity_tables.h"
 #include "fh1data/ui_overlay.h"
+#include "fh1data/xml_audio_tuning.h"
+#include "fh1data/xml_effects.h"
+#include "fh1data/xml_gamemode_flow.h"
+#include "fh1data/xml_surface_physics.h"
 #include "world/sky_lighting.h"
 
 namespace {
@@ -317,7 +324,11 @@ void test_db_parity_extended_loaders() {
       "CamFollowLowTargetYOffset REAL, CamFollowHighHeightOffset REAL, CamFollowHighRadiusOffset REAL, "
       "CamFollowHighTargetYOffset REAL);"
       "INSERT INTO CameraOverrides VALUES (1544, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6);"
-      "CREATE TABLE VersionInfo (database_version INTEGER); INSERT INTO VersionInfo VALUES (42);";
+      "CREATE TABLE VersionInfo (database_version INTEGER); INSERT INTO VersionInfo VALUES (42);"
+      "CREATE TABLE NewProfile_CarExperienceUnlocks (CarID INTEGER); INSERT INTO NewProfile_CarExperienceUnlocks "
+      "VALUES (309);"
+      "CREATE TABLE NewProfile_LastUsedGarageId (LastUsedGarageId INTEGER); INSERT INTO NewProfile_LastUsedGarageId "
+      "VALUES (7);";
 
   fh1::DbParityTables tables;
   std::string err;
@@ -339,6 +350,191 @@ void test_db_parity_extended_loaders() {
   check(cam_ovr != nullptr && std::fabs(cam_ovr->follow_low_height - 0.1f) < 1e-3f &&
             tables.world_livery_catalog.database_version == 42,
         "CameraOverrides and VersionInfo load cleanly");
+  check(tables.new_profile_template.has_last_used_garage_id && tables.new_profile_template.last_used_garage_id == 7 &&
+            tables.new_profile_template.car_experience_unlocks.size() == 1 &&
+            tables.new_profile_template.car_experience_unlocks[0] == 309,
+        "NewProfile_* template tables load default unlocks and last-used garage ID");
+}
+
+void write_be32(std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+  buf[off + 0] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+  buf[off + 1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+  buf[off + 2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+  buf[off + 3] = static_cast<uint8_t>(v & 0xFFu);
+}
+
+void write_bef32(std::vector<uint8_t>& buf, size_t off, float f) {
+  uint32_t bits = 0;
+  std::memcpy(&bits, &f, sizeof(bits));
+  write_be32(buf, off, bits);
+}
+
+void test_fiz_hend3n_normals() {
+  const auto ny = fh1::decode_hend3n(0x001FF800u);  // (0, +1023, 0)
+  check(std::fabs(ny[0]) < 1e-4f && std::fabs(ny[1] - 1.0f) < 1e-4f && std::fabs(ny[2]) < 1e-4f,
+        "decode_hend3n decodes +Y unit normal");
+  const auto nx = fh1::decode_hend3n(0x000003FFu);  // (+1023, 0, 0)
+  check(std::fabs(nx[0] - 1.0f) < 1e-4f && std::fabs(nx[1]) < 1e-4f && std::fabs(nx[2]) < 1e-4f,
+        "decode_hend3n decodes +X unit normal");
+  const auto nz = fh1::decode_hend3n(0x7FC00000u);  // (0, 0, +511)
+  check(std::fabs(nz[0]) < 1e-4f && std::fabs(nz[1]) < 1e-4f && std::fabs(nz[2] - 1.0f) < 1e-4f,
+        "decode_hend3n decodes +Z unit normal");
+
+  // Real Colorado 0.fiz road normal (0x011FF7F5) and vertical wall normal (0x568002F0).
+  const auto road = fh1::decode_hend3n(0x011FF7F5u);
+  const float road_len = std::sqrt(road[0] * road[0] + road[1] * road[1] + road[2] * road[2]);
+  check(std::fabs(road_len - 1.0f) < 0.01f && road[1] > 0.99f, "decode_hend3n matches Colorado road normal");
+  const auto wall = fh1::decode_hend3n(0x568002F0u);
+  const float wall_len = std::sqrt(wall[0] * wall[0] + wall[1] * wall[1] + wall[2] * wall[2]);
+  check(std::fabs(wall_len - 1.0f) < 0.01f && std::fabs(wall[1]) < 1e-4f && wall[0] > 0.7f && wall[2] > 0.65f,
+        "decode_hend3n matches Colorado vertical wall normal");
+
+  // Build synthetic v1 .fiz tile with 3 vertices, 1 triangle, and 1x1 grid.
+  constexpr uint32_t kVOff = 128;
+  constexpr uint32_t kTOff = kVOff + 3 * 16;
+  constexpr uint32_t kGOff = kTOff + 32;
+  constexpr uint32_t kCellOff = kGOff + 4;
+  constexpr uint32_t kBlockA = kCellOff + 4;
+  std::vector<uint8_t> fiz(32 + kBlockA, 0);
+  fiz[0] = 'f';
+  fiz[1] = 'i';
+  fiz[2] = 'z';
+  fiz[3] = ' ';
+  write_be32(fiz, 4, 1);
+  write_be32(fiz, 8, kBlockA);
+  write_be32(fiz, 32 + 0, 3);
+  write_be32(fiz, 32 + 4, 1);
+  write_be32(fiz, 32 + 8, kVOff);
+  write_be32(fiz, 32 + 12, kTOff);
+  write_be32(fiz, 32 + 16, 1);
+  write_be32(fiz, 32 + 20, 1);
+  write_be32(fiz, 32 + 56, kGOff);
+  for (uint32_t i = 0; i < 3; ++i) {
+    write_bef32(fiz, 32 + kVOff + i * 16 + 0, static_cast<float>(i));
+    write_be32(fiz, 32 + kVOff + i * 16 + 12, 0x011FF7F5u);
+  }
+  fiz[32 + kTOff + 2] = 0x80u;
+  write_be32(fiz, 32 + kTOff + 4, kVOff);
+  write_be32(fiz, 32 + kTOff + 8, kVOff + 16);
+  write_be32(fiz, 32 + kTOff + 12, kVOff + 32);
+  write_bef32(fiz, 32 + kTOff + 20, 1.0f);
+  write_be32(fiz, 32 + kGOff, kCellOff);
+  fiz[32 + kCellOff + 1] = 1;
+
+  fh1::FizTile tile;
+  std::string err;
+  check(fh1::parse_fiz(fiz, tile, &err), "parse_fiz decodes synthetic HEND3N tile");
+  check(tile.vertex_normals.size() == 3 && tile.vertex_normals[0][1] > 0.99f && tile.vertex_normals[2][1] > 0.99f,
+        "parse_fiz populates per-vertex HEND3N normals");
+}
+
+void test_xml_surface_and_effects_parsers() {
+  static constexpr const char* kSurfXml =
+      "<Root><SurfaceTypesList><SurfaceType value=\"Asphalt\"/><SurfaceType value=\"Dirt\"/></SurfaceTypesList>"
+      "<SurfaceCategories><Car/><HardWorld/><SoftWorld/></SurfaceCategories>"
+      "<CategoryToCategoryParams><Node Category0=\"Car\" Category1=\"HardWorld\" FrictionCoefficient=\"0.5\" "
+      "LowSpeedFrictionCoefficient=\"0.1\" Elasticity=\"-0.9\" "
+      "FrictionNoiseFreqScale=\"5.0\"/></CategoryToCategoryParams>"
+      "<CarWorldCollFricMods><CarUpAxisY0 value=\"0.2\"/><FrictionScale1 value=\"0.75\"/></CarWorldCollFricMods>"
+      "<SurfaceTypes><Asphalt Category=\"HardWorld\"><HeatTireScale value=\"1.1\"/>"
+      "<TCSFullEffectMultiplier value=\"0.85\"/><SurfaceNoiseTorqueScale value=\"0.4\"/>"
+      "<DebugColor><ColorRed value=\"200\"/><ColorGreen value=\"100\"/><ColorBlue value=\"50\"/><ColorAlpha "
+      "value=\"255\"/>"
+      "</DebugColor></Asphalt></SurfaceTypes></Root>";
+  fh1::SurfacePhysicsTable st;
+  check(fh1::parse_surface_physics_table(kSurfXml, st), "parse_surface_physics_table parses extended physics XML");
+  const auto* pair = fh1::find_surface_category_pair(st, "HardWorld", "Car");
+  check(pair != nullptr && pair->has_low_speed_friction && std::fabs(pair->elasticity + 0.9f) < 1e-3f &&
+            std::fabs(st.car_world_coll_mods.friction_scale1 - 0.75f) < 1e-3f && !st.surfaces.empty() &&
+            st.surfaces[0].debug_color[0] == 200 && std::fabs(st.surfaces[0].noise.torque_scale - 0.4f) < 1e-3f,
+        "SurfacePhysicsTable preserves categories, pairwise matrix, car mods, and surface noise/debug color");
+
+  static constexpr const char* kFxXml =
+      "<Effect Version=\"14\" budget=\"800\" lowerbudget=\"400\">"
+      "<TimeOfDayData startH=\"6\" startM=\"30\" endH=\"20\" endM=\"0\"/>"
+      "<EmitterProperties type=\"SuperSpray\"><Quantity value=\"200\" var=\"10\"/>"
+      "<Size valueX=\"0.02\" valueY=\"0.03\" maxValueX=\"0.05\"/><LockTo camera=\"0\"/></EmitterProperties>"
+      "<Behavior><Gravity strength=\"200\" decay=\"0\"/><Wind strength=\"5\" direction.x=\"1\" direction.y=\"0\"/>"
+      "<BubbleMotion><Amplitude value=\"0.5\" variation=\"0.1\"/></BubbleMotion></Behavior>"
+      "<Render><ParticleType value=\"BillboardedQuad\" dynamic_lighting=\"1\" max_screen_size=\"18\">"
+      "<Texture value=\"GR_Dirt_8X1_DIFF.xds\"/><Material><BlendType value=\"alpha\"/>"
+      "<RGBStart r=\"1\" g=\"0.9\" b=\"0.8\" a=\"1\"/><FadeOutFrom fadeOutFrom=\"0.5\"/></Material>"
+      "</ParticleType></Render></Effect>";
+  fh1::ParticleEffectSpec fx;
+  check(fh1::parse_particle_effect_xml(kFxXml, fx) && fx.version == 14 && fx.budget == 800 &&
+            fx.emitter_type == "SuperSpray" && fx.texture == "GR_Dirt_8X1_DIFF.xds" && fx.has_bubble_motion &&
+            std::fabs(fx.material.fade_out_from - 0.5f) < 1e-3f,
+        "parse_particle_effect_xml parses emitter, behavior, and render/material blocks");
+
+  static constexpr const char* kCompXml =
+      "<Composite><RepeatPeriod time=\"10\"/><Effect><EmitterName name=\"C0\"/>"
+      "<FileName name=\"AMB_DIRT_Fire_Base\"/><PosOffset v.x=\"1\" v.y=\"2\" v.z=\"3\" v.w=\"0\"/>"
+      "<StartOffset time=\"0\"/><FinishOffset time=\"1\"/></Effect></Composite>";
+  fh1::CompositeEffectSpec comp;
+  check(fh1::parse_composite_effect_xml(kCompXml, comp) && comp.effects.size() == 1 &&
+            comp.effects[0].file_name == "AMB_DIRT_Fire_Base",
+        "parse_composite_effect_xml parses composite sub-effects");
+
+  fh1::TrackSystemEffects tfx;
+  check(fh1::parse_track_effects_xml("<Track><SystemEffect file=\"Dust2\" system_name=\"Dust2\"/></Track>", tfx) &&
+            tfx.system_effects.size() == 1 && tfx.system_effects[0].system_name == "Dust2",
+        "parse_track_effects_xml parses SystemEffect bindings");
+}
+
+void test_xml_gamemode_and_audio_parsers() {
+  static constexpr const char* kGmXml =
+      "<StateGroup id=\"global\"><State id=\"reset_car_damage\"><Entry id=\"enter\" target=\".exit\"/>"
+      "<Exit id=\"exit\"/><Behaviour id=\"CResetCarDamage\" all_cars=\"true\" fade_duration=\"0.5\"/>"
+      "<RadioDJRequests><Festival enabled=\"true\" gameplayEvent=\"FestivalIntro\"/></RadioDJRequests>"
+      "</State></StateGroup>";
+  fh1::GamemodeStateGroup gm;
+  check(fh1::parse_gamemode_state_group_xml(kGmXml, gm) && gm.id == "global" && gm.states.size() == 1 &&
+            gm.states[0].behaviours.size() == 1 && gm.states[0].behaviours[0].id == "CResetCarDamage" &&
+            gm.states[0].radio_dj_rules.size() == 1 && gm.states[0].radio_dj_rules[0].is_festival,
+        "parse_gamemode_state_group_xml parses state transitions, behaviours, and RadioDJRequests");
+
+  static constexpr const char* kCsXml =
+      "<CutsceneManager><Cutscene name=\"RallyIntro\" Duration=\"12.5\" PlaybackMode=\"Once\">"
+      "<ActivityManager><Activity name=\"IntroAct\" type=\"Camera\"/></ActivityManager>"
+      "<Cams CutQueueType=\"FIFO\" NumCams=\"1\"><Cam Type=\"Animated\" StartCut=\"0\" duration=\"12.5\">"
+      "<Anim NumKeys=\"1\" PosAnimType=\"Spline\"><Key Time=\"0\" PosX=\"1\" PosY=\"2\" PosZ=\"3\" FOV=\"40\"/></Anim>"
+      "<PostEffectsAnim DOFMode=\"Simple\" NumKeys=\"1\"><Key Time=\"0\" Exposure=\"0.5\"/></PostEffectsAnim>"
+      "<FadeInOptions Duration=\"0.4\" Color.w=\"1\"/></Cam></Cams>"
+      "<Events><Event time=\"1.5\"><EventTrigger id=\"t0\" event=\"PlayVO\" snapToGround=\"true\"/></Event></Events>"
+      "</Cutscene></CutsceneManager>";
+  fh1::CutsceneManifest csm;
+  check(fh1::parse_cutscene_manifest_xml(kCsXml, csm) && csm.cutscenes.size() == 1 &&
+            csm.cutscenes[0].cams.size() == 1 && csm.cutscenes[0].cams[0].keys.size() == 1 &&
+            csm.cutscenes[0].cams[0].post_keys.size() == 1 && csm.cutscenes[0].event_triggers.size() == 1 &&
+            std::fabs(csm.cutscenes[0].event_triggers[0].event_time - 1.5f) < 1e-3f,
+        "parse_cutscene_manifest_xml parses cams, keys, post effects, and timed event triggers");
+
+  static constexpr const char* kEngXml =
+      "<Engine><EngineSettings audio_rpm_idle=\"800\" audio_rpm_redline=\"5777\" num_cylinders=\"8\"/>"
+      "<VolumeAdjustments EngineVolume=\"0.8\" BackfireVolume=\"0.6\"/>"
+      "<GlobalCarVolume><PhysicsCoeff RPM=\"0.1\" Throttle=\"0.9\"/>"
+      "<ThreePointCurve x0=\"0\" y0=\"0.68\" x1=\"0.5\" y1=\"0.8\" x2=\"1\" y2=\"1\"/></GlobalCarVolume>"
+      "<TrashDSP Active=\"1\" Cutoff1=\"200\"><Band1 effecttype=\"Tube\" overdrive=\"0.5\"/></TrashDSP></Engine>";
+  fh1::EngineAudioTuningSpec et;
+  check(fh1::parse_engine_audio_tuning_xml(kEngXml, et) && et.num_cylinders == 8 &&
+            std::fabs(et.audio_rpm_redline - 5777.0f) < 1e-2f && et.curves.size() == 1 && et.trash_bands.size() == 1,
+        "parse_engine_audio_tuning_xml parses EngineSettings, curves, and TrashDSP bands");
+
+  fh1::TireSurfaceAudioMap tmap;
+  check(fh1::parse_tire_surface_audio_xml(
+            "<Tires><SurfaceMap PhysicsSurface=\"Asphalt\" Lod1EventGroup=\"OnRoad\" SurfaceIndex=\"0\"/></Tires>",
+            tmap) &&
+            tmap.entries.size() == 1 && tmap.entries[0].physics_surface == "Asphalt",
+        "parse_tire_surface_audio_xml parses tire surface maps");
+
+  fh1::DialogueScriptCatalog dlg;
+  check(fh1::parse_dialogue_script_xml(
+            "<DialogueScript><Trigger id=\"BarnFind\"><Filename id=\"Dak_1\" soundbankIndex=\"485\"/></Trigger>"
+            "<TriggerZone name=\"Z0\" position.x=\"10\" position.z=\"20\" radius=\"50\" "
+            "maxMPH=\"120\"/></DialogueScript>",
+            dlg) &&
+            dlg.triggers.size() == 1 && dlg.triggers[0].filenames.size() == 1 && dlg.zones.size() == 1,
+        "parse_dialogue_script_xml parses dialogue triggers and zones");
 }
 
 }  // namespace
@@ -352,8 +548,11 @@ int main() {
   test_tyre_curves();
   test_ui_xml_parsers();
   test_db_parity_extended_loaders();
+  test_fiz_hend3n_normals();
+  test_xml_surface_and_effects_parsers();
+  test_xml_gamemode_and_audio_parsers();
   if (g_failures == 0) {
-    std::printf("fh1_contracts_tests: PASS (all 8 subsystem contract suites)\n");
+    std::printf("fh1_contracts_tests: PASS (all 11 subsystem contract suites)\n");
     return 0;
   }
   std::fprintf(stderr, "fh1_contracts_tests: %d failure(s)\n", g_failures);

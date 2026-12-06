@@ -23,6 +23,23 @@
 #include "shift/vfs/vfs.h"
 #include "world/world_backend.h"
 
+namespace fh1 {
+struct SurfacePhysicsTable;
+struct ParticleEffectSpec;
+struct CompositeEffectSpec;
+struct TrackSystemEffects;
+struct GamemodeStateGroup;
+struct CutsceneManifest;
+struct EngineAudioTuningSpec;
+struct TireSurfaceAudioMap;
+struct DialogueScriptCatalog;
+}  // namespace fh1
+
+namespace shift::vfs {
+class ArchiveCodecRegistry;
+class TextureCodecRegistry;
+}  // namespace shift::vfs
+
 namespace shift::games::fh1 {
 
 struct Fh1OpeningCarSpec {
@@ -92,6 +109,31 @@ class Fh1GameModule final : public shift::IGameModule {
   // Parses a recorded AI/showcase vehicle trajectory from the mounted VFS.
   bool load_car_recording(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, ::fh1::CarRecording& out,
                           std::string* error = nullptr) const;
+
+  // Parses FH1 retail XML schemas from the mounted VFS (physics surfaces,
+  // particle/composite/track effects, gamemode flows/cutscenes, audio tuning).
+  bool load_surface_physics_table(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                  ::fh1::SurfacePhysicsTable& out, std::string* error = nullptr) const;
+  bool load_particle_effect(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                            ::fh1::ParticleEffectSpec& out, std::string* error = nullptr) const;
+  bool load_composite_effect(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                             ::fh1::CompositeEffectSpec& out, std::string* error = nullptr) const;
+  bool load_track_effects(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                          ::fh1::TrackSystemEffects& out, std::string* error = nullptr) const;
+  bool load_gamemode_state_group(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                 ::fh1::GamemodeStateGroup& out, std::string* error = nullptr) const;
+  bool load_cutscene_manifest(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                              ::fh1::CutsceneManifest& out, std::string* error = nullptr) const;
+  bool load_engine_audio_tuning(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                ::fh1::EngineAudioTuningSpec& out, std::string* error = nullptr) const;
+  bool load_tire_surface_audio(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                               ::fh1::TireSurfaceAudioMap& out, std::string* error = nullptr) const;
+  bool load_dialogue_script(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                            ::fh1::DialogueScriptCatalog& out, std::string* error = nullptr) const;
+
+  // Registers built-in ForzaTech 360 archive and texture codecs for FH1 VFS mounts.
+  void register_vfs_codecs(shift::vfs::ArchiveCodecRegistry& archive_codecs,
+                           shift::vfs::TextureCodecRegistry& texture_codecs) const;
 
   // Mounts FH1 Base Disc (directory or XISO), optional Title Update v4 media.zip,
   // installed DLC folders, and user mods into `vfs` in priority order.

@@ -5,6 +5,11 @@
 #include <cstdio>
 #include <memory>
 
+#include "fh1data/xml_audio_tuning.h"
+#include "fh1data/xml_effects.h"
+#include "fh1data/xml_gamemode_flow.h"
+#include "fh1data/xml_surface_physics.h"
+#include "shift/vfs/codecs.h"
 #include "world/world.h"
 
 namespace shift::games::fh1 {
@@ -39,6 +44,14 @@ std::string resolve_showroom_track_name(std::string_view room) {
   if (rlo == "workshop" || rlo == "garage" || rlo == "uiworkshop") return "uiworkshop";
   if (rlo == "paintshop" || rlo == "paint" || rlo == "uipaintshop") return "uipaintshop";
   return rlo;
+}
+
+bool read_vfs_text(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, std::string& out,
+                   std::string* error) {
+  std::vector<uint8_t> bytes;
+  if (!vfs.read_file(std::string(vpath), bytes, error)) return false;
+  out.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  return true;
 }
 
 }  // namespace
@@ -165,6 +178,75 @@ bool Fh1GameModule::load_car_recording(const shift::vfs::VirtualFileSystem& vfs,
   return ::fh1::parse_car_recording(bytes, out, error);
 }
 
+bool Fh1GameModule::load_surface_physics_table(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                               ::fh1::SurfacePhysicsTable& out, std::string* error) const {
+  std::string xml;
+  if (!read_vfs_text(vfs, vpath, xml, error)) return false;
+  return ::fh1::parse_surface_physics_table(xml, out);
+}
+
+bool Fh1GameModule::load_particle_effect(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                         ::fh1::ParticleEffectSpec& out, std::string* error) const {
+  std::string xml;
+  if (!read_vfs_text(vfs, vpath, xml, error)) return false;
+  return ::fh1::parse_particle_effect_xml(xml, out);
+}
+
+bool Fh1GameModule::load_composite_effect(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                          ::fh1::CompositeEffectSpec& out, std::string* error) const {
+  std::string xml;
+  if (!read_vfs_text(vfs, vpath, xml, error)) return false;
+  return ::fh1::parse_composite_effect_xml(xml, out);
+}
+
+bool Fh1GameModule::load_track_effects(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                       ::fh1::TrackSystemEffects& out, std::string* error) const {
+  std::string xml;
+  if (!read_vfs_text(vfs, vpath, xml, error)) return false;
+  return ::fh1::parse_track_effects_xml(xml, out);
+}
+
+bool Fh1GameModule::load_gamemode_state_group(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                              ::fh1::GamemodeStateGroup& out, std::string* error) const {
+  std::string xml;
+  if (!read_vfs_text(vfs, vpath, xml, error)) return false;
+  return ::fh1::parse_gamemode_state_group_xml(xml, out);
+}
+
+bool Fh1GameModule::load_cutscene_manifest(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                           ::fh1::CutsceneManifest& out, std::string* error) const {
+  std::string xml;
+  if (!read_vfs_text(vfs, vpath, xml, error)) return false;
+  return ::fh1::parse_cutscene_manifest_xml(xml, out);
+}
+
+bool Fh1GameModule::load_engine_audio_tuning(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                             ::fh1::EngineAudioTuningSpec& out, std::string* error) const {
+  std::string xml;
+  if (!read_vfs_text(vfs, vpath, xml, error)) return false;
+  return ::fh1::parse_engine_audio_tuning_xml(xml, out);
+}
+
+bool Fh1GameModule::load_tire_surface_audio(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                            ::fh1::TireSurfaceAudioMap& out, std::string* error) const {
+  std::string xml;
+  if (!read_vfs_text(vfs, vpath, xml, error)) return false;
+  return ::fh1::parse_tire_surface_audio_xml(xml, out);
+}
+
+bool Fh1GameModule::load_dialogue_script(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                         ::fh1::DialogueScriptCatalog& out, std::string* error) const {
+  std::string xml;
+  if (!read_vfs_text(vfs, vpath, xml, error)) return false;
+  return ::fh1::parse_dialogue_script_xml(xml, out);
+}
+
+void Fh1GameModule::register_vfs_codecs(shift::vfs::ArchiveCodecRegistry& archive_codecs,
+                                        shift::vfs::TextureCodecRegistry& texture_codecs) const {
+  shift::vfs::register_builtin_archive_codecs(archive_codecs);
+  shift::vfs::register_builtin_texture_codecs(texture_codecs);
+}
+
 bool Fh1GameModule::matches_directory(const fs::path& game_root) const {
   std::error_code ec;
   if (game_root.empty() || !fs::is_directory(game_root, ec)) return false;
@@ -238,6 +320,14 @@ void register_fh1_module(shift::TitleRegistry& registry) {
 void register_all_builtin_games(shift::TitleRegistry& registry) {
   register_fh1_module(registry);
   shift::register_builtin_forza360_descriptors(registry);
+}
+
+bool read_vfs_text(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, std::string& out,
+                   std::string* error) {
+  std::vector<uint8_t> bytes;
+  if (!vfs.read_file(std::string(vpath), bytes, error)) return false;
+  out.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  return true;
 }
 
 }  // namespace shift::games::fh1

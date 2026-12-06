@@ -18,6 +18,8 @@ club_challenges = [
   "apps/carview/drive_club.cpp",
 ]
 rally_xml = [
+  "libs/fh1data/src/xml_audio_tuning.cpp",
+  "libs/fh1data/src/xml_gamemode_flow.cpp",
   "libs/race/src/rally.cpp",
   "libs/race/src/rally_championship.cpp",
   "libs/race/src/rally_codriver.cpp",
@@ -27,6 +29,7 @@ rally_xml = [
   "libs/audio/src/snapshots.cpp",
 ]
 gamemodes = [
+  "libs/fh1data/src/xml_gamemode_flow.cpp",
   "libs/race/src/career.cpp",
   "libs/race/src/rally.cpp",
   "libs/race/src/reset_rules.cpp",
@@ -41,6 +44,8 @@ gamemodes = [
   "apps/carview/drive_cutscene.cpp",
 ]
 physics_xml = [
+  "libs/fh1data/src/collision.cpp",
+  "libs/fh1data/src/xml_surface_physics.cpp",
   "libs/drive/src/from_physics.cpp",
   "libs/drive/src/vehicle.cpp",
   "libs/world/src/collision.cpp",
@@ -57,6 +62,7 @@ ui_xml = [
   "apps/carview/ui.cpp",
 ]
 effects_xml = [
+  "libs/fh1data/src/xml_effects.cpp",
   "libs/audio/src/event_configs.cpp",
   "libs/audio/src/world_acoustics.cpp",
   "apps/carview/drive_frame_render.cpp",

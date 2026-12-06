@@ -95,6 +95,7 @@ void DbParityTables::merge_from(const DbParityTables& overlay) {
   event_specs.merge_from(overlay.event_specs);
   upgrade_catalog.merge_from(overlay.upgrade_catalog);
   world_livery_catalog.merge_from(overlay.world_livery_catalog);
+  new_profile_template.merge_from(overlay.new_profile_template);
 }
 
 bool load_environments(sqlite3* db, std::vector<EnvironmentRow>& out, std::string* error) {
@@ -295,6 +296,7 @@ bool load_db_parity_tables(sqlite3* db, DbParityTables& out, std::string* error)
   if (!load_db_event_specs(db, out.event_specs, error)) return false;
   if (!load_db_upgrade_catalog(db, out.upgrade_catalog, error)) return false;
   if (!load_db_world_livery_catalog(db, out.world_livery_catalog, error)) return false;
+  if (!load_db_new_profile_template(db, out.new_profile_template, error)) return false;
   return true;
 }
 

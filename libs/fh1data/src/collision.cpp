@@ -17,6 +17,18 @@ bool fail(std::string* error, const std::string& message) {
 
 }  // namespace
 
+std::array<float, 3> decode_hend3n(uint32_t packed) {
+  // Xbox 360 D3DDECLTYPE_HEND3N: signed 11-11-10 packed normal.
+  const int32_t sx = static_cast<int32_t>(packed << 21) >> 21;
+  const int32_t sy = static_cast<int32_t>(packed << 10) >> 21;
+  const int32_t sz = static_cast<int32_t>(packed) >> 22;
+  return {
+      std::clamp(static_cast<float>(sx) / 1023.0f, -1.0f, 1.0f),
+      std::clamp(static_cast<float>(sy) / 1023.0f, -1.0f, 1.0f),
+      std::clamp(static_cast<float>(sz) / 511.0f, -1.0f, 1.0f),
+  };
+}
+
 bool parse_fiz(std::span<const uint8_t> data, FizTile& tile, std::string* error) {
   tile = FizTile{};
   try {
@@ -52,10 +64,11 @@ bool parse_fiz(std::span<const uint8_t> data, FizTile& tile, std::string* error)
     for (auto& route : tile.routes) route = r.u16();
 
     tile.vertices.resize(vertex_count);
+    tile.vertex_normals.resize(vertex_count);
     r.seek(vertex_offset);
-    for (auto& v : tile.vertices) {
-      v = {r.f32(), r.f32(), r.f32()};
-      r.skip(4);  // not decoded
+    for (uint32_t i = 0; i < vertex_count; ++i) {
+      tile.vertices[i] = {r.f32(), r.f32(), r.f32()};
+      tile.vertex_normals[i] = decode_hend3n(r.u32());
     }
     tile.triangles.resize(triangle_count);
     r.seek(triangle_offset);
@@ -166,10 +179,15 @@ bool parse_monolithic_col(std::span<const uint8_t> data, ColIndex& index, std::v
         return fail(error, "monolithic col vertex/triangle table out of bounds");
       }
       tile.vertices.resize(vertex_count);
+      if (vstride == 16) tile.vertex_normals.resize(vertex_count);
       r.seek(vertex_offset);
-      for (auto& v : tile.vertices) {
-        v = {r.f32(), r.f32(), r.f32()};
-        r.skip(vstride - 12);
+      for (uint32_t i = 0; i < vertex_count; ++i) {
+        tile.vertices[i] = {r.f32(), r.f32(), r.f32()};
+        if (vstride == 16) {
+          tile.vertex_normals[i] = decode_hend3n(r.u32());
+        } else {
+          r.skip(vstride - 12);
+        }
       }
       tile.triangles.resize(triangle_count);
       r.seek(triangle_offset);
@@ -230,7 +248,7 @@ bool attribute(std::string_view xml, size_t at, std::string_view name, std::stri
     if (q >= tag.size() || tag[q] != '=') continue;
     ++q;
     while (q < tag.size() && (tag[q] == ' ' || tag[q] == '\t')) ++q;
-    if (q >= tag.size() || (tag[q] != '"' && tag[q] != '\'')) continue;
+    if (q >= tag.size() || (tag[q] != 0x22 && tag[q] != '\'')) continue;
     const size_t close = tag.find(tag[q], q + 1);
     if (close == std::string_view::npos) return false;
     out = std::string(tag.substr(q + 1, close - q - 1));
