@@ -1,14 +1,14 @@
 {
   "game": "fh2",
   "status": "measured",
-  "generated_at": "2026-12-06T07:32:29.536829+00:00",
+  "generated_at": "2026-12-06T07:52:09.336056+00:00",
   "scenarios_measured": 2,
   "canonical_maneuvers_total": 10,
   "score_pct": 89.33,
   "scenarios": {
     "accel_brake": {
       "scenario": "accel_brake",
-      "measured_at": "2026-12-06T07:32:29.419230+00:00",
+      "measured_at": "2026-12-06T07:52:09.250859+00:00",
       "oracle_file": "C:\\Users\\neri\\code\\shift-engine-fh2\\.local\\truth\\fh2\\oracles\\physics\\accel_brake.jsonl",
       "shift_file": "C:\\Users\\neri\\code\\shift-engine-fh2\\.local\\truth\\fh2\\reports\\shift_latest\\physics\\accel_brake.jsonl",
       "position_tracked": true,
@@ -34,7 +34,7 @@
     },
     "steer_weave": {
       "scenario": "steer_weave",
-      "measured_at": "2026-12-06T07:32:29.535827+00:00",
+      "measured_at": "2026-12-06T07:52:09.334050+00:00",
       "oracle_file": "C:\\Users\\neri\\code\\shift-engine-fh2\\.local\\truth\\fh2\\oracles\\physics\\steer_weave.jsonl",
       "shift_file": "C:\\Users\\neri\\code\\shift-engine-fh2\\.local\\truth\\fh2\\reports\\shift_latest\\physics\\steer_weave.jsonl",
       "position_tracked": true,

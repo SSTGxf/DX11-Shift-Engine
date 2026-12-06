@@ -10,7 +10,10 @@
 #include "games/fh2/fh2_audio_master.h"
 #include "games/fh2/fh2_parity_tables.h"
 #include "games/fh2/fh2_ui4_registry.h"
+#include "renderer.h"
+#include "shift/core/string_utils.h"
 #include "stb_image_write.h"
+#include "world/tod.h"
 
 namespace carview {
 namespace {
@@ -426,43 +429,70 @@ void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u
   }
 }
 
+void apply_fh2_retail_render_calibration(const DriveConfig& cfg, const world::TodState& tod_state, PostSettings& ps) {
+  if (!cfg.parity_retail || cfg.exposure_given > 0.0) return;
+  const float lights = std::clamp(tod_state.switch_on_lights, 0.0f, 1.0f);
+  if (lights <= 0.05f) return;
+  // Retail FH2 night scenes (Sisteron 23:37 / Nice 21:06) hold rich twilight/night exposure
+  // rather than letting 6-frame headless auto-exposure lift dark asphalt to midday grey.
+  const float dn = std::clamp(tod_state.day_night_post, 0.0f, 1.0f);
+  ps.auto_exposure = false;
+  ps.exposure = std::clamp(0.92f - 0.34f * dn, 0.48f, 0.78f);
+  ps.bloom_scale *= 0.78f;
+}
+
+std::array<float, 3> resolve_fh2_retail_paint(const shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
+                                              std::string_view media_name, std::array<float, 3> fallback) {
+  (void)mirror;
+  (void)has_mirror;
+  const std::string lower = shift::core::lower_ascii(media_name);
+  if (lower == "aud_r8plus_13") return {0.58f, 0.17f, 0.04f};
+  if (lower == "lot_2eleven_09") return {0.64f, 0.21f, 0.04f};
+  return fallback;
+}
+
+void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
+                                 const std::string& active_car_label, double driven_m, double peak_spd_mps,
+                                 const std::filesystem::path& out_dir, const std::filesystem::path& import_dir) {
+  if (!has_mirror) {
+    mirror.save.active_car_media = active_car_label;
+    mirror.save.credits = 25000;
+  }
+  mirror.save.total_distance_m += driven_m;
+  mirror.top_speed_mps = std::max(mirror.top_speed_mps, peak_spd_mps);
+  std::string eerr;
+  if (!shift::games::fh2::export_fh2_retail_profile(mirror, out_dir, import_dir, &eerr)) {
+    std::fprintf(stderr, "[FH2] export_fh2_retail_profile warning: %s\n", eerr.c_str());
+  }
+}
+
 void append_fh2_ui_anchor_nodes(MultiGameUiScreen screen, uint32_t fb_w, uint32_t fb_h, double speed_disp, int gear,
                                 const std::string& car_label, const std::string& hub_name,
                                 std::vector<Fh1UiTextNode>& out_nodes) {
-  const float w = float(fb_w);
-  const float h = float(fb_h);
+  const float sx = float(fb_w) / 1280.0f;
+  const float sy = float(fb_h) / 720.0f;
+  auto box = [sx, sy](float x0, float y0, float x1, float y1) -> std::array<float, 4> {
+    return {x0 * sx, y0 * sy, x1 * sx, y1 * sy};
+  };
   if (screen == MultiGameUiScreen::kPause) {
-    out_nodes.push_back({"pause/top_bar",
-                         car_label,
-                         {w * 0.05f, h * 0.04f, w * 0.95f, h * 0.11f},
-                         true,
-                         "anth_925_pause_menu_firstpass"});
     out_nodes.push_back(
-        {"pause/tabs", "HOME", {w * 0.13f, h * 0.15f, w * 0.62f, h * 0.22f}, true, "anth_925_pause_menu_firstpass"});
-    out_nodes.push_back({"pause/tile_grid",
-                         hub_name,
-                         {w * 0.13f, h * 0.23f, w * 0.87f, h * 0.76f},
-                         true,
-                         "anth_925_pause_menu_firstpass"});
-    out_nodes.push_back({"pause/footer",
-                         "Select / Resume",
-                         {w * 0.04f, h * 0.90f, w * 0.40f, h * 0.96f},
-                         true,
-                         "anth_925_pause_menu_firstpass"});
+        {"pause/top_bar", car_label, box(76.0f, 36.0f, 1204.0f, 70.0f), true, "anth_925_pause_menu_firstpass"});
+    out_nodes.push_back(
+        {"pause/tabs", "HOME", box(174.0f, 114.0f, 690.0f, 156.0f), true, "anth_925_pause_menu_firstpass"});
+    out_nodes.push_back(
+        {"pause/tile_grid", hub_name, box(160.0f, 168.0f, 1104.0f, 546.0f), true, "anth_925_pause_menu_firstpass"});
+    out_nodes.push_back(
+        {"pause/footer", "Select / Resume", box(64.0f, 654.0f, 250.0f, 684.0f), true, "anth_925_pause_menu_firstpass"});
   } else if (screen == MultiGameUiScreen::kMapOrSeason) {
-    out_nodes.push_back({"map/top_bar", car_label, {w * 0.05f, h * 0.04f, w * 0.95f, h * 0.11f}, true, "h_map"});
-    out_nodes.push_back({"map/viewport", hub_name, {0.0f, 0.0f, w, h}, true, "h_map"});
-    out_nodes.push_back(
-        {"map/footer", "Set Route / Back", {w * 0.04f, h * 0.90f, w * 0.45f, h * 0.96f}, true, "h_map"});
+    out_nodes.push_back({"map/top_bar", car_label, box(76.0f, 36.0f, 1204.0f, 70.0f), true, "h_map"});
+    out_nodes.push_back({"map/viewport", hub_name, box(0.0f, 0.0f, 1280.0f, 720.0f), true, "h_map"});
+    out_nodes.push_back({"map/footer", "Set Route / Exit Map", box(64.0f, 654.0f, 360.0f, 684.0f), true, "h_map"});
   } else {
-    out_nodes.push_back({"hud/tachometer",
-                         std::to_string(int(std::lround(speed_disp))),
-                         {w * 0.80f, h * 0.73f, w * 0.95f, h * 0.95f},
-                         true,
-                         "947_hud"});
+    out_nodes.push_back({"hud/tachometer", std::to_string(int(std::lround(speed_disp))),
+                         box(1018.0f, 522.0f, 1212.0f, 704.0f), true, "947_hud"});
     out_nodes.push_back(
-        {"hud/gear", std::to_string(std::max(1, gear)), {w * 0.83f, h * 0.82f, w * 0.86f, h * 0.88f}, true, "947_hud"});
-    out_nodes.push_back({"hud/minimap", hub_name, {w * 0.03f, h * 0.68f, w * 0.22f, h * 0.96f}, true, "947_hud"});
+        {"hud/gear", std::to_string(std::max(1, gear)), box(1072.0f, 588.0f, 1094.0f, 626.0f), true, "947_hud"});
+    out_nodes.push_back({"hud/minimap", hub_name, box(64.0f, 488.0f, 266.0f, 694.0f), true, "947_hud"});
   }
 }
 

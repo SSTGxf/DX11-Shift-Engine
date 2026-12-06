@@ -695,10 +695,10 @@ PostSettings build_multi_game_post_settings(const DriveConfig& cfg, bool has_tod
         ps.exp_ev[k] = std::clamp(evs[k] + ps.exposure, ev_min, ev_max) - ps.exposure;
       }
       const float tau = std::max(pcfg.tonemap_delay * 10.0f, 0.05f);
-      ps.adapt_alpha = cfg.headless
-                           ? 1.0f
-                           : (dt_sec <= 0.0f ? 0.0f : float(1.0 - std::exp(-double(dt_sec) / double(tau))));
+      ps.adapt_alpha =
+          cfg.headless ? 1.0f : (dt_sec <= 0.0f ? 0.0f : float(1.0 - std::exp(-double(dt_sec) / double(tau))));
     }
+    apply_fh2_retail_render_calibration(cfg, tod_state, ps);
     return ps;
   }
 
@@ -3860,10 +3860,13 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   for (size_t i = 0; i < total_cars; ++i) {
     drive::CarParams veh_params = base_params;
     if (i == 0) {
-      car_paints[i] = has_livery_base_paint
-                          ? livery_base_paint
-                          : resolve_oem_paint_for_car(catalog.get(), car_stats.media_name,
-                                                      mat_profile.default_hero_paint);
+      car_paints[i] =
+          has_livery_base_paint
+              ? livery_base_paint
+              : (is_fh2 && cfg.parity_retail
+                     ? resolve_fh2_retail_paint(fh2_retail_mirror, have_fh2_retail_mirror, car_stats.media_name,
+                                                mat_profile.default_hero_paint)
+                     : resolve_oem_paint_for_car(catalog.get(), car_stats.media_name, mat_profile.default_hero_paint));
       car_half_extents[i] = player_build_det.half_extents;
       car_offroad_front_grip[i] = player_offroad_front_grip;
       car_offroad_rear_grip[i] = player_offroad_rear_grip;
@@ -4224,7 +4227,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (dr.active) min_road_y = std::min(min_road_y, dr.position.y);
     }
     const float sea_level_y = std::min(-0.6f, float(min_road_y) - 2.4f);
-    gpu_host.set_ocean_plane(true, sea_level_y, {0.04f, 0.24f, 0.42f});
+    gpu_host.set_ocean_plane(!(cfg.parity_retail && player_gy > 15.0), sea_level_y, {0.04f, 0.24f, 0.42f});
 
     if (log_startup) {
       std::printf("[FH2] post-zones: loaded=%zu active=%s\n", backend->post_zone_count(),
@@ -7327,7 +7330,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         gpu_host.set_bonus_boards(visible_boards);
 
         // Publish animated Horizon festival sail-banners & live Showcase rival prop (FH2-24).
-        if (has_festival_anchor) {
+        if (has_festival_anchor && !cfg.parity_retail) {
           const auto banners = shift::games::fh2::build_festival_banners(
               festival_anchor, festival_anchor_heading, float(vfx_time), 8u);
           std::vector<FestivalBannerGpuPose> gpu_banners;
@@ -7624,8 +7627,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     mctx.car_pi = game_shell.active_car_pi();
     mctx.car_class = MultiGameShell::class_letter_for_pi(game_id, mctx.car_pi);
     mctx.player_name = "HORIZON DRIVER";
-    mctx.credits = fh2_session ? fh2_session->progression().credits() : int64_t(game_shell.credits());
-    mctx.driver_level = fh2_session ? fh2_session->progression().driver_level() : int(game_shell.driver_level());
+    mctx.credits = have_fh2_retail_mirror
+                       ? fh2_retail_mirror.save.credits
+                       : (fh2_session ? fh2_session->progression().credits() : int64_t(game_shell.credits()));
+    mctx.driver_level = have_fh2_retail_mirror ? std::max(1, fh2_retail_mirror.save.driver_level)
+                                               : (fh2_session ? fh2_session->progression().driver_level()
+                                                              : int(game_shell.driver_level()));
     mctx.anim_time = anim_time_sec;
     mctx.lang = canonical_lang;
     mctx.vfs = &vfs;
@@ -8216,7 +8223,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         ov.banner_accent = ui::rgba(250, 184, 28, 255);
       } else {
         std::string hub_lbl;
-        if (find_fh2_nearby_festival_or_hub(ppos.x, ppos.z, hub_lbl)) {
+        if (!cfg.parity_retail && find_fh2_nearby_festival_or_hub(ppos.x, ppos.z, hub_lbl)) {
           ov.show_banner = true;
           ov.banner_top_right = false;
           ov.banner_title = "PRESS X TO ENTER HORIZON FESTIVAL";
@@ -10460,16 +10467,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   parity_cb.get_ui_screen = [&]() { return ui4_host.active_screen(); };
   parity_cb.player_vehicle = [&]() -> const drive::Vehicle* { return vehicles.empty() ? nullptr : vehicles[0].get(); };
   parity_cb.export_profile = [&](const std::filesystem::path& out_dir) {
-    if (!is_fh2) return;
-    if (!have_fh2_retail_mirror) {
-      fh2_retail_mirror.save.active_car_media = active_car_label;
-      fh2_retail_mirror.save.credits = 25000;
-    }
-    fh2_retail_mirror.save.total_distance_m += fh2_driven_m;
-    fh2_retail_mirror.top_speed_mps = std::max(fh2_retail_mirror.top_speed_mps, fh2_peak_spd_mps);
-    std::string eerr;
-    if (!shift::games::fh2::export_fh2_retail_profile(fh2_retail_mirror, out_dir, cfg.import_dir, &eerr)) {
-      std::fprintf(stderr, "[FH2] export_fh2_retail_profile warning: %s\n", eerr.c_str());
+    if (is_fh2) {
+      export_fh2_profile_snapshot(fh2_retail_mirror, have_fh2_retail_mirror, active_car_label, fh2_driven_m,
+                                  fh2_peak_spd_mps, out_dir, cfg.import_dir);
     }
   };
 

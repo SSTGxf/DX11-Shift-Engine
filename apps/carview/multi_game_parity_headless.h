@@ -25,10 +25,14 @@ struct sqlite3;
 namespace shift::vfs {
 class VirtualFileSystem;
 }
+namespace world {
+struct TodState;
+}
 
 namespace carview {
 
 class Renderer;
+struct PostSettings;
 
 struct MultiGameParityFrame {
   float vp[16]{};
@@ -78,6 +82,18 @@ void init_fh2_parity_runtime(const shift::vfs::VirtualFileSystem& vfs, sqlite3* 
 // Applies fitted retail FH2 Career_Garage upgrades (weight, power, torque,
 // redline, tyre compound) onto CarParams so SPVA physics runs match the oracle car.
 void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u, drive::CarParams& params);
+
+// Applies FH2 retail night-exposure calibration under `--parity-retail`.
+void apply_fh2_retail_render_calibration(const DriveConfig& cfg, const world::TodState& tod_state, PostSettings& ps);
+
+// Resolves FH2 retail garage paint color (e.g. burnt orange for active R8 / 2-Eleven).
+std::array<float, 3> resolve_fh2_retail_paint(const shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
+                                              std::string_view media_name, std::array<float, 3> fallback);
+
+// Exports live-mutated FH2 retail profile snapshot (ForzaProfile.body + PlayerDatabase.sqlite).
+void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
+                                 const std::string& active_car_label, double driven_m, double peak_spd_mps,
+                                 const std::filesystem::path& out_dir, const std::filesystem::path& import_dir);
 
 // Appends screen-accurate semantic FH2 UI anchor boxes for `.ui.json` verification.
 void append_fh2_ui_anchor_nodes(MultiGameUiScreen screen, uint32_t fb_w, uint32_t fb_h, double speed_disp, int gear,

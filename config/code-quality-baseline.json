@@ -197,8 +197,8 @@
       "max_func_loc": 194
     },
     "apps/carview/fh2_retail_ui.cpp": {
-      "max_loc": 4678,
-      "max_func_loc": 376,
+      "max_loc": 4558,
+      "max_func_loc": 300,
       "duplicate_helpers": 3
     },
     "apps/carview/fh2_road_gameplay.cpp": {

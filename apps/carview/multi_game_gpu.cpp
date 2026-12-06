@@ -314,7 +314,7 @@ fh1::RgbaImage make_radial_glow_image(uint32_t sz) {
 drive::LampShaderVectors build_lamp_vectors_for_car(const GpuCarPose& car, float night_amt) {
   drive::LampShaderVectors v{};
   const bool head_on = car.headlights_on || (night_amt > 0.15f);
-  v.dynamic_lights_amount[0] = car.brake_lights_on ? 1.0f : 0.0f;
+  v.dynamic_lights_amount[0] = car.brake_lights_on ? 1.0f : (head_on ? 0.62f : 0.0f);
   v.dynamic_lights_amount[1] = car.reverse_lights_on ? 1.0f : 0.0f;
   v.dynamic_lights_amount[2] = 0.0f;
   v.dynamic_lights_amount[3] = 0.0f;
@@ -9275,7 +9275,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
       const float lamp_y = std::clamp(asset.bmin[1] + 0.52f, 0.55f, 0.85f);
       const float lamp_z = std::clamp(asset.bmax[2] + 0.04f, 1.45f, 2.65f);
       const float range_m = (cand.index == 0) ? 68.0f : 58.0f;
-      const float power = (cand.index == 0) ? (hdr_post ? 4.4f : 3.2f) : (hdr_post ? 3.2f : 2.4f);
+      const float power = (cand.index == 0) ? (hdr_post ? 3.65f : 2.65f) : (hdr_post ? 2.15f : 1.65f);
 
       for (int side : {-1, 1}) {
         if (beam_count >= kMaxBeams) break;

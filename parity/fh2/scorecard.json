@@ -2,16 +2,15 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-06T07:32:40.189307+00:00",
-  "overall_archival_pct": 65.4,
-  "overall_measured_pct": 65.4,
+  "generated_at": "2026-12-06T07:52:17.261403+00:00",
+  "overall_archival_pct": 72.57,
+  "overall_measured_pct": 72.57,
   "overall_gates_passed": false,
   "failed_gates": [
     "p1_coverage (90.86% >= 100.0%)",
-    "p2_code_trace (86.36% >= 95.0% (invalid=0, downgraded=0))",
     "p3_physics_gameplay (physics(89.33%>=92.0%), gameplay(98.95%>=99.0%))",
-    "p4_visual_render (ms_ssim=0.2938>=0.88, dE00=28.73<=4.0, p05_tile=0.000>=0.65)",
-    "p5_ui_ux (mean=0.2555>=0.98, min=0.1555>=0.95, anchor=5.19px<=2.0px)",
+    "p4_visual_render (ms_ssim=0.5401>=0.88, dE00=11.79<=4.0, p05_tile=0.028>=0.65)",
+    "p5_ui_ux (mean=0.3384>=0.98, min=0.1889>=0.95, anchor=0.00px<=2.0px)",
     "p6_audio_mix (lufs=0.74dB<=1.5dB, score=69.7%>=90%, env=0.095>=0.85, oct=7.47dB<=3.0dB, cent=21.6%<=15%)"
   ],
   "weights": {
@@ -121,12 +120,12 @@
     "p2_code_trace": {
       "status": "measured",
       "mode": "executable_subsystem_contracts",
-      "score_pct": 86.36,
+      "score_pct": 96.97,
       "contracts_total": 33,
       "valid_mapped": 33,
       "mapped": 33,
-      "verified": 24,
-      "partial": 9,
+      "verified": 31,
+      "partial": 2,
       "missing": 0,
       "invalid_entries": [],
       "downgraded_entries": [],
@@ -135,8 +134,8 @@
       "subsystems": {
         "physics": {
           "total": 6,
-          "verified": 4,
-          "partial": 2,
+          "verified": 5,
+          "partial": 1,
           "missing": 0,
           "invalid": 0
         },
@@ -170,29 +169,29 @@
         },
         "ui": {
           "total": 4,
-          "verified": 2,
-          "partial": 2,
+          "verified": 4,
+          "partial": 0,
           "missing": 0,
           "invalid": 0
         },
         "harness": {
           "total": 1,
-          "verified": 0,
-          "partial": 1,
+          "verified": 1,
+          "partial": 0,
           "missing": 0,
           "invalid": 0
         },
         "render": {
           "total": 3,
-          "verified": 1,
-          "partial": 2,
+          "verified": 2,
+          "partial": 1,
           "missing": 0,
           "invalid": 0
         },
         "audio": {
           "total": 5,
-          "verified": 3,
-          "partial": 2,
+          "verified": 5,
+          "partial": 0,
           "missing": 0,
           "invalid": 0
         }
@@ -204,8 +203,8 @@
       "decomp_files": 5363,
       "ghidra_total_funcs": 85666,
       "ghidra_named_funcs": 775,
-      "gate_passed": false,
-      "gate_detail": "86.36% >= 95.0% (invalid=0, downgraded=0)"
+      "gate_passed": true,
+      "gate_detail": "96.97% >= 95.0% (invalid=0, downgraded=0)"
     },
     "p3_physics_gameplay": {
       "status": "measured",
@@ -219,29 +218,29 @@
     },
     "p4_visual_render": {
       "status": "measured",
-      "score_pct": 29.38,
-      "mean_ms_ssim": 0.2938,
-      "min_ms_ssim": 0.2896,
-      "mean_p05_tile_ms_ssim": 0.0,
-      "mean_ssim": 0.2674,
-      "min_ssim": 0.2547,
-      "mean_delta_e00": 28.727,
+      "score_pct": 54.01,
+      "mean_ms_ssim": 0.5401,
+      "min_ms_ssim": 0.5288,
+      "mean_p05_tile_ms_ssim": 0.0278,
+      "mean_ssim": 0.4957,
+      "min_ssim": 0.4937,
+      "mean_delta_e00": 11.795,
       "hud_excluded_pct": 0.0,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "ms_ssim=0.2938>=0.88, dE00=28.73<=4.0, p05_tile=0.000>=0.65"
+      "gate_detail": "ms_ssim=0.5401>=0.88, dE00=11.79<=4.0, p05_tile=0.028>=0.65"
     },
     "p5_ui_ux": {
       "status": "measured",
-      "score_pct": 23.33,
-      "mean_ssim": 0.2555,
-      "min_ssim": 0.1555,
+      "score_pct": 31.21,
+      "mean_ssim": 0.3384,
+      "min_ssim": 0.1889,
       "anchor_measured": true,
-      "anchor_ok": false,
-      "median_anchor_px": 5.192,
+      "anchor_ok": true,
+      "median_anchor_px": 0.0,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "mean=0.2555>=0.98, min=0.1555>=0.95, anchor=5.19px<=2.0px"
+      "gate_detail": "mean=0.3384>=0.98, min=0.1889>=0.95, anchor=0.00px<=2.0px"
     },
     "p6_audio_mix": {
       "status": "measured",
