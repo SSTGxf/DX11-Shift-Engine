@@ -48,6 +48,7 @@
 #include "multi_game_replay_rewind.h"
 #include "multi_game_shell.h"
 #include "multi_game_showroom.h"
+#include "multi_game_world_lights.h"
 #include "race/race_director.h"
 #include "race/racing_line_provider.h"
 #include "renderer.h"
@@ -3947,13 +3948,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
   }
   world::SkidMarkSystem skid_sys;
-
-  // Real SmashableWorld (CollObjs.xml, PhysicsDefinitions.bin, SmashableEffects.xml, smashableslookup.bin).
   world::SmashableWorld smash_world;
   bool smash_world_loaded = false;
   if ((is_fh2 || game_id == "fh1") && !showroom_mode && !media_dir.empty() && !world_dir.empty()) {
     std::string smash_err;
     smash_world.set_active_route(0);
+    ingest_world_coll_obj_lights(&gpu_host, world_dir);
     if (smash_world.load(media_dir, world_dir, &smash_err)) {
       smash_world_loaded = true;
       std::printf("[%s] smashables: defs=%zu placed=%zu unique=%zu barriers=%zu debris_models=%zu\n", badge.c_str(),

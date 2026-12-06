@@ -974,7 +974,7 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     sc.hide(child(sd, needle, "rotation"));
     sc.hide(child(sd, needle, "rotation2"));
     sc.hide(child(sd, needle, "Redline"));
-    sc.at(needle).turn = (fh2_dial_angle(in.rpm / 1000.0, ds) - kFh2DialZero) - sd.angle(needle);
+    sc.at(needle).turn = (fh2_dial_angle(in.rpm / 1000.0, ds) - 1.82f) - sd.angle(needle);
     if (const int bar = child_path(sd, needle, "Group/Rectangle"); bar >= 0) {
       sc.at(bar).dy = -14.0f;
     }
@@ -2276,7 +2276,7 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
   if (const int tc = sc.node("ANTH_TabControl_New"); tc >= 0) {
     sc.show(tc, 1.0f);
     const int items = child(sd, tc, "GROUP_ITEMS");
-    float cur_x = 248.0f;
+    float cur_x = 242.0f;
     for (int i = 0; i < 6; ++i) {
       const int tab = child(sd, items, "Tab_" + std::to_string(i + 1));
       if (tab < 0) continue;
@@ -2297,7 +2297,7 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
       const bool sel = (i == active_tab);
       sc.text(txt, tab_labels[size_t(i)]);
       const float tw = (txt >= 0) ? sd.measure(txt, tab_labels[size_t(i)]) : 64.0f;
-      const float tab_w = std::max(80.0f, tw + 28.0f);
+      const float tab_w = std::max(80.0f, tw + 30.0f);
       const auto bg_r = (bg >= 0) ? sd.rect(bg) : std::array<float, 4>{250.0f, 0.0f, 330.0f, 40.0f};
       const float orig_bg_w = std::max(24.0f, bg_r[2] - bg_r[0]);
       const float orig_bg_cx = 0.5f * (bg_r[0] + bg_r[2]);
@@ -2318,7 +2318,11 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
         const float target_txt_x = cur_x + 0.5f * (tab_w - tw);
         sc.at(txt).dx = target_txt_x - (sd.at(txt)[0] + tab_dx);
       }
-      if (div >= 0) sc.show(div, 0.55f);
+      if (div >= 0 && i < 3) {
+        sc.show(div, 0.55f);
+      } else {
+        sc.hide(div);
+      }
       cur_x += tab_w + 4.0f;
     }
     if (const int lb = child(sd, tc, "GROUP_LB"); lb >= 0) {
@@ -2534,8 +2538,8 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
 
   // Subtle top/bottom vignette so H_MAP's PlayerBar and ButtonBar stay legible.
   draw_fh2_map_roads_and_player(out_ui, ctx, vis_u0, vis_v0, vis_u1, vis_v1, fw, fh, sc_val);
-  out_ui.fullscreen_band(0.0f, 0.0f, fw, 92.0f * sc_val, ui::rgba(8, 12, 20, 185), ui::rgba(8, 12, 20, 0));
-  out_ui.fullscreen_band(0.0f, fh - 96.0f * sc_val, fw, fh, ui::rgba(8, 12, 20, 0), ui::rgba(8, 12, 20, 200));
+  out_ui.fullscreen_band(0.0f, 0.0f, fw, 92.0f * sc_val, ui::rgba(8, 12, 20, 130), ui::rgba(8, 12, 20, 0));
+  out_ui.fullscreen_band(0.0f, fh - 96.0f * sc_val, fw, fh, ui::rgba(8, 12, 20, 0), ui::rgba(8, 12, 20, 115));
 
   // GPS route polyline projected through fh2_map_world_to_uv().
   if (ctx.gps_route.size() >= 2u) {
@@ -2640,17 +2644,11 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
 
   for (int i = 0; i < 6; ++i) {
     const auto p = uv_to_screen(hub_uv[size_t(i)][0], hub_uv[size_t(i)][1]);
-    const bool sel = (i == sel_idx);
-    if (sel) sel_screen = p;
+    if (i == sel_idx) sel_screen = p;
     if (p[0] < 16.0f * sc_val || p[0] > fw - 16.0f * sc_val || p[1] < 64.0f * sc_val || p[1] > fh - 64.0f * sc_val) {
       continue;
     }
     const float icon_r = 18.0f * sc_val;
-    const int icx = kHubDefs[size_t(i)].festival ? 4 : 5;
-    const int icy = kHubDefs[size_t(i)].festival ? 2 : 0;
-    if (!draw_sheet_icon(p[0], p[1], icon_r, icx, icy, ui::rgba(255, 255, 255, 255))) {
-      out_ui.circle(p[0], p[1], 8.5f * sc_val, ui::rgba(244, 62, 98, 240));
-    }
     out_ui.add_hit(p[0] - icon_r, p[1] - icon_r, p[0] + icon_r, p[1] + icon_r, kFh2HitMapHub, i);
   }
 

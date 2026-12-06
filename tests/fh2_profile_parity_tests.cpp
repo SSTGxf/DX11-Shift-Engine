@@ -289,9 +289,10 @@ void test_profile_display_metrics() {
     const char* sql =
         "CREATE TABLE Career_Garage (Id INTEGER PRIMARY KEY, CarId INTEGER, PerformanceIndex REAL, ClassID INTEGER, "
         "DefaultManufacturerColorIndex INTEGER, CurbWeight REAL, SimPeakPower REAL, SimPeakTorque REAL, "
-        "SimRedlineAngVel REAL, TireCompound INTEGER, Transmission INTEGER, Clutch INTEGER, OriginalOwner TEXT);"
+        "SimRedlineAngVel REAL, TireCompound INTEGER, Transmission INTEGER, Clutch INTEGER, "
+        "OriginalOwner TEXT, Intake INTEGER, Exhaust INTEGER, Camshaft INTEGER, AspirationTypeId INTEGER);"
         "INSERT INTO Career_Garage VALUES (7, 2010, 0.931891441345, 5, 1, 14.5, 4200.0, 5.4, 911.0, 1002, 1003, 1002, "
-        "'User');"
+        "'User', 1001, 1002, 1003, 2);"
         "CREATE TABLE PerkUnlock (UnlockId INTEGER);"
         "INSERT INTO PerkUnlock VALUES (1),(2),(3),(4);";
     CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
@@ -306,6 +307,10 @@ void test_profile_display_metrics() {
   CHECK(mirror.active_car_upgrades.valid);
   CHECK(mirror.active_car_upgrades.class_id == 5);
   CHECK(mirror.active_car_upgrades.display_pi == 956);
+  CHECK(mirror.active_car_upgrades.intake_level == 1);
+  CHECK(mirror.active_car_upgrades.exhaust_level == 2);
+  CHECK(mirror.active_car_upgrades.camshaft_level == 3);
+  CHECK(mirror.active_car_upgrades.aspiration_type_id == 2);
   CHECK(mirror.overall_completion_pct == 26);
   fs::remove_all(tmp, ec);
 }

@@ -3,7 +3,7 @@
   "pillar": "p1_coverage",
   "status": "measured",
   "method": "reachable_runtime_literals_and_table_scoped_sql_ast",
-  "generated_at": "2026-12-06T18:54:57.058818+00:00",
+  "generated_at": "2026-12-06T19:59:48.693097+00:00",
   "score_pct": 100.0,
   "staged_unwired_count": 11,
   "staged_unwired_files": [

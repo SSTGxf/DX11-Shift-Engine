@@ -197,8 +197,8 @@
       "max_func_loc": 194
     },
     "apps/carview/fh2_retail_ui.cpp": {
-      "max_loc": 4520,
-      "max_func_loc": 276,
+      "max_loc": 4518,
+      "max_func_loc": 270,
       "duplicate_helpers": 3
     },
     "apps/carview/fh2_road_gameplay.cpp": {
@@ -309,7 +309,7 @@
     },
     "apps/carview/multi_game_boot.cpp": {
       "max_loc": 10478,
-      "max_func_loc": 7691,
+      "max_func_loc": 7690,
       "max_capture_lambda_loc": 793,
       "max_nesting": 9,
       "duplicate_helpers": 3
@@ -321,7 +321,7 @@
       "max_func_loc": 346
     },
     "apps/carview/multi_game_gpu.cpp": {
-      "max_loc": 11185,
+      "max_loc": 11180,
       "max_func_loc": 1714,
       "max_capture_lambda_loc": 317,
       "max_nesting": 7,

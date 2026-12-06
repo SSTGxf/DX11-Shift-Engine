@@ -1,0 +1,366 @@
+#include "multi_game_world_lights.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "shift/core/io_utils.h"
+#include "shift/core/string_utils.h"
+
+namespace carview {
+namespace {
+
+struct WorldLightFixture {
+  float pos[3]{};
+  float color[3]{1.0f, 0.78f, 0.44f};
+  float glow_radius_m = 0.85f;
+  float point_radius_m = 28.0f;
+  float point_intensity = 14.0f;
+  bool emit_halo = true;
+  bool is_streetlamp = false;
+};
+
+struct HostLightBank {
+  std::vector<WorldLightFixture> batch_lights;
+  std::vector<WorldLightFixture> prop_lights;
+};
+
+std::unordered_map<const void*, HostLightBank>& fixture_store() {
+  static std::unordered_map<const void*, HostLightBank> store;
+  return store;
+}
+
+uint64_t quantize_cell_key(float x, float y, float z, float cell_m) {
+  const int64_t qx = static_cast<int64_t>(std::llround(x / cell_m));
+  const int64_t qy = static_cast<int64_t>(std::llround(y / cell_m));
+  const int64_t qz = static_cast<int64_t>(std::llround(z / cell_m));
+  return (uint64_t(qx & 0x1FFFFF) << 42u) ^ (uint64_t(qy & 0x1FFFFF) << 21u) ^ uint64_t(qz & 0x1FFFFF);
+}
+
+bool parse_xml_attr_float(std::string_view tag, std::string_view attr, float& out) {
+  const size_t p = tag.find(attr);
+  if (p == std::string_view::npos) return false;
+  const size_t q0 = tag.find('"', p + attr.size());
+  if (q0 == std::string_view::npos) return false;
+  const size_t q1 = tag.find('"', q0 + 1u);
+  if (q1 == std::string_view::npos || q1 <= q0 + 1u) return false;
+  char buf[48];
+  const size_t n = std::min(sizeof(buf) - 1u, q1 - q0 - 1u);
+  std::memcpy(buf, tag.data() + q0 + 1u, n);
+  buf[n] = '\0';
+  char* endp = nullptr;
+  const float v = std::strtof(buf, &endp);
+  if (endp == buf || !std::isfinite(v)) return false;
+  out = v;
+  return true;
+}
+
+bool classify_emissive_batch(const world::WorldVisualBatch& b, WorldLightFixture& out) {
+  if (b.material_flags & (world::kMatSky | world::kMatWater | world::kMatFoliage)) return false;
+  const bool is_em = ((b.material_flags & world::kMatEmissive) != 0u) || (b.is_emissive_map > 0u) ||
+                     (b.emissive_force > 0.12f) || (b.blend_mode == 3u);
+  if (!is_em) return false;
+
+  const float sx = std::max(0.0f, b.aabb_max[0] - b.aabb_min[0]);
+  const float sy = std::max(0.0f, b.aabb_max[1] - b.aabb_min[1]);
+  const float sz = std::max(0.0f, b.aabb_max[2] - b.aabb_min[2]);
+  const float max_ext = std::max({sx, sy, sz});
+  if (max_ext < 0.08f || max_ext > 48.0f) return false;
+
+  const std::string hint = shift::core::lower_ascii(b.tex_member_hint);
+  const bool is_fest = (hint.find("fest") != std::string::npos || hint.find("tent") != std::string::npos ||
+                        hint.find("ferris") != std::string::npos || hint.find("neon") != std::string::npos ||
+                        hint.find("circus") != std::string::npos || hint.find("marquee") != std::string::npos ||
+                        hint.find("stage") != std::string::npos);
+  const bool is_lamp =
+      (hint.find("lamp") != std::string::npos || hint.find("light") != std::string::npos ||
+       hint.find("glow") != std::string::npos || hint.find("bulb") != std::string::npos || max_ext <= 3.2f);
+
+  out.pos[0] = 0.5f * (b.aabb_min[0] + b.aabb_max[0]);
+  out.pos[1] = (sy > 2.5f && is_lamp) ? (b.aabb_max[1] - 0.35f) : (0.5f * (b.aabb_min[1] + b.aabb_max[1]));
+  out.pos[2] = 0.5f * (b.aabb_min[2] + b.aabb_max[2]);
+
+  if (is_fest) {
+    out.color[0] = 1.0f;
+    out.color[1] = 0.28f;
+    out.color[2] = 0.20f;
+    out.glow_radius_m = std::clamp(0.45f * max_ext, 1.6f, 4.5f);
+    out.point_radius_m = 48.0f;
+    out.point_intensity = 24.0f;
+    out.emit_halo = (max_ext <= 22.0f);
+    return true;
+  }
+  if (is_lamp && max_ext <= 4.5f) {
+    out.color[0] = 1.0f;
+    out.color[1] = 0.80f;
+    out.color[2] = 0.50f;
+    out.glow_radius_m = std::clamp(0.45f + 0.18f * max_ext, 0.55f, 1.25f);
+    out.point_radius_m = 30.0f;
+    out.point_intensity = 14.0f;
+    out.emit_halo = true;
+    return true;
+  }
+  if (max_ext <= 28.0f) {
+    out.color[0] = 1.0f;
+    out.color[1] = 0.78f;
+    out.color[2] = 0.48f;
+    out.glow_radius_m = 0.65f;
+    out.point_radius_m = 32.0f;
+    out.point_intensity = 10.0f;
+    out.emit_halo = false;
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+void compute_night_reflect_tint(float night_amt, float out_rgba[4]) {
+  const float n = std::clamp(night_amt, 0.0f, 1.0f);
+  const float s = 1.0f - 0.88f * n;
+  out_rgba[0] = s * (1.0f - 0.14f * n);
+  out_rgba[1] = s * (1.0f - 0.06f * n);
+  out_rgba[2] = s * (1.0f + 0.35f * n);
+  out_rgba[3] = 1.0f;
+}
+
+float compute_car_lamp_night_scale(uint8_t lamp_channel, float night_amt, bool hdr_post) {
+  if (!hdr_post) return 0.65f;
+  // LampChannel values: 1=kBrake, 2=kTail, 3=kTailBrake2S, 5=kBrakeReverse.
+  const bool rear_em = (lamp_channel == 1u || lamp_channel == 2u || lamp_channel == 3u || lamp_channel == 5u);
+  return rear_em ? (1.0f + 2.2f * std::clamp(night_amt, 0.0f, 1.0f)) : 1.0f;
+}
+
+void adjust_rear_lamp_glow(float local_z, uint8_t channel_mask, float night_factor, float& inner_cos, float& outer_cos,
+                           float& gscale, float& radius_m, float& view_bias_m) {
+  if (local_z >= -0.5f || (channel_mask & 0x06u) == 0u) return;
+  inner_cos = std::min(inner_cos, 0.65f);
+  outer_cos = std::min(outer_cos, 0.20f);
+  gscale *= (1.0f + 0.75f * std::clamp(night_factor, 0.0f, 1.0f));
+  radius_m = std::max(radius_m, 0.28f);
+  view_bias_m = std::max(view_bias_m, 0.24f);
+}
+
+void extract_world_light_fixtures(const void* host_key, std::span<const world::WorldVisualBatch> batches) {
+  auto& out = fixture_store()[host_key].batch_lights;
+  out.clear();
+  std::unordered_set<uint64_t> seen;
+  seen.reserve(512u);
+  for (const auto& b : batches) {
+    WorldLightFixture fx{};
+    if (!classify_emissive_batch(b, fx)) continue;
+    const float cell = fx.emit_halo ? 3.5f : 10.0f;
+    if (!seen.insert(quantize_cell_key(fx.pos[0], fx.pos[1], fx.pos[2], cell)).second) continue;
+    out.push_back(fx);
+    if (out.size() >= 1024u) break;
+  }
+  if (std::getenv("SHIFT_LOG_WORLD_LIGHTS")) {
+    size_t halos = 0;
+    for (const auto& f : out) halos += f.emit_halo ? 1u : 0u;
+    std::printf("[world-lights] batch_extracted=%zu (halos=%zu) from %zu batches\n", out.size(), halos, batches.size());
+  }
+}
+
+void ingest_world_coll_obj_lights(const void* host_key, const std::filesystem::path& world_dir) {
+  auto& out = fixture_store()[host_key].prop_lights;
+  out.clear();
+  const std::filesystem::path xml_path = world_dir / "Ribbon_00" / "CollObjs.xml";
+  std::string text;
+  if (!shift::core::read_text_file(xml_path, text) || text.empty()) return;
+
+  std::unordered_set<uint64_t> seen;
+  seen.reserve(2048u);
+  const std::string_view sv(text);
+  size_t pos = 0u;
+  while ((pos = sv.find("PhysicsType=\"", pos)) != std::string_view::npos) {
+    const size_t t0 = pos + 13u;
+    const size_t t1 = sv.find('"', t0);
+    if (t1 == std::string_view::npos) break;
+    pos = t1 + 1u;
+    const std::string type_lo = shift::core::lower_ascii(sv.substr(t0, t1 - t0));
+    const bool is_st = type_lo.find("streetlight") != std::string::npos;
+    const bool is_lp = type_lo.find("lamppost") != std::string::npos;
+    if (!is_st && !is_lp) continue;
+
+    const size_t pos_tag = sv.find("<Pos ", pos);
+    if (pos_tag == std::string_view::npos || pos_tag - pos > 256u) continue;
+    const size_t tag_end = sv.find('>', pos_tag);
+    if (tag_end == std::string_view::npos) break;
+    const std::string_view tag = sv.substr(pos_tag, tag_end - pos_tag + 1u);
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    if (!parse_xml_attr_float(tag, "x=", x) || !parse_xml_attr_float(tag, "y=", y) ||
+        !parse_xml_attr_float(tag, "z=", z)) {
+      continue;
+    }
+    const bool is_low = type_lo.find("_low") != std::string::npos;
+    const bool is_ornate = type_lo.find("ornate") != std::string::npos || type_lo.find("swirl") != std::string::npos ||
+                           type_lo.find("bubble") != std::string::npos;
+    const float lamp_h = is_low ? 4.2f : (is_ornate ? 6.2f : 9.4f);
+    if (!seen.insert(quantize_cell_key(x, y, z, 4.0f)).second) continue;
+
+    WorldLightFixture fx{};
+    fx.pos[0] = x;
+    fx.pos[1] = y + lamp_h;
+    fx.pos[2] = z;
+    fx.color[0] = 1.0f;
+    fx.color[1] = is_ornate ? 0.80f : 0.86f;
+    fx.color[2] = is_ornate ? 0.52f : 0.68f;
+    fx.glow_radius_m = is_low ? 0.36f : 0.44f;
+    fx.point_radius_m = 28.0f;
+    fx.point_intensity = is_low ? 5.0f : 6.5f;
+    fx.emit_halo = true;
+    fx.is_streetlamp = true;
+    out.push_back(fx);
+  }
+  if (std::getenv("SHIFT_LOG_WORLD_LIGHTS")) {
+    std::printf("[world-lights] streetlamps_ingested=%zu from %s\n", out.size(), xml_path.string().c_str());
+  }
+
+  // Also ingest Festival & Horizon Hub destination markers from Ribbon_00/GameObjs.xml
+  // so Sisteron's Festival tent and main Festival hub emit warm crimson stage glow at night.
+  const std::filesystem::path gobj_path = world_dir / "Ribbon_00" / "GameObjs.xml";
+  std::string gtext;
+  if (shift::core::read_text_file(gobj_path, gtext) && !gtext.empty()) {
+    const std::string_view gv(gtext);
+    size_t gp = 0u;
+    while ((gp = gv.find("GameplayID=\"", gp)) != std::string_view::npos) {
+      const size_t g0 = gp + 12u;
+      const size_t g1 = gv.find('"', g0);
+      if (g1 == std::string_view::npos) break;
+      gp = g1 + 1u;
+      const std::string gid = shift::core::lower_ascii(gv.substr(g0, g1 - g0));
+      if (gid.find("destination_hub") == std::string::npos && gid.find("festival_") == std::string::npos) continue;
+      const size_t ptag = gv.find("<Pos ", gp);
+      if (ptag == std::string_view::npos || ptag - gp > 256u) continue;
+      const size_t pend = gv.find('>', ptag);
+      if (pend == std::string_view::npos) break;
+      const std::string_view tag = gv.substr(ptag, pend - ptag + 1u);
+      float x = 0.0f, y = 0.0f, z = 0.0f;
+      if (!parse_xml_attr_float(tag, "x=", x) || !parse_xml_attr_float(tag, "y=", y) ||
+          !parse_xml_attr_float(tag, "z=", z)) {
+        continue;
+      }
+      WorldLightFixture fx{};
+      fx.pos[0] = x;
+      fx.pos[1] = y + 6.5f;
+      fx.pos[2] = z;
+      fx.color[0] = 1.0f;
+      fx.color[1] = 0.16f;
+      fx.color[2] = 0.22f;
+      fx.glow_radius_m = 4.2f;
+      fx.point_radius_m = 56.0f;
+      fx.point_intensity = 24.0f;
+      fx.emit_halo = true;
+      fx.is_streetlamp = false;
+      out.push_back(fx);
+    }
+  }
+}
+
+void clear_world_light_fixtures(const void* host_key) {
+  fixture_store().erase(host_key);
+}
+
+void fill_world_dyn_lights(const void* host_key, const float focus_xyz[3], float night_amt, float dyn_pos[6][4],
+                           float dyn_col[6][4], int& dyn_count) {
+  if (dyn_count >= 6 || night_amt < 0.12f) return;
+  auto it = fixture_store().find(host_key);
+  if (it == fixture_store().end()) return;
+
+  struct Cand {
+    const WorldLightFixture* fx;
+    float d2;
+  };
+  std::vector<Cand> cands;
+  cands.reserve(64u);
+  constexpr float kMaxDist2 = 85.0f * 85.0f;
+  auto scan = [&](const std::vector<WorldLightFixture>& list) {
+    for (const auto& fx : list) {
+      const float dx = fx.pos[0] - focus_xyz[0];
+      const float dy = fx.pos[1] - focus_xyz[1];
+      const float dz = fx.pos[2] - focus_xyz[2];
+      const float d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 <= kMaxDist2) cands.push_back({&fx, d2});
+    }
+  };
+  scan(it->second.prop_lights);
+  scan(it->second.batch_lights);
+  if (cands.empty()) return;
+
+  const size_t slots = size_t(6 - dyn_count);
+  const size_t take = std::min(slots, cands.size());
+  std::partial_sort(cands.begin(), cands.begin() + static_cast<std::ptrdiff_t>(take), cands.end(),
+                    [](const Cand& a, const Cand& b) { return a.d2 < b.d2; });
+
+  const float fade = std::clamp((night_amt - 0.10f) / 0.45f, 0.0f, 1.0f);
+  for (size_t k = 0; k < take && dyn_count < 6; ++k) {
+    const auto& fx = *cands[k].fx;
+    const float inten = fx.point_intensity * fade;
+    dyn_pos[dyn_count][0] = fx.pos[0];
+    dyn_pos[dyn_count][1] = fx.pos[1];
+    dyn_pos[dyn_count][2] = fx.pos[2];
+    dyn_pos[dyn_count][3] = fx.point_radius_m;
+    dyn_col[dyn_count][0] = fx.color[0] * inten;
+    dyn_col[dyn_count][1] = fx.color[1] * inten;
+    dyn_col[dyn_count][2] = fx.color[2] * inten;
+    dyn_col[dyn_count][3] = 0.65f;
+    ++dyn_count;
+  }
+}
+
+void append_glow_list(const std::vector<WorldLightFixture>& list, const std::array<float, 3>& eye_xyz, float fade,
+                      float hdr_scale, WorldGlowSpritePod* out_sprites, uint32_t& count, uint32_t max_sprites) {
+  constexpr float kMaxDist = 360.0f;
+  constexpr float kMaxDist2 = kMaxDist * kMaxDist;
+  for (const auto& fx : list) {
+    if (count >= max_sprites) break;
+    if (!fx.emit_halo) continue;
+    const float dx = fx.pos[0] - eye_xyz[0];
+    const float dy = fx.pos[1] - eye_xyz[1];
+    const float dz = fx.pos[2] - eye_xyz[2];
+    const float d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > kMaxDist2 || d2 < 2.25f) continue;
+    const float dist = std::sqrt(d2);
+    const float atten = fade * std::clamp(1.0f - (dist - 180.0f) / 180.0f, 0.25f, 1.0f);
+    const float gain = (fx.is_streetlamp ? 1.05f : 1.25f) * atten * hdr_scale;
+
+    WorldGlowSpritePod s{};
+    s.pos_radius[0] = fx.pos[0];
+    s.pos_radius[1] = fx.pos[1];
+    s.pos_radius[2] = fx.pos[2];
+    s.pos_radius[3] = fx.glow_radius_m;
+    s.dir_inner[0] = 0.0f;
+    s.dir_inner[1] = 0.0f;
+    s.dir_inner[2] = 0.0f;
+    s.dir_inner[3] = 1.0f;
+    s.color_outer[0] = fx.color[0] * gain;
+    s.color_outer[1] = fx.color[1] * gain;
+    s.color_outer[2] = fx.color[2] * gain;
+    s.color_outer[3] = 0.0f;
+    s.extra[0] = 0.0f;
+    s.extra[1] = 0.25f;
+    s.extra[2] = kMaxDist;
+    s.extra[3] = 1.0f;
+    out_sprites[count++] = s;
+  }
+}
+
+void append_world_glow_sprites(const void* host_key, const std::array<float, 3>& eye_xyz, float night_factor,
+                               float hdr_scale, WorldGlowSpritePod* out_sprites, uint32_t& count,
+                               uint32_t max_sprites) {
+  if (!out_sprites || count >= max_sprites || night_factor < 0.12f) return;
+  auto it = fixture_store().find(host_key);
+  if (it == fixture_store().end()) return;
+  const float fade = std::clamp((night_factor - 0.10f) / 0.45f, 0.0f, 1.0f);
+  append_glow_list(it->second.prop_lights, eye_xyz, fade, hdr_scale, out_sprites, count, max_sprites);
+  append_glow_list(it->second.batch_lights, eye_xyz, fade, hdr_scale, out_sprites, count, max_sprites);
+}
+
+}  // namespace carview

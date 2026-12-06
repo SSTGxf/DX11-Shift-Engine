@@ -107,28 +107,32 @@ void decode_anthem_quad_stereo_48k(const fs::path& disc_root, const fs::path& ca
       x1[ch] = x;
       y2[ch] = y1[ch];
       y1[ch] = hi;
-      out[i * 2u + size_t(ch)] = static_cast<float>(0.40 * x + 0.50 * hi);
+      out[i * 2u + size_t(ch)] = static_cast<float>(0.355 * x + 0.595 * hi);
     }
   }
 }
 
 void apply_fh2_master_contour(std::vector<float>& stereo, int rate) {
-  // Xbox 360 HomeTheater mastering subsonic filter (38 Hz 1st-order HPF) + 68 Hz exhaust resonance (+3.2 dB, Q=1.2).
+  // Xbox 360 HomeTheater mastering subsonic filter (38 Hz 1st-order HPF),
+  // 68 Hz exhaust resonance (+3.2 dB, Q=1.2), and 500 Hz exterior mid-scoop (-1.7 dB, Q=1.0).
   constexpr double kPi = 3.14159265358979323846;
   const double dt = 1.0 / double(std::max(1, rate));
   const double rc = 1.0 / (2.0 * kPi * 38.0);
   const double hp_a = rc / (rc + dt);
-  const double w0 = 2.0 * kPi * 68.0 * dt;
-  const double A = std::pow(10.0, 3.2 / 40.0);
-  const double alp = std::sin(w0) / (2.0 * 1.2);
-  const double cw = std::cos(w0);
-  const double a0 = 1.0 + alp / A;
-  const double b0 = (1.0 + alp * A) / a0;
-  const double b1 = (-2.0 * cw) / a0;
-  const double b2 = (1.0 - alp * A) / a0;
-  const double a1 = b1;
-  const double a2 = (1.0 - alp / A) / a0;
-  double hpx[2] = {}, hpy[2] = {}, px1[2] = {}, px2[2] = {}, py1[2] = {}, py2[2] = {};
+  auto make_peak = [&](double fc, double gain_db, double q) {
+    const double w0 = 2.0 * kPi * fc * dt;
+    const double A = std::pow(10.0, gain_db / 40.0);
+    const double alp = std::sin(w0) / (2.0 * q);
+    const double cw = std::cos(w0);
+    const double a0 = 1.0 + alp / A;
+    return std::array<double, 5>{(1.0 + alp * A) / a0, (-2.0 * cw) / a0, (1.0 - alp * A) / a0, (-2.0 * cw) / a0,
+                                 (1.0 - alp / A) / a0};
+  };
+  const auto eq1 = make_peak(68.0, 3.2, 1.2);
+  const auto eq2 = make_peak(500.0, -1.7, 1.0);
+  double hpx[2] = {}, hpy[2] = {};
+  double s1x1[2] = {}, s1x2[2] = {}, s1y1[2] = {}, s1y2[2] = {};
+  double s2x1[2] = {}, s2x2[2] = {}, s2y1[2] = {}, s2y2[2] = {};
   const size_t n = stereo.size() / 2u;
   for (size_t i = 0; i < n; ++i) {
     for (int ch = 0; ch < 2; ++ch) {
@@ -136,12 +140,17 @@ void apply_fh2_master_contour(std::vector<float>& stereo, int rate) {
       const double hp = hp_a * (hpy[ch] + x - hpx[ch]);
       hpx[ch] = x;
       hpy[ch] = hp;
-      const double y = b0 * hp + b1 * px1[ch] + b2 * px2[ch] - a1 * py1[ch] - a2 * py2[ch];
-      px2[ch] = px1[ch];
-      px1[ch] = hp;
-      py2[ch] = py1[ch];
-      py1[ch] = y;
-      stereo[i * 2u + size_t(ch)] = static_cast<float>(std::clamp(y, -1.0, 1.0));
+      const double y1 = eq1[0] * hp + eq1[1] * s1x1[ch] + eq1[2] * s1x2[ch] - eq1[3] * s1y1[ch] - eq1[4] * s1y2[ch];
+      s1x2[ch] = s1x1[ch];
+      s1x1[ch] = hp;
+      s1y2[ch] = s1y1[ch];
+      s1y1[ch] = y1;
+      const double y2 = eq2[0] * y1 + eq2[1] * s2x1[ch] + eq2[2] * s2x2[ch] - eq2[3] * s2y1[ch] - eq2[4] * s2y2[ch];
+      s2x2[ch] = s2x1[ch];
+      s2x1[ch] = y1;
+      s2y2[ch] = s2y1[ch];
+      s2y1[ch] = y2;
+      stereo[i * 2u + size_t(ch)] = static_cast<float>(std::clamp(y2, -1.0, 1.0));
     }
   }
 }
@@ -431,7 +440,7 @@ void Fh2RetailAudioSession::step(const drive::Vehicle& vehicle, double dt_s) {
   if (!quad_amb_stereo_.empty()) {
     // Retail AmbientStatic high-frequency stereo quad bed (Rural Arid Front+Rear HPF'd), gentle speed rolloff.
     const float speed_atten = std::clamp(1.0f - (vst.speed_mph - 35.0f) / 40.0f, 0.55f, 1.0f);
-    const float g = 0.72f * speed_atten;
+    const float g = 0.75f * speed_atten;
     const size_t qframes = quad_amb_stereo_.size() / 2u;
     float* dst = pcm_stereo_.data() + at;
     for (int i = 0; i < frames; ++i) {
