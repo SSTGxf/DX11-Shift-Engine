@@ -974,7 +974,7 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     sc.hide(child(sd, needle, "rotation"));
     sc.hide(child(sd, needle, "rotation2"));
     sc.hide(child(sd, needle, "Redline"));
-    sc.at(needle).turn = (fh2_dial_angle(in.rpm / 1000.0, ds) - kFh2DialZero) - sd.angle(needle);
+    sc.at(needle).turn = (fh2_dial_angle(in.rpm / 1000.0, ds) - 1.82f) - sd.angle(needle);
     if (const int bar = child_path(sd, needle, "Group/Rectangle"); bar >= 0) {
       sc.at(bar).dy = -14.0f;
     }
@@ -2534,8 +2534,8 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
 
   // Subtle top/bottom vignette so H_MAP's PlayerBar and ButtonBar stay legible.
   draw_fh2_map_roads_and_player(out_ui, ctx, vis_u0, vis_v0, vis_u1, vis_v1, fw, fh, sc_val);
-  out_ui.fullscreen_band(0.0f, 0.0f, fw, 92.0f * sc_val, ui::rgba(8, 12, 20, 185), ui::rgba(8, 12, 20, 0));
-  out_ui.fullscreen_band(0.0f, fh - 96.0f * sc_val, fw, fh, ui::rgba(8, 12, 20, 0), ui::rgba(8, 12, 20, 200));
+  out_ui.fullscreen_band(0.0f, 0.0f, fw, 92.0f * sc_val, ui::rgba(8, 12, 20, 130), ui::rgba(8, 12, 20, 0));
+  out_ui.fullscreen_band(0.0f, fh - 96.0f * sc_val, fw, fh, ui::rgba(8, 12, 20, 0), ui::rgba(8, 12, 20, 115));
 
   // GPS route polyline projected through fh2_map_world_to_uv().
   if (ctx.gps_route.size() >= 2u) {

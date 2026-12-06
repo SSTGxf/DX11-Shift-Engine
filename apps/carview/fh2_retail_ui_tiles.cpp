@@ -284,6 +284,20 @@ void draw_fh2_pause_home_overlays(ui::List& out_ui, const SceneDraw& sd, const S
   for (size_t i = 0; i < btns.size() && i < 7u; ++i) {
     std::array<float, 4> r{};
     if (!find_node_rect(sd, btns[i], "White_BG", r)) continue;
+    if (i == 0u) {
+      std::array<float, 4> uv{};
+      if (carview::ui_texture("T:UI4/Anthem/Pause_Home_Map", uv)) {
+        const float du = uv[2] - uv[0];
+        const float dv = uv[3] - uv[1];
+        const std::array<float, 4> crop{uv[0] + 0.038f * du, uv[1] + 0.010f * dv, uv[2], uv[3]};
+        out_ui.image(f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3]), crop, ui::rgba(255, 255, 255, 255));
+        ui::TextStyle st_wm{};
+        st_wm.font = ui::Font::kE;
+        st_wm.size = 24.0f * f.s;
+        st_wm.color = ui::rgba(252, 253, 255, 255);
+        out_ui.text(f.x(r[0] + 16.0f), f.y(r[1] + 18.0f), "WORLD MAP", st_wm);
+      }
+    }
     if (int(i) == sel_tile) {
       out_ui.rect(f.x(r[0]), f.y(r[3] - 7.5f), f.x(r[2]), f.y(r[3]), ui::rgba(255, 92, 24, 255));
     }
@@ -400,13 +414,17 @@ void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext&
 }
 
 void draw_blue_circuit_badge(ui::List& l, float cx, float cy, float r) {
+  std::array<float, 4> uv{};
+  if (carview::ui_texture("T:UI4/Anthem/HudEventIcons/CircuitRace_Done", uv)) {
+    const float ir = r * 1.15f;
+    l.image(cx - ir, cy - ir, cx + ir, cy + ir, uv, ui::rgba(255, 255, 255, 255));
+    return;
+  }
   l.circle(cx, cy, r, ui::rgba(14, 152, 244, 252));
   const uint32_t w = ui::rgba(255, 255, 255, 252);
   const uint32_t b = ui::rgba(14, 152, 244, 252);
-  // Sweeping S-curve horizon road in lower half of badge.
   l.arc(cx - r * 0.14f, cy + r * 0.72f, r * 0.74f, r * 0.24f, -0.70f, 0.95f, w, false);
   l.line(cx - r * 0.78f, cy + r * 0.18f, cx + r * 0.62f, cy + r * 0.28f, std::max(1.5f, r * 0.15f), w);
-  // Angled checkered flag pole + 4x3 flag grid in upper half.
   const float fx = cx - r * 0.36f;
   const float fy = cy - r * 0.54f;
   const float cw = r * 0.17f;
@@ -523,7 +541,13 @@ void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in
   if (!in.in_race && std::hypot(ds_x, ds_z) < 220.0) {
     float e2x = 0.0f, e2y = 0.0f;
     if (world_to_mm(-4365.5, -1858.1, e2x, e2y)) {
-      draw_blue_circuit_badge(out_ui, e2x, e2y, 18.0f * sc_val);
+      const float er = 20.5f * sc_val;
+      std::array<float, 4> suv{};
+      if (carview::ui_texture("T:UI4/Anthem/HudEventIcons/StreetRace_Done", suv)) {
+        out_ui.image(e2x - er, e2y - er, e2x + er, e2y + er, suv, ui::rgba(255, 255, 255, 255));
+      } else {
+        draw_blue_circuit_badge(out_ui, e2x, e2y, er);
+      }
     }
     float ex = 0.0f, ey = 0.0f;
     if (world_to_mm(in.player_x, in.player_z, ex, ey)) {
