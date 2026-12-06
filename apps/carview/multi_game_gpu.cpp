@@ -4683,6 +4683,7 @@ void MultiGameGpuHost::draw_pbr_car_part(VkCommandBuffer cmd, const GpuCarAsset&
     pc.uv1[2] = sd.uv1_xform[2]; pc.uv1[3] = sd.uv1_xform[3];
 
     uint32_t flags = sd.shader_flags;
+    if ((flags & kCarFlagMirror) != 0u && !mirror_rendered_this_frame_) flags &= ~kCarFlagMirror;
     float submat = float(sd.submat);
     float param3 = sd.param3;
 
@@ -4701,7 +4702,7 @@ void MultiGameGpuHost::draw_pbr_car_part(VkCommandBuffer cmd, const GpuCarAsset&
         const auto em = drive::evaluate_lamp_emission(static_cast<drive::LampChannel>(sd.lamp_channel), lamp_vecs,
                                                       asset.lamp_colors);
         if (em[0] > 1e-4f || em[1] > 1e-4f || em[2] > 1e-4f) {
-          const float scale = hdr_post ? 1.0f : 0.65f;
+          const float scale = compute_car_lamp_night_scale(sd.lamp_channel, night_amt, hdr_post);
           pc.tint[0] = em[0] * scale;
           pc.tint[1] = em[1] * scale;
           pc.tint[2] = em[2] * scale;
@@ -9543,14 +9544,16 @@ void MultiGameGpuHost::update_lamp_glow_sprites() {
           /*is_player_car=*/(ci == 0), dist_to_eye, night_factor);
       if (!eval.emit || eval.intensity <= 0.005f || eval.radius_m <= 0.001f) continue;
 
-      const float inner_cos = std::cos(g.inner_cone_deg * (kPi / 180.0f));
-      const float outer_cos = std::cos(g.outer_cone_deg * (kPi / 180.0f));
-      const float gscale = eval.intensity * hdr_scale;
+      float inner_cos = std::cos(g.inner_cone_deg * (kPi / 180.0f));
+      float outer_cos = std::cos(g.outer_cone_deg * (kPi / 180.0f));
+      float gscale = eval.intensity * hdr_scale, eff_r = eval.radius_m, eff_bias = eval.view_bias_m;
+      adjust_rear_lamp_glow(pt.position[2], pt.channel_mask, night_factor, inner_cos, outer_cos, gscale, eff_r,
+                            eff_bias);
       out[count++] = MgGlowSpriteGpu{
-          {px, py, pz, eval.radius_m},
+          {px, py, pz, eff_r},
           {dir_w.x, dir_w.y, dir_w.z, inner_cos},
           {g.color[0] * gscale, g.color[1] * gscale, g.color[2] * gscale, outer_cos},
-          {float(std::clamp(g.texture_index - 1, 0, 6)), eval.view_bias_m, max_dist, 1.0f},
+          {float(std::clamp(g.texture_index - 1, 0, 6)), eff_bias, max_dist, 1.0f},
       };
     }
   }
@@ -10043,7 +10046,7 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
                                    : ((sky_sample_.sun_direction[1] < 0.08f || sky_top_sum < 0.30f) ? 1.0f : 0.0f);
     const bool night_emissive_on = (night_amount > 0.20f);
     const float night_emissive_force =
-        night_emissive_on ? (std::clamp((night_amount - 0.20f) / 0.55f, 0.0f, 1.0f) * 0.85f) : 0.0f;
+        night_emissive_on ? (std::clamp((night_amount - 0.20f) / 0.55f, 0.0f, 1.0f) * 1.35f) : 0.0f;
 
     auto draw_pass = [&](uint8_t pass, VkPipeline pipe, float default_blend_mode) {
       if (!pipe) return;
@@ -10056,13 +10059,10 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
         uint32_t draw_flags = ch.shader_flags;
         float em_param_z = std::clamp(ch.emissive_force, 0.0f, 1.0f) * 0.45f;
         if ((draw_flags & kWfEmissiveMap) != 0u) {
-          if (ch.emissive_force > 0.001f || (showroom_interior_ && ch.is_interior)) {
-            // Preserve explicit emissive_force or showroom H_INT_* interior emissives.
-          } else if (night_emissive_on) {
+          if (night_emissive_on && !(showroom_interior_ && ch.is_interior))
             em_param_z = std::max(em_param_z, night_emissive_force);
-          } else {
+          else if (ch.emissive_force <= 0.001f && !(showroom_interior_ && ch.is_interior))
             draw_flags &= ~kWfEmissiveMap;
-          }
         }
         pc.tint[0] = ch.tint[0];
         pc.tint[1] = ch.tint[1];

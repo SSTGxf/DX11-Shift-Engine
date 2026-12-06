@@ -131,6 +131,23 @@ void compute_night_reflect_tint(float night_amt, float out_rgba[4]) {
   out_rgba[3] = 1.0f;
 }
 
+float compute_car_lamp_night_scale(uint8_t lamp_channel, float night_amt, bool hdr_post) {
+  if (!hdr_post) return 0.65f;
+  // LampChannel values: 1=kBrake, 2=kTail, 3=kTailBrake2S, 5=kBrakeReverse.
+  const bool rear_em = (lamp_channel == 1u || lamp_channel == 2u || lamp_channel == 3u || lamp_channel == 5u);
+  return rear_em ? (1.0f + 2.2f * std::clamp(night_amt, 0.0f, 1.0f)) : 1.0f;
+}
+
+void adjust_rear_lamp_glow(float local_z, uint8_t channel_mask, float night_factor, float& inner_cos, float& outer_cos,
+                           float& gscale, float& radius_m, float& view_bias_m) {
+  if (local_z >= -0.5f || (channel_mask & 0x06u) == 0u) return;
+  inner_cos = std::min(inner_cos, 0.65f);
+  outer_cos = std::min(outer_cos, 0.20f);
+  gscale *= (1.0f + 0.75f * std::clamp(night_factor, 0.0f, 1.0f));
+  radius_m = std::max(radius_m, 0.28f);
+  view_bias_m = std::max(view_bias_m, 0.24f);
+}
+
 void extract_world_light_fixtures(const void* host_key, std::span<const world::WorldVisualBatch> batches) {
   auto& out = fixture_store()[host_key].batch_lights;
   out.clear();
@@ -204,6 +221,46 @@ void ingest_world_coll_obj_lights(const void* host_key, const std::filesystem::p
   }
   if (std::getenv("SHIFT_LOG_WORLD_LIGHTS")) {
     std::printf("[world-lights] streetlamps_ingested=%zu from %s\n", out.size(), xml_path.string().c_str());
+  }
+
+  // Also ingest Festival & Horizon Hub destination markers from Ribbon_00/GameObjs.xml
+  // so Sisteron's Festival tent and main Festival hub emit warm crimson stage glow at night.
+  const std::filesystem::path gobj_path = world_dir / "Ribbon_00" / "GameObjs.xml";
+  std::string gtext;
+  if (shift::core::read_text_file(gobj_path, gtext) && !gtext.empty()) {
+    const std::string_view gv(gtext);
+    size_t gp = 0u;
+    while ((gp = gv.find("GameplayID=\"", gp)) != std::string_view::npos) {
+      const size_t g0 = gp + 12u;
+      const size_t g1 = gv.find('"', g0);
+      if (g1 == std::string_view::npos) break;
+      gp = g1 + 1u;
+      const std::string gid = shift::core::lower_ascii(gv.substr(g0, g1 - g0));
+      if (gid.find("destination_hub") == std::string::npos && gid.find("festival_") == std::string::npos) continue;
+      const size_t ptag = gv.find("<Pos ", gp);
+      if (ptag == std::string_view::npos || ptag - gp > 256u) continue;
+      const size_t pend = gv.find('>', ptag);
+      if (pend == std::string_view::npos) break;
+      const std::string_view tag = gv.substr(ptag, pend - ptag + 1u);
+      float x = 0.0f, y = 0.0f, z = 0.0f;
+      if (!parse_xml_attr_float(tag, "x=", x) || !parse_xml_attr_float(tag, "y=", y) ||
+          !parse_xml_attr_float(tag, "z=", z)) {
+        continue;
+      }
+      WorldLightFixture fx{};
+      fx.pos[0] = x;
+      fx.pos[1] = y + 6.5f;
+      fx.pos[2] = z;
+      fx.color[0] = 1.0f;
+      fx.color[1] = 0.16f;
+      fx.color[2] = 0.22f;
+      fx.glow_radius_m = 4.2f;
+      fx.point_radius_m = 56.0f;
+      fx.point_intensity = 24.0f;
+      fx.emit_halo = true;
+      fx.is_streetlamp = false;
+      out.push_back(fx);
+    }
   }
 }
 

@@ -33,6 +33,15 @@ void ingest_world_coll_obj_lights(const void* host_key, const std::filesystem::p
 // car paint and satin trim never reflect bright sunny skies under night ToD.
 void compute_night_reflect_tint(float night_amt, float out_rgba[4]);
 
+// Returns HDR emissive scale for a car lamp channel (boosts dark-lens rear
+// tail/brake LEDs at night).
+float compute_car_lamp_night_scale(uint8_t lamp_channel, float night_amt, bool hdr_post);
+
+// Adjusts rear car lamp glow cones, radius, and depth bias so recessed
+// taillights remain visible from chase-camera elevation at night.
+void adjust_rear_lamp_glow(float local_z, uint8_t channel_mask, float night_factor, float& inner_cos, float& outer_cos,
+                           float& gscale, float& radius_m, float& view_bias_m);
+
 // Releases cached light fixtures when the owning MultiGameGpuHost is destroyed.
 void clear_world_light_fixtures(const void* host_key);
 
