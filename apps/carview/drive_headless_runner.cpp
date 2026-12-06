@@ -668,6 +668,7 @@ void DriveSession::run_fh1test_lockstep() {
 
   // Always drive through retail pad input shaping (never spline follower autopilot).
   vehicle.set_ai_controls(false);
+  prepare_fh1test_audio_mix(*this, script.has_audio_capture);
 
   const uint32_t clock_hz = script.clock_hz > 0 ? script.clock_hz : 60u;
   const double logical_dt = 1.0 / double(clock_hz);
@@ -704,7 +705,8 @@ void DriveSession::run_fh1test_lockstep() {
     bool switch_cam_edge = false;
     xinput_to_drive_input(pad, prev_buttons, live_controls, di, look_yaw, switch_cam_edge);
 
-    dispatch_fh1test_ui_input(*this, pad, prev_buttons, switch_cam_edge, look_yaw, logical_dt);
+    const double sim_t_s = double(total_ticks) * logical_dt;
+    dispatch_fh1test_ui_input(*this, pad, prev_buttons, switch_cam_edge, look_yaw, logical_dt, sim_t_s);
     prev_buttons = pad.buttons;
 
     // Evaluate wait barriers (hold script_frame while waiting).
@@ -782,7 +784,8 @@ void DriveSession::run_fh1test_lockstep() {
       host.renderer.set_camera_vp(host.cam_proj.vp_unjittered, 0.0f, 0.0f);
 
       carview::ui::List capture_ui;
-      prepare_fh1test_capture_ui(*this, frame, logical_dt, capture_ui);
+      std::vector<Fh1UiTextNode> ui_text_nodes;
+      prepare_fh1test_capture_ui(*this, frame, logical_dt, sim_t_s, capture_ui, ui_text_nodes);
 
       std::vector<uint8_t> rgba;
       if (!host.renderer.render_offscreen(FrameConstants{}, app.width, app.height, rgba, app.error)) {
@@ -801,12 +804,8 @@ void DriveSession::run_fh1test_lockstep() {
         app.status = 1;
         break;
       }
-      if (!write_ui_tree_json(ui_json_path, cap.name, script_frame, app.width, app.height, capture_ui.items(), err)) {
-        std::fprintf(stderr, "carview: %s\n", err.c_str());
-        app.status = 1;
-        break;
-      }
-      if (!write_ui_alpha_mask_png(mask_png_path, app.width, app.height, capture_ui.items(), err)) {
+      if (!write_fh1test_capture_ui_outputs(*this, cap.name, script_frame, ui_json_path, mask_png_path, capture_ui,
+                                            ui_text_nodes, err)) {
         std::fprintf(stderr, "carview: %s\n", err.c_str());
         app.status = 1;
         break;
@@ -823,7 +822,7 @@ void DriveSession::run_fh1test_lockstep() {
       rec.mask_png_path = mask_png_path.string();
       rec.pos = {vp.x, vp.y, vp.z};
       rec.yaw_deg = std::atan2(vfwd.x, vfwd.z) * kRadToDeg;
-      rec.speed_mps = vehicle.speed();
+      rec.speed_mps = std::fabs(vehicle.speed());
       result.captures.push_back(std::move(rec));
       std::printf("fh1test capture [%s] frame=%llu t=%.3fs speed=%.1f km/h -> %s\n", cap.name.c_str(),
                   static_cast<unsigned long long>(script_frame), double(script_frame) * logical_dt,
@@ -841,7 +840,7 @@ void DriveSession::run_fh1test_lockstep() {
         break;
       }
       if (audio_capture_remaining_s > 0.0 && app.audio_host.has_audio()) {
-        if (app.audio_mix) {
+        if (app.audio_mix || script.has_audio_capture) {
           audio::VehicleAudioState vst{};
           fill_focus_audio_state(vehicle, sound_inputs(audio_view()), host.collision, app.audio_host, vst);
           vst.cockpit_view = (audio_view() == audio::View::kCockpit);

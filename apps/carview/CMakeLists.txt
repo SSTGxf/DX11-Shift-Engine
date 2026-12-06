@@ -239,6 +239,7 @@ set(carview_sources
   drive_headless_runner.cpp
   fh1test_profile_export.cpp
   fh1test_runner.cpp
+  fh1test_ui_dump.cpp
   focus_audio_state.cpp
   drive_input_world_screens.cpp
   drive_input_hub_screens.cpp

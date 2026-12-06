@@ -947,7 +947,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
   // Enforce --parity-retail after preset and resolution defaults.
   if (parity_retail) {
     mods_off = true;
-    if (!fh1test_script_path.empty() && !cli_no_hud) hud = true;
+    if (!fh1test_script_path.empty()) hud = !cli_no_hud;
     if (!cli_size_explicit) {
       width = 1280;
       height = 720;
@@ -966,7 +966,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     cli_graphics.rt_mode = carview::rt::RtMode::kOff;
     cli_graphics.aa = carview::modern::AaMode::kOff;
     cli_graphics.ssao = carview::modern::SsaoQuality::kOff;
-    cli_graphics.contact_shadows = carview::modern::ContactShadows::kOff;
+    if (!cli_sscs_explicit) cli_graphics.contact_shadows = carview::modern::ContactShadows::kLow;
     cli_graphics.hex_tiling = false;
     cli_graphics.velocity_blur = carview::modern::VelocityBlur::kOff;
     cli_graphics.shadow_pcss = carview::modern::ShadowPcss::kOff;

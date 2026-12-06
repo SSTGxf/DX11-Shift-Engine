@@ -16,7 +16,7 @@
 #include "drive/cameras.h"
 #include "drive/controls.h"
 #include "drive/vehicle.h"
-#include "ui.h"
+#include "fh1test_ui_dump.h"
 
 namespace carview {
 
@@ -113,18 +113,10 @@ void xinput_to_drive_input(const Fh1TestGamepad& pad, uint16_t prev_buttons, con
                            drive::Input& out_input, double& out_look_yaw, bool& out_switch_camera_edge);
 
 // Formats one 60 Hz JSONL physics telemetry record matching `oracle-lap.py` /
-// `diff-physics.py` schema (no trailing newline).
+// `diff-physics.py` schema (no trailing newline), emitting both unsigned scalar
+// `speed_mps` (`|v|`) and signed `forward_speed_mps` (`dot(v, fwd)`).
 std::string format_physics_jsonl_line(const drive::Vehicle& vehicle, const drive::Input& input, uint64_t frame,
                                       double t_s);
-
-// Writes `<name>.ui.json`: every `ui::Instance` with kind, bbox, text, color, texture_id.
-bool write_ui_tree_json(const std::filesystem::path& path, std::string_view capture_name, uint64_t frame,
-                        uint32_t width, uint32_t height, std::span<const ui::Instance> items, std::string& error);
-
-// Writes `<name>.mask.png` (8-bit RGBA): white (255,255,255,255) where 2D UI draws land,
-// black (0,0,0,255) on pure 3D background, ready for `tools/ui-parity-diff.py`.
-bool write_ui_alpha_mask_png(const std::filesystem::path& path, uint32_t width, uint32_t height,
-                             std::span<const ui::Instance> items, std::string& error);
 
 struct Fh1TestWaitRecord {
   uint64_t frame = 0;
@@ -173,17 +165,11 @@ struct ShowroomFrame;
 // and camera look/cycle controls to DriveSession's pause, map, hub, title, and
 // free-roam state machines during lockstep `.fh1test` execution.
 void dispatch_fh1test_ui_input(DriveSession& session, const Fh1TestGamepad& pad, uint16_t prev_buttons,
-                               bool switch_cam_edge, double look_yaw, double logical_dt);
+                               bool switch_cam_edge, double look_yaw, double logical_dt, double sim_t_s = 0.0);
 
 // Returns true when DriveSession has a modal menu or overlay open that freezes
 // vehicle physics (matching retail pause/map behavior).
 bool fh1test_is_sim_paused(const DriveSession& session);
-
-// Updates free-roam world trigger/marker projection, minimap, pause map overlay,
-// and HUD on `session` before an offscreen capture, and populates `out_ui` with
-// the matching UI draw list for `.ui.json` and `.mask.png` export.
-void prepare_fh1test_capture_ui(DriveSession& session, const ShowroomFrame& cam_frame, double logical_dt,
-                                ui::List& out_ui);
 
 inline void write_fh1test_profile_json(const std::filesystem::path& out_dir, std::string_view game_id,
                                        std::string_view car, int64_t credits, int num_races, int num_victories,

@@ -2,16 +2,13 @@
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
 
-#include "drive_helpers_runtime.h"
 #include "drive_session.h"
-#include "hud_screen.h"
 #include "pause_screen.h"
 #include "shift/core/io_utils.h"
 #include "shift/core/string_utils.h"
@@ -117,11 +114,6 @@ bool parse_json_vec3(std::string_view json, std::string_view key, std::array<dou
 bool parse_json_scalar(std::string_view json, std::string_view key, double& out) {
   size_t pos = 0;
   return find_json_key(json, key, pos) && parse_json_number(json, pos, out);
-}
-
-const char* ui_kind_name(uint32_t kind) {
-  static constexpr const char* kNames[] = {"round_rect", "line", "arc", "glyph", "image", "image_masked"};
-  return kind < 6 ? kNames[kind] : "unknown";
 }
 
 uint16_t button_mask_for(drive::PadControl ctrl) {
@@ -352,100 +344,41 @@ std::string format_physics_jsonl_line(const drive::Vehicle& vehicle, const drive
   const drive::Vec3 pos = vehicle.position(), vel = vehicle.velocity();
   const drive::Vec3 fwd = drive::rotate(vehicle.orientation(), {0.0, 0.0, 1.0});
   const drive::Vec3 up = drive::rotate(vehicle.orientation(), {0.0, 1.0, 0.0});
+  const double speed_mps = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
+  const double forward_speed_mps = vel.x * fwd.x + vel.y * fwd.y + vel.z * fwd.z;
   const auto& w = vehicle.wheels();
-  char buf[1024];
+  char buf[1280];
   std::snprintf(buf, sizeof(buf),
                 "{\"t_s\":%.6f,\"frame\":%llu,\"x\":%.5f,\"y\":%.5f,\"z\":%.5f,"
-                "\"vx\":%.5f,\"vy\":%.5f,\"vz\":%.5f,\"speed_mps\":%.5f,\"yaw_deg\":%.4f,"
+                "\"vx\":%.5f,\"vy\":%.5f,\"vz\":%.5f,\"speed_mps\":%.5f,\"forward_speed_mps\":%.5f,\"yaw_deg\":%.4f,"
                 "\"forward\":[%.5f,%.5f,%.5f],\"up\":[%.5f,%.5f,%.5f],"
                 "\"rpm\":%.2f,\"gear\":%d,\"gas\":%.4f,\"brake\":%.4f,\"steer\":%.4f,"
                 "\"clutch\":%.4f,\"handbrake\":%.4f,"
                 "\"wheel_susp\":[%.5f,%.5f,%.5f,%.5f],\"wheel_slip_ratio\":[%.5f,%.5f,%.5f,%.5f],"
                 "\"wheel_slip_angle\":[%.5f,%.5f,%.5f,%.5f],\"wheel_load\":[%.2f,%.2f,%.2f,%.2f],"
                 "\"surfaces\":[%d,%d,%d,%d],\"contact\":[%d,%d,%d,%d]}",
-                t_s, static_cast<unsigned long long>(frame), pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, vehicle.speed(),
-                std::atan2(fwd.x, fwd.z) * kRadToDeg, fwd.x, fwd.y, fwd.z, up.x, up.y, up.z, vehicle.rpm(),
-                vehicle.gear(), input.throttle, input.brake, input.steer, input.clutch, input.handbrake ? 1.0 : 0.0,
-                w[0].compression, w[1].compression, w[2].compression, w[3].compression, w[0].slip_ratio,
-                w[1].slip_ratio, w[2].slip_ratio, w[3].slip_ratio, w[0].slip_angle, w[1].slip_angle, w[2].slip_angle,
-                w[3].slip_angle, w[0].load, w[1].load, w[2].load, w[3].load, w[0].surface, w[1].surface, w[2].surface,
-                w[3].surface, w[0].contact ? 1 : 0, w[1].contact ? 1 : 0, w[2].contact ? 1 : 0, w[3].contact ? 1 : 0);
+                t_s, static_cast<unsigned long long>(frame), pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, speed_mps,
+                forward_speed_mps, std::atan2(fwd.x, fwd.z) * kRadToDeg, fwd.x, fwd.y, fwd.z, up.x, up.y, up.z,
+                vehicle.rpm(), vehicle.gear(), input.throttle, input.brake, input.steer, input.clutch,
+                input.handbrake ? 1.0 : 0.0, w[0].compression, w[1].compression, w[2].compression, w[3].compression,
+                w[0].slip_ratio, w[1].slip_ratio, w[2].slip_ratio, w[3].slip_ratio, w[0].slip_angle, w[1].slip_angle,
+                w[2].slip_angle, w[3].slip_angle, w[0].load, w[1].load, w[2].load, w[3].load, w[0].surface,
+                w[1].surface, w[2].surface, w[3].surface, w[0].contact ? 1 : 0, w[1].contact ? 1 : 0,
+                w[2].contact ? 1 : 0, w[3].contact ? 1 : 0);
   return std::string(buf);
-}
-
-bool write_ui_tree_json(const std::filesystem::path& path, std::string_view capture_name, uint64_t frame,
-                        uint32_t width, uint32_t height, std::span<const ui::Instance> items, std::string& error) {
-  std::ofstream out;
-  if (!open_output_file(path, out, "UI tree JSON", error)) return false;
-  out << "{\n  \"schema\": \"shift-engine.ui-tree.v1\",\n  \"capture\": \"" << json_escape(capture_name)
-      << "\",\n  \"frame\": " << frame << ",\n  \"width\": " << width << ",\n  \"height\": " << height
-      << ",\n  \"item_count\": " << items.size() << ",\n  \"items\": [\n";
-  for (size_t i = 0; i < items.size(); ++i) {
-    const auto& it = items[i];
-    char tex_id[96] = "", row[512];
-    if (it.kind == ui::kImage || it.kind == ui::kImageMasked)
-      std::snprintf(tex_id, sizeof(tex_id), "atlas:%.4f,%.4f,%.4f,%.4f", it.q[0], it.q[1], it.q[2], it.q[3]);
-    std::snprintf(row, sizeof(row),
-                  "    {\"index\":%zu,\"kind\":\"%s\",\"x0\":%.2f,\"y0\":%.2f,\"x1\":%.2f,\"y1\":%.2f,"
-                  "\"screen_bbox\":[%.2f,%.2f,%.2f,%.2f],\"color\":\"0x%08X\",\"opacity\":%.4f,"
-                  "\"text\":\"\",\"texture_id\":\"%s\"}%s\n",
-                  i, ui_kind_name(it.kind), it.rect[0], it.rect[1], it.rect[2], it.rect[3], it.rect[0], it.rect[1],
-                  it.rect[2], it.rect[3], it.color, double((it.color >> 24) & 0xFFu) / 255.0, tex_id,
-                  (i + 1 < items.size()) ? "," : "");
-    out << row;
-  }
-  out << "  ]\n}\n";
-  return bool(out);
-}
-
-bool write_ui_alpha_mask_png(const std::filesystem::path& path, uint32_t width, uint32_t height,
-                             std::span<const ui::Instance> items, std::string& error) {
-  if (width == 0 || height == 0) {
-    error = "invalid mask dimensions";
-    return false;
-  }
-  if (path.has_parent_path()) {
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-  }
-  const size_t pixels = size_t(width) * size_t(height);
-  std::vector<uint8_t> raster(pixels * 4, 0u), mask(pixels * 4, 0u);
-  const bool no_cpu_atlas = ui::gpu_atlas_mode() || ui::atlas_cpu_bytes() == 0;
-  if (!items.empty() && !no_cpu_atlas) ui::rasterize(items, raster, width, height);
-  if (!items.empty() && no_cpu_atlas) {
-    std::vector<ui::Instance> shapes;
-    for (const ui::Instance& it : items) {
-      if (it.kind != ui::kImage && it.kind != ui::kImageMasked) {
-        shapes.push_back(it);
-        continue;
-      }
-      if ((it.color >> 24) == 0u) continue;
-      const int x0 = std::max(0, int(std::floor(it.rect[0]))), y0 = std::max(0, int(std::floor(it.rect[1])));
-      const int x1 = std::min(int(width), int(std::ceil(it.rect[2]))),
-                y1 = std::min(int(height), int(std::ceil(it.rect[3])));
-      for (int y = y0; y < y1; ++y)
-        for (int x = x0; x < x1; ++x) raster[(size_t(y) * width + size_t(x)) * 4 + 3] = 255u;
-    }
-    if (!shapes.empty()) ui::rasterize(shapes, raster, width, height);
-  }
-  for (size_t i = 0; i < pixels; ++i) {
-    const uint8_t* s = &raster[i * 4];
-    const uint8_t v = (s[3] > 0 || s[0] > 0 || s[1] > 0 || s[2] > 0) ? 255u : 0u;
-    mask[i * 4 + 0] = mask[i * 4 + 1] = mask[i * 4 + 2] = v;
-    mask[i * 4 + 3] = 255u;
-  }
-  if (!write_png(path.string(), width, height, 4, mask.data())) {
-    error = "cannot write UI alpha mask PNG: " + path.string();
-    return false;
-  }
-  return true;
 }
 
 bool write_fh1test_result_json(const std::filesystem::path& path, const Fh1TestResultSummary& s, std::string& error) {
   std::ofstream out;
   if (!open_output_file(path, out, "result JSON", error)) return false;
-  out << "{\n  \"schema\": \"shift-engine.fh1test-result.v1\",\n  \"script\": \"" << json_escape(s.script_path)
-      << "\",\n  \"game_id\": \"" << json_escape(s.game_id) << "\",\n  \"car\": \"" << json_escape(s.car)
+#ifdef NDEBUG
+  constexpr const char* kBuildConfig = "Release";
+#else
+  constexpr const char* kBuildConfig = "Debug";
+#endif
+  out << "{\n  \"schema\": \"shift-engine.fh1test-result.v1\",\n  \"build_config\": \"" << kBuildConfig
+      << "\",\n  \"script\": \"" << json_escape(s.script_path) << "\",\n  \"game_id\": \"" << json_escape(s.game_id)
+      << "\",\n  \"car\": \"" << json_escape(s.car)
       << "\",\n  \"parity_retail\": " << (s.parity_retail ? "true" : "false")
       << ",\n  \"camera_locked\": " << (s.camera_locked ? "true" : "false") << ",\n  \"clock_hz\": " << s.clock_hz
       << ",\n  \"width\": " << s.width << ",\n  \"height\": " << s.height << ",\n  \"fps_cap\": " << s.fps_cap
@@ -527,142 +460,6 @@ void dispatch_fh1test_pause_input(DriveSession& s, uint16_t pressed) {
   }
 }
 
-void update_fh1test_world_marker(DriveSession& s, const ShowroomFrame& cam_frame) {
-  s.world_marker = WorldMarkerHud{};
-  if (!s.map_open) s.active_trigger = WorldTrigger{};
-  if (s.app.race || s.app.show_title || s.menu.open || s.map_open ||
-      (!s.app.have_career_catalog && !s.app.have_outposts) || s.app.width == 0 || s.app.height == 0)
-    return;
-  const drive::Vec3 at = s.vehicle.position();
-  if (s.app.have_career_catalog)
-    s.active_trigger = select_world_trigger(s.app.career_catalog, s.app.career, s.app.collected_wristband,
-                                            s.app.current_pop_rank(), at.x, at.z);
-  if (s.app.have_outposts) {
-    for (const auto& op : s.app.outposts.outposts) {
-      const double d = std::hypot(op.trigger.x - at.x, op.trigger.z - at.z);
-      if (d > std::max(160.0, op.discovery_radius)) continue;
-      const bool in_r = d <= op.trigger_radius;
-      if (s.active_trigger.kind != WorldTrigger::kNone && !(in_r && !s.active_trigger.in_range) &&
-          !(in_r == s.active_trigger.in_range && d < s.active_trigger.dist))
-        continue;
-      s.active_trigger = WorldTrigger{WorldTrigger::kOutpost, nullptr, nullptr, nullptr, in_r, d, &op};
-    }
-  }
-  if (s.active_trigger.kind == WorldTrigger::kNone) return;
-  std::array<double, 3> p{};
-  if (s.active_trigger.kind == WorldTrigger::kOutpost && s.active_trigger.outpost) {
-    const auto& op = *s.active_trigger.outpost;
-    p = {op.trigger.x, op.trigger.y, op.trigger.z};
-    s.world_marker.is_festival = true, s.world_marker.title = op.display_name;
-    s.world_marker.sponsor = text_of({"Activities", "IDS_Description_GasStation", 0, "HORIZON OUTPOST"});
-    s.world_marker.subtitle = s.world_marker.sponsor;
-    s.world_marker.prompt = text_of(hud_text::kEnterNow);
-    s.world_marker.icon = "ICONS/ACTIVATIONZONEICONS/HORIZONOUTPOST";
-    s.world_marker.badge = s.app.outpost_progress.is_outpost_discovered(op.id) ? "HUB" : "NEW";
-  } else if (s.active_trigger.site) {
-    p = s.active_trigger.site->pos;
-    s.world_marker.is_festival = true, s.world_marker.title = s.active_trigger.site->name;
-    s.world_marker.subtitle = "HORIZON FESTIVAL", s.world_marker.prompt = "ENTER NOW";
-  } else if (s.active_trigger.hub) {
-    p = s.active_trigger.hub->trigger_pos;
-    s.world_marker.title = "STREET RACE HUB " + std::to_string(s.active_trigger.hub->id);
-    s.world_marker.subtitle = "STREET RACING", s.world_marker.prompt = "ENTER HUB";
-  } else if (s.active_trigger.event) {
-    const auto& ev = *s.active_trigger.event;
-    p = ev.trigger_pos;
-    const std::string ename = game_text(ev.name_ref);
-    s.world_marker.title = (!ename.empty() && ename.rfind("_&", 0) != 0) ? ename : ev.horizon_id;
-    s.world_marker.eligible = true;
-    s.world_marker.subtitle = std::string(race::CareerCatalog::event_style_label(ev)) + "  \xE2\x80\xA2  " +
-                              thousands(int64_t(ev.cash_prize)) + " Cr";
-    s.world_marker.prompt = text_of(hud_text::kEnterNow);
-    s.world_marker.sponsor = event_sponsor(ev.event_id);
-    if (!s.world_marker.sponsor.empty()) {
-      s.world_marker.title = event_name_without_sponsor(s.world_marker.title, s.world_marker.sponsor);
-      s.world_marker.prompt = text_of(hud_text::kSignMeUp);
-    }
-    s.world_marker.icon = std::string("ICONS/ACTIVATIONZONEICONS/") + (ev.laps > 1 ? "CIRCUIT" : "P2P") +
-                          std::to_string(std::clamp(ev.level + 1, 0, 7));
-  }
-  const float fw = float(s.app.width), fh = float(s.app.height);
-  float sx = 0.5f * fw, sy = 0.35f * fh;
-  const bool on = project_world_point(cam_frame, s.info, s.vehicle, p[0], p[1] + 2.6, p[2], fw, fh, sx, sy);
-  if (on || s.active_trigger.in_range) {
-    s.world_marker.visible = true, s.world_marker.in_range = s.active_trigger.in_range;
-    s.world_marker.screen_x = on ? sx : 0.5f * fw, s.world_marker.screen_y = on ? sy : 0.32f * fh;
-    s.world_marker.distance_m = s.active_trigger.dist;
-  }
-}
-
-void fill_fh1test_player_bar(DriveSession& s, DriveHud& d) {
-  d.car_name = car_name(s.app.car);
-  if (!s.app.wristbands.levels.empty() && !s.app.campaign.ftc_active()) {
-    const int cur = std::clamp(s.app.collected_wristband, 0, int(s.app.wristbands.levels.size()) - 1);
-    const int pend = s.app.have_career_catalog ? s.app.career_catalog.pending_wristband(s.app.career.wristband_points,
-                                                                                        s.app.collected_wristband)
-                                               : -1;
-    d.band_points = s.app.career.wristband_points, d.band_lo = s.app.wristbands.levels[size_t(cur)].first;
-    d.band_hi = size_t(cur + 1) < s.app.wristbands.levels.size() ? s.app.wristbands.levels[size_t(cur + 1)].first : -1;
-    d.band_name = game_text(s.app.wristbands.levels[size_t(cur)].second) + " WRISTBAND";
-    d.band_level = cur + 1, d.band_collect_ready = pend >= 0;
-    const int nxt = pend >= 0 ? pend : (cur + 1);
-    if (nxt >= 0 && size_t(nxt) < s.app.wristbands.levels.size())
-      d.band_next = game_text(s.app.wristbands.levels[size_t(nxt)].second);
-  }
-  int64_t cid = 0;
-  int clid = 2;
-  s.current_car_info(cid, clid);
-  if (!s.app.class_bands.empty() && size_t(clid) < s.app.class_bands.size())
-    d.car_class = s.app.class_bands[size_t(clid)].name;
-  if (const garage::Car* sc = s.app.career_garage.selected_car(); sc && !s.app.class_bands.empty())
-    d.car_pi = garage::shown_index(sc->performance_index, s.app.class_bands);
-  else if (const auto* sp = s.app.have_career_catalog ? s.app.career_catalog.find_car(cid) : nullptr;
-           sp && !s.app.class_bands.empty())
-    d.car_pi = garage::shown_index(sp->stock_pi, s.app.class_bands);
-}
-
-void build_fh1test_ui_dump_list(DriveSession& s, ui::List& out_ui) {
-  if (!s.app.hud && !s.app.show_title && !s.menu.open && !s.map_open && !s.hub_menu.open()) return;
-  const float w = float(s.app.width), h = float(s.app.height);
-  if (s.hub_menu.open() && !s.menu.open) {
-    HubMenuHud hm{};
-    fill_hub_menu(s.hub_menu, hm);
-    draw_hub_menu(out_ui, hm, w, h);
-    return;
-  }
-  DriveHud d{};
-  d.kmh = std::fabs(s.vehicle.speed()) * 3.6, d.rpm = s.vehicle.rpm(), d.redline_rpm = s.vehicle.params().redline_rpm;
-  d.gear = s.vehicle.gear(), d.time = s.app.show_title ? s.title_orbit_time : s.vehicle.time();
-  d.metric_units = s.app.metric_units, d.speedo_mode = s.live_hud_speedo_mode, d.hud = s.live_hud;
-  d.credits = s.app.career.credits, d.popularity_rank = s.app.current_pop_rank();
-  PauseScreenHud ps{};
-  std::vector<SponsorChallengeRow> ps_sponsors;
-  TitleScreenHud ts{};
-  if (s.map_open && s.map_overlay.active) {
-    s.map_screen_fill();
-    s.map_overlay.screen = &s.map_screen_hud, d.map_overlay = &s.map_overlay, d.driving = false;
-    fill_fh1test_player_bar(s, d);
-  } else if (s.menu.open) {
-    const double now_s = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    fill_pause_screen(s.menu, now_s, ps);
-    if (s.menu.screen == PauseMenu::Screen::kSponsorChallenges && s.app.have_skills_data)
-      ps_sponsors = s.sponsor_rows(), ps.sponsors = &ps_sponsors;
-    d.pause = true, d.driving = false, d.pause_screen = &ps;
-    fill_fh1test_player_bar(s, d);
-  } else if (s.app.show_title) {
-    ts.active = true, ts.menu = s.app.title, d.title_screen = &ts, d.driving = false;
-  } else {
-    d.driving = true;
-    if (s.mm_size > 0.0f) {
-      out_ui.image(s.mm_x, s.mm_y, s.mm_x + s.mm_size, s.mm_y + s.mm_size, s.mm_uv);
-      d.minimap_visible = true, d.minimap_x = s.mm_x, d.minimap_y = s.mm_y, d.minimap_size = s.mm_size;
-    }
-    if (s.world_marker.visible && !s.app.race) d.world_marker = &s.world_marker;
-  }
-  build_drive_hud(out_ui, d, w, h);
-  if (d.driving && s.radio_popup_gpu.alpha > 0.005f) draw_radio_popup_gpu(out_ui, s.radio_popup_gpu, w, h);
-}
-
 }  // namespace
 
 bool fh1test_is_sim_paused(const DriveSession& s) {
@@ -672,14 +469,19 @@ bool fh1test_is_sim_paused(const DriveSession& s) {
 }
 
 void dispatch_fh1test_ui_input(DriveSession& s, const Fh1TestGamepad& pad, uint16_t prev_buttons, bool switch_cam_edge,
-                               double look_yaw, double logical_dt) {
+                               double look_yaw, double logical_dt, double sim_t_s) {
+  const double sim_now_s = fh1test_sim_now_s(sim_t_s);
   const uint16_t pressed = uint16_t(pad.buttons & ~prev_buttons);
   if (s.app.show_title) {
     if ((pressed & (kXInputStart | kXInputA)) != 0u) s.app.show_title = false;
     return;
   }
   if (s.map_open) return dispatch_fh1test_map_input(s, pad, pressed, logical_dt);
-  if (s.menu.open) return dispatch_fh1test_pause_input(s, pressed);
+  if (s.menu.open) {
+    dispatch_fh1test_pause_input(s, pressed);
+    if (s.menu.open) s.menu.note_shown(sim_now_s);
+    return;
+  }
   if (s.hub_menu.open()) {
     if ((pressed & kXInputStart) != 0u) {
       s.hub_menu.close();
@@ -687,6 +489,7 @@ void dispatch_fh1test_ui_input(DriveSession& s, const Fh1TestGamepad& pad, uint1
     } else if ((pressed & kXInputB) != 0u && !s.hub_menu.back() && s.hub_menu_from_pause) {
       s.menu.open = true, s.menu.screen = s.garage_pause_screen;
       s.menu.selected = s.garage_pause_selected, s.menu.shown_selected = -1, s.hub_menu_from_pause = false;
+      s.menu.note_shown(sim_now_s);
     } else if ((pressed & (kXInputDPadUp | kXInputDPadDown)) != 0u) {
       s.hub_menu.move((pressed & kXInputDPadUp) != 0u ? -1 : 1);
     } else if ((pressed & kXInputA) != 0u) {
@@ -702,7 +505,11 @@ void dispatch_fh1test_ui_input(DriveSession& s, const Fh1TestGamepad& pad, uint1
           wrap_row(int(s.outpost_hub_pick), (pressed & kXInputDPadUp) ? -1 : 1, int(s.outpost_hub_items.size())));
     return;
   }
-  if ((pressed & kXInputStart) != 0u) return s.open_menu();
+  if ((pressed & kXInputStart) != 0u) {
+    s.open_menu();
+    s.menu.note_shown(sim_now_s);
+    return;
+  }
   if ((pressed & kXInputBack) != 0u) return s.open_map();
   if ((pressed & kXInputX) != 0u && s.active_trigger.in_range) {
     (void)s.activate_world_trigger();
@@ -710,37 +517,6 @@ void dispatch_fh1test_ui_input(DriveSession& s, const Fh1TestGamepad& pad, uint1
   }
   if (switch_cam_edge && s.have_rig) s.rig.cycle();
   if (s.have_rig) s.rig.set_look(look_yaw);
-}
-
-void prepare_fh1test_capture_ui(DriveSession& s, const ShowroomFrame& cam_frame, double logical_dt, ui::List& out_ui) {
-  update_fh1test_world_marker(s, cam_frame);
-  s.host.renderer.set_skip_scene(s.map_open);
-  s.host.showroom.set_scene_frozen(s.menu.open || s.hub_menu.open() || s.settings_page.is_open() ||
-                                   s.career_page.is_open() || s.events_page.is_open());
-  if (s.map_open && s.app.map_view.ready()) {
-    s.map_screen_step(logical_dt, 0.0f, 0.0f, 0.0f);
-    MapScene ms = s.map_scene();
-    s.cached_map_markers = ms.markers, ms.filter = s.map_filter;
-    s.update_map_selection();
-    ms.selected_marker = s.map_selected_marker;
-    s.map_anim_fill(ms);
-    HudImage img =
-        s.app.map_view.pause_map(ms, int(s.app.width), int(s.app.height), s.map_zoom, s.map_cx, s.map_cz, true);
-    s.host.renderer.set_overlay_scaled(std::move(img.rgba), img.width, img.height, 0, 0, s.app.width, s.app.height, 2);
-    s.set_hud(int(s.app.width), int(s.app.height), "", nullptr);
-  } else {
-    const bool modal = fh1test_is_sim_paused(s);
-    if (s.app.hud || modal) {
-      if (s.app.hud && !modal) {
-        s.set_minimap(int(s.app.height), true, int(s.app.width));
-        s.set_radio_popup(int(s.app.height));
-      }
-      s.set_hud(int(s.app.width), int(s.app.height), "", &s.menu);
-    } else {
-      s.host.renderer.set_ui({});
-    }
-  }
-  build_fh1test_ui_dump_list(s, out_ui);
 }
 
 }  // namespace carview
