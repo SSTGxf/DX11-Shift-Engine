@@ -2,13 +2,13 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-06T20:01:47.797429+00:00",
-  "overall_archival_pct": 81.71,
-  "overall_measured_pct": 81.71,
+  "generated_at": "2026-12-06T20:29:54.315867+00:00",
+  "overall_archival_pct": 81.77,
+  "overall_measured_pct": 81.77,
   "overall_gates_passed": false,
   "failed_gates": [
-    "p4_visual_render (ms_ssim=0.5712>=0.88, dE00=7.70<=4.0, p05_tile=0.000>=0.65)",
-    "p5_ui_ux (mean=0.5796>=0.98, min=0.3459>=0.95, anchor=0.00px<=2.0px)",
+    "p4_visual_render (ms_ssim=0.5718>=0.88, dE00=7.70<=4.0, p05_tile=0.000>=0.65)",
+    "p5_ui_ux (mean=0.5836>=0.98, min=0.3510>=0.95, anchor=0.00px<=2.0px)",
     "p6_audio_mix (lufs=0.50dB<=1.5dB, score=74.5%>=90%, env=0.124>=0.85, oct=2.38dB<=3.0dB, cent=29.9%<=15%)"
   ],
   "weights": {
@@ -212,29 +212,29 @@
     },
     "p4_visual_render": {
       "status": "measured",
-      "score_pct": 57.12,
-      "mean_ms_ssim": 0.5712,
+      "score_pct": 57.18,
+      "mean_ms_ssim": 0.5718,
       "min_ms_ssim": 0.5517,
       "mean_p05_tile_ms_ssim": 0.0,
-      "mean_ssim": 0.5995,
-      "min_ssim": 0.5963,
-      "mean_delta_e00": 7.7,
+      "mean_ssim": 0.6013,
+      "min_ssim": 0.5965,
+      "mean_delta_e00": 7.699,
       "hud_excluded_pct": 0.0,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "ms_ssim=0.5712>=0.88, dE00=7.70<=4.0, p05_tile=0.000>=0.65"
+      "gate_detail": "ms_ssim=0.5718>=0.88, dE00=7.70<=4.0, p05_tile=0.000>=0.65"
     },
     "p5_ui_ux": {
       "status": "measured",
-      "score_pct": 68.47,
-      "mean_ssim": 0.5796,
-      "min_ssim": 0.3459,
+      "score_pct": 68.77,
+      "mean_ssim": 0.5836,
+      "min_ssim": 0.351,
       "anchor_measured": true,
       "anchor_ok": true,
       "median_anchor_px": 0.0,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "mean=0.5796>=0.98, min=0.3459>=0.95, anchor=0.00px<=2.0px"
+      "gate_detail": "mean=0.5836>=0.98, min=0.3510>=0.95, anchor=0.00px<=2.0px"
     },
     "p6_audio_mix": {
       "status": "measured",

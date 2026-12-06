@@ -22,13 +22,30 @@ struct HubCoord {
   bool festival;
 };
 
-constexpr std::array<HubCoord, 6> kSouthernEuropeHubs = {{
+struct MapEventPin {
+  double wx;
+  double wz;
+  uint8_t kind;  // 0=CircuitRace_Done, 1=StreetRace_Done, 2=P2P_Done
+};
+
+// Verified Southern Europe championship event placements from Anthem/Ribbon_00/GameObjs.xml.
+constexpr std::array<MapEventPin, 28> kSouthernEuropeEvents = {{
+    {-4155.5, -1741.4, 0}, {-4000.2, -1962.5, 2}, {-4365.5, -1858.1, 1}, {-3585.8, -2026.5, 0}, {-3502.8, -2322.7, 2},
+    {-3511.9, -1685.5, 1}, {-3453.0, -2344.0, 0}, {-1392.0, -2094.0, 2}, {-1099.4, -5862.7, 0}, {-1220.2, -5698.1, 1},
+    {-1513.1, -6166.0, 2}, {-183.7, -5254.8, 0},  {-167.9, -5582.8, 1},  {-1693.4, -6303.9, 0}, {1327.9, -6191.9, 2},
+    {1989.5, -6537.1, 0},  {1387.7, -3788.0, 0},  {2191.7, -3368.9, 1},  {1815.1, -2739.3, 2},  {1910.0, -3062.2, 0},
+    {2012.3, -3193.0, 1},  {4233.1, -2851.6, 0},  {4418.8, -3237.6, 1},  {4761.4, -3061.3, 2},  {5161.7, -3163.8, 0},
+    {5177.1, -3681.3, 1},  {5280.2, -3852.1, 2},  {5296.1, -3558.4, 0},
+}};
+
+constexpr std::array<HubCoord, 7> kSouthernEuropeHubs = {{
     {"SISTERON", -4254.5, -1727.4, false},
     {"SAINT-MARTIN", 1965.0, -3075.0, false},
     {"NICE", -344.9, -5813.2, false},
-    {"CASTELLETTO", 9544.5, -7944.3, true},
+    {"HORIZON", 6169.0, -5935.0, true},
+    {"CASTELLETTO", 9544.5, -7944.3, false},
     {"SAN GIOVANNI", 5221.8, -3423.0, false},
-    {"MONTELLINO", 8845.0, -2810.0, false},
+    {"MONTELLINO", 8887.9, -2859.8, false},
 }};
 
 void draw_player_chevron(ui::List& l, float cx, float cy, float r) {
@@ -266,15 +283,15 @@ void draw_fh2_pause_home_overlays(ui::List& out_ui, const SceneDraw& sd, const S
       out_ui.rect(f.x(634.0f), f.y(tr[1]), f.x(694.0f), f.y(tr[3]), ui::rgba(20, 24, 30, 185));
       ui4::button_glyph(out_ui, rb_x, rb_y, 12.5f * f.s, "RB");
       if (pending_ws > 0 || ctx.skill_points_avail > 0 || ctx.championships_won > 0) {
-        const float cx = f.x(604.0f);
-        const float cy = f.y(tr[1] - 4.0f);
-        out_ui.circle(cx, cy, 10.5f * f.s, ui::rgba(244, 72, 24, 255));
+        const float cx = f.x(612.0f);
+        const float cy = f.y(tr[1] + 5.0f);
+        out_ui.circle(cx, cy, 9.5f * f.s, ui::rgba(244, 72, 24, 255));
         ui::TextStyle ex{};
         ex.font = ui::Font::kE;
-        ex.size = 13.5f * f.s;
+        ex.size = 13.0f * f.s;
         ex.align = ui::Align::kCenter;
         ex.color = ui::rgba(255, 255, 255, 255);
-        out_ui.text(cx, cy - 6.5f * f.s, "!", ex);
+        out_ui.text(cx, cy - 6.0f * f.s, "!", ex);
       }
     }
   }
@@ -373,14 +390,32 @@ void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext&
     }
   }
 
+  // Retail FH2 championship event icons at verified Anthem/Ribbon_00/GameObjs.xml coordinates.
+  static constexpr std::array<const char*, 3> kEventTex = {
+      "T:UI4/Anthem/HudEventIcons/CircuitRace_Done",
+      "T:UI4/Anthem/HudEventIcons/StreetRace_Done",
+      "T:UI4/Anthem/HudEventIcons/P2P_Done",
+  };
+  for (const auto& ev : kSouthernEuropeEvents) {
+    float eu = 0.0f, ev_v = 0.0f;
+    if (!fh2_map_world_to_uv(ev.wx, ev.wz, eu, ev_v)) continue;
+    const auto ep = uv_to_scr(eu, ev_v);
+    if (ep[0] < 14.0f * sc_val || ep[0] > fw - 14.0f * sc_val || ep[1] < 64.0f * sc_val ||
+        ep[1] > fh - 56.0f * sc_val) {
+      continue;
+    }
+    const float er = 13.5f * sc_val;
+    draw_tex_box(out_ui, kEventTex[ev.kind % 3u], ep[0] - er, ep[1] - er, ep[0] + er, ep[1] + er);
+  }
+
   // Retail FH2 teardrop Hub pins on world map.
   for (const auto& h : kSouthernEuropeHubs) {
     float hu = 0.0f, hv = 0.0f;
     if (!fh2_map_world_to_uv(h.wx, h.wz, hu, hv)) continue;
     const auto hp = uv_to_scr(hu, hv);
     if (hp[0] < -24.0f || hp[0] > fw + 24.0f || hp[1] < 50.0f || hp[1] > fh - 40.0f) continue;
-    const float pw = 13.5f * sc_val;
-    const float ph = 18.0f * sc_val;
+    const float pw = (h.festival ? 16.5f : 13.5f) * sc_val;
+    const float ph = (h.festival ? 22.0f : 18.0f) * sc_val;
     draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", hp[0] - pw, hp[1] - ph * 1.9f, hp[0] + pw,
                  hp[1] + ph * 0.1f);
   }
