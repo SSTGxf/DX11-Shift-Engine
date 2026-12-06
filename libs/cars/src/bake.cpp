@@ -518,19 +518,19 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
     return MaterialClass::kRim;
   if (t == "tire" || t == "sidewall" || t == "tread") return MaterialClass::kTyre;
   if (t == "body" || t == "body_2" || t == "body_3" || t == "body_simple" || t == "headlight_paint" ||
-      t == "cockpit_body" || t == "lights_body" || t == "engine_body" ||
-      t == "body_sh" || t == "body_traffic" || t == "sagaris_paint")
+      t == "cockpit_body" || t == "lights_body" || t == "engine_body" || t == "body_sh" || t == "body_traffic" ||
+      t == "sagaris_paint" || t == "bentley_paint" || t == "delorean_paint" || t == "reventon_paint")
     return MaterialClass::kPaint;
   if (t == "caliper") return MaterialClass::kCaliper;
   static const std::set<std::string> kLampExact = {
-      "head_light", "head_light2", "headlightl_lod0", "headlightr_lod0",
-      "hidhead", "oldhead", "xenonhead", "fullbeam",
-      "taillight2s", "taillightst", "taillightl_lod0", "taillightr_lod0",
-      "drlwhite", "drlwhiteswitch", "drlred", "drlorange",
-      "drlbrakered", "drlbrakeorange", "slorange", "slinlorange", "slinrorange",
-      "lindtailside", "rindtailside", "linred", "rinred", "brinl", "brinr",
-      "brkreverse", "white_brake", "fogred", "fogwhite", "numplate",
-      "textured_reflector", "reflector"};
+      "head_light",      "head_light2",     "headlightl_lod0", "headlightr_lod0", "hidhead",
+      "oldhead",         "xenonhead",       "fullbeam",        "taillight2s",     "taillightst",
+      "taillightl_lod0", "taillightr_lod0", "drlwhite",        "drlwhiteswitch",  "drlred",
+      "drlorange",       "drlbrakered",     "drlbrakeorange",  "slorange",        "slinlorange",
+      "slinrorange",     "lindtailside",    "rindtailside",    "linred",          "rinred",
+      "brinl",           "brinr",           "brkreverse",      "white_brake",     "fogred",
+      "fogwhite",        "numplate",        "lights_red",      "lights_amber",    "textured_reflector",
+      "reflector"};
   // Passive outer glass covers (lights_gls_noemit) must never be classified as emissive kLamp.
   if (t == "lights_gls_noemit") return MaterialClass::kGlass;
   if (kLampExact.count(t) || starts_with(t, "tail_light") || starts_with(t, "indicator_") ||
@@ -539,7 +539,7 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
     return MaterialClass::kLamp;
   // Carbon fiber & chrome techniques checked before kInterior so cockpit_carbon_fiber / cockpit_chrome*
   // never fall into generic kInterior.
-  if (t.find("carbon_fiber") != std::string::npos) return MaterialClass::kCarbon;
+  if (t.find("carbon_fiber") != std::string::npos || t == "engine_embossed_cf") return MaterialClass::kCarbon;
   if (starts_with(t, "chrome") || starts_with(t, "cockpit_chrome") ||
       t == "badge_chrome" || t == "lights_chrome" || t == "brake_chrome")
     return MaterialClass::kChrome;

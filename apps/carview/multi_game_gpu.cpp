@@ -315,7 +315,7 @@ fh1::RgbaImage make_radial_glow_image(uint32_t sz) {
 drive::LampShaderVectors build_lamp_vectors_for_car(const GpuCarPose& car, float night_amt) {
   drive::LampShaderVectors v{};
   const bool head_on = car.headlights_on || (night_amt > 0.15f);
-  v.dynamic_lights_amount[0] = car.brake_lights_on ? 1.0f : (head_on ? 0.92f : 0.0f);
+  v.dynamic_lights_amount[0] = car.brake_lights_on ? 1.0f : 0.0f;
   v.dynamic_lights_amount[1] = car.reverse_lights_on ? 1.0f : 0.0f;
   v.dynamic_lights_amount[2] = 0.0f;
   v.dynamic_lights_amount[3] = 0.0f;
@@ -6134,12 +6134,7 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
         sflags |= kWfGrass;
       }
       if ((b.material_flags & world::kMatEmissive) && b.is_emissive_map == 0 && pass != 2 && pass != 3) {
-        const float ex = b.aabb_max[0] - b.aabb_min[0];
-        const float ey = b.aabb_max[1] - b.aabb_min[1];
-        const float ez = b.aabb_max[2] - b.aabb_min[2];
-        if (std::max({ex, ey, ez}) < 12.0f) {
-          sflags |= kWfEmissiveMap;
-        }
+        sflags |= kWfEmissiveMap;
       }
 
       const float cx = 0.5f * (b.aabb_min[0] + b.aabb_max[0]);
@@ -6928,13 +6923,13 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
         }
       }
     }
-    asset.active_paint_params = met_fin;
-    if (const auto* ov = asset.shader_overrides.find_color_override(1, 1)) {
-      asset.active_paint_params = *ov;
-    }
+    const auto* cat_car = catalog.find_car_by_media(chosen_media);
+    const bool cat_metallic = (!cat_car || !cat_car->has_oem_paint || cat_car->oem_paint_metallic);
+    asset.active_paint_params = cat_metallic ? met_fin : base_fin;
+    if (const auto* ov = asset.shader_overrides.find_color_override(1, 1)) asset.active_paint_params = *ov;
     asset.paint_is_matte =
         (asset.active_paint_params.fresnel_scalar < 0.45f && asset.active_paint_params.specular_cube_scalar < 0.45f);
-    asset.paint_is_metallic = !asset.paint_is_matte;
+    asset.paint_is_metallic = cat_metallic && !asset.paint_is_matte;
   }
 
   // 4. Parse kind-5 exterior .carbin lamp points (prefer non-LOD0 exterior carbin, matching showroom_lights.cpp).
@@ -9397,8 +9392,8 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
       su.far_params[1] = t.far_edge_alpha * nc;
       su.far_params[2] = t.far_coverage;
       su.far_params[3] = t.far_back_coverage;
-      su.far_back_dense[3] = t.far_back_centre_alpha;
-      su.far_back_thin[3] = t.far_back_edge_alpha;
+      su.far_back_dense[3] = t.far_back_centre_alpha * nc;
+      su.far_back_thin[3] = t.far_back_edge_alpha * nc;
       su.close_top_col[3] = t.close_top_power;
       su.close_bot_col[3] = t.close_bottom_power;
       su.close_back_col[3] = t.close_back_power;

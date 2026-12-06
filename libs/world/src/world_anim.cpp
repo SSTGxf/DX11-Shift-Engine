@@ -2035,10 +2035,10 @@ void AnimatedWorldSystem::populate_rally_world(const std::filesystem::path& /*me
 
 void AnimatedWorldSystem::populate_gameobjs_crowds(const std::filesystem::path& media_dir) {
   if (state_->rally_world) return;
-  // Auto-populate grounded festival crowd clusters along real Colorado Festival Hub,
-  // Outpost, Exhibition, Showcase, and Race start/finish sites from Ribbon_00/GameObjs.xml.
-  const auto objs_path = media_dir / "Tracks" / "Colorado" / "Ribbon_00" / "GameObjs.xml";
+  auto objs_path = media_dir / "Tracks" / "Colorado" / "Ribbon_00" / "GameObjs.xml";
   std::error_code ec;
+  if (!std::filesystem::exists(objs_path, ec))
+    objs_path = media_dir / "Tracks" / "Anthem" / "Ribbon_00" / "GameObjs.xml";
   if (!std::filesystem::exists(objs_path, ec)) return;
   std::ifstream f(objs_path, std::ios::binary);
   if (!f) return;
