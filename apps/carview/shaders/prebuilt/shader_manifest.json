@@ -2704,7 +2704,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 26232,
+      "spirv_bytes": 26768,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -4698,8 +4698,8 @@
       "name": "sky.frag.wgsl",
       "source": "apps/carview/shaders/sky.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/sky.frag.wgsl",
-      "bytes": 37632,
-      "sha256": "a370cb2ea4c95c0f250bf235a081abfdd85ac43e37a4d8990b73c7fff56ab552"
+      "bytes": 38321,
+      "sha256": "47c819ec351f657a2aea66943a70da0f5feca929de7c5326de99908b3f38be2d"
     },
     {
       "name": "sky.vert.wgsl",

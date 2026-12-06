@@ -95,12 +95,16 @@ void main() {
   if (mode == 0 || mode == 2) {
     // 1. Atmosphere gradient dome + elliptical sun haze (SKY_AND_TOD.md §3.2):
     // honor AtmosphereBottomClampPower (atmo_bottom.w), AtmosphereClampPower (atmo_haze.w),
-    // and AtmosphereColourPower (atmo_top.w) directly.
+    // and AtmosphereColourPower (atmo_top.w) with a C1-smooth soft knee at the horizon so
+    // atmo_pow < 1.0 never creates a razor-sharp horizontal white shelf at V.y = lo.
     highp float lo = clamp(sky.atmo_bottom.w, 0.0, 0.85);
-    highp float hi = max(sky.atmo_haze.w, lo + 0.05);
+    highp float hi = max(sky.atmo_haze.w, lo + 0.08);
     highp float atmo_pow = max(sky.atmo_top.w, 0.04);
-    highp float h_u = clamp((V.y - lo) / max(hi - lo, 0.05), 0.0, 1.0);
-    highp float h_t = pow(h_u, atmo_pow);
+    highp float h_u = clamp((V.y - lo * 0.25) / max(hi - lo * 0.25, 0.08), 0.0, 1.0);
+    highp float knee_eps = 0.035;
+    highp float h_raw = (pow(h_u + knee_eps, atmo_pow) - pow(knee_eps, atmo_pow)) /
+                        max(pow(1.0 + knee_eps, atmo_pow) - pow(knee_eps, atmo_pow), 1e-4);
+    highp float h_t = clamp(h_raw, 0.0, 1.0) * smoothstep(-0.02, max(lo + 0.08, 0.12), V.y);
     vec3 base_rgb = mix(sky.atmo_bottom.rgb, sky.atmo_top.rgb, float(h_t));
 
     highp vec3 S = normalize(sky.haze_dir.xyz);
@@ -113,11 +117,14 @@ void main() {
                          sky.atmo_haze_p.w;
 
     vec3 lin_rgb = clamp(mix(base_rgb, sky.atmo_haze.rgb, float(haze_t)), vec3(0.0), vec3(1.0)) * float(sky.sun_dir.w);
-    // Below the geometric horizon, transition smoothly into the exact world fog colour so
-    // distant terrain gaps or far-ring silhouettes never reveal a glowing cyan/white strip.
-    if (V.y < 0.0) {
-      float below_t = 1.0 - smoothstep(-0.055, 0.0, V.y);
-      lin_rgb = mix(lin_rgb, sky.fog_color.rgb, below_t);
+    // Transition smoothly across the geometric horizon into the horizon fog colour over a wide
+    // C1-smooth band (-0.08..+0.04) so high-elevation mountain gaps never show a bright-to-dark
+    // horizontal shelf or crease at V.y = 0.
+    {
+      highp float sc_h = pow(clamp(dot(V, normalize(sky.sun_dir.xyz)), 0.0, 1.0), max(sky.fog_scatter.w, 1.0));
+      vec3 horiz_fog = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(sc_h));
+      float below_t = 1.0 - smoothstep(-0.08, 0.04, V.y);
+      lin_rgb = mix(lin_rgb, horiz_fog, below_t * 0.85);
     }
     // Scale sky gradient dither proportionally to sky luminance so night auto-exposure
     // does not amplify a fixed noise floor into a visible repeating 128x128 grid (WLD-21).
@@ -280,12 +287,10 @@ void main() {
     // 6. Sky horizon fog skirt (SPEC-SKY-AND-TOD §3.7, WLD-11):
     // Honors FogSkyHeightFadeStart/End and world horizon fog density with a generous smooth band
     // so distant mountains merge cleanly into the sky without a sharp horizon cut line.
-    float f_start = min(sky.fog_color.w, -0.01);
-    float f_end = max(sky.fog_sky.x, max(f_start + 0.18, 0.22));
+    float f_start = min(sky.fog_color.w, -0.06);
+    float f_end = max(sky.fog_sky.x, max(f_start + 0.16, 0.14));
     float ft = clamp((V.y - f_start) / (f_end - f_start), 0.0, 1.0);
-    float skirt_a = (1.0 - ft * ft * (3.0 - 2.0 * ft)) * clamp(sky.fog_sky.y, 0.0, 1.0);
-    float below_h = (1.0 - smoothstep(-0.02, 0.0, V.y)) * clamp(sky.fog_sky.y, 0.0, 1.0);
-    float fog_a = clamp(max(skirt_a, below_h), 0.0, 1.0);
+    float fog_a = clamp((1.0 - ft * ft * (3.0 - 2.0 * ft)) * clamp(sky.fog_sky.y, 0.0, 1.0), 0.0, 1.0);
     highp float scatter = pow(clamp(dot(V, normalize(sky.sun_dir.xyz)), 0.0, 1.0), max(sky.fog_scatter.w, 1.0));
     vec3 fog_rgb = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(scatter));
     if (fog_a > 0.001) {

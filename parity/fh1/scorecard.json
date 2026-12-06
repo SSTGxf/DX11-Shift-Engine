@@ -2,12 +2,12 @@
   "game": "fh1",
   "name": "Forza Horizon (2012)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-06T20:01:01.330625+00:00",
-  "overall_archival_pct": 87.26,
-  "overall_measured_pct": 87.26,
+  "generated_at": "2026-12-06T20:41:26.670233+00:00",
+  "overall_archival_pct": 87.27,
+  "overall_measured_pct": 87.27,
   "overall_gates_passed": false,
   "failed_gates": [
-    "p4_visual_render (ms_ssim=0.6894>=0.88, dE00=8.00<=4.0, p05_tile=0.228>=0.65)",
+    "p4_visual_render (ms_ssim=0.6901>=0.88, dE00=8.19<=4.0, p05_tile=0.233>=0.65)",
     "p5_ui_ux (mean=0.6798>=0.98, min=0.4228>=0.95, anchor=0.16px<=2.0px)"
   ],
   "weights": {
@@ -110,7 +110,7 @@
       "missing": 0,
       "invalid_entries": [],
       "downgraded_entries": [],
-      "ctest_targets_registered": 127,
+      "ctest_targets_registered": 128,
       "ctest_log": "build/Testing/Temporary/LastTest.log",
       "subsystems": {
         "physics": {
@@ -241,17 +241,17 @@
     },
     "p4_visual_render": {
       "status": "measured",
-      "score_pct": 68.94,
-      "mean_ms_ssim": 0.6894,
-      "min_ms_ssim": 0.6654,
-      "mean_p05_tile_ms_ssim": 0.2275,
-      "mean_ssim": 0.5786,
-      "min_ssim": 0.543,
-      "mean_delta_e00": 7.999,
+      "score_pct": 69.01,
+      "mean_ms_ssim": 0.6901,
+      "min_ms_ssim": 0.6661,
+      "mean_p05_tile_ms_ssim": 0.2327,
+      "mean_ssim": 0.5801,
+      "min_ssim": 0.5448,
+      "mean_delta_e00": 8.185,
       "hud_excluded_pct": 6.97,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "ms_ssim=0.6894>=0.88, dE00=8.00<=4.0, p05_tile=0.228>=0.65"
+      "gate_detail": "ms_ssim=0.6901>=0.88, dE00=8.19<=4.0, p05_tile=0.233>=0.65"
     },
     "p5_ui_ux": {
       "status": "measured",

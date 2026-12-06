@@ -497,22 +497,22 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
     allocated_targets_ = plan;
 
     if (plan.bloom) {
-      // 6-level Jimenez / Dual-Kawase pyramid in 32-bit B10G11R11_UFLOAT_PACK32 (halves VRAM & bandwidth).
-      // bloom_b_[5] is pre-allocated at mip-0 extent for temporal bloom_persist (eliminating first-frame recreation).
-#ifdef __ANDROID__
-      uint32_t bw = std::max(1u, rw / 4), bh = std::max(1u, rh / 4);
+#if defined(__ANDROID__)
+      const uint32_t bdiv = 4u;
+#elif defined(__APPLE__)
+      const uint32_t bdiv = (rw >= 2048u) ? 4u : 2u;
 #else
-      uint32_t bw = std::max(1u, rw / 2), bh = std::max(1u, rh / 2);
+      const uint32_t bdiv = 2u;
 #endif
+      uint32_t bw = std::max(1u, rw / bdiv), bh = std::max(1u, rh / bdiv);
       const VkFormat bfmt = bloom_format();
       const VkImageUsageFlags persist_usage = usage | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
       for (uint32_t k = 0; k < kBloomLevels; ++k) {
-        bloom_w_[k] = bw;
-        bloom_h_[k] = bh;
-        const uint32_t b_w = (k == kBloomLevels - 1) ? bloom_w_[0] : bw;
-        const uint32_t b_h = (k == kBloomLevels - 1) ? bloom_h_[0] : bh;
+        bloom_w_[k] = bw, bloom_h_[k] = bh;
+        const bool last_k = (k == kBloomLevels - 1);
+        const uint32_t b_w = last_k ? bloom_w_[0] : bw, b_h = last_k ? bloom_h_[0] : bh;
         const VkImageUsageFlags a_usage = (k == 0) ? (usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT) : usage;
-        const VkImageUsageFlags b_usage = (k == 0 || k == kBloomLevels - 1) ? persist_usage : usage;
+        const VkImageUsageFlags b_usage = (k == 0 || last_k) ? persist_usage : usage;
         if (!create_image(bw, bh, 1, bfmt, VK_SAMPLE_COUNT_1_BIT, a_usage, VK_IMAGE_ASPECT_COLOR_BIT,
                           bloom_a_[k]) ||
             !create_image(b_w, b_h, 1, bfmt, VK_SAMPLE_COUNT_1_BIT, b_usage, VK_IMAGE_ASPECT_COLOR_BIT,

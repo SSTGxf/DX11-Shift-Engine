@@ -238,9 +238,8 @@ void Showroom::place_shadow() {
   shadow_update_mid_ = three_cascades;
   shadow_update_far_ = true;
 #elif defined(__APPLE__)
-  // Refresh all active cascades every frame on macOS desktop (eliminates alternating-frame
-  // shimmer on trees, dirt, and signs across cascade boundaries, matching Windows/Linux); keep
-  // alternating Mid/Far updates only in low-memory mode, and reuse cached cascades while frozen.
+  // Alternate world-locked Mid (odd frames, 60 Hz) and Far (even frames, 60 Hz) cascades on
+  // Apple Silicon TBDR (2x retail 30 Hz, zero shimmer) so dense outposts never triple shadow draws.
   const bool need_far_now = !shadow_atlas_valid_ || (sun_dot < 0.9999f) || !have_inv_world;
   if (need_far_now) {
     shadow_update_mid_ = true;
@@ -248,9 +247,6 @@ void Showroom::place_shadow() {
   } else if (scene_frozen_) {
     shadow_update_mid_ = false;
     shadow_update_far_ = false;
-  } else if (!low_memory_mode_) {
-    shadow_update_mid_ = true;
-    shadow_update_far_ = true;
   } else {
     shadow_update_mid_ = ((world_frame_ & 1ull) == 1ull);
     shadow_update_far_ = ((world_frame_ & 1ull) == 0ull);
@@ -757,9 +753,8 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         // cutouts when Ultra PCSS or extended Shadow Draw Distance (> Default) is active.
         if (is_far && !ultra_pcss && !extended_shadows) continue;
 #endif
-#ifdef __ANDROID__
-        // Skip tiny procedural grass tufts & sub-1.2 m weeds in Near shadow pass (zero visible
-        // ground shadow, saves ~40% of cutout shadow draws in dense festival/forest zones).
+#if defined(__ANDROID__) || defined(__APPLE__)
+        // Skip tiny procedural grass tufts & sub-1.2 m weeds in Near/Mid shadow pass on TBDR GPUs.
         if (!is_far && !ultra_pcss) {
           if ((fl & 262144u) != 0u && (fl & 131072u) == 0u) continue;
           const float h_m = d.box_max[1] - d.box_min[1];
@@ -781,7 +776,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
         if (h_m < 5.5f && w_m < 14.0f) continue;
       }
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__APPLE__)
       if (!is_far && (fl & (128u | 256u | 512u)) != 0u) {
         const float h_m = d.box_max[1] - d.box_min[1];
         const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);

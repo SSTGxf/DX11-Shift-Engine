@@ -1595,7 +1595,7 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   const bool android_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
   const bool mac_phase_split = false;
 #elif defined(__APPLE__)
-  const float eff_refl_rate = reflection_rate_;
+  const float eff_refl_rate = std::min(reflection_rate_, 0.5f);
   const bool android_phase_split = false;
   const bool mac_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
 #else
@@ -1856,10 +1856,10 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   // cross-face IBL seams during time-of-day/tunnel transitions (RT-16).
   if (do_prefilter) {
     if (env_prefilter_pipe_ && env_prefilter_set_ && env_mips > 1u && prefilter_count > 0u) {
-#ifdef __ANDROID__
-      // On Android TBDR (Adreno), skip the 24-pass coarse all-6-face loop (each tiny 16x16..1x1
-      // render pass pays ~50 us of GMEM setup/resolve overhead = 1.2 ms!). Prefilter ONLY the
-      // active face's mips 1..env_mips-1 and signal mobile_fast sample counts via negative src_res.
+#if defined(__ANDROID__) || defined(__APPLE__)
+      // On TBDR GPUs (Adreno & Apple Silicon), skip the 24-pass coarse all-6-face loop (each tiny
+      // 16x16..1x1 render pass pays tile-memory setup/store overhead = ~2 ms!). Prefilter ONLY the
+      // active face's mips 1..env_mips-1.
       const uint32_t kCoarseAllFaceMip = env_mips;
 #else
       constexpr uint32_t kCoarseAllFaceMip = 4u;
