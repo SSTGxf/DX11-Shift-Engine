@@ -2,9 +2,9 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-06T21:29:22.724088+00:00",
-  "verdict": "UNPLAYABLE",
-  "headline_pct": 15.0,
+  "generated_at": "2026-12-06T23:05:22.555738+00:00",
+  "verdict": "BROKEN_STABILITY",
+  "headline_pct": 40.0,
   "overall_archival_pct": 81.77,
   "overall_measured_pct": 81.77,
   "overall_gates_passed": false,
@@ -12,20 +12,17 @@
     "p4_visual_render (ms_ssim=0.5718>=0.88, dE00=7.70<=4.0, p05_tile=0.000>=0.65)",
     "p5_ui_ux (mean=0.5836>=0.98, min=0.3510>=0.95, anchor=0.00px<=2.0px)",
     "p6_audio_mix (lufs=0.50dB<=1.5dB, score=74.5%>=90%, env=0.124>=0.85, oct=2.38dB<=3.0dB, cent=29.9%<=15%)",
-    "tier0 (boot_flow_unverified_or_failed (no Splash->Title->Loading->Playable smoke))",
-    "tier1 (flicker_parity_missing (no 60f temporal burst check); asset_audit_missing (no multi-car integrity sweep); audio_not_live_sdl_tap (offline-only audio bypass))"
+    "tier1 (flicker_failed (car_flip=2.6806%<=0.15%, world_flip=6.397%<=0.3%, spikes=0); asset_audit_missing (no multi-car integrity sweep); audio_not_live_sdl_tap (offline-only audio bypass))"
   ],
   "tiers": {
-    "verdict": "UNPLAYABLE",
-    "headline_pct": 15.0,
+    "verdict": "BROKEN_STABILITY",
+    "headline_pct": 40.0,
     "raw_archival_pct": 81.77,
-    "tier0_passed": false,
-    "tier0_reasons": [
-      "boot_flow_unverified_or_failed (no Splash->Title->Loading->Playable smoke)"
-    ],
+    "tier0_passed": true,
+    "tier0_reasons": [],
     "tier1_passed": false,
     "tier1_reasons": [
-      "flicker_parity_missing (no 60f temporal burst check)",
+      "flicker_failed (car_flip=2.6806%<=0.15%, world_flip=6.397%<=0.3%, spikes=0)",
       "asset_audit_missing (no multi-car integrity sweep)",
       "audio_not_live_sdl_tap (offline-only audio bypass)"
     ]
@@ -142,7 +139,7 @@
       "missing": 0,
       "invalid_entries": [],
       "downgraded_entries": [],
-      "ctest_targets_registered": 130,
+      "ctest_targets_registered": 132,
       "ctest_log": "build/Testing/Temporary/LastTest.log",
       "subsystems": {
         "physics": {

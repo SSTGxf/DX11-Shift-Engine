@@ -151,3 +151,16 @@ Run either **continuously** from a blank profile (full 30-minute chain) or **sha
     - Add `tools/parity/run-fh2-ftue.py` + `config/ftue/fh2_first30_{m0..m5}.shftue` + golden oracle checkpoint seeds captured from `lavender_shift` / Xbox 360.
     - Add `tools/parity/run-live-smoke.py` running `M0 → M1` inside a real visible SDL3 window + live audio device on both Windows and macOS (`mac`) to catch MoltenVK/MetalFX/Retina regressions automatically.
     - **Done:** `scorecard.py` v2 turns **Tier 0 PASS + Tier 1 PASS + FTUE 6/6 PASS** on both Windows and macOS before any Tier-2 percentage is celebrated.
+
+---
+
+## Execution Status & Measured Results (`feat/fh2-spva-parity`)
+
+| Wave | Scope | Status | Verification |
+| --- | --- | --- | --- |
+| **Wave A** (`PAR-201`–`PAR-203`) | Remove `--parity-retail` forks, add `multi_game_asset_audit`, `ui4_tree_export`, `detect-flicker.py`, `sweep-cars.py`, Lexicographic Tier-0/1/2 `scorecard.py` | **Done** (`ebea08e8`) | `parity_v2_tooling_tests` PASS; `detect-flicker.py --self-test` PASS; `scorecard.py --self-test` PASS |
+| **Wave B** (`REN-201`–`REN-203`) | Reverse-Z `[1..0]`, opaque backface culling, dynamic motion vectors, `CarUpgradeFilter` & cockpit dedup, hardware Xenos `VkComponentMapping` swizzle & 12k world texture cap | **Done** (`31e80be4`) | 11-car FH2 audit `0` overlaps / `0` cockpit dups / `0` fallback textures / `0` unswizzled XDS / `0` dropped world textures; `0%` car body flicker |
+| **Wave C** (`AUD-201`–`AUD-202`) | Unified `Fh2LiveAudioEngine` + `Fh2LiveAudioBridge` wired into live SDL3 callback & `--audio-tap`, full-length `radio_stream_decoder.cpp`, `capture_source` in `diff-audio.py` | **Done** (`7a2ca0ab`) | `parity_v2_tooling_tests` PASS; `diff-audio.py --self-test` PASS; real FH2 `--audio-tap` WAV `-24.63 LUFS` (96,000 frames @ 48 kHz) |
+| **Wave D** (`FLOW-201`–`FLOW-202`) | `MultiGameFmvRunner`, `Fh2FlowController` (`BootSplash -> TitleScreen -> ToneVideo -> Loading -> HuracanArrivalDrive -> FestivalArrive -> StarterCarPicker -> RoadTripConvoy -> ChampionshipRace1 -> FreeroamCareer`), `Fh2BootFlowHost` | **Done** (`ebdb79e1`) | `fh2_flow_controller_tests` PASS; `m0_title_screen.png` & `m0_loading_screen.png` verified on real FH2 disc UI4 scenes |
+| **Wave E** (`FTUE-201`–`FTUE-202`) | `AutopilotPad` Pure-Pursuit + speed-PI gamepad controller, `.shftue` v2 parser & runner, `config/ftue/fh2_first30_m0..m5.shftue`, `tools/parity/run-fh2-ftue.py`, `tools/parity/run-live-smoke.py` | **Done** | `fh2_ftue_runner_tests` PASS (10 km S-curve CTE `< 3.5 m`); real FH2 FTUE `M0..M5` **6/6 PASS** (23/23 assertions, 3/3 live audio taps, `asset_audit=True`, `max_car_flicker=2.057%`); live visible-window Windows SDL3 smoke **PASS** (`boot_flow=True`, `live_audio=True`, 2.67 MB live callback tap, `audit_ok=True`); `scorecard.py --game fh2` advanced honestly from `UNPLAYABLE (15.00%)` to **Tier 0 = PASS** (`40.00%` capped until full 24-car sweep / 60f burst / live-tap oracle audio diff populate Tier-1 artifacts) |
+

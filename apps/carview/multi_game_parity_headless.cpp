@@ -8,6 +8,7 @@
 
 #include "fh1test_runner.h"
 #include "fh2_audio_bridge.h"
+#include "ftue_script_runner.h"
 #include "games/fh2/fh2_audio_master.h"
 #include "games/fh2/fh2_parity_tables.h"
 #include "games/fh2/fh2_ui4_registry.h"
@@ -403,6 +404,22 @@ void write_audit_if_requested(const DriveConfig& cfg, const std::string& badge) 
 
 }  // namespace
 
+int dispatch_special_headless_mode(const DriveConfig& cfg, Renderer& renderer, const std::string& game_id,
+                                   const std::string& badge, uint32_t fb_w, uint32_t fb_h,
+                                   const MultiGameHeadlessParityCallbacks& cb, const Fh1CameraLock* cam_lock) {
+  int rc = -1;
+  if (!cfg.ftue_script_path.empty()) {
+    rc = run_ftue_script_session(cfg, renderer, game_id, badge, fb_w, fb_h, cb);
+  } else if (cfg.burst_frames > 0u) {
+    const drive::CameraView lv = cam_lock ? cam_lock->to_camera_view() : drive::CameraView{};
+    rc = run_temporal_burst_capture(cfg, game_id, badge, fb_w, fb_h, cb, cam_lock ? &lv : nullptr);
+  } else if (!cfg.fh1test_script_path.empty()) {
+    rc = run_fh1test_script_loop(cfg, renderer, game_id, badge, fb_w, fb_h, cb, cam_lock);
+  }
+  if (rc >= 0) write_audit_if_requested(cfg, badge);
+  return rc;
+}
+
 int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, const std::string& game_id,
                                    const std::string& badge, uint32_t fb_w, uint32_t fb_h,
                                    const MultiGameHeadlessParityCallbacks& cb) {
@@ -415,18 +432,10 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
       return 1;
     }
   }
-
-  if (cfg.burst_frames > 0u) {
-    const drive::CameraView lv = cam_lock ? cam_lock->to_camera_view() : drive::CameraView{};
-    const int brc = run_temporal_burst_capture(cfg, game_id, badge, fb_w, fb_h, cb, cam_lock ? &lv : nullptr);
-    write_audit_if_requested(cfg, badge);
-    return brc;
-  }
-
-  if (!cfg.fh1test_script_path.empty()) {
-    const int frc = run_fh1test_script_loop(cfg, renderer, game_id, badge, fb_w, fb_h, cb, cam_lock.get());
-    write_audit_if_requested(cfg, badge);
-    return frc;
+  if (const int special_rc =
+          dispatch_special_headless_mode(cfg, renderer, game_id, badge, fb_w, fb_h, cb, cam_lock.get());
+      special_rc >= 0) {
+    return special_rc;
   }
 
   const double total_sec = std::clamp(cfg.seconds > 0.0 ? cfg.seconds : 1.5, 0.05, 60.0);

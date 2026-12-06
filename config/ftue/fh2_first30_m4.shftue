@@ -1,0 +1,23 @@
+# FH2 First-30-Minutes Milestone M4 (17:00 - 24:00): Freeroam Pause/Map/Controls + Collectibles + Speed Trap + Burst
+clock 60
+jump_stage FreeroamCareer
+assert_state stage == FreeroamCareer
+press PAUSE hold=0.1
+wait_screen pause timeout=5
+capture m4_pause_menu
+press MAP hold=0.1
+wait_screen map timeout=5
+capture m4_world_map
+press HUD hold=0.1
+wait_screen hud timeout=5
+drive_route 120 speed_kmh=105 timeout=25
+trigger_event bonus_board
+trigger_event speed_trap
+trigger_event perk
+burst m4_freeroam 30
+audio_tap m4_freeroam_live.wav 2.0
+assert_state boards_smashed >= 1
+assert_state speed_traps_cleared >= 1
+assert_state perks_unlocked >= 1
+capture m4_freeroam_complete
+stop

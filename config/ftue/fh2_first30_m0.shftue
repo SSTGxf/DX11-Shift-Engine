@@ -1,0 +1,22 @@
+# FH2 First-30-Minutes Milestone M0 (00:00 - 02:30): Cold Boot -> Splash -> Title -> ToneVideo -> Loading -> Arrival
+clock 60
+wait_stage BootSplash timeout=5
+capture m0_boot_splash
+press A hold=0.1
+wait_stage TitleScreen timeout=5
+wait_screen title timeout=5
+assert_state screen == title
+capture m0_title_screen
+press START hold=0.1
+wait_stage ToneVideo timeout=5
+press A hold=0.1
+wait_stage Loading timeout=5
+wait_screen loading timeout=5
+assert_state screen == loading
+capture m0_loading_screen
+wait_stage HuracanArrivalDrive timeout=10
+wait_screen hud timeout=5
+assert_state stage == HuracanArrivalDrive
+assert_state screen == hud
+capture m0_arrival_ready
+stop

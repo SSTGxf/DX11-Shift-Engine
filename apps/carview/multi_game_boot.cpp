@@ -7076,13 +7076,13 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   }
 
   if (const int intro_rc = run_multi_game_play_intro_cli(cfg, vfs, game_id, badge); intro_rc >= 0) {
-    shutdown_multi_game_audio_bridge(fh2_audio_bridge, audio_host, badge);
+    shutdown_multi_game_audio_bridge(fh2_audio_bridge, audio_host, badge, cfg.audit_out_path);
     gpu_host.shutdown();
     return intro_rc;
   }
   Fh2BootFlowHost fh2_boot_flow;
   const bool fh2_has_existing_save =
-      have_fh2_retail_mirror || (fh2_session && fh2_session->progression().driver_xp() > 0);
+      !cfg.no_save && (have_fh2_retail_mirror || (fh2_session && fh2_session->progression().driver_xp() > 0));
   fh2_boot_flow.init(cfg, vfs, is_fh2, fh2_has_existing_save, car_stats.media_name, ui4_host);
   set_active_fh2_boot_flow_host(is_fh2 ? &fh2_boot_flow : nullptr);
   double fh2_flow_stage_driven_m = 0.0;
@@ -10230,7 +10230,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (fm3_session) (void)fm3_session->save(nullptr);
       if (fm4_career && !fm4_save_path.empty()) (void)fm4_career->save(fm4_save_path, nullptr);
     }
-    shutdown_multi_game_audio_bridge(fh2_audio_bridge, audio_host, badge);
+    shutdown_multi_game_audio_bridge(fh2_audio_bridge, audio_host, badge, cfg.audit_out_path);
     input_host.shutdown();
     renderer.wait_idle();
     gpu_host.shutdown();

@@ -108,6 +108,6 @@ bool load_multi_game_car_engine_audio(Fh2LiveAudioBridge& bridge, MultiGameAudio
                                       const shift::games::fh2::Fh2ActiveCarUpgrades& upgrades);
 
 void shutdown_multi_game_audio_bridge(Fh2LiveAudioBridge& bridge, MultiGameAudioHost& audio_host,
-                                      std::string_view badge);
+                                      std::string_view badge, const std::filesystem::path& audit_out_path = {});
 
 }  // namespace carview

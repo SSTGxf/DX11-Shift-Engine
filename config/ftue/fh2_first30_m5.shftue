@@ -1,0 +1,11 @@
+# FH2 First-30-Minutes Milestone M5 (24:00 - 30:00): Open-World Cruise + Save Persistence + Final Audit
+clock 60
+jump_stage FreeroamCareer
+assert_state stage == FreeroamCareer
+drive_route 240 speed_kmh=115 timeout=40
+raw_input_probe 4.5
+trigger_event save
+assert_state distance_m >= 240
+assert_state save_count >= 1
+capture m5_cruise_final
+stop

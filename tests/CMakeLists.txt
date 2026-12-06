@@ -901,4 +901,16 @@ if(SHIFT_BUILD_CARVIEW)
     target_compile_options(fh2_flow_controller_tests PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME fh2_flow_controller_tests COMMAND fh2_flow_controller_tests)
+
+  add_executable(fh2_ftue_runner_tests fh2_ftue_runner_tests.cpp
+    ../apps/carview/autopilot_pad.cpp
+    ../apps/carview/ftue_script_parser.cpp)
+  target_include_directories(fh2_ftue_runner_tests PRIVATE ../apps/carview)
+  target_link_libraries(fh2_ftue_runner_tests PRIVATE carview_render carview_hud shift_core shift_vfs shift_ui shift_world shift_catalog shift_game_fh2)
+  if(MSVC)
+    target_compile_options(fh2_ftue_runner_tests PRIVATE /W4)
+  else()
+    target_compile_options(fh2_ftue_runner_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME fh2_ftue_runner_tests COMMAND fh2_ftue_runner_tests)
 endif()

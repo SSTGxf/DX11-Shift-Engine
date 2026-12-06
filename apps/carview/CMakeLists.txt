@@ -304,6 +304,9 @@ set(carview_sources
   world_texture_uploader.cpp
   multi_game_fmv_runner.cpp
   fh2_ftue_screens.cpp
+  autopilot_pad.cpp
+  ftue_script_parser.cpp
+  ftue_script_runner.cpp
   ui4_tree_export.cpp
   multi_game_parity_headless.cpp
   multi_game_boot.cpp)

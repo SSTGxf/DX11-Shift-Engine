@@ -1,0 +1,16 @@
+# FH2 First-30-Minutes Milestone M2 (07:30 - 11:00): Starter Car Picker -> Select TOY_SupraRZ_98 -> Road Trip Convoy
+clock 60
+jump_stage StarterCarPicker
+assert_state stage == StarterCarPicker
+capture m2_picker_initial
+press LEFT hold=0.1
+wait 0.2
+press RIGHT hold=0.1
+wait 0.2
+press A hold=0.1
+wait_stage RoadTripConvoy timeout=5
+assert_state stage == RoadTripConvoy
+assert_state active_car == TOY_SupraRZ_98
+assert_state save_count >= 1
+capture m2_roadtrip_start
+stop

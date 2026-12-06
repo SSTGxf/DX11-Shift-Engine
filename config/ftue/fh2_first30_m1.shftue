@@ -1,0 +1,16 @@
+# FH2 First-30-Minutes Milestone M1 (02:30 - 07:30): Huracan Coastal Arrival Drive -> FestivalArrive -> Starter Picker
+clock 60
+jump_stage HuracanArrivalDrive
+assert_state stage == HuracanArrivalDrive
+raw_input_probe 4.5
+drive_route 160 speed_kmh=105 timeout=30
+burst m1_arrival 30
+audio_tap m1_arrival_live.wav 2.0
+drive_route 180 speed_kmh=110 timeout=60
+wait_stage FestivalArrive timeout=10
+capture m1_festival_arrive
+press A hold=0.1
+wait_stage StarterCarPicker timeout=5
+assert_state stage == StarterCarPicker
+capture m1_starter_picker
+stop

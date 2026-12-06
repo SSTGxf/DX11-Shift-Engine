@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "multi_game_asset_audit.h"
 #include "multi_game_audio_host.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
@@ -205,10 +206,14 @@ bool load_multi_game_car_engine_audio(Fh2LiveAudioBridge& bridge, MultiGameAudio
 }
 
 void shutdown_multi_game_audio_bridge(Fh2LiveAudioBridge& bridge, MultiGameAudioHost& audio_host,
-                                      std::string_view badge) {
+                                      std::string_view badge, const std::filesystem::path& audit_out_path) {
   std::string tap_sum;
   if (bridge.flush_pcm_tap(&tap_sum)) {
     std::printf("[%.*s] %s\n", int(badge.size()), badge.data(), tap_sum.c_str());
+  }
+  if (!audit_out_path.empty()) {
+    std::string aerr;
+    (void)write_asset_audit_json(audit_out_path, active_multi_game_asset_audit(), aerr);
   }
   bridge.detach();
   audio_host.shutdown();
