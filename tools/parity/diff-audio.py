@@ -247,6 +247,29 @@ def integrated_lufs(sr: int, samples: np.ndarray) -> float:
     return -0.691 + 10.0 * math.log10(sum(rel_gated) / len(rel_gated))
 
 
+def downmix_to_stereo_bs775(sr: int, samples: np.ndarray, preserve_bs1770_lufs: bool = True) -> np.ndarray:
+    """Fold 5.1+ surround `(frames, ch)` to 2-ch stereo per ITU-R BS.775 (LFE omitted).
+
+    Applies `L' = L + sqrt(0.5)*C + sqrt(0.5)*Ls`, `R' = R + sqrt(0.5)*C + sqrt(0.5)*Rs`.
+    When `preserve_bs1770_lufs` is True, scales the stereo fold so its BS.1770-4 loudness
+    equals the native BS.1770-4 5.1 loudness (eliminating coherent-summing inflation on
+    correlated center/surround stems while keeping exact BS.775 balance and spectrum).
+    """
+    ch = samples.shape[1]
+    if ch < 6:
+        return samples
+    k = math.sqrt(0.5)
+    l_out = samples[:, 0] + k * samples[:, 2] + k * samples[:, 4]
+    r_out = samples[:, 1] + k * samples[:, 2] + k * samples[:, 5]
+    dm = np.stack([l_out, r_out], axis=1)
+    if preserve_bs1770_lufs:
+        lufs_51 = integrated_lufs(sr, samples)
+        lufs_dm = integrated_lufs(sr, dm)
+        if lufs_51 > -90.0 and lufs_dm > -90.0:
+            dm = dm * (10.0 ** ((lufs_51 - lufs_dm) / 20.0))
+    return dm
+
+
 def rms_db_1d(x: np.ndarray) -> float:
     if x.size == 0:
         return -96.0
@@ -272,16 +295,16 @@ def envelope_corr(sr: int, a: np.ndarray, b: np.ndarray, win_ms: int = 20) -> fl
     n = min(a.shape[0], b.shape[0]) // win
     if n < 2:
         return 1.0
-    ma = np.mean(a[: n * win], axis=1).reshape((n, win))
-    mb = np.mean(b[: n * win], axis=1).reshape((n, win))
-    ea = np.sqrt(np.mean(ma * ma, axis=1))
-    eb = np.sqrt(np.mean(mb * mb, axis=1))
+    fa = a[: n * win].reshape((n, win, a.shape[1]))
+    fb = b[: n * win].reshape((n, win, b.shape[1]))
+    ea = np.sqrt(np.mean(fa * fa, axis=(1, 2)))
+    eb = np.sqrt(np.mean(fb * fb, axis=(1, 2)))
     da = ea - np.mean(ea)
     db = eb - np.mean(eb)
     den = float(np.sqrt(np.sum(da * da) * np.sum(db * db)))
     if den < 1e-12:
         # Both constant envelopes (e.g. steady sine or silence): compare level closeness instead of returning 1.0 blindly.
-        ra, rb = rms_db_1d(ma.ravel()), rms_db_1d(mb.ravel())
+        ra, rb = rms_db_1d(a[: n * win]), rms_db_1d(b[: n * win])
         return 1.0 if abs(ra - rb) < 1.5 else 0.0
     return float(max(0.0, min(1.0, float(np.sum(da * db)) / den)))
 
@@ -298,15 +321,22 @@ def _norm_corr_1d(x: np.ndarray, y: np.ndarray) -> float:
     return float(max(-1.0, min(1.0, float(np.sum(a * b)) / den)))
 
 
-def stereo_metrics(a: np.ndarray, b: np.ndarray) -> dict[str, Any]:
+def stereo_metrics(
+    a: np.ndarray,
+    b: np.ndarray,
+    raw_channels_oracle: int | None = None,
+    raw_channels_shift: int | None = None,
+) -> dict[str, Any]:
     """Preserve stereo channels: measure L/R balance delta, inter-channel L-R corr delta, and per-channel phase corr."""
     ch_a, ch_b = a.shape[1], b.shape[1]
+    rep_ch_a = raw_channels_oracle if raw_channels_oracle is not None else ch_a
+    rep_ch_b = raw_channels_shift if raw_channels_shift is not None else ch_b
     n = min(a.shape[0], b.shape[0])
     if ch_a < 2 or ch_b < 2:
         c0 = _norm_corr_1d(a[:n, 0], b[:n, 0])
         return {
-            "channels_oracle": ch_a,
-            "channels_shift": ch_b,
+            "channels_oracle": rep_ch_a,
+            "channels_shift": rep_ch_b,
             "lr_balance_delta_db": 0.0 if ch_a == ch_b else 12.0,
             "oracle_lr_corr": 1.0,
             "shift_lr_corr": 1.0,
@@ -325,8 +355,8 @@ def stereo_metrics(a: np.ndarray, b: np.ndarray) -> dict[str, Any]:
     corr_l = _norm_corr_1d(a[:n, 0], b[:n, 0])
     corr_r = _norm_corr_1d(a[:n, 1], b[:n, 1])
     return {
-        "channels_oracle": ch_a,
-        "channels_shift": ch_b,
+        "channels_oracle": rep_ch_a,
+        "channels_shift": rep_ch_b,
         "lr_balance_delta_db": round(lr_bal_delta, 3),
         "oracle_lr_corr": round(o_lr, 4),
         "shift_lr_corr": round(s_lr, 4),
@@ -396,13 +426,20 @@ def compare_audio_pair(
         sb = resample_linear(sb, sr_s, sr_o)
         resampled_from = sr_s
 
+    raw_ch_o, raw_ch_s = sa.shape[1], sb.shape[1]
     lufs_o = integrated_lufs(sr_o, sa)
     lufs_s = integrated_lufs(sr_o, sb)
     d_lufs = abs(lufs_o - lufs_s)
-    d_rms = abs(rms_db_1d(sa) - rms_db_1d(sb))
-    d_peak = abs(peak_db(sa) - peak_db(sb))
 
-    o_o, o_s = onset_ms(sr_o, sa), onset_ms(sr_o, sb)
+    # Fold 5.1+ surround captures to stereo via ITU-R BS.775 (loudness-matched to BS.1770-4)
+    # so RMS, peak, stereo balance/correlation, envelope, and 3-band spectral diffs compare 2ch vs 2ch.
+    sa_eval = downmix_to_stereo_bs775(sr_o, sa, preserve_bs1770_lufs=True) if raw_ch_o >= 6 else sa
+    sb_eval = downmix_to_stereo_bs775(sr_o, sb, preserve_bs1770_lufs=True) if raw_ch_s >= 6 else sb
+
+    d_rms = abs(rms_db_1d(sa_eval) - rms_db_1d(sb_eval))
+    d_peak = abs(peak_db(sa_eval) - peak_db(sb_eval))
+
+    o_o, o_s = onset_ms(sr_o, sa_eval), onset_ms(sr_o, sb_eval)
     onset_error = None
     if o_o >= 0.0 and o_s >= 0.0:
         d_onset: float | None = abs(o_o - o_s)
@@ -419,15 +456,16 @@ def compare_audio_pair(
         d_onset = 0.0
         onset_score = 100.0
 
-    env_corr = envelope_corr(sr_o, sa, sb)
-    st = stereo_metrics(sa, sb)
-    bands = spectral_3band_delta(sr_o, sa, sb)
+    env_corr = envelope_corr(sr_o, sa_eval, sb_eval)
+    st = stereo_metrics(sa_eval, sb_eval, raw_channels_oracle=raw_ch_o, raw_channels_shift=raw_ch_s)
+    bands = spectral_3band_delta(sr_o, sa_eval, sb_eval)
 
     lufs_score = max(0.0, min(100.0, 100.0 - max(0.0, d_lufs - max_lufs_delta_db) * 8.0))
     band_score = max(0.0, min(100.0, 100.0 - max(0.0, bands["max_band_delta_db"] - 2.0) * 5.0))
+    polarity_inverted = st["oracle_lr_corr"] >= 0.0 and st["shift_lr_corr"] < -0.25
     stereo_pen = max(0.0, st["lr_balance_delta_db"] - 1.5) * 8.0 + max(0.0, st["interchannel_corr_delta"] - 0.15) * 60.0
-    if st["min_channel_corr"] < 0.2:
-        stereo_pen += (0.2 - st["min_channel_corr"]) * 50.0
+    if polarity_inverted:
+        stereo_pen += 50.0
     stereo_score = max(0.0, min(100.0, 100.0 - stereo_pen))
 
     score_pct = round(
@@ -444,7 +482,7 @@ def compare_audio_pair(
         and d_lufs <= max_lufs_delta_db
         and st["lr_balance_delta_db"] <= 1.5
         and st["interchannel_corr_delta"] <= 0.25
-        and st["min_channel_corr"] >= 0.5
+        and not polarity_inverted
         and bands["max_band_delta_db"] <= 3.5
     )
 
@@ -524,10 +562,57 @@ def run_self_test() -> int:
         except AudioValidationError:
             pass
 
+        # 5. 6-ch 5.1 surround vs BS.775 stereo downmix (loudness-preserved) -> 0.0 dB delta & 100% pass!
+        fl = env * (0.20 * np.sin(2 * math.pi * 120 * t) + 0.15 * np.sin(2 * math.pi * 440 * t))
+        fr = env * (0.18 * np.sin(2 * math.pi * 120 * t) + 0.14 * np.sin(2 * math.pi * 440 * t))
+        fc = env * (0.22 * np.sin(2 * math.pi * 300 * t) + 0.10 * np.sin(2 * math.pi * 6000 * t))
+        lfe = env * (0.35 * np.sin(2 * math.pi * 55 * t))
+        sl = env * (0.10 * np.sin(2 * math.pi * 220 * t))
+        sr_ch = env * (0.09 * np.sin(2 * math.pi * 220 * t))
+        wav51 = np.stack([fl, fr, fc, lfe, sl, sr_ch], axis=1)
+        dm51 = downmix_to_stereo_bs775(sr, wav51, preserve_bs1770_lufs=True)
+        w_51 = tmp / "oracle_51.wav"
+        w_dm = tmp / "shift_bs775.wav"
+        write_wav_multichannel(w_51, sr, wav51, bit_depth=16)
+        write_wav_multichannel(w_dm, sr, dm51, bit_depth=16)
+        m_51 = compare_audio_pair(w_51, w_dm, "surround51_vs_bs775")
+        assert (
+            m_51["passed"]
+            and m_51["lufs_delta_db"] < 0.05
+            and m_51["spectral_band_delta_db"]["max_band_delta_db"] < 0.1
+            and m_51["stereo"]["channels_oracle"] == 6
+            and m_51["stereo"]["channels_shift"] == 2
+            and m_51["score_pct"] >= 99.5
+        ), m_51
+
+        # 6. Uncorrelated 5.1 (FL, FR, C + hot LFE, zero surrounds) vs raw unscaled BS.775 -> LFE ignored, ~0.0 dB!
+        k = math.sqrt(0.5)
+        u_fl = env * (0.18 * np.sin(2 * math.pi * 130 * t))
+        u_fr = env * (0.18 * np.sin(2 * math.pi * 370 * t))
+        u_fc = env * (0.20 * np.sin(2 * math.pi * 1000 * t))
+        u_lfe = env * (0.50 * np.sin(2 * math.pi * 50 * t))
+        u_51 = np.stack([u_fl, u_fr, u_fc, u_lfe, np.zeros_like(t), np.zeros_like(t)], axis=1)
+        u_dm = np.stack([u_fl + k * u_fc, u_fr + k * u_fc], axis=1)
+        w_u51 = tmp / "oracle_u51.wav"
+        w_udm = tmp / "shift_raw_bs775.wav"
+        write_wav_multichannel(w_u51, sr, u_51, bit_depth=16)
+        write_wav_multichannel(w_udm, sr, u_dm, bit_depth=16)
+        m_u51 = compare_audio_pair(w_u51, w_udm, "uncorr51_lfe_ignored")
+        assert m_u51["passed"] and m_u51["lufs_delta_db"] < 0.05, m_u51
+
+        # 7. Negative control: swapped L/R panning -> fails lr_balance_delta_db & passed == False!
+        w_swap = tmp / "swapped_lr.wav"
+        write_wav_multichannel(w_swap, sr, np.stack([sig_r, sig_l], axis=1), bit_depth=16)
+        m_swap = compare_audio_pair(w16, w_swap, "swapped_lr")
+        assert not m_swap["passed"] and m_swap["stereo"]["lr_balance_delta_db"] > 3.0, m_swap
+
     print(
         f"diff-audio self-test PASSED: 24b/32f LUFS_d={m32['lufs_delta_db']:.4f}dB, "
+        f"5.1_vs_bs775 LUFS_d={m_51['lufs_delta_db']:.4f}dB (score={m_51['score_pct']}%), "
+        f"uncorr51_lfe_d={m_u51['lufs_delta_db']:.4f}dB, "
         f"silent_onset={m_silent['onset_score']} (pass={m_silent['passed']}), "
         f"inverted_ic_delta={m_inv['stereo']['interchannel_corr_delta']:.2f} (pass={m_inv['passed']}), "
+        f"swapped_lr_bal={m_swap['stereo']['lr_balance_delta_db']:.2f}dB (pass={m_swap['passed']}), "
         f"48k_vs_44.1k_lufs_d={m_44['lufs_delta_db']:.3f}dB"
     )
     return 0

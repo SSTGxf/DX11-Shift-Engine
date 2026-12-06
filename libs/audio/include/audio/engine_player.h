@@ -103,6 +103,9 @@ class EnginePlayer {
   // and the focus-car exhaust shaping (FocusPEQ, Distortion, TrashDSP) are the
   // focus car's alone (SPEC-ENGINE-SOUND, Mix basics and Focus DSP).
   bool positional = false;
+  // Retail AudioEngineConfig.xml sets maxExhaustR="0"; Basic/Follow already
+  // pans ExhaustL across both front channels, so rendering ExhaustR skews R.
+  bool skip_exhaust_r = false;
   // Minimum cutoff floor (Hz) for non-focus distance Lowpass rolloff (SPEC-ENGINE-SOUND).
   double dist_lowpass_min_hz = 1200.0;
 

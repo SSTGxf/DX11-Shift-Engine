@@ -583,6 +583,7 @@ void EnginePlayer::render(float* out, int frames) {
     float* out_chunk = out + 2 * size_t(off);
     if (run_focus_dsp) std::fill(scoped_buf, scoped_buf + 2 * size_t(n_chunk), 0.0f);
     for (size_t g = 0; g < state_.size(); ++g) {
+      if (skip_exhaust_r && iequals(sound_.groups[g].name, "ExhaustR")) continue;
       GroupState& st = state_[g];
       float* dst = run_focus_dsp ? scoped_buf : out_chunk;
       const double group_post = run_focus_dsp ? pre_gain : cur_master_;

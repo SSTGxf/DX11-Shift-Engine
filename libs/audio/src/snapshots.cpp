@@ -721,12 +721,12 @@ bool MasterDspConfig::parse(std::string_view xml, std::string* error) {
   compressor_release_tv = float(root.number("compressorReleaseTV", compressor_release_tv));
   compressor_ratio_tv = float(root.number("compressorRatioTV", compressor_ratio_tv));
   compressor_gain_makeup_tv = float(root.number("compressorGainMakeupTV", compressor_gain_makeup_tv));
-
   saturator_bypass = parse_bool_attr(root, "saturatorBypass", saturator_bypass);
   saturator_level = float(root.number("saturatorLevel", saturator_level));
   saturator_saturation = float(root.number("saturatorSaturation", saturator_saturation));
   saturator_gain = float(root.number("saturatorGain", saturator_gain));
   backfire_reverb_wet_send_mb = float(root.number("backfireReverbWetSendOverride", backfire_reverb_wet_send_mb));
+  if (root.has("maxExhaustR")) max_exhaust_r = int(std::lround(root.number("maxExhaustR", double(max_exhaust_r))));
   return true;
 }
 

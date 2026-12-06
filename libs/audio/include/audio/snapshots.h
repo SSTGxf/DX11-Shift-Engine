@@ -251,6 +251,7 @@ struct MasterDspConfig {
   float saturator_saturation = 0.90f;
   float saturator_gain = 1.0f;
   float backfire_reverb_wet_send_mb = -60.0f;  // AudioEngineConfig.xml backfireReverbWetSendOverride (mB)
+  int max_exhaust_r = -1;                      // AudioEngineConfig.xml maxExhaustR (-1 = unset, 0 = disabled in FH1)
 
   float backfire_reverb_wet_send_linear() const;
   bool parse(std::string_view xml, std::string* error = nullptr);

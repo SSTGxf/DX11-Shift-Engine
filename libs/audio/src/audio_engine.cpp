@@ -1647,10 +1647,10 @@ void AudioEngine::render_block(float* out, int frames) {
   float* sfx_buses[kBuses] = {};
 
   if (engine_) {
-    // The focus engine takes the FocusCar category gain ahead of its chain's
-    // shaper, as the original does (Q337); the matrix mix below applies the
-    // engine bus's gain again, so the player divides it back out.
+    // FocusCar category gain applies ahead of the shaper (Q337); the matrix mix
+    // applies it again after, so the player divides it back out.
     engine_->category_applied_after = use_matrix_;
+    engine_->skip_exhaust_r = (rms_stage_.config().max_exhaust_r == 0);
     if (use_matrix_) engine_->category_gain = matrix_.bus_gain(Bus::kEngine);
     engine_->render(bus_bufs_[int(Bus::kEngine)].data(), frames);
     buses[int(Bus::kEngine)] = bus_bufs_[int(Bus::kEngine)].data();

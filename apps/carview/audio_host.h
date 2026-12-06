@@ -56,7 +56,7 @@ struct AudioConfig {
 class AudioHost {
  public:
   static constexpr int kAudioRate = 48000;
-  static constexpr double kEngineMaster = 0.6;
+  static constexpr double kEngineMaster = 1.20;
   static constexpr double kRadioMaster = 1.0;
 
   AudioHost();
