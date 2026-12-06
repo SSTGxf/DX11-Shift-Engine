@@ -9,6 +9,7 @@
 #include <system_error>
 
 #include "audio/fev.h"
+#include "audio/fh1_bank_catalog.h"
 #include "audio/xma_decode.h"
 #include "audio/xml.h"
 #include "cars/mods.h"
@@ -222,10 +223,12 @@ bool VoPlayer::load(const std::filesystem::path& game_root, std::string_view lan
   std::error_code ec;
   auto xml_path = cars::mods::resolve(vo_dir / ("DialogueScript_" + lang + ".xml"));
   auto fsb_path = cars::mods::resolve(vo_dir / ("VO_" + lang + "_Stream.fsb"));
+  if (!std::filesystem::exists(fsb_path, ec)) resolve_fh1_vo_wavebank(vo_dir, lang, fsb_path);
   if (!std::filesystem::exists(xml_path, ec) || !std::filesystem::exists(fsb_path, ec)) {
     lang = "EN";
     xml_path = cars::mods::resolve(vo_dir / "DialogueScript_EN.xml");
     fsb_path = cars::mods::resolve(vo_dir / "VO_EN_Stream.fsb");
+    if (!std::filesystem::exists(fsb_path, ec)) resolve_fh1_vo_wavebank(vo_dir, lang, fsb_path);
   }
   if (!std::filesystem::exists(xml_path, ec) || !std::filesystem::exists(fsb_path, ec)) {
     if (note) *note = "vo: DialogueScript_EN.xml or VO_EN_Stream.fsb not found";

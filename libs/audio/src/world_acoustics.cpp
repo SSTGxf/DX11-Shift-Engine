@@ -17,6 +17,7 @@
 
 #include "audio/bake.h"
 #include "audio/fev.h"
+#include "audio/fh1_bank_catalog.h"
 #include "audio/fsb4.h"
 #include "audio/stream.h"
 #include "audio/xma_decode.h"
@@ -166,16 +167,8 @@ void parse_track3d_node(const XmlNode& track3d, std::vector<AmbientEmitter3D>& o
   }
 }
 
-// The ambience FEVs, in the order the bed player loads them (its event-sample
-// ids follow that order).
+// The ambience FEVs load in fh1_ambience_fev_names() priority order.
 constexpr int kEventSampleCap = 512;  // AmbienceBedPlayer::kMaxEventSamples
-const char* const kAmbienceFevNames[] = {
-    "AMB_Quads.fev",
-    "AMB_Default.fev",
-    "AMB_Festival_Ambience.fev",
-    "Colorado_Festival.fev",
-    "Colorado_Ambience.fev",
-};
 std::array<std::filesystem::path, 2> ambience_fev_dirs(const std::filesystem::path& game_root) {
   return {game_root / "media" / "audio" / "Tracks" / "Colorado", game_root / "media" / "audio" / "ambience"};
 }
@@ -558,7 +551,7 @@ std::vector<std::pair<uint32_t, AmbienceEventReach>> load_ambience_event_reach(c
   if (game_root.empty()) return out;
   int base = 0;
   for (const auto& dir : ambience_fev_dirs(game_root)) {
-    for (const char* fev_name : kAmbienceFevNames) {
+    for (const char* fev_name : fh1_ambience_fev_names()) {
       FevProject proj;
       if (!load_fev(cars::mods::resolve(dir / fev_name), proj, nullptr)) continue;
       const bool loops = decodes_event_loops(fev_name);
@@ -1915,7 +1908,7 @@ int AmbienceBedPlayer::load_from_disc(const std::filesystem::path& game_root, co
 
   static_assert(kMaxEventSamples == kEventSampleCap);
   for (const auto& amb_dir : ambience_fev_dirs(game_root)) {
-    for (const char* fev_name : kAmbienceFevNames) {
+    for (const char* fev_name : fh1_ambience_fev_names()) {
       const auto fev_path = cars::mods::resolve(amb_dir / fev_name);
       FevProject proj;
       if (!load_fev(fev_path, proj, nullptr)) continue;
@@ -1942,7 +1935,10 @@ int AmbienceBedPlayer::load_from_disc(const std::filesystem::path& game_root, co
             std::filesystem::path bank;
             uint32_t sub = 0;
             bool is_spawned = false;
-            if (!event_sounddef_bank(proj, sd, bank, sub, &is_spawned)) continue;
+            if (!event_sounddef_bank(proj, sd, bank, sub, &is_spawned) &&
+                (lower_str(ev.name).find("horn") == std::string::npos ||
+                 !resolve_fh1_horn_sample(game_root, int(sd % 6), false, bank, sub)))
+              continue;
             queued_sd[sd] = true;
             jobs.push_back({AmbienceBedSlot::kCount, bank, sub, base + int(sd), is_spawned});
             const size_t id = size_t(base) + sd;
@@ -2140,7 +2136,11 @@ int AmbienceBedPlayer::load_rally_from_disc(const std::filesystem::path& rally_r
     else if (ext == ".fsb") fsbs.push_back(e.path());
   }
   auto by_lower_name = [](const std::filesystem::path& a, const std::filesystem::path& b) {
-    return lower_str(a.filename().string()) < lower_str(b.filename().string());
+    const std::string la = lower_str(a.filename().string());
+    const std::string lb = lower_str(b.filename().string());
+    const int pa = fh1_ambience_fev_priority(la);
+    const int pb = fh1_ambience_fev_priority(lb);
+    return pa != pb ? pa < pb : la < lb;
   };
   std::sort(fevs.begin(), fevs.end(), by_lower_name);
   std::sort(fsbs.begin(), fsbs.end(), by_lower_name);
