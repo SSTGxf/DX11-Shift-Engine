@@ -40,6 +40,10 @@ struct Fh2ActiveCarUpgrades {
   int tire_compound_level = 0;
   int transmission_level = 0;
   int clutch_level = 0;
+  int intake_level = 0;
+  int exhaust_level = 0;
+  int camshaft_level = 0;
+  int aspiration_type_id = 1;
   int64_t transmission_part_id = 0;
   int64_t tire_compound_part_id = 0;
 };

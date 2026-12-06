@@ -294,15 +294,22 @@ void read_fh2_garage_rows(sqlite3* db, Fh2RetailProfileMirror& out) {
           db,
           "SELECT Id, CarId, PerformanceIndex, ClassID, DefaultManufacturerColorIndex, "
           "CurbWeight, SimPeakPower, SimPeakTorque, SimRedlineAngVel, TireCompound, Transmission, Clutch, "
-          "OriginalOwner FROM Career_Garage ORDER BY Id",
+          "OriginalOwner, Intake, Exhaust, Camshaft, AspirationTypeId FROM Career_Garage ORDER BY Id",
           -1, &st.st, nullptr) != SQLITE_OK) {
     if (sqlite3_prepare_v2(
             db,
             "SELECT Id, CarId, PerformanceIndex, ClassID, DefaultManufacturerColorIndex, "
-            "CurbWeight, SimPeakPower, SimPeakTorque, SimRedlineAngVel, TireCompound, Transmission, Clutch "
-            "FROM Career_Garage ORDER BY Id",
+            "CurbWeight, SimPeakPower, SimPeakTorque, SimRedlineAngVel, TireCompound, Transmission, Clutch, "
+            "OriginalOwner FROM Career_Garage ORDER BY Id",
             -1, &st.st, nullptr) != SQLITE_OK) {
-      return;
+      if (sqlite3_prepare_v2(
+              db,
+              "SELECT Id, CarId, PerformanceIndex, ClassID, DefaultManufacturerColorIndex, "
+              "CurbWeight, SimPeakPower, SimPeakTorque, SimRedlineAngVel, TireCompound, Transmission, Clutch "
+              "FROM Career_Garage ORDER BY Id",
+              -1, &st.st, nullptr) != SQLITE_OK) {
+        return;
+      }
     }
   }
   const int ncols = sqlite3_column_count(st.st);
@@ -341,6 +348,14 @@ void read_fh2_garage_rows(sqlite3* db, Fh2RetailProfileMirror& out) {
     out.active_car_upgrades.tire_compound_level = static_cast<int>(tc_id % 10);
     out.active_car_upgrades.transmission_level = static_cast<int>(tr_id % 10);
     out.active_car_upgrades.clutch_level = static_cast<int>(cl_id % 10);
+    if (ncols >= 17) {
+      const auto part_lvl = [](int64_t pid) { return pid > 0 ? std::clamp(int(pid % 1000), 0, 3) : 0; };
+      out.active_car_upgrades.intake_level = part_lvl(sqlite3_column_int64(st.st, 13));
+      out.active_car_upgrades.exhaust_level = part_lvl(sqlite3_column_int64(st.st, 14));
+      out.active_car_upgrades.camshaft_level = part_lvl(sqlite3_column_int64(st.st, 15));
+      const int asp = static_cast<int>(sqlite3_column_int64(st.st, 16));
+      if (asp > 0) out.active_car_upgrades.aspiration_type_id = asp;
+    }
   }
 }
 
