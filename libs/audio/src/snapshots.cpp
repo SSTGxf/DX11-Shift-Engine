@@ -760,11 +760,10 @@ void MasterRmsStage::prepare(int rate) {
   rms_ring_.fill(0.0f);
   rms_pos_ = 0;
   rms_accum_sq_ = 0.0;
-  rms_accum_samples_ = 0;
-  rms_accum_frames_ = 0;
-  prev_gain_ = 1.0f;
-  target_gain_ = 1.0f;
+  rms_accum_samples_ = rms_accum_frames_ = 0;
+  prev_gain_ = target_gain_ = 1.0f;
   peak_ = 0.0f;
+  beat_ = {};
 }
 
 void MasterRmsStage::set_config(const MasterDspConfig& cfg) { cfg_ = cfg; }
@@ -781,13 +780,13 @@ void MasterRmsStage::process(float* io, int frames, int channels, const float* l
   peak_ = 0.0f;
   int offset = 0;
   while (offset < frames) {
-    // Feed uniform 256-sample sub-blocks into the 12-block RMS ring regardless of caller
-    // block size (e.g. 480-sample 10 ms render blocks), eliminating partial-block ring jitter (AUD-28).
+    // Feed uniform 256-sample sub-blocks into the 12-block RMS ring (AUD-28).
     const int rem_in_block = std::max(1, kBlockSize - rms_accum_frames_);
     const int n = std::min(frames - offset, rem_in_block);
     process_block(io + size_t(offset) * size_t(channels), n, channels, lfe_mono ? (lfe_mono + offset) : nullptr);
     offset += n;
   }
+  if (channels == 2 && !full_dynamic_range() && !cfg_.compressor_bypass) stabilize_stereo_downmix(io, frames);
 }
 
 void MasterRmsStage::process_block(float* io, int n, int channels, const float* lfe_mono) {
@@ -877,7 +876,7 @@ void MasterRmsStage::process_block(float* io, int n, int channels, const float* 
     rms_pos_ = (rms_pos_ + 1) % kRmsBlocks;
     double mean_sq = 0.0;
     for (float v : rms_ring_) mean_sq += double(v);
-    const float rms = float(std::sqrt(mean_sq / double(kRmsBlocks)));
+    const float rms = float(std::sqrt(mean_sq / double(kRmsBlocks))) * (channels == 2 ? 0.63245553f : 1.0f);
     const float desired =
         (!comp_bypass && rms > threshold) ? (threshold + (rms - threshold) * ratio) / rms : 1.0f;
     const float tc = desired < target_gain_ ? attack : release;

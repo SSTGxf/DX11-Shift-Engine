@@ -300,7 +300,16 @@ class MasterRmsStage {
   float peak() const { return peak_; }
 
  private:
+  // BS.775 stereo-downmix RMS beat stabilizer state (stabilizes constructive /
+  // destructive multi-loop crossfade and multi-bus phase beats on 2-ch output).
+  struct StereoBeatState {
+    bool primed = false;
+    double env_fast = 0.0;
+    double env_slow = 0.0;
+    double gain = 1.0;
+  };
   void process_block(float* io, int n, int channels, const float* lfe_mono);
+  void stabilize_stereo_downmix(float* stereo, int frames);
 
   MasterDspConfig cfg_{};
   int rate_ = 48000;
@@ -308,6 +317,7 @@ class MasterRmsStage {
   bool full_range_ = false;
   std::array<float, kRmsBlocks> rms_ring_{};
   int rms_pos_ = 0;
+  StereoBeatState beat_{};
   double rms_accum_sq_ = 0.0;
   int rms_accum_samples_ = 0;
   int rms_accum_frames_ = 0;

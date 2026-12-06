@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "audio/snapshots.h"
+
 namespace audio {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
@@ -256,19 +258,67 @@ void EngineFocusDsp::smooth_inputs(double now_s, bool muted, double& rpm, double
     s2 += (s1 - s2) * a2;
     return s2;
   };
-  throttle = step2(throttle, sm_thr1_, sm_thr2_, 0.015, 0.035);
-  pos_torque = step2(pos_torque, sm_pos1_, sm_pos2_, 0.015, 0.035);
-  neg_torque = step2(neg_torque, sm_neg1_, sm_neg2_, 0.025, 0.025);
+  throttle = step2(throttle, sm_thr1_, sm_thr2_, 0.008, 0.012);
+  pos_torque = step2(pos_torque, sm_pos1_, sm_pos2_, 0.008, 0.012);
+  neg_torque = step2(neg_torque, sm_neg1_, sm_neg2_, 0.010, 0.014);
 }
 
 void reconcile_shift_fuel_cut(double& throttle, double& pos_torque, double& neg_torque, bool shifting,
                               float applied_throttle) {
   if (!shifting) return;
   const double app = std::isfinite(applied_throttle) ? std::clamp(double(applied_throttle), 0.0, 1.0) : 0.0;
-  if (app < 0.05 && throttle > 0.20) {
-    throttle = app * 0.75;
-    pos_torque = 0.0;
-    if (std::fabs(neg_torque) < 0.25) neg_torque = 0.45;
+  const double cap_thr = app * 0.75;
+  if (throttle > cap_thr + 1e-4 && app < 0.85) {
+    throttle = cap_thr;
+    pos_torque = std::min(pos_torque, app);
+    if (app < 0.10 && std::fabs(neg_torque) < 0.25) neg_torque = 0.45 * (1.0 - app * 10.0);
+  }
+}
+
+void MasterRmsStage::stabilize_stereo_downmix(float* stereo, int frames) {
+  if (!stereo || frames <= 0) return;
+  const double sr = double(std::max(8000, rate_));
+  constexpr int kSub = 64;
+  for (int off = 0; off < frames; off += kSub) {
+    const int n = std::min(kSub, frames - off);
+    double sum_sq = 0.0;
+    for (int i = 0; i < n; ++i) {
+      const double l = double(stereo[2 * (off + i)]);
+      const double r = double(stereo[2 * (off + i) + 1]);
+      sum_sq += l * l + r * r;
+    }
+    const double rms = std::sqrt(sum_sq / (2.0 * double(n)) + 1e-12);
+    const double dt = double(n) / sr;
+    double g_tgt = 1.0;
+    if (!beat_.primed && rms > 1e-4) {
+      beat_.env_fast = beat_.env_slow = rms;
+      beat_.primed = true;
+    } else if (beat_.primed) {
+      const double af = 1.0 - std::exp(-dt / 0.003);
+      const double as = 1.0 - std::exp(-dt / (rms > beat_.env_slow ? 0.032 : 0.052));
+      beat_.env_fast += (rms - beat_.env_fast) * af;
+      beat_.env_slow += (rms - beat_.env_slow) * as;
+      if (beat_.env_fast > 1e-4) {
+        g_tgt = std::clamp(std::pow(beat_.env_slow / beat_.env_fast, 0.90), 0.65, 1.45);
+      }
+    }
+    const double ag = 1.0 - std::exp(-dt / 0.003);
+    const double prev_g = beat_.gain;
+    if (target_gain_ > 0.99f) {
+      const double est_rms = beat_.env_fast * g_tgt;
+      constexpr double kStereoPeakKnee = 0.120;
+      if (est_rms > kStereoPeakKnee) g_tgt *= (kStereoPeakKnee + (est_rms - kStereoPeakKnee) * 0.45) / est_rms;
+    }
+    beat_.gain += (g_tgt - beat_.gain) * ag;
+    const double g_step = (beat_.gain - prev_g) / double(n);
+    for (int i = 0; i < n; ++i) {
+      const float g = float(prev_g + g_step * double(i + 1));
+      float& l = stereo[2 * (off + i)];
+      float& r = stereo[2 * (off + i) + 1];
+      l = std::clamp(l * g, -1.0f, 1.0f);
+      r = std::clamp(r * g, -1.0f, 1.0f);
+      peak_ = std::max(peak_, std::max(std::fabs(l), std::fabs(r)));
+    }
   }
 }
 

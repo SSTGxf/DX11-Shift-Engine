@@ -157,9 +157,12 @@ class EnginePlayer {
   static constexpr double kFreeRoamCategoryGain = 0.35;
   static constexpr double kFocusPreScale = 0.1 / kFreeRoamCategoryGain;
   static constexpr double kFocusPostScale = 2.24;   // +7 dB
-  // Loudness-preserving BS.775 stereo fold scale when FocusPEQ/TrashDSP run on true 5.1
-  // non-LFE channels (compensates coherent FL/FR + 0.707*C + 0.707*RL/RR downmix sum).
-  static constexpr double kFocus51FoldScale = 0.74;
+  // 5.1 per-channel TrashDSP drive compensation (5 non-LFE speakers divide voice
+  // amplitude relative to Q322's stereo operating point) and loudness-preserving
+  // BS.775 stereo fold scale.
+  static constexpr double kFocus51PreDrive = 2.65;
+  static constexpr double kFocus51FoldScale = 0.258;
+  static constexpr double kFocus51AmbientDryScale = 0.38;
   bool intake_chuff_active() const { return chuff_active_; }
 
  private:

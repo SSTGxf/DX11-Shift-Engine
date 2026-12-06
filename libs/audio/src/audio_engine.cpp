@@ -2165,7 +2165,7 @@ void AudioEngine::render_block(float* out, int frames) {
     const float backfire_lfe_g =
         (matrix_bus_smooth_[int(Bus::kEngine)] > 1e-4f) ? matrix_bus_smooth_[int(Bus::kBackfire)] : 0.0f;
     const float lfe_bus_g = std::max(matrix_bus_smooth_[int(Bus::kCollision)], backfire_lfe_g);
-    const float lfe_gate = (on_title || last_veh_state_.sim_paused) ? 0.0f : std::clamp(lfe_bus_g * 0.24f, 0.0f, 0.38f);
+    const float lfe_gate = (on_title || last_veh_state_.sim_paused) ? 0.0f : std::clamp(lfe_bus_g * 0.34f, 0.0f, 0.48f);
     for (int i = 0; i < frames; ++i) {
       matrix_master_smooth_ += (m_target - matrix_master_smooth_) * a;
       matrix_mute_smooth_ += (mute_target - matrix_mute_smooth_) * a;

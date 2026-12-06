@@ -3732,11 +3732,11 @@ void SfxEngine::mix_tyre_lod2(const TyreLod2Def& def, std::array<LoopVoice, 4>& 
 namespace {
 // The game scales its tyre events by tunables and per-car values it reads at
 // run time (in its tyre audio level setup); this one level stands for their product (Q331).
-constexpr float kTyreEventLevel = 1.35f;  // calibrated tarmac/roll/brake tyre level
+constexpr float kTyreEventLevel = 1.55f;  // calibrated tarmac/roll/brake tyre level
 // Q331: OffRoad Skid (group 1, kind 1) reads loud on dirt slides/wheelspin;
 // trimming OffRoad Skid keeps dirt slides matched to retail without dimming
 // tarmac, grass, or rolling levels.
-constexpr float kOffRoadSkidScale = 0.60f;
+constexpr float kOffRoadSkidScale = 0.81f;
 }  // namespace
 
 float SfxEngine::mix_event(EventLoop& el, const std::array<float, int(EvParam::kCount)>& in, float gain, float pitch,
@@ -4512,15 +4512,15 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       }
 
       if (tyre_bus && tyre_events_loaded && !st.rally_mode) {
-        // Tires.fev LOD1: Roll and Skid events fed SlipAngle, SlipRatio, SurfaceIndex, TireRPM,
-        // Load, CombinedSlip, Speed, and TireTemperature (AUD-08); inactive groups fade smoothly.
+        // Tires.fev LOD1 Roll/Skid (AUD-08); grounded lockup preserves contact-patch TireRPM.
         static constexpr int16_t kGroupIndex[kTyreGroups] = {0, 11, 15, 2, 0};
         const int grp = wh.surface_group < kTyreGroups ? int(wh.surface_group) : 1;  // Mud plays OffRoad
         std::array<float, int(EvParam::kCount)> in{};
         in[int(EvParam::kSlipAngle)] = sim_live ? std::fabs(wh.slip_angle) : 0.0f;
         in[int(EvParam::kSlipRatio)] = sim_live ? wh.slip_ratio : 0.0f;
         in[int(EvParam::kSurfaceIndex)] = float(cur_sidx >= 0 ? cur_sidx : kGroupIndex[grp]);
-        in[int(EvParam::kTireRpm)] = sim_live ? std::fabs(wh.wheel_rpm) : 0.0f;
+        const float lock_rpm = (wh.load > 0.05f) ? std::max(0.0f, st.speed_mph) * 14.0f : 0.0f;
+        in[int(EvParam::kTireRpm)] = sim_live ? std::max(std::fabs(wh.wheel_rpm), lock_rpm) : 0.0f;
         in[int(EvParam::kLoad)] = sim_live ? std::max(0.0f, wh.load) : 0.0f;
         in[int(EvParam::kCombinedSlip)] = sim_live ? wh.slip_combined : 0.0f;
         in[int(EvParam::kSpeed)] = sim_live ? std::max(0.0f, st.speed_mph) : 0.0f;
@@ -5228,7 +5228,7 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       in[int(EvParam::kScrapeIntensity)] = scraping_now ? std::max(0.0f, st.speed_mph) : 0.0f;
       in[int(EvParam::kSpeed)] = scraping_now ? std::max(0.0f, st.speed_mph) : 0.0f;
       in[int(EvParam::kDistance)] = 0.0f;
-      const float fev_sc_g = scraping_now ? (std::clamp(st.scrape_intensity, 0.15f, 1.0f) * view_amb) : 0.0f;
+      const float fev_sc_g = scraping_now ? std::clamp(st.scrape_intensity, 0.15f, 1.0f) : 0.0f;
       for (int i = 0; i < 5; ++i) {
         if (scrape_events_[size_t(i)].ok) {
           mix_event(scrape_events_[size_t(i)], in, i == active_fev_slot ? fev_sc_g : 0.0f, 1.0f, 0.707f, 0.707f,

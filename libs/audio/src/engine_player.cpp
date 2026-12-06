@@ -49,9 +49,10 @@ EnginePlayer::EnginePlayer(const EngineSound& sound, std::vector<std::vector<con
     pcm_[g].resize(sound_.groups[g].loops.size(), nullptr);
   }
   smooth_ = 1 - std::exp(-1.0 / (0.005 * rate_));
-  // Retail CAudioEngine::Update runs at ~30 Hz (~33 ms) with FMOD block ramps:
-  // smoothing group gains at ~35 ms avoids 120 Hz rev-limiter chatter over-dips.
-  gain_smooth_ = 1 - std::exp(-1.0 / (0.035 * rate_));
+  // Retail CAudioEngine::Update runs at ~30 Hz (~33 ms) with FMOD Ex multi-block
+  // DSP parameter ramps: 8 ms attack prevents clicks while keeping shifts, coast
+  // lift, and 40 ms rev-limiter cuts tightly aligned.
+  gain_smooth_ = 1 - std::exp(-1.0 / (0.008 * rate_));
   // The game multiplies a voice that left its range by 0.2 per audio update
   // (about 30 a second): per output frame, 0.2^(30 / rate).
   fade_ = std::pow(0.2, 30.0 / rate_);
@@ -490,11 +491,12 @@ void EnginePlayer::render(float* out, int frames) {
   if (run_focus_dsp) {
     for (const auto& st : state_) any_51 = any_51 || st.has_pan_51;
   }
-  const double pre_gain = kFocusPreScale * cat;
-  const double fold_norm = any_51 ? 0.85 : 1.0;
+  const double pre_gain = kFocusPreScale * cat * (any_51 ? kFocus51PreDrive : 1.0);
+  const double fold_norm = any_51 ? kFocus51FoldScale : 1.0;
   const double post_gain =
       cur_master_ * kFocusPostScale * fold_norm * cat_out * (run_trash ? cur_trash_group_gain_ : 1.0);
-  const double amb_dry_gain = cur_master_ * kFocusPostScale * 0.54 * cat * cat_out * fold_norm;
+  const double amb_dry_gain = cur_master_ * kFocusPostScale * (any_51 ? kFocus51AmbientDryScale : 1.0) * cat * cat_out;
+  const double gain_dn_smooth = 1.0 - std::exp(-1.0 / (0.014 * double(rate_)));
 
   // 256-frame stack chunks: the focus car's groups feed 5.1 non-LFE channels
   // through FocusPEQ, TrashDSP and Compressor before BS.775 stereo fold;
@@ -524,8 +526,9 @@ void EnginePlayer::render(float* out, int frames) {
             v.active = false;
             continue;
           }
-          if (v.target_gain > 0) v.gain += (v.target_gain - v.gain) * smooth_;
-          else if ((v.gain *= fade_) < 0.001) {
+          if (v.target_gain > 0) {
+            v.gain += (v.target_gain - v.gain) * ((v.target_gain >= v.gain) ? gain_smooth_ : gain_dn_smooth);
+          } else if ((v.gain *= fade_) < 0.001) {
             v.active = false;
             continue;
           }
@@ -549,7 +552,9 @@ void EnginePlayer::render(float* out, int frames) {
           v.phase += v.step;
           if (v.phase >= double(n)) v.phase = std::fmod(v.phase, double(n));
         }
-        st.gain += (st.target_gain - st.gain) * g_sm;
+        const double gain_sm =
+            (st.target_gain <= 1e-6) ? smooth_ : ((st.target_gain >= st.gain) ? gain_smooth_ : gain_dn_smooth);
+        st.gain += (st.target_gain - st.gain) * gain_sm;
         if (!std::isfinite(st.gain)) st.gain = 0.0;
         double s = st.peq.tick(sum, g_sm);
         s = st.load_peq.tick(s, g_sm);

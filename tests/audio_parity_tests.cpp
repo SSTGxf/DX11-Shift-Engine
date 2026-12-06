@@ -454,10 +454,11 @@ void test_focus_top_rolloff_and_downshift_boost() {
         std::fabs(es.groups[0].pan_51[size_t(audio::View::kFollow)][0] - 0.6) < 1e-4 &&
         std::fabs(es.groups[0].pan_51[size_t(audio::View::kFollow)][2] - 0.5) < 1e-4);
 
-  // Shift fuel-cut reconciliation & causal asymmetric focus input smoothing.
-  double cut_thr = 0.75, cut_pos = 0.80, cut_neg = 0.0;
+  // Shift fuel-cut (continuous), asymmetric focus smoothing, 5.1 constants, MasterRmsStage stereo parity.
+  double cut_thr = 0.75, cut_pos = 0.80, cut_neg = 0.0, mid_thr = 0.75, mid_pos = 0.80, mid_neg = 0.0;
   audio::reconcile_shift_fuel_cut(cut_thr, cut_pos, cut_neg, true, 0.0f);
-  CHECK(cut_thr < 1e-4 && cut_pos < 1e-4 && cut_neg >= 0.40);
+  audio::reconcile_shift_fuel_cut(mid_thr, mid_pos, mid_neg, true, 0.20f);
+  CHECK(cut_thr < 1e-4 && cut_pos < 1e-4 && cut_neg >= 0.40 && std::fabs(mid_thr - 0.15) < 1e-6 && mid_pos <= 0.201);
   double keep_thr = 0.75, keep_pos = 0.80, keep_neg = 0.0;
   audio::reconcile_shift_fuel_cut(keep_thr, keep_pos, keep_neg, false, 0.0f);
   CHECK(std::fabs(keep_thr - 0.75) < 1e-6 && std::fabs(keep_pos - 0.80) < 1e-6);
@@ -465,10 +466,41 @@ void test_focus_top_rolloff_and_downshift_boost() {
   double sm_rpm = 4000.0, sm_thr = 0.0, sm_pos = 0.0, sm_neg = 0.0;
   fdsp.smooth_inputs(0.0, false, sm_rpm, sm_thr, sm_pos, sm_neg);
   sm_rpm = 4500.0;
-  sm_thr = 1.0;
-  sm_pos = 1.0;
+  sm_thr = sm_pos = 1.0;
   fdsp.smooth_inputs(0.016, false, sm_rpm, sm_thr, sm_pos, sm_neg);
   CHECK(std::fabs(sm_rpm - 4500.0) < 1e-9 && sm_thr > 0.05 && sm_thr < 0.85 && sm_pos > 0.05 && sm_pos < 0.85);
+  const double rise_step = sm_thr;
+  sm_thr = sm_pos = 0.0;
+  fdsp.smooth_inputs(0.032, false, sm_rpm, sm_thr, sm_pos, sm_neg);
+  CHECK(sm_thr > 0.0 && (rise_step - sm_thr) < rise_step);
+  CHECK(audio::EnginePlayer::kFocus51PreDrive > 1.5 && audio::EnginePlayer::kFocus51FoldScale < 0.4);
+  {
+    audio::MasterRmsStage st, st_beat;
+    st.prepare(48000);
+    st_beat.prepare(48000);
+    std::vector<float> buf(4800 * 2, 0.12f);
+    for (int b = 0; b < 4; ++b) st.process(buf.data(), 4800, 2);
+    CHECK(st.current_gain() > 0.99f && st.gain_reduction_db() < 0.05f);
+    std::vector<float> mod(19200 * 2, 0.0f);
+    for (int i = 0; i < 19200; ++i) {
+      const float env = 0.08f * (1.0f + 0.35f * float(std::sin(2.0 * 3.14159265 * 10.0 * i / 48000.0)));
+      mod[size_t(2 * i)] = mod[size_t(2 * i + 1)] = env * float(std::sin(2.0 * 3.14159265 * 400.0 * i / 48000.0));
+    }
+    auto env_var = [](const std::vector<float>& x) {
+      double s1 = 0.0, s2 = 0.0;
+      for (int b = 4; b < 20; ++b) {
+        double sq = 0.0;
+        for (int i = 0; i < 1920; ++i) sq += double(x[size_t(b * 1920 + i)]) * x[size_t(b * 1920 + i)];
+        const double e = std::sqrt(sq / 1920.0);
+        s1 += e;
+        s2 += e * e;
+      }
+      return (s2 / 16.0) - (s1 / 16.0) * (s1 / 16.0);
+    };
+    const double var_in = env_var(mod);
+    st_beat.process(mod.data(), 19200, 2);
+    CHECK(env_var(mod) < var_in * 0.70);
+  }
 
   audio::PcmSample tone = make_tone(200.0, 4800, 48000, 0.5f);
   audio::EnginePlayer ep(es, {{&tone}}, 48000, 800.0, 7000.0);
@@ -632,57 +664,35 @@ void test_re11_fev1_wind_suspension_collision() {
       e.points = {{0.0f, y0, left_shape}, {1.0f, y1, right_shape}};
       return e.eval(t);
     };
-    // 0x01 Smoothstep: 3*t^2 - 2*t^3 (verify right endpoint governs even if left differs).
     CHECK(std::fabs(eval_seg(0.0f, 1.0f, audio::kFevCurveLinear, audio::kFevCurveSmoothstep, 0.25f) - 0.15625f) < 1e-5f);
     CHECK(std::fabs(eval_seg(0.0f, 1.0f, audio::kFevCurveLinear, audio::kFevCurveSmoothstep, 0.50f) - 0.50f) < 1e-5f);
     CHECK(std::fabs(eval_seg(0.0f, 1.0f, audio::kFevCurveLinear, audio::kFevCurveSmoothstep, 0.75f) - 0.84375f) < 1e-5f);
-
-    // 0x02 Linear.
     CHECK(std::fabs(eval_seg(0.2f, 0.8f, audio::kFevCurveSmoothstep, audio::kFevCurveLinear, 0.25f) - 0.35f) < 1e-5f);
-
-    // 0x04 Exponential (concave-up): rising (y_base=y0, u=t) and falling (y_base=y1, u=1-t).
     const float exp_mid = (std::sqrt(1025.0f) - 1.0f) / 1024.0f;  // ~0.0302887
     CHECK(std::fabs(eval_seg(0.0f, 1.0f, audio::kFevCurveLinear, audio::kFevCurveExponential, 0.5f) - exp_mid) < 1e-5f);
     CHECK(std::fabs(eval_seg(1.0f, 0.0f, audio::kFevCurveLinear, audio::kFevCurveExponential, 0.5f) - exp_mid) < 1e-5f);
-
-    // 0x08 Inverted Cubic (fast edges): rising & falling.
     const float inv_q1 = 0.5f - 4.0f * (0.25f * 0.25f * 0.25f);  // 0.4375 at t=0.25 (u=0.75)
     CHECK(std::fabs(eval_seg(0.0f, 1.0f, audio::kFevCurveLinear, audio::kFevCurveInvertedCubic, 0.25f) - inv_q1) < 1e-5f);
     CHECK(std::fabs(eval_seg(0.0f, 1.0f, audio::kFevCurveLinear, audio::kFevCurveInvertedCubic, 0.50f) - 0.5f) < 1e-5f);
     CHECK(std::fabs(eval_seg(1.0f, 0.0f, audio::kFevCurveLinear, audio::kFevCurveInvertedCubic, 0.75f) - inv_q1) < 1e-5f);
-
-    // Exponential vs linear DSP frequency mapping (10..22000 Hz -> 10 * 2200^y).
     CHECK(std::fabs(audio::fev_map_dsp_param(0.50852f, 10.0f, 22000.0f, 1u) - 500.83f) < 0.5f);
     CHECK(std::fabs(audio::fev_map_dsp_param(0.22141f, 10.0f, 22000.0f, 1u) - 54.96f) < 0.5f);
     CHECK(std::fabs(audio::fev_map_dsp_param(0.5f, 10.0f, 22000.0f, 0u) - 11005.0f) < 0.5f);
   }
-
   // 1b. FEV1 SoundInstance fadein_type / fadeout_type 0..7.
   {
-    const float expected_in_mid[8] = {
-        0.5000f,  // 0: smoothstep
-        0.5000f,  // 1: linear
-        0.7071f,  // 2: sqrt equal-power
-        0.9500f,  // 3: exp steep (b=361)
-        0.7071f,  // 4: exp -3 dB (b=5.8284302)
-        0.5946f,  // 5: exp gentle (b=2.1512699)
-        1.0f - (std::sqrt(1.4515001f) - 1.0f) / 0.4515001f,  // 6: swapped b_in=1.4515001
-        1.0f - (std::sqrt(31.996099f) - 1.0f) / 30.996099f,  // 7: swapped b_in=31.996099
-    };
-    const float expected_out_mid[8] = {
-        0.5000f, 0.5000f, 0.7071f, 0.9500f, 0.7071f, 0.5946f,
-        1.0f - (std::sqrt(31.996099f) - 1.0f) / 30.996099f,  // 6: swapped b_out=31.996099
-        1.0f - (std::sqrt(1.4515001f) - 1.0f) / 0.4515001f,  // 7: swapped b_out=1.4515001
-    };
+    const float s6 = 1.0f - (std::sqrt(1.4515001f) - 1.0f) / 0.4515001f;
+    const float s7 = 1.0f - (std::sqrt(31.996099f) - 1.0f) / 30.996099f;
+    const float expected_in_mid[8] = {0.5000f, 0.5000f, 0.7071f, 0.9500f, 0.7071f, 0.5946f, s6, s7};
+    const float expected_out_mid[8] = {0.5000f, 0.5000f, 0.7071f, 0.9500f, 0.7071f, 0.5946f, s7, s6};
     for (uint32_t ft = 0; ft <= 7; ++ft) {
-      CHECK(std::fabs(audio::fev_fade_in(ft, 0.0f) - 0.0f) < 1e-5f);
-      CHECK(std::fabs(audio::fev_fade_in(ft, 1.0f) - 1.0f) < 1e-5f);
+      CHECK(std::fabs(audio::fev_fade_in(ft, 0.0f) - 0.0f) < 1e-5f &&
+            std::fabs(audio::fev_fade_in(ft, 1.0f) - 1.0f) < 1e-5f);
       CHECK(std::fabs(audio::fev_fade_in(ft, 0.5f) - expected_in_mid[ft]) < 1e-3f);
-      CHECK(std::fabs(audio::fev_fade_out(ft, 0.0f) - 1.0f) < 1e-5f);
-      CHECK(std::fabs(audio::fev_fade_out(ft, 1.0f) - 0.0f) < 1e-5f);
+      CHECK(std::fabs(audio::fev_fade_out(ft, 0.0f) - 1.0f) < 1e-5f &&
+            std::fabs(audio::fev_fade_out(ft, 1.0f) - 0.0f) < 1e-5f);
       CHECK(std::fabs(audio::fev_fade_out(ft, 0.5f) - expected_out_mid[ft]) < 1e-3f);
     }
-    // Verify evaluate_fev_event applies fadein_type=2 (sqrt -> 0.7071 at midpoint).
     audio::FevEvent ev;
     ev.event_type = 0x08;
     ev.volume = 1.0f;
@@ -691,29 +701,20 @@ void test_re11_fev1_wind_suspension_collision() {
     ly.control_param_index = 0;
     audio::FevSoundInstance si;
     si.start_pos = 0.0f;
-    si.length = 1.0f;
-    si.fadein_len = 1.0f;
-    si.fadein_type = 2;  // sqrt equal-power
+    si.length = si.fadein_len = 1.0f;
+    si.fadein_type = 2;
     si.fadeout_len = -1.0f;
     ly.instances = {si};
     ev.layers = {ly};
     audio::FevInstanceLevel lv{};
     const float raw = 0.5f;
-    CHECK(audio::evaluate_fev_event(ev, &raw, 1, &lv, 1) == 1);
-    CHECK(std::fabs(lv.gain - 0.70710678f) < 1e-4f);
+    CHECK(audio::evaluate_fev_event(ev, &raw, 1, &lv, 1) == 1 && std::fabs(lv.gain - 0.70710678f) < 1e-4f);
   }
-
   // 2. Wind HPF downward sweep (500.6 Hz at rest -> 54.8 Hz at 97.5% TopSpeedPercent, Q = 1.0).
   {
     const float fc_rest = audio::SfxEngine::wind_hpf_cutoff_hz(0.0f);
     const float fc_top = audio::SfxEngine::wind_hpf_cutoff_hz(0.97489f);
-    CHECK(fc_rest > 498.0f && fc_rest < 503.0f);
-    CHECK(fc_top > 53.5f && fc_top < 56.5f);
-    CHECK(fc_top < fc_rest * 0.15f);
-
-    // Render 100 Hz low-end wind tone at low TopSpeedPercent (25% -> fc ~ 300 Hz)
-    // vs high TopSpeedPercent (97.5% -> fc ~ 55 Hz) at equal speed gain (by scaling top_speed_mph):
-    // high TopSpeedPercent opens up 100 Hz wind rumble much more strongly!
+    CHECK(fc_rest > 498.0f && fc_rest < 503.0f && fc_top > 53.5f && fc_top < 56.5f && fc_top < fc_rest * 0.15f);
     auto measure_wind_100hz = [](float speed_mph, float top_speed_mph, float* fc_out) {
       audio::SfxEngine sfx(48000);
       sfx.set_sample(audio::SfxSoundId::kWind, make_tone(100.0, 9600, 48000, 0.8f));
@@ -731,13 +732,10 @@ void test_re11_fev1_wind_suspension_collision() {
       return rms(wbuf);
     };
     float fc_lo_pct = 0.0f, fc_hi_pct = 0.0f;
-    // Same speed_mph=100 mph (so base volume is identical), varying TopSpeedPercent (0.25 vs 0.975).
     const double r_lo_pct = measure_wind_100hz(100.0f, 400.0f, &fc_lo_pct);
     const double r_hi_pct = measure_wind_100hz(100.0f, 102.57f, &fc_hi_pct);
-    CHECK(fc_lo_pct > 250.0f && fc_hi_pct < 60.0f);
-    CHECK(r_hi_pct > r_lo_pct * 3.0);  // opening HPF from ~290 Hz down to ~55 Hz boosts 100 Hz > +9.5 dB
+    CHECK(fc_lo_pct > 250.0f && fc_hi_pct < 60.0f && r_hi_pct > r_lo_pct * 3.0);
   }
-
   // 3. Suspension.Force: raw penetration depth in metres (0..0.07 = 0..7 cm, zero extra divisor).
   {
     audio::FevEvent susp_ev;
@@ -749,12 +747,10 @@ void test_re11_fev1_wind_suspension_collision() {
     audio::FevSoundInstance si;
     si.start_pos = 0.0f;
     si.length = 1.0f;
-    si.fadein_len = -1.0f;
-    si.fadeout_len = -1.0f;
+    si.fadein_len = si.fadeout_len = -1.0f;
     ly.instances = {si};
     ly.envelopes.push_back(env(audio::kFevEnvVolume | 0x04, 0, {{0.0f, 0.0f}, {1.0f, 1.0f}}));
     susp_ev.layers = {ly};
-
     auto trigger_susp = [&](float pen_m, float* recorded_force) {
       audio::SfxEngine sfx(48000);
       sfx.set_suspension_event_for_test(susp_ev, make_tone(120.0, 4800, 48000, 0.8f));
@@ -762,9 +758,7 @@ void test_re11_fev1_wind_suspension_collision() {
       float* buses[audio::kBuses]{};
       buses[int(audio::Bus::kSuspension)] = sbuf.data();
       audio::VehicleAudioState vs{};
-      vs.susp_vol_scale = 1.0f;
-      vs.view_susp_scale = 1.0f;
-      // Advance past initial 0.25 s cooldown and drain sample.
+      vs.susp_vol_scale = vs.view_susp_scale = 1.0f;
       for (int i = 0; i < 15; ++i) sfx.render(vs, buses, 1024);
       vs.wheels[0].bottom_out_force = pen_m;
       std::fill(sbuf.begin(), sbuf.end(), 0.0f);
@@ -789,15 +783,13 @@ void test_re11_fev1_wind_suspension_collision() {
     audio::VehicleAudioState vs{};
     audio::CollisionHit h{};
     h.rel_speed_mps = 10.0f;
-    h.momentum_diff = 15000.0f;  // 1500 kg * 10 m/s SI impulse -> 150.0 physics units
+    h.momentum_diff = 15000.0f;
     sfx.trigger_collision(h, vs);
     CHECK(std::fabs(sfx.last_collision_momentum_diff() - 150.0f) < 1e-4f);
-
-    h.momentum_diff = 0.4f;  // light detached debris -> 0.004
+    h.momentum_diff = 0.4f;
     sfx.trigger_collision(h, vs);
     CHECK(std::fabs(sfx.last_collision_momentum_diff() - 0.004f) < 1e-6f);
-
-    h.momentum_diff = 50000.0f;  // clamped to 299.0
+    h.momentum_diff = 50000.0f;
     sfx.trigger_collision(h, vs);
     CHECK(std::fabs(sfx.last_collision_momentum_diff() - 299.0f) < 1e-4f);
   }
