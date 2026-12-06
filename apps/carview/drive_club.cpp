@@ -937,10 +937,10 @@ ClubHud DriveSession::build_club_hud() {
           hud.items.push_back(std::move(it));
         }
         std::set<size_t> active_now;
+        const bool in_race = (app.race != nullptr);
         for (const auto& r : club_runs) {
           if (hud.items.size() >= 6) break;
-          const bool in_start = r.run.in_a_to_b_start();
-          if (!r.run.under_way(club_signal) && !in_start) continue;
+          if (!r.run.hud_active(club_signal, in_race)) continue;
           active_now.insert(r.index);
           auto& slot = g_club_hud_tracker.active_since[r.index];
           if (slot.first <= 0.0 || now < slot.first || slot.second != r.failures_seen) {
@@ -952,20 +952,14 @@ ClubHud DriveSession::build_club_hud() {
           if (shown) continue;
           ClubHudItem it;
           it.number = int(r.index) + 1;
-          if (in_start) {
-            const std::string start_lbl = upper_ascii_club(pretty_loc_name(r.run.active_target_location()));
-            it.text = list[r.index].format_title(stbls) + "  LEAVE " + start_lbl + " TO START";
-          } else {
-            const std::string status_txt = r.run.status(club_signal, app.metric_units);
-            it.text = list[r.index].format_title(stbls) + "  " + status_txt;
-          }
+          it.text = r.run.hud_label(club_signal, stbls, &club_event_names, app.metric_units);
           it.progress = r.run.progress(club_signal);
           it.active_age = active_age;
           // Live countdown TimerText directly from Run::time_remaining_s() (no drifting estimate).
           const double rem = r.run.time_remaining_s(now);
           if (rem >= 0.0) {
             it.timer_text = format_countdown(rem);
-          } else if (!in_start) {
+          } else if (r.run.under_way(club_signal)) {
             bool is_hold = false;
             const double limit_s = challenge_time_limit_s(list[r.index].root, is_hold);
             if (limit_s > 0.0 && is_hold) {
@@ -974,6 +968,8 @@ ClubHud DriveSession::build_club_hud() {
           }
           hud.items.push_back(std::move(it));
         }
+        std::sort(hud.items.begin(), hud.items.end(),
+                  [](const ClubHudItem& a, const ClubHudItem& b) { return a.number < b.number; });
         for (auto it = g_club_hud_tracker.active_since.begin(); it != g_club_hud_tracker.active_since.end();) {
           if (!active_now.count(it->first)) it = g_club_hud_tracker.active_since.erase(it);
           else ++it;

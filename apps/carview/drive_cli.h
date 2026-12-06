@@ -157,6 +157,14 @@ struct DriveConfig {
   float cli_hdr_pattern_nits = 1000.0f;
   bool cli_perf_overlay = false;
   bool cli_frame_inspector = false;
+  bool parity_retail =
+      false;  // --parity-retail: pure 1280x720 retail baseline (no modern visual/UI extras) for SPVA oracle diffs
+  std::filesystem::path fh1test_script_path;  // --fh1test <path>: 60 Hz XInput/wait/capture lockstep script
+  std::filesystem::path fh1test_output_dir;   // --fh1test-out <dir>: matched PNG/JSONL/UI-tree/WAV output
+  std::filesystem::path dump_ui_tree_dir;     // --dump-ui-tree <dir>: per-capture UI4 semantic node JSON + mask
+  std::filesystem::path camera_lock_json;     // --camera-lock <json>: exact (eye, forward, up, vfov, near, far)
+  std::filesystem::path physics_jsonl_path;   // --physics-jsonl <file>: 60 Hz JSONL matching oracle-lap.py schema
+  std::filesystem::path export_profile_out;   // --export-profile-out <dir>: post-run profile export directory
   bool debug_title = false;  // R3-UI-18: show live telemetry in window title only when explicitly requested
   InspectorView cli_inspector_view = InspectorView::kColor;
   std::vector<std::string> args;

@@ -73,9 +73,12 @@ struct Node {
   int pass_count = 1;
   double pass_interval = 0;  // s; 0: none
   bool save_progress = false;
-  std::vector<Condition> conditions;  // kPass, kFail, kFailUnless
-  std::vector<Node> children;         // groups and a_to_b
-  std::string start_loc, end_loc;     // a_to_b
+  bool hud_activate = false;               // <hud activate="true"/>
+  bool hud_progress = false;               // <hud progress="true"/>
+  bool hud_show_child_pass_count = false;  // <hud show_child_pass_count="true"/>
+  std::vector<Condition> conditions;       // kPass, kFail, kFailUnless
+  std::vector<Node> children;              // groups and a_to_b
+  std::string start_loc, end_loc;          // a_to_b
 };
 
 struct DescParam {
@@ -297,9 +300,17 @@ class Run {
   bool passed() const { return passed_; }
   int failures() const { return failures_; }  // attempts that had made progress
   // An attempt that has got somewhere (a trip started, a step passed, a
-  // held condition for over a second): the HUD shows it.
+  // held condition for over a second): dynamic activation cue & test hook.
   bool under_way(const Signal& s) const;
-  // What the attempt is waiting for (compact HUD status text).
+  // Whether this challenge should appear on the driving HUD (947_HUD's
+  // HUDCarChallengePrompt), honoring `<hud activate="true"/>` across free
+  // roam and active events.
+  bool hud_active(const Signal& s, bool in_race = false) const;
+  // Retail HUD DescriptionText line driven by the active `<hud progress="true"/>`
+  // node and `carchallenges.str` trigger strings (never debug "step N of M").
+  std::string hud_label(const Signal& s, const fh1::StringTables* strings = nullptr,
+                        const std::map<int64_t, std::string>* event_names = nullptr, bool metric_units = false) const;
+  // What the attempt is waiting for (compact status text for details screen).
   std::string status(const Signal& s, bool metric_units = false) const;
   // [0..1] completion progress for HUD / pause screen progress bars.
   double progress(const Signal& s) const;

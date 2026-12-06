@@ -164,8 +164,11 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     bool window = true, use_settings = true;
     for (int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
-      if (a == "--headless" || a == "--bench" || a == "--bench-scenario" || a == "--menu-png" || a == "--help" || a == "-h" || a == "--list-backends" || a == "--list-games") window = false;
-      if (a == "--no-settings") use_settings = false;
+      if (a == "--headless" || a == "--bench" || a == "--bench-scenario" || a == "--menu-png" || a == "--fh1test" ||
+          a == "--help" || a == "-h" || a == "--list-backends" || a == "--list-games")
+        window = false;
+      if (a == "--no-settings" || a == "--parity-retail") use_settings = false;
+      if (a == "--parity-retail") mods_off = true;
     }
     // VIS-29: --no-settings holds for the whole run, the settings page and
     // the pause menu included, not only for the start-up read.
@@ -178,9 +181,8 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
     for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
   }
-  bool cli_vrs_explicit = false;
-  bool cli_shadows_explicit = false;
-  bool cli_bloom_explicit = false;
+  bool cli_vrs_explicit = false, cli_shadows_explicit = false, cli_bloom_explicit = false;
+  bool cli_size_explicit = false, cli_traffic_seed_explicit = false, cli_race_seed_explicit = false;
   for (size_t i = 0; i < args.size(); ++i) {
     const std::string a = args[i];
     auto next = [&]() -> const char* { return i + 1 < args.size() ? args[++i].c_str() : ""; };
@@ -539,6 +541,23 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--demo-achievements") demo_achievements_png = next(), headless = true;
     else if (a == "--demo-touch-hud") demo_touch_hud_png = next(), headless = true;
     else if (a == "--demo-upgrade-shop") demo_upgrade_shop_png = next(), headless = true;
+    else if (a == "--parity-retail") {
+      // SPVA pure retail baseline (enforced again after resolve_graphics_preset()).
+      parity_retail = true;
+      mods_off = true;
+    } else if (a == "--fh1test") {
+      fh1test_script_path = next();
+      headless = true;
+    } else if (a == "--fh1test-out")
+      fh1test_output_dir = next();
+    else if (a == "--dump-ui-tree")
+      dump_ui_tree_dir = next();
+    else if (a == "--camera-lock")
+      camera_lock_json = next();
+    else if (a == "--physics-jsonl")
+      physics_jsonl_path = next();
+    else if (a == "--export-profile-out")
+      export_profile_out = next();
     else if (a == "--exposure") exposure_given = std::atof(next());
     else if (a == "--world-reference") world_reference_path = next();
     else if (a == "--hud") hud = true;
@@ -583,8 +602,11 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     if (a == "--race-auto") race_auto = 1;
     else if (a == "--race-auto-menus") race_auto = 1, race_auto_menus = true;
     else if (a == "--race-replay") race_options.replay = next();
-    else if (a == "--race-seed") race_options.seed = std::strtoull(next(), nullptr, 10);
-    else if (a == "--radio-press") radio_press_every = std::atof(next());
+    else if (a == "--race-seed") {
+      race_options.seed = std::strtoull(next(), nullptr, 10);
+      cli_race_seed_explicit = true;
+    } else if (a == "--radio-press")
+      radio_press_every = std::atof(next());
     else if (a == "--traffic") traffic_flag = 1;
     else if (a == "--no-traffic") traffic_flag = 0;
     else if (a == "--demo-speed-trap") demo_speed_trap = true;
@@ -608,9 +630,11 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       else if (dl == "realtime") day_length_scale = 1827.9 / 86400.0;
       else if (dl == "frozen") day_length_scale = 0.0;
       else day_length_scale = 1.0;
-    }
-    else if (a == "--traffic-seed") traffic_seed = std::strtoull(next(), nullptr, 10);
-    else if (a == "--audio-out") audio_out = next();
+    } else if (a == "--traffic-seed") {
+      traffic_seed = std::strtoull(next(), nullptr, 10);
+      cli_traffic_seed_explicit = true;
+    } else if (a == "--audio-out")
+      audio_out = next();
     else if (a == "--audio-mix") audio_mix = true;
     else if (a == "--async-stream") async_stream = true;
     else if (a == "--contacts-log") contacts_log_path = next();
@@ -692,6 +716,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
           return false;
         }
         size_given = true;
+        cli_size_explicit = true;
         if (cli_graphics.render_height == carview::modern::kNativePhysicalHeight) {
           cli_graphics.render_height = height;
         }
@@ -915,6 +940,53 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       cli_graphics.base_540p = false;
     }
 #endif
+  }
+  // Enforce --parity-retail AFTER resolve_graphics_preset() and resolution defaults so
+  // neither preset expansion nor platform defaults can overwrite retail parity locks.
+  if (parity_retail) {
+    mods_off = true;
+    if (!cli_size_explicit) {
+      width = 1280;
+      height = 720;
+      size_given = true;
+    }
+    cli_graphics.scale = 1;
+    cli_graphics.base_540p = false;
+    cli_graphics.render_height = 720u;
+    cli_graphics.hdr = false;
+    cli_graphics.auto_hdr = false;
+    cli_graphics.vrs = false;
+    cli_graphics.dynamic_resolution = false;
+    cli_graphics.upscaler = carview::modern::Upscaler::kBilinear;
+    cli_graphics.sharpening = 0.0f;
+    cli_graphics.frame_gen = carview::modern::FrameGen::kOff;
+    cli_graphics.rt_mode = carview::rt::RtMode::kOff;
+    cli_graphics.aa = carview::modern::AaMode::kOff;
+    cli_graphics.ssao = carview::modern::SsaoQuality::kOff;
+    cli_graphics.contact_shadows = carview::modern::ContactShadows::kOff;
+    cli_graphics.hex_tiling = false;
+    cli_graphics.velocity_blur = carview::modern::VelocityBlur::kOff;
+    cli_graphics.shadow_pcss = carview::modern::ShadowPcss::kOff;
+    cli_graphics.ssr = carview::modern::SsrQuality::kOff;
+    cli_graphics.volumetric_fog = carview::modern::VolumetricFog::kOff;
+    cli_graphics.car_detail = false;
+    cli_graphics.hud_scale = 100.0f;
+    cli_graphics.safe_zone = 0.0f;
+    cli_graphics.hud_lock_16_9 = true;
+    cli_graphics.fps_cap = (game_id == "fh1" || game_id == "fh2") ? 30 : 60;
+    cli_perf_overlay = false;
+    cli_frame_inspector = false;
+    cli_dev_hints = false;
+    debug_title = false;
+    timed_autosave = false;
+    metric_units = false;
+    display_brightness = 60;
+    touch_controls.set_visibility(carview::TouchVisibility::kOff);
+    if (!cli_traffic_seed_explicit) traffic_seed = 1;
+    if (!cli_race_seed_explicit) race_options.seed = 1;
+    race_options.ai_mode = race::AiMode::kStock;
+    race_options.rubberband = true;
+    race_options.rubberband_tuning.enabled = true;
   }
   // Apply deterministic defaults for named benchmark scenarios (--bench-scenario).
   if (bench_scenario_set) {

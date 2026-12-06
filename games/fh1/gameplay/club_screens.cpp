@@ -1599,6 +1599,7 @@ bool draw_club_hud(ui::List& l, const ClubHud& hud, float w, float h) {
     float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
   };
   std::vector<HudBacking> backings;
+  float max_item_y = 0.0f;
   const int items = sc.node("Items", root);
   for (int i = 0; i < 6; ++i) {
     const int item = child(sd, items, "HUDCarChallengeItem" + std::to_string(i + 1));
@@ -1633,6 +1634,11 @@ bool draw_club_hud(ui::List& l, const ClubHud& hud, float w, float h) {
     const int num_txt = child(sd, scale, "NumberText");
     sc.show(num_txt, 1.0f);
     sc.text(num_txt, std::to_string(it.number));
+    if (num_txt >= 0) {
+      const auto nb = sd.at(num_txt);
+      const auto noff = anim_offset(sc.bindings(), sd, num_txt, root);
+      max_item_y = std::max(max_item_y, nb[1] + noff[1]);
+    }
 
     if (passed || failed) {
       if (!bgf_medal) {
@@ -1684,21 +1690,36 @@ bool draw_club_hud(ui::List& l, const ClubHud& hud, float w, float h) {
       const int desc = child(sd, mode, "DescriptionText");
       sc.show(desc, 1.0f);
       sc.text(desc, it.text);
+      const int timer = child(sd, mode, "TimerText");
+      float row_x0 = 1e9f, row_x1 = -1e9f, row_y = 0.0f;
+      if (has_timer && timer >= 0) {
+        show_tree(sc, timer);
+        const int timer_txt = child(sd, timer, "Text");
+        const int tn = timer_txt >= 0 ? timer_txt : timer;
+        sc.text(tn, it.timer_text);
+        const auto tb = sd.at(tn);
+        const auto toff = anim_offset(sc.bindings(), sd, tn, root);
+        const float tx = tb[0] + toff[0];
+        const float ty = tb[1] + toff[1];
+        const float ttw = sd.measure(tn, it.timer_text);
+        row_x0 = std::min(row_x0, tx - 8.0f);
+        row_x1 = std::max(row_x1, tx + ttw + 12.0f);
+        row_y = ty;
+      } else {
+        sc.hide(timer);
+      }
       if (desc >= 0 && !it.text.empty()) {
         const auto base = sd.at(desc);
         const auto off = anim_offset(sc.bindings(), sd, desc, root);
         const float dx = base[0] + off[0];
         const float dy = base[1] + off[1];
         const float tw = sd.measure(desc, it.text);
-        backings.push_back({dx - 8.0f, dy - 11.0f, dx + tw + 12.0f, dy + 11.0f});
+        row_x0 = std::min(row_x0, dx - 8.0f);
+        row_x1 = std::max(row_x1, dx + tw + 12.0f);
+        row_y = dy;
       }
-      const int timer = child(sd, mode, "TimerText");
-      if (has_timer && timer >= 0) {
-        show_tree(sc, timer);
-        const int timer_txt = child(sd, timer, "Text");
-        sc.text(timer_txt >= 0 ? timer_txt : timer, it.timer_text);
-      } else {
-        sc.hide(timer);
+      if (row_x1 > row_x0) {
+        backings.push_back({row_x0, row_y - 11.0f, row_x1, row_y + 11.0f});
       }
     }
   }
@@ -1718,7 +1739,7 @@ bool draw_club_hud(ui::List& l, const ClubHud& hud, float w, float h) {
     sc.hide(sc.node("ButtonFlash", vis));
     const int prompt_text = child(sd, vis, "PromptText");
     const std::string label = upper(text_of(club_text::kHudMoreInfo));
-    const float prompt_y = kClubPromptBaseY + kClubPromptRowPitch * float(std::min<size_t>(hud.items.size(), 6));
+    const float prompt_y = max_item_y > 0.0f ? (max_item_y + kClubPromptRowPitch + 4.0f) : kClubPromptBaseY;
     const auto p_base = sd.at(prompt);
     const auto p_off = anim_offset(sc.bindings(), sd, prompt, root);
     const float p_dy = prompt_y - (p_base[1] + p_off[1]);

@@ -949,6 +949,7 @@ struct DriveSession {
   void run_world_reference();
   void run_benchmark();
   bool run_demo_captures();
+  void run_fh1test_lockstep();
   void run_headless_drive();
 
   // Windowed SDL event & input handlers (drive_input_*.cpp)

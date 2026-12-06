@@ -819,8 +819,8 @@ int main() {
     auto zip = fh1::Archive::open(std::filesystem::path(state) / "title-update-v4" / "media.zip", &zerr);
     if (zip) {
       fh1::StringTables st;
-      for (const char* tbl : {"carchallengetitles", "carchallengedescriptions", "carchallengehints",
-                              "carchallengetransforms", "carchallenges"}) {
+      for (const char* tbl : {"carchallengetitlesid", "carchallengetitles", "carchallengedescriptions",
+                              "carchallengehints", "carchallengetransforms", "carchallenges"}) {
         auto r = zip->read(std::string("stringtables/en/") + tbl + ".str");
         if (r.ok()) {
           fh1::StringTable t;
@@ -828,7 +828,46 @@ int main() {
           if (fh1::parse_string_table(r.data, t, &perr)) st.put(tbl, std::move(t));
         }
       }
-      CHECK(st.size() >= 4);
+      CHECK(st.size() >= 5);
+      // Verify retail HUD activation & labels on 2002 Skyline GT-R V-Spec II (car 445).
+      if (auto it445 = club.cars.find(445); it445 != club.cars.end() && it445->second.size() >= 5) {
+        const auto& cs445 = it445->second;
+        std::vector<Run> runs445;
+        for (const auto& c : cs445) runs445.emplace_back(c, club.locations);
+        // In free roam: #1 (Great 180s) & #2 (Smash Cones) are HUD-active immediately; #3/#4/#5 wait on gates.
+        Signal fr;
+        fr.time = 1.0;
+        fr.gear = 1;
+        for (auto& r : runs445) r.step(fr);
+        CHECK(runs445[0].hud_active(fr, false));
+        CHECK(runs445[1].hud_active(fr, false));
+        CHECK(!runs445[2].hud_active(fr, false));
+        CHECK(!runs445[3].hud_active(fr, false));
+        CHECK(!runs445[4].hud_active(fr, false));
+        // Shifting into reverse activates #3 (Reverse Speed Trap).
+        fr.time = 2.0;
+        fr.gear = 0;
+        for (auto& r : runs445) r.step(fr);
+        CHECK(runs445[2].hud_active(fr, false));
+        // Entering Yokohama Pro Tunes (Event 178) activates #4 alongside #1 and #2, with retail "Finish 1st".
+        Signal ev;
+        ev.time = 3.0;
+        ev.gear = 2;
+        ev.event_id = 178;
+        ev.career_event_style = "festival";
+        for (auto& r : runs445) r.step(ev);
+        CHECK(runs445[0].hud_active(ev, true));
+        CHECK(runs445[1].hud_active(ev, true));
+        CHECK(runs445[3].hud_active(ev, true));
+        const std::string lbl0 = runs445[0].hud_label(ev, &st);
+        const std::string lbl1 = runs445[1].hud_label(ev, &st);
+        const std::string lbl3 = runs445[3].hud_label(ev, &st);
+        std::printf("club hud 445: #1='%s'  #2='%s'  #4='%s'\n", lbl0.c_str(), lbl1.c_str(), lbl3.c_str());
+        CHECK(lbl0.find("0/2") != std::string::npos);
+        CHECK(lbl1.find("0/5") != std::string::npos);
+        CHECK(lbl3 == "Finish 1st");
+        CHECK(lbl3.find("step ") == std::string::npos);
+      }
       size_t unresolved_placeholders = 0;
       size_t printed_samples = 0;
       for (const auto& [id, list] : club.cars) {

@@ -1,4 +1,5 @@
 #include "drive_session.h"
+#include "fh1test_runner.h"
 #include "focus_audio_state.h"
 
 #include <algorithm>
@@ -615,11 +616,349 @@ bool DriveSession::run_demo_captures() {
       return true;
 }
 
+void DriveSession::run_fh1test_lockstep() {
+  constexpr int kAudioRate = carview::AudioHost::kAudioRate;
+  constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+
+  Fh1TestScript script;
+  std::string err;
+  if (!load_fh1test_script(app.fh1test_script_path, script, err)) {
+    std::fprintf(stderr, "carview: --fh1test: %s\n", err.c_str());
+    app.status = 1;
+    return;
+  }
+
+  Fh1CameraLock cam_lock;
+  bool has_cam_lock = false;
+  if (!app.camera_lock_json.empty()) {
+    if (!load_camera_lock_json(app.camera_lock_json, cam_lock, err)) {
+      std::fprintf(stderr, "carview: --camera-lock: %s\n", err.c_str());
+      app.status = 1;
+      return;
+    }
+    has_cam_lock = true;
+    if (cam_lock.has_tod) {
+      app.tod_clock.tod_sec = cam_lock.tod_s;
+      app.hour = std::fmod(std::fmod(cam_lock.tod_s / 3600.0, 24.0) + 24.0, 24.0);
+    }
+  }
+
+  std::filesystem::path out_dir = app.fh1test_output_dir;
+  if (out_dir.empty()) {
+    out_dir = !app.out.empty() ? std::filesystem::path(app.out).parent_path() : std::filesystem::path("out/fh1test");
+    if (out_dir.empty()) out_dir = "out/fh1test";
+  }
+  const std::filesystem::path ui_dir = app.dump_ui_tree_dir.empty() ? out_dir : app.dump_ui_tree_dir;
+  const std::filesystem::path jsonl_path =
+      app.physics_jsonl_path.empty() ? (out_dir / "physics.jsonl") : app.physics_jsonl_path;
+  {
+    std::error_code ec;
+    std::filesystem::create_directories(out_dir, ec);
+    std::filesystem::create_directories(ui_dir, ec);
+    if (jsonl_path.has_parent_path()) std::filesystem::create_directories(jsonl_path.parent_path(), ec);
+  }
+
+  std::ofstream jsonl_out(jsonl_path, std::ios::binary);
+  if (!jsonl_out) {
+    std::fprintf(stderr, "carview: cannot write physics JSONL %s\n", jsonl_path.string().c_str());
+    app.status = 1;
+    return;
+  }
+
+  // Always drive through retail pad input shaping (never spline follower autopilot).
+  vehicle.set_ai_controls(false);
+
+  const uint32_t clock_hz = script.clock_hz > 0 ? script.clock_hz : 60u;
+  const double logical_dt = 1.0 / double(clock_hz);
+  // Vehicle::kStep is 1/120 s (3 internal 360 Hz substeps), so 2 steps per 60 Hz tick = 6 substeps at 360 Hz.
+  const int steps_per_tick = std::max(1, int(std::lround(logical_dt / drive::Vehicle::kStep)));
+
+  auto build_capture_ui = [&](carview::ui::List& out_list) {
+    if (!app.hud && !app.show_title && app.dump_ui_tree_dir.empty()) return;
+    carview::DriveHud d{};
+    d.kmh = std::fabs(vehicle.speed()) * 3.6;
+    d.rpm = vehicle.rpm();
+    d.redline_rpm = vehicle.params().redline_rpm;
+    d.gear = vehicle.gear();
+    d.time = vehicle.time();
+    d.metric_units = app.metric_units;
+    d.speedo_mode = live_hud_speedo_mode;
+    d.driving = !app.show_title;
+    d.car_name = carview::car_name(app.car);
+    d.credits = app.career.credits;
+    if (mm_size > 0.0f && app.hud && !app.show_title) {
+      out_list.image(mm_x, mm_y, mm_x + mm_size, mm_y + mm_size, mm_uv);
+      d.minimap_visible = true;
+      d.minimap_x = mm_x;
+      d.minimap_y = mm_y;
+      d.minimap_size = mm_size;
+    }
+    carview::TitleScreenHud ts{};
+    if (app.show_title) {
+      ts.active = true;
+      d.title_screen = &ts;
+    }
+    carview::build_drive_hud(out_list, d, float(app.width), float(app.height));
+  };
+
+  Fh1TestResultSummary result{};
+  result.script_path = app.fh1test_script_path.string();
+  result.game_id = app.game_id;
+  result.car = app.car;
+  result.parity_retail = app.parity_retail;
+  result.camera_locked = has_cam_lock;
+  result.clock_hz = clock_hz;
+  result.width = app.width;
+  result.height = app.height;
+  result.fps_cap = app.cli_graphics.fps_cap;
+  result.stop_frame = script.stop_frame;
+  result.physics_jsonl_path = jsonl_path.string();
+
+  uint64_t script_frame = 0;
+  uint64_t total_ticks = 0;
+  uint16_t prev_buttons = 0;
+  size_t next_wait = 0;
+  size_t next_capture = 0;
+  bool wait_active = false;
+  uint64_t wait_elapsed = 0;
+  drive::Vec3 wait_anchor{};
+  double audio_capture_remaining_s = 0.0;
+
+  while (script_frame <= script.stop_frame && app.status == 0) {
+    const Fh1TestGamepad pad = script.sample_input(script_frame);
+    drive::Input di{};
+    double look_yaw = 0.0;
+    bool switch_cam_edge = false;
+    xinput_to_drive_input(pad, prev_buttons, live_controls, di, look_yaw, switch_cam_edge);
+
+    const uint16_t rising = uint16_t(pad.buttons & ~prev_buttons);
+    if (app.show_title && (rising & (kXInputStart | kXInputA)) != 0u) {
+      app.show_title = false;
+    }
+    if (switch_cam_edge && have_rig) rig.cycle();
+    if (have_rig) rig.set_look(look_yaw);
+    prev_buttons = pad.buttons;
+
+    // Evaluate wait barriers (hold script_frame while waiting).
+    if (!wait_active && next_wait < script.waits.size() && script.waits[next_wait].frame == script_frame) {
+      wait_active = true;
+      wait_elapsed = 0;
+      wait_anchor = vehicle.position();
+    }
+    if (wait_active) {
+      const auto& w = script.waits[next_wait];
+      bool met = false;
+      switch (w.condition) {
+        case Fh1TestWaitStep::Condition::kVehicle:
+          met = !app.show_title;
+          break;
+        case Fh1TestWaitStep::Condition::kFreeRoam:
+          met = !app.show_title && !app.race;
+          break;
+        case Fh1TestWaitStep::Condition::kVehicleMoved: {
+          const drive::Vec3 dp = vehicle.position() - wait_anchor;
+          met = std::sqrt(dp.x * dp.x + dp.y * dp.y + dp.z * dp.z) >= w.distance_m;
+          break;
+        }
+        case Fh1TestWaitStep::Condition::kMovie:
+          met = !app.fmv_player.active();
+          break;
+        case Fh1TestWaitStep::Condition::kRallyStageSaved:
+        case Fh1TestWaitStep::Condition::kFile:
+          met = true;
+          break;
+      }
+      if (met || wait_elapsed >= w.max_frames) {
+        result.waits.push_back({w.frame, fh1test_wait_condition_name(w.condition), wait_elapsed, !met});
+        title_orbit_time = 0.0;
+        rig_accel.reset();
+        wait_active = false;
+        ++next_wait;
+      }
+    }
+
+    if (!wait_active && script.has_audio_capture && script_frame == script.audio_capture_frame) {
+      audio_capture_remaining_s = 8.0;
+    }
+
+    if (!wait_active) {
+      jsonl_out << format_physics_jsonl_line(vehicle, di, script_frame, double(script_frame) * logical_dt) << '\n';
+    }
+
+    if (!wait_active && next_capture < script.captures.size() && script.captures[next_capture].frame == script_frame) {
+      const auto& cap = script.captures[next_capture];
+      wheel_poses(vehicle, poses);
+      host.showroom.set_wheel_poses(poses);
+      host.showroom.set_braking(brake_glow(vehicle));
+      host.showroom.set_draw_car(true);
+      tod_cockpit_cam = !has_cam_lock && have_rig && rig.mode() == drive::CameraMode::kCockpit;
+      place_world();
+
+      const float aspect = float(app.width) / float(app.height);
+      ShowroomFrame frame{};
+      if (has_cam_lock) {
+        frame = camera_view_frame(cam_lock.to_camera_view(), info, vehicle, aspect, host.renderer.reverse_z(),
+                                  &host.cam_proj);
+        if (cam_lock.far_z > cam_lock.near_z) host.cam_proj.far_z = float(cam_lock.far_z);
+      } else if (app.show_title) {
+        const drive::Vec3 fwd = drive::rotate(vehicle.orientation(), {0, 0, 1});
+        const double yaw = std::atan2(fwd.x, fwd.z) + 0.58;
+        frame = scenic_orbit_frame(info, vehicle, aspect, yaw, 5.8f, 1.48f, host.renderer.reverse_z(), host.ground,
+                                   &host.cam_proj);
+      } else {
+        frame = drive_frame(aspect, logical_dt);
+      }
+      host.showroom.set_frame(frame);
+      host.renderer.set_camera_projection(host.cam_proj.near_z, host.cam_proj.far_z, host.cam_proj.proj00,
+                                          host.cam_proj.proj11);
+      host.renderer.set_camera_vp(host.cam_proj.vp_unjittered, 0.0f, 0.0f);
+
+      if (app.hud || app.show_title) {
+        if (app.hud && !app.show_title) set_minimap(int(app.height), true);
+        set_hud(int(app.width), int(app.height), "");
+      } else {
+        host.renderer.set_ui({});
+      }
+
+      carview::ui::List capture_ui;
+      build_capture_ui(capture_ui);
+
+      std::vector<uint8_t> rgba;
+      if (!host.renderer.render_offscreen(FrameConstants{}, app.width, app.height, rgba, app.error)) {
+        std::fprintf(stderr, "carview: fh1test render_offscreen failed: %s\n", app.error.c_str());
+        app.status = 1;
+        break;
+      }
+      for (size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;
+
+      const std::filesystem::path png_path = out_dir / (cap.name + ".png");
+      const std::filesystem::path ui_json_path = ui_dir / (cap.name + ".ui.json");
+      const std::filesystem::path mask_png_path = ui_dir / (cap.name + ".mask.png");
+
+      if (!write_png(png_path.string(), app.width, app.height, 4, rgba.data())) {
+        std::fprintf(stderr, "carview: cannot write %s\n", png_path.string().c_str());
+        app.status = 1;
+        break;
+      }
+      if (!write_ui_tree_json(ui_json_path, cap.name, script_frame, app.width, app.height, capture_ui.items(), err)) {
+        std::fprintf(stderr, "carview: %s\n", err.c_str());
+        app.status = 1;
+        break;
+      }
+      if (!write_ui_alpha_mask_png(mask_png_path, app.width, app.height, capture_ui.items(), err)) {
+        std::fprintf(stderr, "carview: %s\n", err.c_str());
+        app.status = 1;
+        break;
+      }
+
+      const drive::Vec3 vp = vehicle.position();
+      const drive::Vec3 vfwd = drive::rotate(vehicle.orientation(), {0.0, 0.0, 1.0});
+      Fh1TestCaptureRecord rec{};
+      rec.frame = script_frame;
+      rec.name = cap.name;
+      rec.t_s = double(script_frame) * logical_dt;
+      rec.png_path = png_path.string();
+      rec.ui_json_path = ui_json_path.string();
+      rec.mask_png_path = mask_png_path.string();
+      rec.pos = {vp.x, vp.y, vp.z};
+      rec.yaw_deg = std::atan2(vfwd.x, vfwd.z) * kRadToDeg;
+      rec.speed_mps = vehicle.speed();
+      result.captures.push_back(std::move(rec));
+      std::printf("fh1test capture [%s] frame=%llu t=%.3fs speed=%.1f km/h -> %s\n", cap.name.c_str(),
+                  static_cast<unsigned long long>(script_frame), double(script_frame) * logical_dt,
+                  vehicle.speed() * 3.6, png_path.string().c_str());
+      ++next_capture;
+    }
+
+    if (!wait_active && script_frame >= script.stop_frame) break;
+
+    for (int sub = 0; sub < steps_per_tick; ++sub) {
+      if (!step(di)) {
+        std::fprintf(stderr, "carview: %s\n", app.error.c_str());
+        app.status = 1;
+        break;
+      }
+      if (audio_capture_remaining_s > 0.0 && app.audio_host.has_audio()) {
+        const int frames = int(std::lround(kAudioRate * drive::Vehicle::kStep));
+        const size_t at = audio_track.size();
+        audio_track.resize(at + 2 * size_t(frames), 0.0f);
+        app.audio_host.render_offline(sound_inputs(audio_view()), audio_track.data() + at, frames);
+        audio_capture_remaining_s = std::max(0.0, audio_capture_remaining_s - drive::Vehicle::kStep);
+      }
+    }
+    if (app.status != 0) break;
+
+    ++total_ticks;
+    if (wait_active)
+      ++wait_elapsed;
+    else
+      ++script_frame;
+  }
+
+  jsonl_out.flush();
+  jsonl_out.close();
+
+  if (!audio_track.empty()) {
+    const std::filesystem::path wav_path = !app.audio_out.empty() ? app.audio_out : (out_dir / "audio.wav");
+    if (write_wav(wav_path, kAudioRate, audio_track)) {
+      result.audio_wav_path = wav_path.string();
+    } else {
+      std::fprintf(stderr, "carview: cannot write %s\n", wav_path.string().c_str());
+    }
+  }
+
+  if (!app.export_profile_out.empty()) {
+    std::error_code ec;
+    std::filesystem::create_directories(app.export_profile_out, ec);
+    const std::filesystem::path prof_json = app.export_profile_out / "profile_export.json";
+    std::ofstream pf(prof_json, std::ios::binary);
+    if (pf) {
+      const drive::Vec3 vp = vehicle.position();
+      pf << "{\n"
+         << "  \"game_id\": \"" << app.game_id << "\",\n"
+         << "  \"car\": \"" << app.car << "\",\n"
+         << "  \"credits\": " << app.career.credits << ",\n"
+         << "  \"num_races\": " << app.career.num_races << ",\n"
+         << "  \"num_victories\": " << app.career.num_victories << ",\n"
+         << "  \"garage_cars\": " << app.career_garage.cars.size() << ",\n"
+         << "  \"position\": [" << vp.x << ", " << vp.y << ", " << vp.z << "]\n"
+         << "}\n";
+    }
+  }
+
+  result.total_ticks = total_ticks;
+  const std::filesystem::path result_path = out_dir / "result.json";
+  if (!write_fh1test_result_json(result_path, result, err)) {
+    std::fprintf(stderr, "carview: %s\n", err.c_str());
+    app.status = 1;
+  } else {
+    std::printf("fh1test: complete (%llu ticks, %zu captures) -> %s\n", static_cast<unsigned long long>(total_ticks),
+                result.captures.size(), result_path.string().c_str());
+  }
+}
+
 void DriveSession::run_headless_drive() {
+  if (!app.fh1test_script_path.empty()) {
+    run_fh1test_lockstep();
+    return;
+  }
         constexpr int kAudioRate = carview::AudioHost::kAudioRate;
         const std::filesystem::path prefix(app.out);
         const int steps = int(std::lround(app.seconds / drive::Vehicle::kStep));
         const int stride = std::max(1, int(std::lround(app.every / drive::Vehicle::kStep)));
+        std::ofstream physics_jsonl_out;
+        if (!app.physics_jsonl_path.empty()) {
+          if (app.physics_jsonl_path.has_parent_path()) {
+            std::error_code ec;
+            std::filesystem::create_directories(app.physics_jsonl_path.parent_path(), ec);
+          }
+          physics_jsonl_out.open(app.physics_jsonl_path, std::ios::binary);
+          if (!physics_jsonl_out) {
+            std::fprintf(stderr, "carview: cannot write --physics-jsonl %s\n", app.physics_jsonl_path.string().c_str());
+            app.status = 1;
+            return;
+          }
+        }
         double longest_step = 0;  // wall time of one step with its streaming, s
         // --audio-mix: the tyres, wind, surfaces and impacts follow the car in
         // the render, as in a windowed drive; the SFX banks decode first.
@@ -673,8 +1012,13 @@ void DriveSession::run_headless_drive() {
         double race_done_at = -1;
         for (int s = 0; s <= steps && app.status == 0; ++s) {
           const auto t0 = std::chrono::steady_clock::now();
-          const bool ok =
-              s == 0 || step(app.cruise ? host.follower.input(vehicle) : drive::script_input(app.script, vehicle.time()));
+          const drive::Input step_in =
+              s == 0 ? drive::Input{}
+                     : (app.cruise ? host.follower.input(vehicle) : drive::script_input(app.script, vehicle.time()));
+          const bool ok = s == 0 || step(step_in);
+          if (ok && physics_jsonl_out.is_open() && (s % 2 == 0)) {
+            physics_jsonl_out << format_physics_jsonl_line(vehicle, step_in, uint64_t(s / 2), vehicle.time()) << '\n';
+          }
           if (app.audio_host.has_radio() && app.radio_press_every > 0 && s > 0) {
             const double t = vehicle.time(), was = t - drive::Vehicle::kStep;
             if (std::floor(t / app.radio_press_every) > std::floor(was / app.radio_press_every)) radio_press(+1);

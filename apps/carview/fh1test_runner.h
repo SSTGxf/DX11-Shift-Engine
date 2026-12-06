@@ -1,0 +1,168 @@
+// Native `.fh1test` (pinyon-shift-fh1-render-test-v1) parser, 60 Hz XInput
+// mapper, `--camera-lock` JSON loader, 60 Hz JSONL physics telemetry formatter,
+// UI4 draw-list semantic dumper (`<name>.ui.json`), and 2D UI alpha mask writer
+// (`<name>.mask.png`) for SPVA lockstep parity runs.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "drive/cameras.h"
+#include "drive/controls.h"
+#include "drive/vehicle.h"
+#include "ui.h"
+
+namespace carview {
+
+// Standard Xbox 360 XInput button bitmasks (matches horizon1-recomp .fh1test).
+inline constexpr uint16_t kXInputDPadUp = 0x0001u;
+inline constexpr uint16_t kXInputDPadDown = 0x0002u;
+inline constexpr uint16_t kXInputDPadLeft = 0x0004u;
+inline constexpr uint16_t kXInputDPadRight = 0x0008u;
+inline constexpr uint16_t kXInputStart = 0x0010u;
+inline constexpr uint16_t kXInputBack = 0x0020u;
+inline constexpr uint16_t kXInputLThumb = 0x0040u;
+inline constexpr uint16_t kXInputRThumb = 0x0080u;
+inline constexpr uint16_t kXInputLB = 0x0100u;
+inline constexpr uint16_t kXInputRB = 0x0200u;
+inline constexpr uint16_t kXInputA = 0x1000u;
+inline constexpr uint16_t kXInputB = 0x2000u;
+inline constexpr uint16_t kXInputX = 0x4000u;
+inline constexpr uint16_t kXInputY = 0x8000u;
+
+struct Fh1TestGamepad {
+  uint16_t buttons = 0;
+  uint8_t left_trigger = 0;
+  uint8_t right_trigger = 0;
+  int16_t thumb_lx = 0;
+  int16_t thumb_ly = 0;
+  int16_t thumb_rx = 0;
+  int16_t thumb_ry = 0;
+};
+
+struct Fh1TestInputStep {
+  uint64_t frame = 0;
+  Fh1TestGamepad pad{};
+};
+
+struct Fh1TestWaitStep {
+  enum class Condition : uint8_t {
+    kVehicle = 0,
+    kFreeRoam,
+    kVehicleMoved,
+    kMovie,
+    kFile,
+    kRallyStageSaved,
+  };
+  uint64_t frame = 0;
+  uint64_t max_frames = 0;
+  Condition condition = Condition::kVehicle;
+  double distance_m = 0.0;
+  std::string argument;
+};
+
+const char* fh1test_wait_condition_name(Fh1TestWaitStep::Condition c);
+
+struct Fh1TestCaptureStep {
+  uint64_t frame = 0;
+  std::string name;
+};
+
+struct Fh1TestScript {
+  uint32_t clock_hz = 60;
+  std::vector<Fh1TestInputStep> inputs;
+  std::vector<Fh1TestWaitStep> waits;
+  std::vector<Fh1TestCaptureStep> captures;
+  bool has_audio_capture = false;
+  uint64_t audio_capture_frame = 0;
+  uint64_t stop_frame = 0;
+
+  // Piecewise-constant XInput state active at logical script `frame`.
+  Fh1TestGamepad sample_input(uint64_t frame) const;
+};
+
+bool parse_fh1test_script(std::string_view text, Fh1TestScript& out, std::string& error);
+bool load_fh1test_script(const std::filesystem::path& path, Fh1TestScript& out, std::string& error);
+
+// Optional `--camera-lock <pose.json>` override bypassing follow-cam spring drift.
+struct Fh1CameraLock {
+  std::array<double, 3> eye{0.0, 0.0, 0.0};
+  std::array<double, 3> forward{0.0, 0.0, 1.0};
+  std::array<double, 3> up{0.0, 1.0, 0.0};
+  double vfov_deg = 50.0;
+  double near_z = 0.25;
+  double far_z = 16000.0;
+  bool has_tod = false;
+  double tod_s = 43200.0;
+
+  drive::CameraView to_camera_view() const;
+};
+
+bool parse_camera_lock_json(std::string_view json, Fh1CameraLock& out, std::string& error);
+bool load_camera_lock_json(const std::filesystem::path& path, Fh1CameraLock& out, std::string& error);
+
+// Maps raw `.fh1test` XInput axes/triggers/buttons through retail FH1 deadzones
+// and layout bindings into `drive::Input` (never autopilot).
+void xinput_to_drive_input(const Fh1TestGamepad& pad, uint16_t prev_buttons, const drive::ControlSettings& controls,
+                           drive::Input& out_input, double& out_look_yaw, bool& out_switch_camera_edge);
+
+// Formats one 60 Hz JSONL physics telemetry record matching `oracle-lap.py` /
+// `diff-physics.py` schema (no trailing newline).
+std::string format_physics_jsonl_line(const drive::Vehicle& vehicle, const drive::Input& input, uint64_t frame,
+                                      double t_s);
+
+// Writes `<name>.ui.json`: every `ui::Instance` with kind, bbox, text, color, texture_id.
+bool write_ui_tree_json(const std::filesystem::path& path, std::string_view capture_name, uint64_t frame,
+                        uint32_t width, uint32_t height, std::span<const ui::Instance> items, std::string& error);
+
+// Writes `<name>.mask.png` (8-bit RGBA): white (255,255,255,255) where 2D UI draws land,
+// black (0,0,0,255) on pure 3D background, ready for `tools/ui-parity-diff.py`.
+bool write_ui_alpha_mask_png(const std::filesystem::path& path, uint32_t width, uint32_t height,
+                             std::span<const ui::Instance> items, std::string& error);
+
+struct Fh1TestWaitRecord {
+  uint64_t frame = 0;
+  std::string condition;
+  uint64_t elapsed_frames = 0;
+  bool timed_out = false;
+};
+
+struct Fh1TestCaptureRecord {
+  uint64_t frame = 0;
+  std::string name;
+  double t_s = 0.0;
+  std::string png_path;
+  std::string ui_json_path;
+  std::string mask_png_path;
+  std::array<double, 3> pos{0.0, 0.0, 0.0};
+  double yaw_deg = 0.0;
+  double speed_mps = 0.0;
+};
+
+struct Fh1TestResultSummary {
+  std::string script_path;
+  std::string game_id;
+  std::string car;
+  bool parity_retail = false;
+  bool camera_locked = false;
+  uint32_t clock_hz = 60;
+  uint32_t width = 1280;
+  uint32_t height = 720;
+  int fps_cap = 30;
+  uint64_t stop_frame = 0;
+  uint64_t total_ticks = 0;
+  std::string physics_jsonl_path;
+  std::string audio_wav_path;
+  std::vector<Fh1TestWaitRecord> waits;
+  std::vector<Fh1TestCaptureRecord> captures;
+};
+
+bool write_fh1test_result_json(const std::filesystem::path& path, const Fh1TestResultSummary& summary,
+                               std::string& error);
+
+}  // namespace carview

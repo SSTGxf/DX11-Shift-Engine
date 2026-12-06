@@ -5,32 +5,29 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <optional>
 #include <set>
-#include <cstring>
+#include <tuple>
 
 #include "audio/xml.h"
 #include "fh1data/archive.h"
 #include "fh1data/stringtables.h"
 
 namespace freeroam::club {
-
 namespace {
-
 bool fail(std::string* error, const std::string& what) {
   if (error) *error = what;
   return false;
 }
-
 std::string lower(std::string_view sv) {
   std::string s(sv);
   for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
   return s;
 }
-
 std::string title_case_words(std::string_view sv) {
   std::string out;
   out.reserve(sv.size());
@@ -454,7 +451,13 @@ struct Parser {
     n.end_loc = lower(e.attr("end_loc"));
     collect_desc_params(e, name);
     for (const auto& k : e.children) {
-      if (audio::iequals(k.name, "hud")) continue;
+      if (audio::iequals(k.name, "hud")) {
+        if (k.has("activate") && !audio::iequals(k.attr("activate"), "false")) n.hud_activate = true;
+        if (k.has("progress") && !audio::iequals(k.attr("progress"), "false")) n.hud_progress = true;
+        if (k.has("show_child_pass_count") && !audio::iequals(k.attr("show_child_pass_count"), "false"))
+          n.hud_show_child_pass_count = true;
+        continue;
+      }
       if (n.kind == Kind::kPass || n.kind == Kind::kFail || n.kind == Kind::kFailUnless)
         n.conditions.push_back(condition(k));
       else
@@ -1514,24 +1517,448 @@ double Run::progress(const Signal& s) const {
   return 0.0;
 }
 
+namespace {
+
+bool node_tree_has_a_to_b(const Node& n) {
+  if (n.kind == Kind::kAToB) return true;
+  for (const auto& ch : n.children)
+    if (node_tree_has_a_to_b(ch)) return true;
+  return false;
+}
+
+bool is_gate_only_condition(Cond k) {
+  switch (k) {
+    case Cond::kEventId:
+    case Cond::kEventHub:
+    case Cond::kCareerEventStyle:
+    case Cond::kEventStarted:
+    case Cond::kEncounterStarted:
+    case Cond::kLocation:
+    case Cond::kSpeed:
+    case Cond::kRaceProgress:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool is_gate_only_node(const Node& n) {
+  if (n.kind != Kind::kPass || n.conditions.empty()) return false;
+  for (const auto& c : n.conditions)
+    if (!is_gate_only_condition(c.kind)) return false;
+  return true;
+}
+
+bool node_tree_has_only_speed_camera(const Node& n) {
+  bool saw_camera = false;
+  bool saw_other = false;
+  std::vector<const Node*> stack{&n};
+  while (!stack.empty()) {
+    const Node* cur = stack.back();
+    stack.pop_back();
+    if (!is_fail(*cur)) {
+      for (const auto& c : cur->conditions) {
+        if (c.kind == Cond::kSpeedCamera)
+          saw_camera = true;
+        else if (!is_gate_only_condition(c.kind))
+          saw_other = true;
+      }
+      for (const auto& ch : cur->children) stack.push_back(&ch);
+    }
+  }
+  return saw_camera && !saw_other;
+}
+
+std::string ordinal_place(int place) {
+  if (place == 1) return "1st";
+  if (place == 2) return "2nd";
+  if (place == 3) return "3rd";
+  return std::to_string(place) + "th";
+}
+
+std::string format_int_commas(int64_t v) {
+  const bool neg = v < 0;
+  std::string digits = std::to_string(neg ? -v : v);
+  std::string out;
+  out.reserve(digits.size() + digits.size() / 3 + 1);
+  if (neg) out.push_back('-');
+  for (size_t i = 0; i < digits.size(); ++i) {
+    if (i > 0 && (digits.size() - i) % 3 == 0) out.push_back(',');
+    out.push_back(digits[i]);
+  }
+  return out;
+}
+
+std::string subst_placeholders(std::string tmpl, const std::string& a0, const std::string& a1 = {}) {
+  size_t pos = 0;
+  while ((pos = tmpl.find('{', pos)) != std::string::npos) {
+    const size_t close = tmpl.find('}', pos + 1);
+    if (close == std::string::npos) break;
+    const char idx = (pos + 1 < close) ? tmpl[pos + 1] : '\0';
+    if (idx == '0') {
+      tmpl.replace(pos, close - pos + 1, a0);
+      pos += a0.size();
+    } else if (idx == '1') {
+      tmpl.replace(pos, close - pos + 1, a1);
+      pos += a1.size();
+    } else {
+      pos = close + 1;
+    }
+  }
+  return tmpl;
+}
+
+std::string lookup_club_str(const fh1::StringTables* strings, std::string_view key_name, std::string_view fallback) {
+  if (auto s = lookup_str(strings, "carchallenges", key_name); s && !s->empty()) return *s;
+  return std::string(fallback);
+}
+
+std::string resolve_loc_label(const std::string& raw, const fh1::StringTables* strings) {
+  if (auto s = lookup_str(strings, "carchallengetransforms", raw); s && !s->empty()) return *s;
+  if (auto s = lookup_str(strings, "carchallengetransforms", "IDS_" + raw); s && !s->empty()) return *s;
+  return location_display_name(raw);
+}
+
+std::string resolve_camera_label(const std::string& raw, const fh1::StringTables* strings) {
+  if (auto s = lookup_str(strings, "carchallengetransforms", raw); s && !s->empty()) return *s;
+  if (auto s = lookup_str(strings, "list_speedcameras", raw); s && !s->empty()) return *s;
+  std::string stripped = raw;
+  const size_t u = stripped.rfind('_');
+  if (u != std::string::npos && parse_trailing_camera_id(stripped) > 0) {
+    stripped.resize(u);
+    if (auto s = lookup_str(strings, "carchallengetransforms", stripped); s && !s->empty()) return *s;
+    if (auto s = lookup_str(strings, "list_speedcameras", stripped); s && !s->empty()) return *s;
+  }
+  return camera_display_name(raw);
+}
+
+}  // namespace
+
+bool Run::hud_active(const Signal& s, bool in_race) const {
+  if (passed_ || unsupported_ || !root_.active) return false;
+  // Road trips (a_to_b) activate only at the starting location or while under way.
+  if (node_tree_has_a_to_b(c_->root)) {
+    return in_a_to_b_start() || a_to_b_started();
+  }
+  // Sequential challenges (group:then) stay hidden while waiting on prerequisite
+  // gate steps (event_id, event_hub, event_started, encounter_started, location, speed)
+  // and activate as soon as execution reaches an active objective/progress step.
+  if (c_->root.kind == Kind::kThen) {
+    int step_idx = 0;
+    for (size_t i = 0; i < c_->root.children.size() && i < root_.children.size(); ++i) {
+      const Node& ch = c_->root.children[i];
+      if (is_fail(ch)) continue;
+      if (step_idx == root_.current) {
+        if (is_gate_only_node(ch)) return false;
+        // Nested group:and inside a then-step (e.g. hold speed >= X for T s):
+        // check continuous fail guards before showing.
+        if (ch.kind == Kind::kAnd) {
+          for (const auto& sub : ch.children) {
+            if (sub.kind == Kind::kFail) {
+              for (const auto& c : sub.conditions) {
+                if (c.kind == Cond::kSpeed && s.time - root_.children[i].start < 0.2) return false;
+              }
+            }
+          }
+        }
+        return true;
+      }
+      ++step_idx;
+    }
+    return false;
+  }
+  // Concurrent group:and with a continuous guard fail (Top Speed speed<=X,
+  // Reverse Speed Trap gear==0, Drift Speed Trap is_drifting, Location inside/outside).
+  if (c_->root.kind == Kind::kAnd) {
+    for (const auto& ch : c_->root.children) {
+      if (ch.kind == Kind::kFail) {
+        for (const auto& c : ch.conditions) {
+          if (c.kind == Cond::kSpeed) {
+            // Active once player stays above the speed threshold (not resetting).
+            return s.time - root_.start > 0.25;
+          }
+        }
+      } else if (ch.kind == Kind::kFailUnless) {
+        for (const auto& c : ch.conditions) {
+          if (c.kind == Cond::kGear) {
+            if (!compare(double(s.gear), c.cmp, c.value)) return false;
+          } else if (c.kind == Cond::kLocation) {
+            const auto lit = locs_->find(c.name);
+            const bool inside = (lit != locs_->end() && lit->second.inside(s.x, s.z));
+            if (inside != c.inside) return false;
+          } else if (c.kind == Cond::kIsDrifting) {
+            if (!s.is_drifting && !progressed(c_->root, root_)) return false;
+          }
+        }
+      }
+    }
+  }
+  // During a race, omit pure free-roam speed-camera challenges unless already progressed.
+  if (in_race && node_tree_has_only_speed_camera(c_->root) && !progressed(c_->root, root_)) {
+    return false;
+  }
+  return true;
+}
+
+std::string Run::hud_label(const Signal& s, const fh1::StringTables* strings,
+                           const std::map<int64_t, std::string>* event_names, bool metric_units) const {
+  (void)event_names;
+  if (passed_) return lookup_club_str(strings, "IDS_Hud_CompletedChallenge", "MEDAL EARNED!");
+  if (unsupported_) return c_->format_title(strings);
+
+  const std::string title = c_->format_title(strings);
+
+  // Locate the active subtree: for kThen, focus strictly on the active step `root_.current`.
+  const Node* active_node = &c_->root;
+  const State* active_st = &root_;
+  bool parent_saved = c_->root.save_progress;
+  const Node* prev_step = nullptr;
+  if (c_->root.kind == Kind::kThen) {
+    int step_idx = 0;
+    for (size_t i = 0; i < c_->root.children.size() && i < root_.children.size(); ++i) {
+      const Node& ch = c_->root.children[i];
+      if (is_fail(ch)) continue;
+      if (step_idx == root_.current) {
+        active_node = &ch;
+        active_st = &root_.children[i];
+        break;
+      }
+      prev_step = &ch;
+      ++step_idx;
+    }
+  }
+
+  // 1. a_to_b road trips (at root or nested inside group:and).
+  auto find_atob = [](const Node& n, const State& st) -> std::pair<const Node*, const State*> {
+    if (n.kind == Kind::kAToB) return {&n, &st};
+    for (size_t i = 0; i < n.children.size() && i < st.children.size(); ++i) {
+      if (n.children[i].kind == Kind::kAToB) return {&n.children[i], &st.children[i]};
+    }
+    return {nullptr, nullptr};
+  };
+  if (auto [ab, abst] = find_atob(*active_node, *active_st); ab != nullptr) {
+    if (!abst->started) {
+      return "Leave " + resolve_loc_label(ab->start_loc, strings) + " to start";
+    }
+    std::string dest = "Drive to " + resolve_loc_label(ab->end_loc, strings);
+    // Append secondary counted objective (e.g. Near Miss 2/5, Smash 4/20) if present.
+    for (size_t i = 0; i < ab->children.size() && i < abst->children.size(); ++i) {
+      const Node& ch = ab->children[i];
+      const State& chst = abst->children[i];
+      if (is_fail(ch) || ch.pass_count <= 1) continue;
+      std::string sub_name;
+      for (const auto& c : ch.conditions) {
+        if (c.kind == Cond::kSkills)
+          sub_name = skill_display_name(c.name, c.min_grade, c.max_grade);
+        else if (c.kind == Cond::kSmashables)
+          sub_name = c.name.empty() ? "Smash" : ("Smash " + title_case_words(c.name));
+      }
+      if (!sub_name.empty()) {
+        dest += "  (" + sub_name + " " + std::to_string(chst.count) + "/" + std::to_string(ch.pass_count) + ")";
+      } else {
+        dest += "  (" + std::to_string(chst.count) + "/" + std::to_string(ch.pass_count) + ")";
+      }
+      break;
+    }
+    return dest;
+  }
+
+  // 2. group:and with show_child_pass_count="true" (e.g. Burnout + J-Turn same chain).
+  if (active_node->kind == Kind::kAnd && active_node->hud_show_child_pass_count) {
+    int done_n = 0, total_n = 0;
+    for (size_t i = 0; i < active_node->children.size() && i < active_st->children.size(); ++i) {
+      if (is_fail(active_node->children[i])) continue;
+      ++total_n;
+      if (active_st->children[i].done) ++done_n;
+    }
+    if (total_n > 0) return title + "  " + std::to_string(done_n) + "/" + std::to_string(total_n);
+  }
+
+  // 3. group:or with pass_count > 1 (e.g. Drift or E-Drift x3).
+  if (active_node->kind == Kind::kOr && active_node->pass_count > 1) {
+    return title + "  " + std::to_string(active_st->count) + "/" + std::to_string(active_node->pass_count);
+  }
+
+  // 4. Inspect active objective node (preferring child with hud_progress or non-gate pass_when).
+  auto pick_objective = [](const Node& n, const State& st) -> std::pair<const Node*, const State*> {
+    if (n.kind == Kind::kPass) return {&n, &st};
+    const Node* fallback_n = nullptr;
+    const State* fallback_st = nullptr;
+    for (size_t i = 0; i < n.children.size() && i < st.children.size(); ++i) {
+      const Node& ch = n.children[i];
+      if (is_fail(ch) || ch.kind != Kind::kPass) continue;
+      if (ch.hud_progress) return {&ch, &st.children[i]};
+      if (!is_gate_only_node(ch) && !fallback_n) {
+        fallback_n = &ch;
+        fallback_st = &st.children[i];
+      }
+    }
+    if (fallback_n) return {fallback_n, fallback_st};
+    return {&n, &st};
+  };
+
+  const auto [obj, obj_st] = pick_objective(*active_node, *active_st);
+  const bool obj_saved = parent_saved || active_node->save_progress || obj->save_progress;
+
+  if (obj->kind == Kind::kPass && !obj->conditions.empty()) {
+    const Condition& c = obj->conditions.front();
+    switch (c.kind) {
+      case Cond::kEventCompleted: {
+        std::string txt;
+        if (c.min_finish_place <= 1) {
+          txt = subst_placeholders(lookup_club_str(strings, "IDS_EventCompleteTrigger_Win", "Finish {0}"),
+                                   ordinal_place(1));
+        } else {
+          txt = subst_placeholders(lookup_club_str(strings, "IDS_EventCompleteTrigger_Place", "Finish {0} or better"),
+                                   ordinal_place(c.min_finish_place));
+        }
+        if (obj->pass_count > 1) {
+          txt += "  " + std::to_string(obj_st->count) + "/" + std::to_string(obj->pass_count);
+        }
+        return txt;
+      }
+      case Cond::kEncounterCompleted: {
+        std::string txt;
+        if (c.min_finish_place <= 1) {
+          txt = subst_placeholders(lookup_club_str(strings, "IDS_EncounterCompleteTrigger_Do_Win", "Finish {0}"),
+                                   ordinal_place(1));
+        } else {
+          txt = lookup_club_str(strings, "IDS_EncounterCompleteTrigger_Do_Complete", "Complete a race encounter");
+        }
+        if (obj->pass_count > 1) {
+          txt += "  " + std::to_string(obj_st->count) + "/" + std::to_string(obj->pass_count);
+        }
+        return txt;
+      }
+      case Cond::kTimer: {
+        // Check sibling fail guards or preceding step for speed / drift / wait context.
+        auto check_speed_guard = [&](const Node& grp) -> std::string {
+          for (const auto& ch : grp.children) {
+            if (!is_fail(ch)) continue;
+            for (const auto& fc : ch.conditions) {
+              if (fc.kind == Cond::kSpeed) {
+                const bool must_stay_above =
+                    (ch.kind == Kind::kFail && (fc.cmp == Cmp::kLess || fc.cmp == Cmp::kLessEqual)) ||
+                    (ch.kind == Kind::kFailUnless && (fc.cmp == Cmp::kMore || fc.cmp == Cmp::kMoreEqual));
+                if (must_stay_above) {
+                  return subst_placeholders(
+                      lookup_club_str(strings, "IDS_SpeedTrigger_Above", "Keep your speed above {0}"),
+                      format_speed(fc.value, metric_units));
+                }
+                if (fc.value <= 2.0) return "Wait at start";
+                return subst_placeholders(
+                    lookup_club_str(strings, "IDS_SpeedTrigger_Below", "Keep your speed below {0}"),
+                    format_speed(fc.value, metric_units));
+              }
+              if (fc.kind == Cond::kIsDrifting) {
+                return lookup_club_str(strings, "IDS_DriftTrigger_Do", "While drifting");
+              }
+            }
+          }
+          return {};
+        };
+        if (active_node->kind == Kind::kAnd) {
+          if (std::string guard = check_speed_guard(*active_node); !guard.empty()) return guard;
+        }
+        if (prev_step && prev_step->kind == Kind::kPass) {
+          for (const auto& pc : prev_step->conditions) {
+            if (pc.kind == Cond::kSpeed) {
+              return subst_placeholders(lookup_club_str(strings, "IDS_SpeedTrigger_Above", "Keep your speed above {0}"),
+                                        format_speed(pc.value, metric_units));
+            }
+          }
+        }
+        return title;
+      }
+      case Cond::kSkillPoints: {
+        const double pts = is_cumulative_skill_points(*obj, obj_saved) ? obj_st->accum_value : s.skill_points;
+        const int64_t cur_pts = std::max<int64_t>(0, int64_t(std::llround(pts)));
+        const int64_t target_pts = std::max<int64_t>(1, int64_t(std::llround(c.value)));
+        const std::string ratio =
+            subst_placeholders(lookup_club_str(strings, "IDS_SkillPointsTrigger", "{1}/{0}"),
+                               format_int_commas(target_pts), format_int_commas(std::min(cur_pts, target_pts)));
+        return title + "  " + ratio;
+      }
+      case Cond::kSkills: {
+        const std::string sk = skill_display_name(c.name, c.min_grade, c.max_grade);
+        if (obj->pass_count > 1) {
+          return sk + "  " + std::to_string(obj_st->count) + "/" + std::to_string(obj->pass_count);
+        }
+        // Single-shot skill: retail `carchallenges.str` 0xaa5f ("Perform 1 {0}").
+        if (strings) {
+          const uint32_t ref_id = (uint32_t(fh1::string_hash("carchallenges")) << 16) | 0xaa5fu;
+          if (auto tmpl = strings->resolve(std::to_string(ref_id)); tmpl && !tmpl->empty()) {
+            return subst_placeholders(*tmpl, sk);
+          }
+        }
+        return "Perform 1 " + sk;
+      }
+      case Cond::kSmashables: {
+        if (obj->pass_count > 1) {
+          return title + "  " + std::to_string(obj_st->count) + "/" + std::to_string(obj->pass_count);
+        }
+        return title;
+      }
+      case Cond::kSpeedCamera: {
+        if (obj->pass_count > 1 && obj->pass_interval <= 0.0) {
+          double sum = 0.0;
+          for (const auto& h : obj_st->camera_hits) sum += h.speed_mph;
+          if (c.min_speed > 0.0) {
+            return title + "  " + format_speed(sum, metric_units) + " / " + format_speed(c.min_speed, metric_units) +
+                   " (" + std::to_string(obj_st->count) + "/" + std::to_string(obj->pass_count) + ")";
+          }
+          return title + "  " + std::to_string(obj_st->count) + "/" + std::to_string(obj->pass_count);
+        }
+        if (obj->pass_count > 1) {
+          return title + "  " + std::to_string(obj_st->count) + "/" + std::to_string(obj->pass_count);
+        }
+        std::string cam = !c.name.empty() ? resolve_camera_label(c.name, strings) : title;
+        if (c.min_speed > 0.0) cam += "  " + format_speed(c.min_speed, metric_units);
+        return cam;
+      }
+      case Cond::kDistance: {
+        if (s.jump_m > 0.5) {
+          return subst_placeholders(lookup_club_str(strings, "IDS_DistanceTrigger", "{0}/{1}"),
+                                    format_distance(s.jump_m, metric_units), format_distance(c.value, metric_units));
+        }
+        return title + "  " + format_distance(c.value, metric_units);
+      }
+      default:
+        break;
+    }
+  }
+
+  return title;
+}
+
 std::string Run::status(const Signal& s, bool metric_units) const {
-  if (passed_) return "done";
+  if (passed_) return "MEDAL EARNED";
   if (unsupported_) {
     std::string missing = c_->unsupported;
     if (missing.empty()) check_locations(c_->root, *locs_, missing);
-    return "not measured yet (" + missing + ")";
+    return "Not supported (" + missing + ")";
   }
   char b[160];
-  std::vector<std::pair<const Node*, const State*>> stack{{&c_->root, &root_}};
+  std::vector<std::tuple<const Node*, const State*, bool>> stack{{&c_->root, &root_, false}};
   while (!stack.empty()) {
-    auto [n, st] = stack.back();
+    auto [n, st, parent_saved] = stack.back();
     stack.pop_back();
+    const bool node_saved = parent_saved || n->save_progress;
     if (n->kind == Kind::kAToB) {
-      if (!st->started)
-        std::snprintf(b, sizeof b, st->was_true ? "leave %s to start" : "drive into %s", n->start_loc.c_str());
-      else
-        std::snprintf(b, sizeof b, "%.0f s on the way to %s", s.time - st->start, n->end_loc.c_str());
-      return b;
+      if (!st->started) {
+        const std::string loc = location_display_name(n->start_loc);
+        return st->was_true ? ("Leave " + loc + " to start") : ("Drive to " + loc);
+      }
+      return "Drive to " + location_display_name(n->end_loc);
+    }
+    if (n->kind == Kind::kAnd && n->hud_show_child_pass_count) {
+      int done_n = 0, total_n = 0;
+      for (size_t i = 0; i < n->children.size() && i < st->children.size(); ++i) {
+        if (is_fail(n->children[i])) continue;
+        ++total_n;
+        if (st->children[i].done) ++done_n;
+      }
+      if (total_n > 0) return std::to_string(done_n) + " / " + std::to_string(total_n);
     }
     if (n->pass_count > 1 && (n->kind == Kind::kPass || n->kind == Kind::kOr || n->kind == Kind::kAnd)) {
       // Combined speed camera progress if active.
@@ -1548,17 +1975,19 @@ std::string Run::status(const Signal& s, bool metric_units) const {
       std::snprintf(b, sizeof b, "%d / %d", st->count, n->pass_count);
       return b;
     }
-    for (size_t i = 0; i < n->children.size(); ++i)
-      if (!is_fail(n->children[i])) stack.push_back({&n->children[i], &st->children[i]});
+    if (n->kind == Kind::kPass) {
+      for (const auto& c : n->conditions) {
+        if (c.kind == Cond::kSkillPoints && c.value > 0.0) {
+          const double pts = is_cumulative_skill_points(*n, node_saved) ? st->accum_value : s.skill_points;
+          return format_int_commas(std::max<int64_t>(0, int64_t(std::llround(pts)))) + " / " +
+                 format_int_commas(int64_t(std::llround(c.value)));
+        }
+      }
+    }
+    for (size_t i = 0; i < n->children.size() && i < st->children.size(); ++i)
+      if (!is_fail(n->children[i])) stack.push_back({&n->children[i], &st->children[i], node_saved});
   }
-  if (c_->root.kind == Kind::kThen) {
-    int steps = 0;
-    for (const auto& k : c_->root.children) steps += !is_fail(k);
-    std::snprintf(b, sizeof b, "step %d of %d, %.1f s", root_.current + 1, steps, s.time - root_.start);
-  } else {
-    std::snprintf(b, sizeof b, "%.1f s", s.time - root_.start);
-  }
-  return b;
+  return hud_active(s, false) ? "ACTIVE" : "READY";
 }
 
 std::string Run::active_target_location() const {

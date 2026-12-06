@@ -72,8 +72,8 @@
       "duplicate_helpers": 1
     },
     "apps/carview/drive_cli.cpp": {
-      "max_loc": 1261,
-      "max_func_loc": 905
+      "max_loc": 1260,
+      "max_func_loc": 904
     },
     "apps/carview/drive_cli.h": {
       "max_includes": 17
@@ -701,7 +701,7 @@
       "max_loc": 411
     },
     "games/fh1/gameplay/club_screens.cpp": {
-      "max_loc": 1887,
+      "max_loc": 1886,
       "max_func_loc": 372,
       "max_nesting": 6
     },
