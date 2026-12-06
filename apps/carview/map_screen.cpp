@@ -22,8 +22,8 @@ constexpr float kBoxPad = 8.5f;
 constexpr float kRowsDy = -7.0f;
 // The lock-on ring: a faint white ring about 54 px across round the icon
 // (map_popup_event_orig.png); the scene's is pink and 90 px.
-constexpr uint32_t kLockRing = ui::rgba(255, 255, 255, 138);
-constexpr float kLockScale = 0.625f;
+constexpr uint32_t kLockRing = ui::rgba(255, 255, 255, 144);
+constexpr float kLockScale = 0.65f;
 // The event chips (map_popup_event_orig.png): points pink, prize grey.
 constexpr uint32_t kChipPink = ui4::kPink;
 constexpr uint32_t kChipGrey = ui::rgba(112, 112, 112);
@@ -304,7 +304,7 @@ void bind_popup(SceneScreen& sc, const MapPopupHud& p) {
     if (last_pill >= 0) {
       const auto pin_r = sd.rect(pin);
       const float gap = pin_r[1] - max_y;
-      if (std::fabs(gap) < 40.0f) rows_dy = std::clamp(gap - 3.1f, -24.0f, 8.0f);
+      if (std::fabs(gap) < 40.0f) rows_dy = std::clamp(gap - 0.5f, -24.0f, 8.0f);
     }
   }
   sc.at(group).dx = 640.0f - mid;

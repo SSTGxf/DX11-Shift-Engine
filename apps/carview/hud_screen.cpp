@@ -157,7 +157,7 @@ constexpr float kNeedleTrailRadialDy = 1.0f;
 constexpr uint32_t kLeadingZero = ui::rgba(200, 200, 200, 80);
 // The assist badges: dark while on, white while one intervenes.
 constexpr uint32_t kAssistIdle = ui::rgba(33, 33, 33);
-constexpr uint32_t kGearGrey = ui::rgba(0xC6, 0xC5, 0xC4);
+constexpr uint32_t kGearGrey = ui::rgba(0xBA, 0xB9, 0xB8);
 // The timers' grey tapes (the race-hud-notification oracle).
 constexpr float kTimerTapeAlpha = 0.45f;
 // The player's standings row.
@@ -263,16 +263,16 @@ bool draw_hud_dial(ui::List& l, const DriveHud& st, const SceneFrame& f) {
   for (int i = 0; i < 3; ++i) {
     const int d = child(sd, speedo, "digit" + std::to_string(i));
     sc.text(d, std::string(1, digits[i]));
-    if (d >= 0) sc.at(d).dx += (i >= 1 ? 0.8f : 0.0f), sc.at(d).dy -= 0.5f;
-    if (d >= 0) sc.at(d).tint = i < lead ? kLeadingZero : kWhite;
+    if (d >= 0 && i >= 1) sc.at(d).dx += 0.8f;
+    if (d >= 0) sc.at(d).tint = i < lead ? kLeadingZero : ui::rgba(244, 244, 244);
   }
-  sc.text(child(sd, gauge, "TEXT_SPEED_UNIT_ANALOG"), unit_label(st.metric_units ? hud_text::kKmh : hud_text::kMph));
+  if (const int ut = child(sd, gauge, "TEXT_SPEED_UNIT_ANALOG"); ut >= 0)
+    sc.text(ut, unit_label(st.metric_units ? hud_text::kKmh : hud_text::kMph)), sc.at(ut).dx += 2.0f;
   const int gear = child(sd, gauge, "TEXT_GEAR_ANALOG");
   sc.text(gear, st.gear < 0 ? "R" : st.gear == 0 ? "N" : std::to_string(st.gear));
-  if (gear >= 0) sc.at(gear).tint = kGearGrey, sc.at(gear).dy -= 0.7f;
-
-  // Assists: shown when on, the glow while one intervenes.
+  if (gear >= 0) sc.at(gear).tint = kGearGrey;
   const int assists = child(sd, gauge, "ASSIST_ICONS");
+  if (assists >= 0) sc.at(assists).dx += 2.0f;
   auto assist = [&](std::string_view name, bool enabled, bool active, double flash) {
     const int a = child(sd, assists, name);
     if (a < 0) return;
@@ -369,7 +369,7 @@ constexpr float kPromptLineScale = 1.00f;
 // The type icon sits at the left edge of the name tape.
 constexpr float kPromptIconDx = 4.35f, kPromptIconDy = 0.35f, kPromptIconScale = 1.15f;
 constexpr float kPromptCtaDx = 73.0f, kPromptCtaDy = 53.4f;
-constexpr float kPromptTapePad = 10.0f, kPromptPillLead = 7.5f, kPromptPillTail = 32.5f;
+constexpr float kPromptTapePad = 10.0f, kPromptPillLead = 5.5f, kPromptPillTail = 36.0f;
 
 void bind_end_condition(SceneScreen& sc, const RaceHud& r) {
   const SceneDraw& sd = sc.scene();
@@ -1105,7 +1105,7 @@ bool draw_hud_prompt(ui::List& l, const WorldMarkerHud& wm, float w, float h, fl
     const int title_text = child(sd, title, "Text");
     show_all(sc, title);
     sc.text(title_text, sp);
-    if (title_text >= 0) sc.at(title_text).tint = ui::rgba(245, 245, 245);
+    if (title_text >= 0) sc.at(title_text).tint = ui::rgba(238, 238, 238);
     fit_prompt_tape(child(sd, title, "Tape"), title_text, sp);
     sc.at(title).dx = kPromptTitleDx, sc.at(title).dy = kPromptTitleDy;
   } else {
@@ -1114,7 +1114,7 @@ bool draw_hud_prompt(ui::List& l, const WorldMarkerHud& wm, float w, float h, fl
   const int name_text = child(sd, name_group, "Text");
   const std::string ev_name = upper(wm.title);
   sc.text(name_text, ev_name);
-  if (name_text >= 0) sc.at(name_text).tint = ui::rgba(245, 245, 245);
+  if (name_text >= 0) sc.at(name_text).tint = ui::rgba(238, 238, 238);
   sc.at(name_group).dx = kPromptNameDx, sc.at(name_group).dy = kPromptNameDy;
   sc.at(name_group).scale = kPromptLineScale;
   if (const int icon_group = child(sd, name_group, "Icon"); icon_group >= 0) {
@@ -1133,14 +1133,14 @@ bool draw_hud_prompt(ui::List& l, const WorldMarkerHud& wm, float w, float h, fl
   const int cta_text = child(sd, on, "Text");
   const std::string prompt_up = upper(wm.prompt);
   sc.text(cta_text, prompt_up);
-  if (cta_text >= 0) sc.at(cta_text).tint = ui::rgba(245, 245, 245);
+  if (cta_text >= 0) sc.at(cta_text).tint = ui::rgba(238, 238, 238);
   const float pill_tail = wm.eligible ? kPromptPillTail : kPromptPillLead;
   float cta_dx = kPromptCtaDx;
   if (name_text >= 0 && cta_text >= 0) {
     const float name_anchor_x = sd.at(name_group)[0];
     const float tape_right_drawn = name_anchor_x + kPromptNameDx + (name_right - name_anchor_x) * kPromptLineScale;
     const float pill_right_rest = sd.at(cta_text)[0] + pill_tail;
-    cta_dx = tape_right_drawn - pill_right_rest - 19.5f;
+    cta_dx = tape_right_drawn - pill_right_rest - 23.0f;
   }
   sc.at(cta).dx = cta_dx;
   sc.at(cta).dy = kPromptCtaDy;

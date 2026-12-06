@@ -1948,7 +1948,7 @@ void MapView::render_pause_base(std::vector<uint8_t>& rgba, int width, int heigh
 
     auto render_rows = [&](int y_begin, int y_end) {
       for (int y = y_begin; y < y_end; ++y) {
-        const double z = cz - (y + 0.5 - half_h) * scale;
+        const double z = cz - (y + 0.10 - half_h) * scale;
         const double vn = std::clamp((freeroam::kMapNorth - z) / freeroam::kMapHeight, 0.0, 1.0);
         const double v = std::clamp(vn * bh - 0.5, 0.0, double(bh - 1));
         const int iy = std::clamp(int(std::floor(v)), 0, bh - 1), iy1 = std::min(bh - 1, iy + 1);
@@ -2087,12 +2087,12 @@ void MapView::render_pause_base(std::vector<uint8_t>& rgba, int width, int heigh
         if (road.max_x < view_min_x || road.min_x > view_max_x || road.max_z < view_min_z || road.min_z > view_max_z)
           continue;
         double px = half_w + (road.points[0][0] - cx) * inv_scale;
-        double py = half_h - (road.points[0][1] - cz) * inv_scale;
+        double py = half_h + 0.30 - (road.points[0][1] - cz) * inv_scale;
         size_t prev_k = 0;
         const size_t npts = road.points.size();
         for (size_t k = 1; k < npts; ++k) {
           const double curx = half_w + (road.points[k][0] - cx) * inv_scale;
-          const double cury = half_h - (road.points[k][1] - cz) * inv_scale;
+          const double cury = half_h + 0.30 - (road.points[k][1] - cz) * inv_scale;
           // Skip sub-pixel intermediate vertices when zoomed out to avoid redundant capsule draws,
           // while preserving visited/unvisited boundaries so newly driven road segments stay exact.
           if (k + 1 < npts) {
@@ -2278,7 +2278,7 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
   FastCanvas cv(rw, rh, draw_buf);
   const double inv_scale = 1.0 / scale;
   auto to_screen = [&](double x, double z) {
-    return std::array<double, 2>{rw * 0.5 + (x - eff_cx) * inv_scale, rh * 0.5 - (z - eff_cz) * inv_scale};
+    return std::array<double, 2>{rw * 0.5 + (x - eff_cx) * inv_scale, rh * 0.5 + 0.15 - (z - eff_cz) * inv_scale};
   };
 
   auto draw_polyline = [&](const std::vector<std::array<double, 2>>& pts, const Rgba& casing, const Rgba& fill) {
