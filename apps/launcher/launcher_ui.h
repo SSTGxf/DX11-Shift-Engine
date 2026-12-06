@@ -68,6 +68,7 @@ struct LauncherUiState {
   // Setup tab state
   std::string disc_path_input;
   std::string state_path_input;
+  std::string companion_path_input;  // per-game Title Update (FH2) or Install Disc 2 (FM3/FM4)
   std::string save_import_path;
   DiscVerification disc_check;
   bool launcher_sounds_enabled = true;

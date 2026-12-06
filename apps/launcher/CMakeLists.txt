@@ -2,6 +2,7 @@ add_library(shift_launcher_core STATIC
   sha256.cpp
   launcher_core.cpp
   game_library.cpp
+  launcher_game_context.cpp
   wifi_sync.cpp)
 target_include_directories(shift_launcher_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(shift_launcher_core PUBLIC shift_setup shift_world shift_profile)
@@ -20,6 +21,7 @@ if(SHIFT_BUILD_CARVIEW AND NOT ANDROID)
   add_executable(shift-launcher
     main.cpp
     launcher_font.cpp
+    launcher_state_sync.cpp
     launcher_ui.cpp)
   target_include_directories(shift-launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(shift-launcher PRIVATE shift_launcher_core carview_render shift_stb SDL3::SDL3-static)
