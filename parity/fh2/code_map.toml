@@ -310,3 +310,12 @@ engine_symbol = "parse_fev"
 ctest_target = "audio_tests"
 status = "verified"
 notes = "FMOD FEV1 binary parser covering 57 FH2 .fev banks and 1,093 audio events"
+
+[[contract]]
+id = "fh2.audio.retail_master_bus"
+subsystem = "audio"
+engine_file = "games/fh2/src/fh2_audio_master.cpp"
+engine_symbol = "apply_fh2_retail_master_wav"
+ctest_target = "fh2_profile_parity_tests"
+status = "verified"
+notes = "FH2 console mastering EQ, chassis/tire sub-bass rumble, Haas stereo width, and Southern Europe ambience bus"

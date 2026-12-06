@@ -243,7 +243,7 @@ bool create_fresh_fh2_database(const fs::path& db_path, const Fh2RetailProfileMi
       "Id INTEGER PRIMARY KEY, CarId INTEGER, PerformanceIndex REAL, ClassID INTEGER, "
       "DefaultManufacturerColorIndex INTEGER DEFAULT 0, CurbWeight REAL DEFAULT 0, SimPeakPower REAL DEFAULT 0, "
       "SimPeakTorque REAL DEFAULT 0, SimRedlineAngVel REAL DEFAULT 0, TireCompound INTEGER DEFAULT 0, "
-      "Transmission INTEGER DEFAULT 0);"
+      "Transmission INTEGER DEFAULT 0, Clutch INTEGER DEFAULT 0);"
       "CREATE TABLE IF NOT EXISTS LastUsedGarageId (LastUsedGarageId INTEGER);"
       "CREATE TABLE IF NOT EXISTS PerkUnlock (UnlockId INTEGER);"
       "CREATE TABLE IF NOT EXISTS RoadTripDestinationVisits (RoadTripLocationID INTEGER, VisitCount INTEGER);"
@@ -262,11 +262,12 @@ bool create_fresh_fh2_database(const fs::path& db_path, const Fh2RetailProfileMi
 void read_fh2_garage_rows(sqlite3* db, Fh2RetailProfileMirror& out) {
   if (!table_exists(db, "Career_Garage")) return;
   SqlStmtGuard st;
-  if (sqlite3_prepare_v2(db,
-                         "SELECT Id, CarId, PerformanceIndex, ClassID, DefaultManufacturerColorIndex, "
-                         "CurbWeight, SimPeakPower, SimPeakTorque, SimRedlineAngVel, TireCompound, Transmission "
-                         "FROM Career_Garage ORDER BY Id",
-                         -1, &st.st, nullptr) != SQLITE_OK) {
+  if (sqlite3_prepare_v2(
+          db,
+          "SELECT Id, CarId, PerformanceIndex, ClassID, DefaultManufacturerColorIndex, "
+          "CurbWeight, SimPeakPower, SimPeakTorque, SimRedlineAngVel, TireCompound, Transmission, Clutch "
+          "FROM Career_Garage ORDER BY Id",
+          -1, &st.st, nullptr) != SQLITE_OK) {
     return;
   }
   while (sqlite3_step(st.st) == SQLITE_ROW) {
@@ -282,6 +283,9 @@ void read_fh2_garage_rows(sqlite3* db, Fh2RetailProfileMirror& out) {
     const double cw = sqlite3_column_double(st.st, 5);
     const double sp = sqlite3_column_double(st.st, 6);
     if (cw <= 1.0 || sp <= 10.0) continue;
+    const int64_t tc_id = sqlite3_column_int64(st.st, 9);
+    const int64_t tr_id = sqlite3_column_int64(st.st, 10);
+    const int64_t cl_id = sqlite3_column_int64(st.st, 11);
     out.active_car_upgrades.valid = true;
     out.active_car_upgrades.garage_id = car.id;
     out.active_car_upgrades.car_id = car.car_id;
@@ -290,8 +294,11 @@ void read_fh2_garage_rows(sqlite3* db, Fh2RetailProfileMirror& out) {
     out.active_car_upgrades.sim_peak_power_hp = (sp * 100.0) / 745.699872;
     out.active_car_upgrades.sim_peak_torque_nm = sqlite3_column_double(st.st, 7) * 100.0;
     out.active_car_upgrades.sim_redline_rpm = sqlite3_column_double(st.st, 8) * 9.5492965855;
-    out.active_car_upgrades.tire_compound_level = static_cast<int>(sqlite3_column_int64(st.st, 9) % 10);
-    out.active_car_upgrades.transmission_level = static_cast<int>(sqlite3_column_int64(st.st, 10) % 10);
+    out.active_car_upgrades.tire_compound_part_id = tc_id;
+    out.active_car_upgrades.transmission_part_id = tr_id;
+    out.active_car_upgrades.tire_compound_level = static_cast<int>(tc_id % 10);
+    out.active_car_upgrades.transmission_level = static_cast<int>(tr_id % 10);
+    out.active_car_upgrades.clutch_level = static_cast<int>(cl_id % 10);
   }
 }
 

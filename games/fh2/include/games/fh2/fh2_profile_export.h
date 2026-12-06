@@ -37,6 +37,9 @@ struct Fh2ActiveCarUpgrades {
   double sim_redline_rpm = 0.0;
   int tire_compound_level = 0;
   int transmission_level = 0;
+  int clutch_level = 0;
+  int64_t transmission_part_id = 0;
+  int64_t tire_compound_part_id = 0;
 };
 
 struct Fh2RetailProfileMirror {

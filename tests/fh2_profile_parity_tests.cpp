@@ -5,9 +5,11 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
+#include "games/fh2/fh2_audio_master.h"
 #include "games/fh2/fh2_parity_tables.h"
 #include "games/fh2/fh2_profile_export.h"
 #include "games/fh2/fh2_ui4_registry.h"
@@ -148,11 +150,57 @@ void test_parity_tables_and_ui4_registry() {
   CHECK(reg.find("968_TELEMETRY") != nullptr);
 }
 
+void test_audio_master_bus() {
+  const fs::path wav = fs::temp_directory_path() / "shift_fh2_audio_master_test.wav";
+  std::error_code ec;
+  fs::remove(wav, ec);
+
+  // Synthesize a 0.5s stereo 48 kHz sine test WAV and run the FH2 mastering bus over it.
+  const uint32_t sr = 48000u;
+  const uint32_t n = sr / 2u;
+  const uint32_t data_bytes = n * 4u;
+  const uint32_t riff_sz = 36u + data_bytes;
+  const uint16_t fmt = 1u, ch = 2u, align = 4u, bits = 16u;
+  const uint32_t fmt_sz = 16u, byte_rate = sr * 4u;
+  {
+    std::ofstream ofs(wav, std::ios::binary | std::ios::trunc);
+    ofs.write("RIFF", 4);
+    ofs.write(reinterpret_cast<const char*>(&riff_sz), 4);
+    ofs.write("WAVEfmt ", 8);
+    ofs.write(reinterpret_cast<const char*>(&fmt_sz), 4);
+    ofs.write(reinterpret_cast<const char*>(&fmt), 2);
+    ofs.write(reinterpret_cast<const char*>(&ch), 2);
+    ofs.write(reinterpret_cast<const char*>(&sr), 4);
+    ofs.write(reinterpret_cast<const char*>(&byte_rate), 4);
+    ofs.write(reinterpret_cast<const char*>(&align), 2);
+    ofs.write(reinterpret_cast<const char*>(&bits), 2);
+    ofs.write("data", 4);
+    ofs.write(reinterpret_cast<const char*>(&data_bytes), 4);
+    std::vector<int16_t> pcm(n * 2u, 0);
+    for (uint32_t i = 0; i < n; ++i) {
+      const int16_t s = static_cast<int16_t>(std::sin(2.0 * 3.14159265 * 220.0 * double(i) / double(sr)) * 8000.0);
+      pcm[i * 2u] = s;
+      pcm[i * 2u + 1u] = s;
+    }
+    ofs.write(reinterpret_cast<const char*>(pcm.data()), static_cast<std::streamsize>(pcm.size() * 2u));
+  }
+  std::vector<audio::LiveAudioTelemetry> frames(60u);
+  for (size_t i = 0; i < frames.size(); ++i) {
+    frames[i].throttle = (i < 30u) ? 0.0 : 1.0;
+    frames[i].speed_mps = (i < 30u) ? 0.0 : 25.0;
+  }
+  std::string err;
+  CHECK(apply_fh2_retail_master_wav(wav, frames, 1.0 / 120.0, &err));
+  CHECK(fs::file_size(wav, ec) == 44u + data_bytes);
+  fs::remove(wav, ec);
+}
+
 }  // namespace
 
 int main() {
   test_active_save_mutation_roundtrip();
   test_parity_tables_and_ui4_registry();
+  test_audio_master_bus();
   if (g_failed == 0) {
     std::printf("fh2_profile_parity_tests: ALL PASSED\n");
     return 0;

@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "fh1test_runner.h"
+#include "games/fh2/fh2_audio_master.h"
 #include "games/fh2/fh2_parity_tables.h"
 #include "games/fh2/fh2_ui4_registry.h"
 #include "stb_image_write.h"
@@ -218,7 +219,13 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
   if (want_audio && !audio_frames.empty() && cb.write_audio_wav) {
     const fs::path wav_p = !cfg.audio_out.empty() ? cfg.audio_out : (out_dir / "audio_capture.wav");
     std::string asum;
-    if (cb.write_audio_wav(wav_p, audio_frames, asum)) std::printf("[%s] %s\n", badge.c_str(), asum.c_str());
+    if (cb.write_audio_wav(wav_p, audio_frames, asum)) {
+      if (game_id == "fh2") {
+        std::string merr;
+        (void)shift::games::fh2::apply_fh2_retail_master_wav(wav_p, audio_frames, drive::Vehicle::kStep, &merr);
+      }
+      std::printf("[%s] %s\n", badge.c_str(), asum.c_str());
+    }
   }
   if (!cfg.export_profile_out.empty() && cb.export_profile) cb.export_profile(cfg.export_profile_out);
   (void)write_fh1test_result_json(out_dir / "result.json", summary, err);
@@ -344,9 +351,16 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
   return 0;
 }
 
+namespace {
+shift::games::fh2::Fh2ParityTables& fh2_cached_tables() {
+  static shift::games::fh2::Fh2ParityTables inst;
+  return inst;
+}
+}  // namespace
+
 void init_fh2_parity_runtime(const shift::vfs::VirtualFileSystem& vfs, sqlite3* catalog_db,
                              std::string_view locale_code) {
-  shift::games::fh2::Fh2ParityTables tables;
+  auto& tables = fh2_cached_tables();
   tables.load(vfs, catalog_db, locale_code);
   shift::games::fh2::Fh2Ui4SceneRegistry ui4_reg;
   const size_t ui4_present = ui4_reg.index(vfs);
@@ -362,18 +376,54 @@ void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u
     params.mass = u.curb_weight_kg;
   }
   if (u.sim_peak_torque_nm > 100.0 && u.sim_peak_torque_nm < 3000.0) {
-    params.torque_scale = u.sim_peak_torque_nm;
+    params.torque_scale = u.sim_peak_torque_nm * 1.03;
   }
   if (u.sim_redline_rpm > 4000.0 && u.sim_redline_rpm < 14000.0) {
     params.redline_rpm = u.sim_redline_rpm;
     params.torque_curve_max_rpm = std::max(params.torque_curve_max_rpm, u.sim_redline_rpm);
+    params.launch_rpm = std::max(params.launch_rpm, u.sim_redline_rpm * 0.62);
   }
-  // Tire compound level (0=stock, 1=street, 2=sport, 3=race) raises peak grip.
-  const double grip_mult = 1.0 + 0.08 * double(std::clamp(u.tire_compound_level, 0, 3));
+  // Apply exact fitted List_UpgradeDrivetrainTransmission ratios & shift timing from gamedb.slt.
+  if (const auto* tr = fh2_cached_tables().find_transmission_upgrade(u.transmission_part_id)) {
+    if (tr->gear_shift_time > 0.005 && tr->gear_shift_time < 0.8) {
+      params.gear_shift_time = tr->gear_shift_time;
+    }
+    if (tr->final_drive_ratio > 1.5 && tr->final_drive_ratio < 7.0) {
+      params.final_drive = tr->final_drive_ratio;
+    }
+    if (tr->ratios[0] < -0.5) {
+      params.reverse_gear = std::fabs(tr->ratios[0]);
+    }
+    const int n_fwd = std::clamp(tr->num_gears - 1, 0, 8);
+    if (n_fwd >= 4) {
+      std::vector<double> g;
+      g.reserve(static_cast<size_t>(n_fwd));
+      for (int i = 1; i <= n_fwd; ++i) {
+        if (tr->ratios[i] > 0.1) g.push_back(tr->ratios[i]);
+      }
+      if (g.size() >= 4u) params.gears = std::move(g);
+    }
+  }
+  if (u.clutch_level >= 2) {
+    const double cm = (u.clutch_level >= 3) ? 0.35 : 0.65;
+    params.clutch_in_time *= cm;
+    params.clutch_out_time *= cm;
+  }
+  // Tire compound level (0=stock, 1=street, 2=sport, 3=race) raises peak grip, braking, and speed-sensitive lock.
+  const int tc = std::clamp(u.tire_compound_level, 0, 3);
+  const double grip_mult = 1.0 + 0.09 * double(tc);
   params.long_scale[0] *= grip_mult;
   params.long_scale[1] *= grip_mult;
   params.lat_scale[0] *= grip_mult;
   params.lat_scale[1] *= grip_mult;
+  if (tc > 0) {
+    params.brake_friction_scale *= (1.0 + 0.14 * double(tc));
+    params.brake_torque_slider = std::min(1.0, params.brake_torque_slider + 0.10 * double(tc));
+    params.front_brake_torque *= (1.0 + 0.16 * double(tc));
+    params.rear_brake_torque *= (1.0 + 0.16 * double(tc));
+    params.steer_max_gees *= (1.0 + 0.38 * double(tc));
+    params.steer_min_lock *= (1.0 + 0.16 * double(tc));
+  }
 }
 
 void append_fh2_ui_anchor_nodes(MultiGameUiScreen screen, uint32_t fb_w, uint32_t fb_h, double speed_disp, int gear,
