@@ -645,7 +645,7 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   // never binds those keys (FEEL-15, SPEC_QUESTIONS Q70).
   p.steer_cs_rear_slip = s.get("NormRearSlipAngleToCountersteer", 3.0);
   p.steer_friction_clamp = s.get("SteerFrictionClamp", 1.2);
-  p.enable_rwd_launch_assist = s.get("EnableRWDLaunchAssist", 1.0) >= 0.5;
+  p.enable_rwd_launch_assist = s.get("EnableRWDLaunchAssist", 0.0) >= 0.5;
 
   // Aerodynamics (SPEC-CAR-PHYSICS, Aerodynamics): DB BodyAero* and
   // List_AeroPhysics columns are in kgf at 150 mph (67.056 m/s).

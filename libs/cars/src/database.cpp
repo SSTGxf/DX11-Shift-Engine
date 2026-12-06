@@ -914,37 +914,37 @@ bool car_physics_from(sqlite3* db, int64_t id, const FittedParts& fit, CarPhysic
         for (const char* k : kTorque)
           if (t == k) torque += car.get(t + ".TorqueScale", 1) - 1;  // additive: 1 + the sum of (s - 1) (SPEC-GARAGE-UPGRADES)
       }
-      // Aftermarket wheels (List_Wheels.Mass vs stock wheel Mass).
       if (auto wit = eff.find("List_Wheels"); wit != eff.end() && wit->second > 0) {
         const int64_t stock_wid = key("Data_Car.StockWheelID");
-        if (stock_wid > 0 && wit->second != stock_wid) {
-          double stock_w_mass = 0.0, fit_w_mass = 0.0;
-          bool have_stock_w = false, have_fit_w = false;
-          {
-            Query q(db, "SELECT Mass FROM List_Wheels WHERE ID = ?");
-            q.bind(1, stock_wid);
-            if (q.step()) { stock_w_mass = q.d(0); have_stock_w = true; }
-          }
-          {
-            Query q(db, "SELECT Mass FROM List_Wheels WHERE ID = ?");
-            q.bind(1, wit->second);
-            if (q.step()) { fit_w_mass = q.d(0); have_fit_w = true; }
-          }
-          if (have_stock_w && have_fit_w) mass_diff += (fit_w_mass - stock_w_mass);
-        }
+        auto wheel_mass = [&](int64_t wid, double& out_m) {
+          Query q(db, "SELECT Mass FROM List_Wheels WHERE ID = ?");
+          q.bind(1, wid);
+          return q.step() ? (out_m = q.d(0), true) : false;
+        };
+        double stock_w_mass = 0.0, fit_w_mass = 0.0;
+        if (stock_wid > 0 && wit->second != stock_wid && wheel_mass(stock_wid, stock_w_mass) &&
+            wheel_mass(wit->second, fit_w_mass))
+          mass_diff += (fit_w_mass - stock_w_mass);
       }
       v["List_UpgradeCarBodyWeight.Mass"] = car.get("List_UpgradeCarBodyWeight.Mass", 0) + mass_diff;
       v["List_TorqueCurve.TorqueScale"] = car.get("List_TorqueCurve.TorqueScale", 1) * torque;
       v["List_UpgradeCarBodyWeight.CMBackFront"] = car.get("List_UpgradeCarBodyWeight.CMBackFront", 0.5) + share;
-      // CMHeightDiff is unused by the game (1.0 on all 623 rows,
-      // SPEC-GARAGE-UPGRADES); the product leaves the height as it is.
       v["List_UpgradeCarBodyWeight.CMHeight"] = car.get("List_UpgradeCarBodyWeight.CMHeight", 0) *
                                                car.get("List_UpgradeCarBodyChassisStiffness.CMHeightDiff", 1);
       for (const std::string a : {"Front", "Rear"}) {
         const std::string w = "List_UpgradeCarBodyTireWidth" + a + "." + a + "TireWidth";
         const std::string r = "List_UpgradeRimSize" + a + "." + a + "WheelDiameter";
-        if (eff.count("List_UpgradeCarBodyTireWidth" + a) && car.has(w)) v["Data_Car." + a + "TireWidthMM"] = car.get(w);
-        if (eff.count("List_UpgradeRimSize" + a) && car.has(r)) v["Data_Car." + a + "WheelDiameterIN"] = car.get(r);
+        const bool hw = eff.count("List_UpgradeCarBodyTireWidth" + a) && car.has(w);
+        const bool hr = eff.count("List_UpgradeRimSize" + a) && car.has(r);
+        if (!hw && !hr) continue;
+        const std::string pfx = "Data_Car." + a;
+        const double w0 = car.get(pfx + "TireWidthMM", 225.0), a0 = car.get(pfx + "TireAspect", 45.0);
+        const double r0 = car.get(pfx + "WheelDiameterIN", 17.0);
+        const double w1 = hw ? car.get(w) : w0, r1 = hr ? car.get(r) : r0;
+        const double h1 = std::max(0.02, w0 * a0 / 100000.0 + (r0 - r1) * 0.0127);
+        v[pfx + "TireWidthMM"] = w1;
+        v[pfx + "WheelDiameterIN"] = r1;
+        if (w1 > 1.0) v[pfx + "TireAspect"] = std::clamp(h1 * 100000.0 / w1, 15.0, 85.0);
       }
     }
     // Resolve List_AeroPhysics for the stock or fitted front bumper and rear wing

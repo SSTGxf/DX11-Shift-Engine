@@ -1220,19 +1220,19 @@ void Vehicle::shape_input(const Input& raw, double dt) {
   const bool rear_cs_angle = vl_cs.z > 2.0 && std::fabs(rear_slip_rad) > 4.0 * kPi / 180.0 &&
                              stick * rear_slip_rad > 0.0;
   const bool rear_cs = rear_cs_norm || rear_cs_angle;
+  const bool centered_straight = std::fabs(steer_angle_) <= kSteerDeadband && std::fabs(stick) <= 1e-6;
   const bool back_through_centre = (steer_angle_ > kSteerDeadband && stick <= 0.0) ||
-                                   (steer_angle_ < -kSteerDeadband && stick >= 0.0) ||
-                                   (std::fabs(steer_angle_) <= kSteerDeadband && std::fabs(stick) <= 1e-6);
+                                   (steer_angle_ < -kSteerDeadband && stick >= 0.0) || centered_straight;
   // The speed-sensitive branch needs 2 m/s forward, the stick on the side
   // the road wheels already point, and neither countersteer state.
   // Otherwise the target is the stick times the full lock.
   const bool narrow = vl_cs.z >= 2.0 && !front_cs && !rear_cs && !back_through_centre;
   const double surf_rate = std::clamp(surf_steer_rate_mult_, 0.35, 2.0);
   const double speed_scale = p_.steer_speed_scale;
-  // Smooth 50 ms blend on zero-crossing narrow/full lock transitions (instant
-  // full lock when actively counter-steering or standing still).
-  const double narrow_tgt = narrow ? 1.0 : 0.0;
-  if (front_cs || rear_cs || vl_cs.z < 2.0 || dt <= 0.0) {
+  // Keep narrowed lock armed when turning in or driving straight at speed so
+  // initial turn-in targets the speed-sensitive lock immediately.
+  const double narrow_tgt = (narrow || (centered_straight && vl_cs.z >= 2.0 && !front_cs && !rear_cs)) ? 1.0 : 0.0;
+  if (narrow || front_cs || rear_cs || vl_cs.z < 2.0 || dt <= 0.0) {
     pad_narrow_blend_ = narrow_tgt;
   } else {
     pad_narrow_blend_ += (narrow_tgt - pad_narrow_blend_) * std::min(1.0, dt / 0.05);
@@ -1840,7 +1840,7 @@ void Vehicle::update_gearbox(double dt) {
         break;
       }
       clutch_ = approach(clutch_, 1, 1 / p_.clutch_out_time, dt);
-      const double road_signed = out_rpm();
+      const double road_signed = gear_ > 0 ? std::max(out_rpm(), ref_wheel_omega() * ratio(gear_) * kRpm) : out_rpm();
       if (road_signed < 0.9 * idle) {
         if (shifting_mode == 0 && gear_ > 1) {
           const int best = auto_gear_for_speed();
@@ -1913,11 +1913,10 @@ void Vehicle::update_gearbox(double dt) {
             drive_pedal > 0.25 && (rpm_now >= p_.upshift_fraction * red || rev_cut_active_);
         if (pinned_at_redline) redline_pin_timer_ += dt;
         else redline_pin_timer_ = 0.0;
-        const bool redline_timeout_up = !ai_ && redline_pin_timer_ > 0.35;
+        const bool redline_timeout_up = !ai_ && redline_pin_timer_ > 2.5;
 
-        if (!shifted_down && gear_ >= 1 && gear_ < top && locked_ &&
-            brake_pedal < 0.04 && raw_.brake < 0.04 &&
-            (ai_ || (driven_grounded && avg_driven_slip <= 1.25) || redline_timeout_up)) {
+        if (!shifted_down && gear_ >= 1 && gear_ < top && locked_ && brake_pedal < 0.04 && raw_.brake < 0.04 &&
+            (ai_ || (driven_grounded && avg_driven_slip <= 1.0) || redline_timeout_up)) {
           const double dp = std::clamp(drive_pedal, 0.0, 1.0);
           const double up_at = lerp(0.56, p_.upshift_fraction, std::pow(dp, 0.75)) * red;
           const double next_rpm = road * ratio(gear_ + 1) / ratio(gear_);
@@ -1952,17 +1951,17 @@ void Vehicle::update_gearbox(double dt) {
       clutch_ = 0;
       if (state_time_ >= p_.gear_shift_time * damage_.shift_time_scale + damage_.shift_time_add + 0.35 * trans_damage_ - 1e-9) {
         gear_ = target_gear_;  // the gear number changes at the end
-        // Under heavy braking or WOT kickdown, skip intermediate gears if the car decelerated
-        // far enough during kClutchIn/kGearChange that a lower gear already sits safely in-band.
+        // Under WOT kickdown, skip intermediate gears when speed dropped into a lower band.
         if (shifting_mode == 0 && !ai_ && manual_hold_timer_ <= 0.0 && target_gear_ < gear_before_ && gear_ > 1 &&
-            (brake_pedal > 0.15 || drive_pedal > 0.85)) {
+            drive_pedal > 0.85 && brake_pedal <= 0.04) {
           const double lower_ref = ref_wheel_omega() * ratio(gear_ - 1) * kRpm;
           if (lower_ref < 0.72 * red) {
             const int best = std::min(gear_, auto_gear_for_speed());
             if (best < gear_) gear_ = target_gear_ = best;
           }
         }
-        if (shifting_mode == 0 && gear_ >= 1 && out_rpm() < 0.9 * idle) {
+        const double rolling_gc = std::max(out_rpm(), gear_ > 0 ? ref_wheel_omega() * ratio(gear_) * kRpm : 0.0);
+        if (shifting_mode == 0 && gear_ >= 1 && rolling_gc < 0.9 * idle) {
           if (gear_ > 1) {
             const int best = auto_gear_for_speed();
             if (best < gear_) gear_ = target_gear_ = gear_before_ = best;
@@ -1995,12 +1994,12 @@ void Vehicle::update_gearbox(double dt) {
         open();
         break;
       }
-      // Chain consecutive downshifts promptly during kClutchOut under braking or WOT kickdown
-      // instead of waiting out the full 0.30 s clutch-out in an overly tall gear.
+      // Under WOT kickdown, chain consecutive downshifts during kClutchOut; braking
+      // downshifts complete kClutchOut -> kEngaged sequentially before requesting the next gear.
       if (shifting_mode == 0 && !ai_ && manual_hold_timer_ <= 0.0 && gear_ > 1 && rev_matching_ &&
-          state_time_ >= 0.04) {
+          state_time_ >= 0.04 && drive_pedal > 0.85 && brake_pedal <= 0.04) {
         const double lower = out_rpm() * ratio(gear_ - 1) / ratio(gear_);
-        if ((brake_pedal > 0.10 && lower < 0.74 * red) || (drive_pedal > 0.85 && lower < 0.70 * red)) {
+        if (lower < 0.70 * red) {
           start_shift(gear_ - 1);
           break;
         }
@@ -2473,12 +2472,8 @@ void Vehicle::substep(double dt, const Ground& ground) {
         frac = 0.0;
         if (abs_on) abs_flag_ = true;
       } else if (abs_scale_[i] < 1.0) {
-        // Scale ABS pressure recovery smoothly by dt (tau ~ 0.04 s) so trail-braking
-        // ramps back progressively instead of snapping 0 -> 100% in a single substep.
-        const double inertia_ratio =
-            std::clamp((p.wheel_inertia / std::max(0.1, p.tyre_radius[i])) / 2.4516625, 0.5, 4.0);
-        const double rec_step = (inertia_ratio / 0.04) * dt;
-        abs_scale_[i] = std::min(1.0, abs_scale_[i] + rec_step);
+        const double rec = (p.wheel_inertia / std::max(0.1, p.tyre_radius[i])) / 2.4516625;
+        abs_scale_[i] = std::min(1.0, abs_scale_[i] + rec);
         frac *= abs_scale_[i];
       }
     } else {
@@ -2522,12 +2517,10 @@ void Vehicle::substep(double dt, const Ground& ground) {
     const double alpha = std::atan2(vy[i], denom) * 180 / kPi;
     double sx = sigma / sig_pk;
     const double sy = alpha / std::max(alpha_norm, 1e-3);
-    // SPEC-CAR-PHYSICS, RWD Launch Assist (EnableRWDLaunchAssist): damps
-    // longitudinal slip ratio on RWD rear wheels below 11 m/s when sx > 1.7.
-    if (!ai_ && p.enable_rwd_launch_assist && p.layout == CarParams::Layout::kRear && a == 1 &&
-        std::fabs(vx[i]) < 11.0 && sx > 1.7) {
-      const double launch_fade = 1.0 - ramp(std::fabs(vx[i]), 5.0, 11.0);
-      sx = 1.7 + (sx - 1.7) * lerp(1.0, 0.35, launch_fade);
+    // Optional RWD Launch Assist: damp forward-spin slip toward 1.7 over 5..11 m/s when straight.
+    if (!ai_ && p.enable_rwd_launch_assist && p.layout == CarParams::Layout::kRear && a == 1 && sx > 1.7 && omega > 0) {
+      const double sf = 1.0 - std::min(1.0, std::fabs(steer_angle_) / std::max(1e-3, p.max_steer));
+      sx = lerp(sx, 1.7, sf * ramp(length(vel_), 5.0, 11.0));
     }
     const double s = std::max(std::sqrt(sx * sx + sy * sy), 1e-4);
     // Each curve times its row's FrictionScale, blended by load, times the
@@ -2919,13 +2912,12 @@ void Vehicle::substep(double dt, const Ground& ground) {
       // friction forces' torque is the tyres' (the FrictionTorqueMod input).
       torque = torque + cross(contact[i] - pos_, normal[i] * w.load);
       tyre_torque = tyre_torque + cross(contact[i] - pos_, fwd[i] * fx + lat[i] * fy_new);
-      // Project the contact lever along ground surface normal[i] (not tilted
-      // body up) so the outer wheel's overturning roll arm stays bounded to
-      // lateral_roll_arm as the body tilts instead of exploding by +half_track*sin(phi)
-      // into positive-feedback rollover.
+      // Project the contact lever along ground normal[i] to keep pitch/roll arms bounded.
       const double below_n = dot(pos_ - contact[i], normal[i]);
-      if (p.longitudinal_pitch_arm > 0 && below_n > p.longitudinal_pitch_arm)
-        tyre_torque = tyre_torque + cross(normal[i] * (below_n - p.longitudinal_pitch_arm), fwd[i] * fx);
+      const double pitch_arm =
+          fx > 0.0 ? std::max(p.longitudinal_pitch_arm, 0.84 * com_local_.y) : p.longitudinal_pitch_arm;
+      if (p.longitudinal_pitch_arm > 0 && below_n > pitch_arm)
+        tyre_torque = tyre_torque + cross(normal[i] * (below_n - pitch_arm), fwd[i] * fx);
       if (p.lateral_roll_arm > 0 && below_n > p.lateral_roll_arm)
         tyre_torque = tyre_torque + cross(normal[i] * (below_n - p.lateral_roll_arm), lat[i] * fy_new);
     } else if (p.aero_drag_long > 0) {

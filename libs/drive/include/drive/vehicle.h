@@ -488,8 +488,8 @@ struct CarParams {
   double steer_cs_rear_slip = 50.0;
   // PhysicsSettings SteerFrictionClamp (built in 1.2, not in the shipped ini).
   double steer_friction_clamp = 1.2;
-  // RWD Launch Assist (PhysicsSettings.ini EnableRWDLaunchAssist).
-  bool enable_rwd_launch_assist = true;
+  // RWD Launch Assist (PhysicsSettings.ini EnableRWDLaunchAssist, off by default).
+  bool enable_rwd_launch_assist = false;
 
   // Aerodynamics (SPEC-CAR-PHYSICS, Aerodynamics): all force coefficients in
   // N/(m/s)^2 (DB kgf @ 150 mph x K_aero, K_aero = 9.80665 / 67.056^2).
