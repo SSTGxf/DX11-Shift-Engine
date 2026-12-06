@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import importlib.util
 import json
 import math
@@ -31,6 +32,7 @@ import statistics
 import struct
 import sys
 import tempfile
+import tomllib
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -536,6 +538,79 @@ def _ensure_png_for_ui_diff(src: Path, tmp_dir: Path) -> Path:
     return dst
 
 
+def load_ui_overrides(game: str, overrides_path: Path | None = None) -> list[dict[str, Any]]:
+    """Load intentional Shift enhancement overrides from `parity/<game>/ui_overrides.toml`."""
+    path = overrides_path if overrides_path is not None else (ROOT / "parity" / game / "ui_overrides.toml")
+    if not path.is_file():
+        return []
+    doc = tomllib.loads(path.read_text(encoding="utf-8"))
+    out: list[dict[str, Any]] = []
+    for item in doc.get("override", []):
+        if not isinstance(item, dict):
+            continue
+        mode = str(item.get("mode", "")).strip().lower()
+        shot = str(item.get("shot", "")).strip()
+        if mode not in ("exempt", "mask_regions", "relaxed_gate") or not shot:
+            continue
+        out.append(
+            {
+                "suite": str(item.get("suite", "ui")).strip().lower(),
+                "shot": shot,
+                "mode": mode,
+                "category": str(item.get("category", "shift_enhancement")),
+                "reason": str(item.get("reason", "")),
+                "ignore_rects": item.get("ignore_rects", []),
+                "min_ssim": float(item["min_ssim"]) if "min_ssim" in item else None,
+            }
+        )
+    return out
+
+
+def match_override(overrides: list[dict[str, Any]], suite: str, shot: str) -> dict[str, Any] | None:
+    shot_low = shot.lower()
+    for ov in overrides:
+        if ov["suite"] not in (suite, "all", "*"):
+            continue
+        if fnmatch.fnmatch(shot_low, ov["shot"].lower()):
+            return ov
+    return None
+
+
+def _build_override_mask_png(
+    w: int, h: int, ignore_rects: list[Any], base_mask_path: Path | None, out_path: Path
+) -> Path:
+    """Create a white=keep / black=ignore PNG mask combining optional base_mask and ignore_rects."""
+    if HAS_NUMPY:
+        if base_mask_path and base_mask_path.is_file():
+            mw, mh, m_arr = load_image_array(base_mask_path)
+            if (mw, mh) == (w, h):
+                keep = (m_arr[..., 0] >= 128.0).copy()
+            else:
+                keep = np.ones((h, w), dtype=bool)
+        else:
+            keep = np.ones((h, w), dtype=bool)
+        for rect in ignore_rects:
+            if not isinstance(rect, (list, tuple)) or len(rect) < 4:
+                continue
+            rx, ry, rw, rh = [float(v) for v in rect[:4]]
+            if 0.0 <= rx <= 1.0 and 0.0 <= ry <= 1.0 and 0.0 < rw <= 1.0 and 0.0 < rh <= 1.0:
+                x0, y0 = int(round(rx * w)), int(round(ry * h))
+                x1, y1 = int(round((rx + rw) * w)), int(round((ry + rh) * h))
+            else:
+                x0, y0 = int(round(rx)), int(round(ry))
+                x1, y1 = int(round(rx + rw)), int(round(ry + rh))
+            x0, x1 = max(0, min(w, x0)), max(0, min(w, x1))
+            y0, y1 = max(0, min(h, y0)), max(0, min(h, y1))
+            if x1 > x0 and y1 > y0:
+                keep[y0:y1, x0:x1] = False
+        rgb = np.zeros((h, w, 3), dtype=np.uint8)
+        rgb[keep] = (255, 255, 255)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(_encode_png_rgb_bytes(w, h, rgb.tobytes()))
+        return out_path
+    return base_mask_path if base_mask_path else out_path
+
+
 def run_ui_suite(
     game: str,
     odir: Path,
@@ -544,9 +619,12 @@ def run_ui_suite(
     oimgs: dict[str, Path],
     simgs: dict[str, Path],
     heatmaps_dir: Path | None,
+    overrides: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Delegate Pillar 5 UI scoring to `tools/ui-parity-diff.py` + optional `<shot>.ui.json` semantic diff."""
     ui_mod = _load_ui_diff_module()
+    ov_list = overrides if overrides is not None else load_ui_overrides(game)
+    ov_by_shot: dict[str, dict[str, Any]] = {}
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         screens_spec: list[dict[str, Any]] = []
@@ -564,6 +642,15 @@ def run_ui_suite(
                 if cand_mask.is_file():
                     mask_path = cand_mask
                     break
+
+            ov = match_override(ov_list, "ui", stem)
+            if ov is not None:
+                ov_by_shot[stem] = ov
+                if ov["mode"] == "mask_regions" and ov.get("ignore_rects"):
+                    ow, oh, _ = load_image_array(ref_png)
+                    mask_path = _build_override_mask_png(
+                        ow, oh, ov["ignore_rects"], mask_path, tmp / "masks" / f"{stem}.mask.png"
+                    )
 
             item: dict[str, Any] = {
                 "screen": stem,
@@ -592,11 +679,15 @@ def run_ui_suite(
         manifest_path.write_text(json.dumps({"screens": screens_spec}, indent=2), encoding="utf-8")
         batch = ui_mod.evaluate_batch_manifest(manifest_path, include_heatmap=False)
 
-    # Merge semantic tree results and save amplified heatmaps.
+    # Merge semantic tree results, apply intentional enhancement overrides, and save heatmaps.
     shots_out: list[dict[str, Any]] = []
+    gated_shots: list[dict[str, Any]] = []
+    exempt_shots: list[str] = []
+    overrides_applied: list[dict[str, Any]] = []
     sem_passes = True
     for entry in batch["screens"]:
         stem = entry["screen"]
+        ov = ov_by_shot.get(stem)
         # Normalize psnr_db key so consumers never hit KeyError.
         shot_rec: dict[str, Any] = {
             **entry,
@@ -605,9 +696,24 @@ def run_ui_suite(
         }
         if stem in sem_by_shot:
             shot_rec["ui_semantic"] = sem_by_shot[stem]
-            if not sem_by_shot[stem]["semantic_passed"]:
+            if not sem_by_shot[stem]["semantic_passed"] and not (ov and ov["mode"] == "exempt"):
                 shot_rec["passed"] = False
                 sem_passes = False
+        if ov is not None:
+            shot_rec["override"] = {
+                "mode": ov["mode"],
+                "category": ov["category"],
+                "reason": ov["reason"],
+            }
+            overrides_applied.append({"shot": stem, **shot_rec["override"]})
+            if ov["mode"] == "exempt":
+                shot_rec["exempt"] = True
+                shot_rec["passed"] = True
+                exempt_shots.append(stem)
+            elif ov["mode"] == "relaxed_gate" and ov.get("min_ssim") is not None:
+                shot_rec["passed"] = float(shot_rec.get("ssim", 0.0)) >= float(ov["min_ssim"])
+        if not shot_rec.get("exempt"):
+            gated_shots.append(shot_rec)
         if heatmaps_dir is not None and not entry.get("error"):
             try:
                 ow, oh, o_arr = load_image_array(oimgs[stem])
@@ -620,21 +726,26 @@ def run_ui_suite(
                 pass
         shots_out.append(shot_rec)
 
-    mean_ssim = float(batch["mean_ssim"])
-    min_ssim = float(batch["min_ssim"])
+    raw_mean_ssim = float(batch["mean_ssim"])
+    eval_pool = gated_shots if gated_shots else shots_out
+    mean_ssim = sum(float(s.get("ssim", 0.0)) for s in eval_pool) / max(1, len(eval_pool))
+    min_ssim = min(float(s.get("ssim", 0.0)) for s in eval_pool) if eval_pool else 0.0
     med_anchor = float(batch["median_anchor_px"])
     p95_anchor = float(batch["p95_anchor_px"])
-    mean_psnr = sum(s["psnr_db"] for s in shots_out) / max(1, len(shots_out))
+    mean_psnr = sum(s["psnr_db"] for s in eval_pool) / max(1, len(eval_pool))
 
-    # Overall UI score reflects masked SSIM and semantic penalties.
+    # Overall UI score reflects masked SSIM (respecting enhancement overrides) and semantic penalties.
     score_pct = round(max(0.0, min(100.0, mean_ssim * 100.0)), 2)
-    if sem_by_shot:
-        avg_text = sum(v["text_match_pct"] for v in sem_by_shot.values()) / len(sem_by_shot)
-        avg_slide = sum(v["bgf_slide_match_pct"] for v in sem_by_shot.values()) / len(sem_by_shot)
+    gated_sem = [sem_by_shot[s["shot"]] for s in eval_pool if s["shot"] in sem_by_shot]
+    if gated_sem:
+        avg_text = sum(v["text_match_pct"] for v in gated_sem) / len(gated_sem)
+        avg_slide = sum(v["bgf_slide_match_pct"] for v in gated_sem) / len(gated_sem)
         score_pct = round(0.75 * score_pct + 0.15 * avg_text + 0.10 * avg_slide, 2)
     else:
         avg_text = None
         avg_slide = None
+
+    batch_passed = all(bool(s.get("passed", False)) for s in eval_pool) and (mean_ssim >= 0.990 if gated_shots else True)
 
     return {
         "game": game,
@@ -643,14 +754,18 @@ def run_ui_suite(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "score_pct": score_pct,
         "mean_ssim": round(mean_ssim, 4),
+        "raw_mean_ssim": round(raw_mean_ssim, 4),
         "min_ssim": round(min_ssim, 4),
         "mean_psnr_db": round(mean_psnr, 2),
         "median_anchor_px": round(med_anchor, 3),
         "p95_anchor_px": round(p95_anchor, 3),
         "semantic_text_match_pct": round(avg_text, 2) if avg_text is not None else None,
         "bgf_slide_match_pct": round(avg_slide, 2) if avg_slide is not None else None,
-        "passed": bool(batch["passed"]) and sem_passes,
+        "overrides_applied": overrides_applied,
+        "exempt_shots": exempt_shots,
+        "passed": batch_passed and sem_passes,
         "shots_compared": len(shots_out),
+        "shots_gated": len(gated_shots),
         "shots": shots_out,
     }
 
@@ -777,10 +892,69 @@ def run_self_test() -> int:
         ui_bad = run_ui_suite("fh1", uo, us, ["pause"], {"pause": uo / "pause.png"}, {"pause": us / "pause.png"}, None)
         assert not ui_bad["passed"] and ui_bad["semantic_text_match_pct"] == 0.0 and ui_bad["median_anchor_px"] == 10.0, ui_bad
 
+        # 4. Enhancement overrides: `exempt` skips gate failure on redesigned settings screen while preserving raw SSIM,
+        #    and `mask_regions` masks ONLY the declared extra-button rect while still catching bugs outside it!
+        ov_o, ov_s = tmp / "ov_oracle", tmp / "ov_shift"
+        ov_o.mkdir()
+        ov_s.mkdir()
+        Image.fromarray(ref_img, "RGB").save(ov_o / "settings_gfx.png")
+        Image.fromarray(cand_corrupt, "RGB").save(ov_s / "settings_gfx.png")
+        Image.fromarray(ref_img, "RGB").save(ov_o / "pause_extra.png")
+        Image.fromarray(cand_corrupt, "RGB").save(ov_s / "pause_extra.png")
+        test_ovs = [
+            {
+                "suite": "ui",
+                "shot": "settings*",
+                "mode": "exempt",
+                "category": "shift_enhancement",
+                "reason": "Extended Shift graphics settings",
+                "ignore_rects": [],
+                "min_ssim": None,
+            },
+            {
+                "suite": "ui",
+                "shot": "pause_extra",
+                "mode": "mask_regions",
+                "category": "shift_enhancement",
+                "reason": "Extra Shift button at bottom-right",
+                "ignore_rects": [[1040, 620, 160, 60]],
+                "min_ssim": None,
+            },
+        ]
+        ui_ov = run_ui_suite(
+            "fh1",
+            ov_o,
+            ov_s,
+            ["pause_extra", "settings_gfx"],
+            {"pause_extra": ov_o / "pause_extra.png", "settings_gfx": ov_o / "settings_gfx.png"},
+            {"pause_extra": ov_s / "pause_extra.png", "settings_gfx": ov_s / "settings_gfx.png"},
+            None,
+            overrides=test_ovs,
+        )
+        assert ui_ov["passed"] and ui_ov["mean_ssim"] >= 0.999, ui_ov
+        assert ui_ov["exempt_shots"] == ["settings_gfx"] and len(ui_ov["overrides_applied"]) == 2, ui_ov
+
+        # Negative control on mask_regions: corrupting pixels OUTSIDE the ignored rect MUST still fail!
+        cand_outside = cand_corrupt.copy()
+        cand_outside[40:160, 40:260] = (255, 0, 255)
+        Image.fromarray(cand_outside, "RGB").save(ov_s / "pause_extra.png")
+        ui_ov_fail = run_ui_suite(
+            "fh1",
+            ov_o,
+            ov_s,
+            ["pause_extra"],
+            {"pause_extra": ov_o / "pause_extra.png"},
+            {"pause_extra": ov_s / "pause_extra.png"},
+            None,
+            overrides=test_ovs,
+        )
+        assert not ui_ov_fail["passed"] and ui_ov_fail["mean_ssim"] < 0.99, ui_ov_fail
+
     print(
         f"diff-visual self-test PASSED: 720p corrupted-HUD worst_tile_ssim={m_hud_unmasked['worst_tile_ssim']:.4f} "
         f"at ({wt['x']},{wt['y']}), masked_hud_ssim={m_hud_masked['ssim']:.4f}, "
-        f"dim_mismatch_psnr_db={m_mis['psnr_db']}, ui_suite_pass={ui_ok['score_pct']:.2f}%, ui_mutated_fail={ui_bad['passed']}"
+        f"dim_mismatch_psnr_db={m_mis['psnr_db']}, ui_suite_pass={ui_ok['score_pct']:.2f}%, "
+        f"ui_mutated_fail={ui_bad['passed']}, overrides_pass={ui_ov['passed']}, outside_mask_fail={ui_ov_fail['passed']}"
     )
     return 0
 
@@ -793,6 +967,7 @@ def main() -> None:
     parser.add_argument("--oracle-dir", default="")
     parser.add_argument("--shift-dir", default="")
     parser.add_argument("--heatmaps-dir", default="", help="Optional output folder for amplified diff heatmap PNGs")
+    parser.add_argument("--overrides", default="", help="Optional path to ui_overrides.toml")
     args = parser.parse_args()
 
     if args.self_test:
@@ -815,8 +990,10 @@ def main() -> None:
     except OSError:
         heatmaps_dir = None
 
+    overrides = load_ui_overrides(args.game, Path(args.overrides) if args.overrides else None)
+
     if args.suite == "ui":
-        report = run_ui_suite(args.game, odir, sdir, common, oimgs, simgs, heatmaps_dir)
+        report = run_ui_suite(args.game, odir, sdir, common, oimgs, simgs, heatmaps_dir, overrides=overrides)
         out_name = "ui_parity.json"
     else:
         shots = []
