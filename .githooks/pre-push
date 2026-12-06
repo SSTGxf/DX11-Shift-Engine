@@ -1,0 +1,18 @@
+#!/usr/bin/env sh
+# Pre-push full-repo code quality & baseline anti-tamper gate for shift-engine.
+set -eu
+
+if command -v python3 >/dev/null 2>&1; then
+  PY=python3
+elif command -v python >/dev/null 2>&1; then
+  PY=python
+else
+  echo "pre-push: ERROR: python3/python not found in PATH." >&2
+  exit 1
+fi
+
+if git rev-parse --verify --quiet "@{upstream}" >/dev/null 2>&1; then
+  "$PY" tools/check-code-quality.py --ci --verify-baseline "@{upstream}"
+else
+  "$PY" tools/check-code-quality.py --ci
+fi

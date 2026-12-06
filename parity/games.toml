@@ -1,0 +1,82 @@
+# Shift Parity Verification Architecture (SPVA) — Multi-Game Registry
+#
+# All copyrighted assets, decompiled C++ dumps, Ghidra projects, and golden
+# oracle captures live strictly under gitignored `.local/truth/<game>/`.
+
+[weights]
+p1_coverage = 0.15
+p2_code_trace = 0.15
+p3_physics_gameplay = 0.25
+p4_visual_render = 0.20
+p5_ui_ux = 0.15
+p6_audio_mix = 0.10
+
+[gates]
+p1_coverage = 100.0
+p2_code_trace = 99.0
+p3_physics_gameplay = 99.5
+p4_visual_ssim = 0.960
+p5_ui_mean_ssim = 0.990
+p5_ui_min_ssim = 0.975
+p5_ui_median_anchor_px = 1.0
+p6_audio_lufs_delta_db = 1.5
+
+[games.fh1]
+name = "Forza Horizon (2012)"
+title_id = "4D5309C9"
+oracle_kind = "recomp"
+oracle_repo = "C:/Users/neri/code/horizon1-recomp"
+oracle_runner = "C:/Users/neri/code/horizon1-recomp/tools/run-fh1-render-test.py"
+oracle_build_dir = "C:/Users/neri/code/shift-engine/.local/truth/fh1/oracle-bin"
+ghidra_tools_dir = "C:/Users/neri/code/horizon1-recomp/.local/re/tools"
+ghidra_project_dir = "%LOCALAPPDATA%/PinyonRE/ghidra"
+ghidra_project_name = "fh1"
+ghidra_program = "default.xex"
+ghidra_tu_project_dir = "%LOCALAPPDATA%/PinyonRE/ghidra-tu4"
+ghidra_tu_project_name = "fh1_tu4"
+ghidra_tu_program = "default.bin"
+ghidra_tu_binary = "C:/Users/neri/code/horizon1-recomp/.local/game/tu4-inspect/default.bin"
+ghidra_classes_json = "C:/Users/neri/code/horizon1-recomp/.local/generated/default/classes.json"
+ghidra_base_to_tu_map = "C:/Users/neri/code/horizon1-recomp/config/mod/fh1-offsets-v4.toml"
+ghidra_base_to_tu_func_map = "C:/Users/neri/code/horizon1-recomp/.local/game/tu4-inspect/function-map.json"
+disc_media_dir = "C:/Users/neri/code/horizon1-recomp/.local/game/base/media"
+tu_media_dir = "C:/Users/neri/code/horizon1-recomp/.local/re/cars/v4media"
+state_root = "C:/Users/neri/code/shift-engine/out/state-copy"
+rom_dir = "E:/roms/xbox360"
+engine_code_roots = ["apps/carview", "games/fh1", "libs"]
+
+[games.fh2]
+name = "Forza Horizon 2 (Xbox 360)"
+title_id = "4D530AA4"
+oracle_kind = "recomp"
+oracle_repo = "C:/Users/neri/code/lavender-shift"
+ghidra_tools_dir = "C:/Users/neri/code/horizon1-recomp/.local/re/tools"
+ghidra_project_dir = "%LOCALAPPDATA%/PinyonRE/ghidra-fh2"
+ghidra_project_name = "fh2"
+ghidra_program = "default.xex"
+rom_dir = "E:/roms/xbox360"
+engine_code_roots = ["apps/carview", "games/fh2", "libs"]
+
+[games.fm3]
+name = "Forza Motorsport 3"
+title_id = "4D53084D"
+oracle_kind = "recomp"
+oracle_repo = "C:/Users/neri/code/cobalt-shift"
+ghidra_tools_dir = "C:/Users/neri/code/horizon1-recomp/.local/re/tools"
+ghidra_project_dir = "%LOCALAPPDATA%/PinyonRE/ghidra-fm3"
+ghidra_project_name = "fm3"
+ghidra_program = "default.xex"
+rom_dir = "E:/roms/xbox360"
+engine_code_roots = ["apps/carview", "games/fm3", "libs"]
+
+[games.fm4]
+name = "Forza Motorsport 4"
+title_id = "4D530910"
+oracle_kind = "xenia"
+oracle_repo = ""
+ghidra_tools_dir = "C:/Users/neri/code/horizon1-recomp/.local/re/tools"
+ghidra_project_dir = "%LOCALAPPDATA%/PinyonRE/ghidra-fm4"
+ghidra_project_name = "fm4"
+ghidra_program = "default.xex"
+rom_dir = "E:/roms/xbox360"
+engine_code_roots = ["apps/carview", "games/fm4", "libs"]

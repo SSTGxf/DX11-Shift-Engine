@@ -1,0 +1,23 @@
+# Proven-unused or deliberately out-of-scope retail assets/tags/scenes for FH1.
+# Every entry here MUST state how it was verified against retail TU4 / decomp
+# so Pillar 1 distinguishes real gaps from unused retail leftovers.
+#
+# Note: FM4 / Kinect / Natal / Autovista / Demo / Debug UI4 scenes with 0 XML
+# and 0 XEX string references are automatically classified as `dead_on_disc`
+# by `tools/parity/setup-truth.py`.
+
+[ui4_scenes]
+# Confirmed 0 callers in TU4 gamemodes/*.xml & BSG/BGF inspection:
+h_car_challenge_screen = "Unused legacy 2-list hub layout in TU4; superseded by H_CAR_CHALLENGE_HUB in car_challenge_menus.xml"
+h_post_race_rally_finished = "Unused duplicate of H_POST_RACE_FINISHED; CShowPostRaceFinishPositionScreen binds H_POST_RACE_FINISHED"
+h_horizon_rally_champion = "Unused duplicate of H_HORIZON_CHAMPION; RallyChampionSequence binds H_HORIZON_CHAMPION"
+h_rally_event_summary = "Defined in ui_show_screens.xml but has 0 callers; career_event_activations.xml routes straight to H_RALLY_HUB"
+
+[xml_attributes]
+max_grad = "Retail typo for max_grade in one 1000 Club XML; ignored per SPEC-V4-CONTENT"
+"xmlns:xs" = "XML namespace declaration in carchallenges_*.xml"
+"xmlns:xsi" = "XML schema instance namespace declaration"
+"xsi:noNamespaceSchemaLocation" = "XML schema validation hint attribute"
+
+[db_tables]
+# Tables proven unused or Xbox-Live-only (binary-checked against XEX strings_xrefs) can be listed here.

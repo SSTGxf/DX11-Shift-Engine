@@ -1,0 +1,154 @@
+# SPVA Pillar 2 — FH1 Decompiled Retail Function -> Shift Engine Traceability Matrix
+#
+# Every [[function]] MUST specify:
+#   - valid hex `base_addr` ("0x82......") and/or `tu_addr` ("0x82......")
+#   - an existing `engine_file` verified on disk
+#   - `status`: verified_1to1 | enhanced | partial | missing
+#
+# Pillar 2 denominator in `tools/parity/scorecard.py` is derived from the full
+# retail function inventory (horizon1-recomp findings + fh1-symbols + genuinely
+# named Ghidra functions), NEVER `len(code_map.toml)`.
+
+[[function]]
+subsystem = "1000_club"
+retail_symbol = "CarChallengeCompletion_Commit"
+tu_addr = "0x829490D8"
+engine_file = "libs/freeroam/src/club.cpp"
+engine_symbol = "freeroam::club::Run::step"
+status = "verified_1to1"
+notes = "TU4-only v4 sub_829490D8 / sub_82947DF8: all 22 condition tags, 1,145/1,145 XMLs, reverse traps, exact-grade skills, save_progress inheritance"
+
+[[function]]
+subsystem = "1000_club"
+retail_symbol = "CarChallengePauseGate_Check"
+tu_addr = "0x827EAC98"
+engine_file = "games/fh1/gameplay/club_screens.cpp"
+engine_symbol = "carview::draw_club_hud"
+status = "verified_1to1"
+notes = "TU4-only v4 sub_827EAC98 / sub_82753478: 947_HUD HUDCarChallengeItem1..6, ACTIVATING/COMPLETING/FAIL BGF slides, DisplayMode TIMER/NOTIMER"
+
+[[function]]
+subsystem = "rally"
+retail_symbol = "RallyCoDriver_StageProgress"
+tu_addr = "0x82595B60"
+engine_file = "libs/race/src/rally_codriver.cpp"
+engine_symbol = "race::RallyPaceNoteTracker::observe"
+status = "verified_1to1"
+notes = "TU4-only v4 sub_82595B60: supersede on new gate, all 25 distance modifiers, hazard/finish chips, 947_HUD HUDCoDriver 2-slot arrows"
+
+[[function]]
+subsystem = "rally"
+retail_symbol = "HUDHiddenFlag_And_SplitTime"
+base_addr = "0x826BEC10"
+tu_addr = "0x8276ADD8"
+engine_file = "apps/carview/hud_screen.cpp"
+engine_symbol = "carview::draw_hud_rally_split_time"
+status = "verified_1to1"
+notes = "Base sub_826BEC10 -> v4 sub_8276ADD8: 947_HUD RallySplitTime, CPULine vs PlayerLine, UP/DOWN/STAY 4-cell icons, nohud gate"
+
+[[function]]
+subsystem = "rally"
+retail_symbol = "RallyChampionship_StageProgress"
+tu_addr = "0x82587B40"
+engine_file = "libs/race/src/rally_championship.cpp"
+engine_symbol = "race::RallyChampionshipSession::finalize"
+status = "verified_1to1"
+notes = "TU4-only v4 sub_82587B40: 50-driver field, 4-stage cumulative standings, rollback_last_stage, Champion/Ach 209, TimeOfDayStart/End"
+
+[[function]]
+subsystem = "physics"
+retail_symbol = "VehiclePhysics_StepBody"
+base_addr = "0x82D46EF8"
+tu_addr = "0x82E08FF8"
+engine_file = "libs/drive/src/vehicle.cpp"
+engine_symbol = "drive::Vehicle::step"
+status = "partial"
+notes = "Base sub_82D46EF8 -> v4 sub_82E08FF8 (per-body physics step); pending Pillar 3 60Hz lockstep diff across all 10 canonical maneuvers"
+
+[[function]]
+subsystem = "physics"
+retail_symbol = "VehiclePhysics_Substep360Hz"
+base_addr = "0x82D3A528"
+tu_addr = "0x82DFC608"
+engine_file = "libs/drive/src/vehicle.cpp"
+engine_symbol = "drive::Vehicle::step_substep"
+status = "partial"
+notes = "Base sub_82D3A528 -> v4 sub_82DFC608 (~360 Hz physics substep loop)"
+
+[[function]]
+subsystem = "physics"
+retail_symbol = "TyreForce_Construct"
+base_addr = "0x82D2F348"
+tu_addr = "0x82DF1478"
+engine_file = "libs/drive/src/vehicle.cpp"
+engine_symbol = "drive::Vehicle::compute_tire_forces"
+status = "partial"
+notes = "Base sub_82D2F348 -> v4 sub_82DF1478 (tyre force construction)"
+
+[[function]]
+subsystem = "cutscenes"
+retail_symbol = "CUI4AnimatedCamera_Update"
+base_addr = "0x82649960"
+tu_addr = "0x826F2968"
+engine_file = "libs/cutscene/src/cutscene.cpp"
+engine_symbol = "cutscene::CutscenePlayer::update"
+status = "partial"
+notes = "Base sub_82649960 -> v4 0x826F2968; pending Pillar 4 frame-locked cutscene camera & culling parity audit"
+
+[[function]]
+subsystem = "render_cars"
+retail_symbol = "CarMaterialShader_ConstBlock"
+base_addr = "0x82435E78"
+tu_addr = "0x82465E28"
+engine_file = "apps/carview/shaders/showroom_frag.glsl"
+engine_symbol = "showroom_frag"
+status = "enhanced"
+notes = "Base sub_82435E78 -> v4 sub_82465E28 (per-object shader constant block); pending Pillar 4 Delta-E/RenderDoc sweep"
+
+[[function]]
+subsystem = "audio"
+retail_symbol = "AudioMixer_ApplySnapshot"
+base_addr = "0x82BB5570"
+engine_file = "libs/audio/src/snapshots.cpp"
+engine_symbol = "audio::SnapshotMixer"
+status = "partial"
+notes = "Base sub_82BB5570 (mixer snapshots multiply across categories); pending Pillar 6 headless LUFS/bus delta measurement"
+
+[[function]]
+subsystem = "audio"
+retail_symbol = "CAudioEngine_Update"
+base_addr = "0x82BB5918"
+tu_addr = "0x82C74230"
+engine_file = "libs/audio/src/audio_engine.cpp"
+engine_symbol = "audio::AudioEngine::update"
+status = "partial"
+notes = "Base sub_82BB5918 -> v4 sub_82C74230 (main audio engine frame tick)"
+
+[[function]]
+subsystem = "freeroam"
+retail_symbol = "CActivityFlyers_Smash"
+base_addr = "0x828C0C80"
+tu_addr = "0x82972A38"
+engine_file = "libs/freeroam/src/collectibles.cpp"
+engine_symbol = "freeroam::Collectibles::smash_flyer"
+status = "verified_1to1"
+notes = "fh1-symbols flyer.smash base 0x828C0C80 -> v4 0x82972A38"
+
+[[function]]
+subsystem = "freeroam"
+retail_symbol = "FastTravel_Enabled"
+base_addr = "0x82613E28"
+engine_file = "libs/freeroam/src/fast_travel.cpp"
+engine_symbol = "freeroam::FastTravel::can_travel"
+status = "verified_1to1"
+notes = "fh1-symbols fast_travel.enabled base 0x82613E28"
+
+[[function]]
+subsystem = "saves"
+retail_symbol = "SaveProfile_BeforeEncrypt"
+base_addr = "0x82C666D0"
+tu_addr = "0x82D272B0"
+engine_file = "libs/profile/src/profile.cpp"
+engine_symbol = "profile::Profile::save"
+status = "partial"
+notes = "fh1-symbols save.before_encrypt base 0x82C666D0 -> v4 0x82D272B0; pending Pillar 3 diff-gameplay.py verification"

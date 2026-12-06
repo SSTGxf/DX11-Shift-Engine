@@ -1,0 +1,20 @@
+{
+  "game": "fh1",
+  "status": "measured",
+  "generated_at": "2026-12-06T00:51:07.404842+00:00",
+  "score_pct": 50.92,
+  "profile": {
+    "mode": "json_summary_vs_binary_oracle",
+    "oracle_fields_total": 217,
+    "exported_checks": 4,
+    "exported_matched": 4,
+    "scalar_match_pct": 100.0,
+    "binary_coverage_pct": 1.84,
+    "fields_total": 217,
+    "fields_matched": 4,
+    "fields_diff": 213,
+    "score_pct": 50.92,
+    "diffs": []
+  },
+  "database": null
+}

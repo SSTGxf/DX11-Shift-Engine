@@ -1,0 +1,35 @@
+---
+Checks: >
+  -*,
+  bugprone-argument-comment,
+  bugprone-assert-side-effect,
+  bugprone-dangling-handle,
+  bugprone-forwarding-reference-overload,
+  bugprone-infinite-loop,
+  bugprone-macro-parentheses,
+  bugprone-misplaced-widening-cast,
+  bugprone-move-forwarding-reference,
+  bugprone-sizeof-expression,
+  bugprone-string-constructor,
+  bugprone-unused-raii,
+  bugprone-use-after-move,
+  cppcoreguidelines-slicing,
+  misc-redundant-expression,
+  misc-unused-alias-decls,
+  performance-faster-string-find,
+  performance-for-range-copy,
+  performance-implicit-conversion-in-loop,
+  performance-inefficient-vector-operation,
+  performance-move-const-arg,
+  performance-no-automatic-move,
+  performance-trivially-destructible,
+  performance-unnecessary-copy-initialization,
+  performance-unnecessary-value-param,
+  readability-misleading-indentation
+WarningsAsErrors: '*'
+HeaderFilterRegex: '^(apps|games|libs)/'
+FormatStyle: none
+CheckOptions:
+  - key: bugprone-dangling-handle.HandleClasses
+    value: 'std::basic_string_view;std::span'
+...

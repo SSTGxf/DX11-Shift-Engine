@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+"""SPVA Pillar 6 — Headless Audio, BS.1770-4 LUFS, Stereo & Spectral Parity Diff.
+
+Compares matched `.wav` captures (16-bit PCM, 24-bit PCM, or 32-bit IEEE float)
+from Oracle (recomp / Xenia) and Shift Engine (`carview --audio-out <wav> --parity-retail`),
+measuring:
+  - ITU-R BS.1770-4 K-weighted gated loudness delta (LUFS)
+  - Stereo L/R balance delta (dB), inter-channel L-R cross-correlation delta, and
+    per-channel phase correlation (catches swapped L/R panning & phase inversion)
+  - 3-band spectral energy delta (Low 20-250 Hz, Mid 250-4000 Hz, High 4-16 kHz)
+  - First-onset cue timing delta (ms) — missing or spurious cues hard-fail (0% onset)
+  - Explicit sample-rate mismatch handling (linear resample or fail under --strict-sample-rate)
+  - Writes `parity/<game>/audio_parity.json` for `tools/parity/scorecard.py`
+
+Usage:
+  python tools/parity/diff-audio.py --game fh1 --oracle-dir <dirA> --shift-dir <dirB>
+  python tools/parity/diff-audio.py --self-test
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import struct
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np  # type: ignore
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Standard PCM / IEEE Float GUIDs for WAVE_FORMAT_EXTENSIBLE (0xFFFE).
+_GUID_PCM = bytes.fromhex("0100000000001000800000aa00389b71")
+_GUID_IEEE_FLOAT = bytes.fromhex("0300000000001000800000aa00389b71")
+
+
+class AudioValidationError(ValueError):
+    """Raised when WAV decoding or sample-rate validation fails."""
+
+
+def read_wav_multichannel(path: Path) -> tuple[int, np.ndarray]:
+    """Read 16-bit PCM, 24-bit PCM, or 32-bit IEEE float WAV -> `(sample_rate, float64[frames, channels])`."""
+    raw = path.read_bytes()
+    if len(raw) < 12 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        raise AudioValidationError(f"Not a RIFF/WAVE file: {path}")
+
+    pos = 12
+    fmt_tag: int | None = None
+    channels = 0
+    sample_rate = 0
+    bits_per_sample = 0
+    data_bytes: bytes | None = None
+
+    while pos + 8 <= len(raw):
+        cid = raw[pos : pos + 4]
+        csize = struct.unpack_from("<I", raw, pos + 4)[0]
+        cstart = pos + 8
+        cend = min(len(raw), cstart + csize)
+        if cid == b"fmt ":
+            if cend - cstart < 16:
+                raise AudioValidationError(f"Truncated fmt chunk in {path}")
+            fmt_tag, channels, sample_rate, _byte_rate, _block_align, bits_per_sample = struct.unpack_from(
+                "<HHIIHH", raw, cstart
+            )
+            if fmt_tag == 0xFFFE and cend - cstart >= 40:
+                sub_guid = raw[cstart + 24 : cstart + 40]
+                if sub_guid == _GUID_PCM:
+                    fmt_tag = 1
+                elif sub_guid == _GUID_IEEE_FLOAT:
+                    fmt_tag = 3
+        elif cid == b"data":
+            data_bytes = raw[cstart:cend]
+        pos = cstart + csize + (csize & 1)
+
+    if fmt_tag is None or data_bytes is None or channels <= 0 or sample_rate <= 0:
+        raise AudioValidationError(f"Missing fmt or data chunk in {path}")
+
+    if fmt_tag == 1 and bits_per_sample == 16:
+        n_samp = len(data_bytes) // 2
+        arr = np.frombuffer(data_bytes[: n_samp * 2], dtype="<i2").astype(np.float64) / 32768.0
+    elif fmt_tag == 1 and bits_per_sample == 24:
+        n_samp = len(data_bytes) // 3
+        b = np.frombuffer(data_bytes[: n_samp * 3], dtype=np.uint8).reshape((n_samp, 3))
+        vals = b[:, 0].astype(np.int32) | (b[:, 1].astype(np.int32) << 8) | (b[:, 2].astype(np.int32) << 16)
+        vals = np.where(vals & 0x800000, vals - 0x1000000, vals)
+        arr = vals.astype(np.float64) / 8388608.0
+    elif fmt_tag == 1 and bits_per_sample == 32:
+        n_samp = len(data_bytes) // 4
+        arr = np.frombuffer(data_bytes[: n_samp * 4], dtype="<i4").astype(np.float64) / 2147483648.0
+    elif fmt_tag == 3 and bits_per_sample == 32:
+        n_samp = len(data_bytes) // 4
+        arr = np.frombuffer(data_bytes[: n_samp * 4], dtype="<f4").astype(np.float64)
+    else:
+        raise AudioValidationError(f"Unsupported WAV format tag={fmt_tag} bits={bits_per_sample}: {path}")
+
+    n_frames = len(arr) // channels
+    if n_frames == 0:
+        raise AudioValidationError(f"WAV contains 0 frames: {path}")
+    return sample_rate, arr[: n_frames * channels].reshape((n_frames, channels))
+
+
+def write_wav_multichannel(path: Path, sr: int, data: np.ndarray, bit_depth: int = 16, ieee_float: bool = False) -> None:
+    """Write 16-bit PCM, 24-bit PCM, or 32-bit float WAV (used by self-tests)."""
+    arr = np.asarray(data, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr[:, None]
+    n_frames, ch = arr.shape
+    if ieee_float:
+        fmt_tag = 3
+        bits = 32
+        payload = np.clip(arr, -1.0, 1.0).astype("<f4").tobytes()
+    elif bit_depth == 24:
+        fmt_tag = 1
+        bits = 24
+        scaled = np.clip(np.round(arr * 8388607.0), -8388608, 8388607).astype(np.int32).ravel()
+        u = np.where(scaled < 0, scaled + 0x1000000, scaled)
+        b = np.empty((u.size, 3), dtype=np.uint8)
+        b[:, 0] = u & 0xFF
+        b[:, 1] = (u >> 8) & 0xFF
+        b[:, 2] = (u >> 16) & 0xFF
+        payload = b.tobytes()
+    else:
+        fmt_tag = 1
+        bits = 16
+        payload = np.clip(np.round(arr * 32767.0), -32768, 32767).astype("<i2").tobytes()
+
+    block_align = ch * (bits // 8)
+    byte_rate = sr * block_align
+    fmt_chunk = struct.pack("<4sIHHIIHH", b"fmt ", 16, fmt_tag, ch, sr, byte_rate, block_align, bits)
+    data_chunk = struct.pack("<4sI", b"data", len(payload)) + payload
+    riff = struct.pack("<4sI4s", b"RIFF", 4 + len(fmt_chunk) + len(data_chunk), b"WAVE")
+    path.write_bytes(riff + fmt_chunk + data_chunk)
+
+
+def resample_linear(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
+    """Linearly resample `(frames, channels)` from `src_sr` to `dst_sr`."""
+    if src_sr == dst_sr:
+        return samples
+    src_n, ch = samples.shape
+    dst_n = max(1, int(round(src_n * (dst_sr / float(src_sr)))))
+    src_t = np.arange(src_n, dtype=np.float64)
+    dst_t = np.linspace(0.0, max(0.0, src_n - 1.0), dst_n, dtype=np.float64)
+    out = np.empty((dst_n, ch), dtype=np.float64)
+    for c in range(ch):
+        out[:, c] = np.interp(dst_t, src_t, samples[:, c])
+    return out
+
+
+def _k_weighting_biquads(sr: int) -> tuple[tuple[float, float, float, float, float], tuple[float, float, float, float, float]]:
+    """ITU-R BS.1770-4 Stage 1 (pre-filter high-shelf) & Stage 2 (RLB high-pass) biquad coeffs for any `sr`."""
+    if sr == 48000:
+        # Exact published BS.1770-4 coefficients at 48 kHz.
+        s1 = (1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585)
+        s2 = (1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621)
+        return s1, s2
+
+    # Analytical bilinear transform of BS.1770-4 analog prototypes (Brecht De Man / pyloudnorm standard).
+    db = 3.999843853973347
+    f0 = 1681.974450955533
+    Q = 0.7071752369554196
+    K = math.tan(math.pi * f0 / sr)
+    Vh = 10.0 ** (db / 20.0)
+    Vb = Vh ** 0.4996667741545416
+    a0 = 1.0 + K / Q + K * K
+    b0 = (Vh + Vb * K / Q + K * K) / a0
+    b1 = 2.0 * (K * K - Vh) / a0
+    b2 = (Vh - Vb * K / Q + K * K) / a0
+    a1 = 2.0 * (K * K - 1.0) / a0
+    a2 = (1.0 - K / Q + K * K) / a0
+    s1 = (b0, b1, b2, a1, a2)
+
+    f0_hp = 38.13547087602444
+    Q_hp = 0.5003270373238773
+    K2 = math.tan(math.pi * f0_hp / sr)
+    a0_2 = 1.0 + K2 / Q_hp + K2 * K2
+    s2 = (
+        1.0 / a0_2,
+        -2.0 / a0_2,
+        1.0 / a0_2,
+        2.0 * (K2 * K2 - 1.0) / a0_2,
+        (1.0 - K2 / Q_hp + K2 * K2) / a0_2,
+    )
+    return s1, s2
+
+
+def _apply_biquad(x: np.ndarray, coeffs: tuple[float, float, float, float, float]) -> np.ndarray:
+    """Direct Form II Transposed IIR biquad filter over 1D float64 array."""
+    b0, b1, b2, a1, a2 = coeffs
+    y = np.empty_like(x)
+    z1 = 0.0
+    z2 = 0.0
+    # Tight loop over Python float scalars is fast enough for short clips; chunk-free & exact.
+    for i, xi in enumerate(x.tolist()):
+        yi = b0 * xi + z1
+        z1 = b1 * xi - a1 * yi + z2
+        z2 = b2 * xi - a2 * yi
+        y[i] = yi
+    return y
+
+
+def integrated_lufs(sr: int, samples: np.ndarray) -> float:
+    """Compute ITU-R BS.1770-4 K-weighted gated integrated loudness (LUFS)."""
+    n_frames, ch = samples.shape
+    if n_frames == 0:
+        return -96.0
+
+    s1, s2 = _k_weighting_biquads(sr)
+    # Channel weights per BS.1770-4 (L, R, C = 1.0; Ls, Rs = 1.41; LFE = 0.0).
+    weights = [1.0] * ch
+    if ch >= 6:
+        weights[3] = 0.0
+        weights[4] = 1.41
+        weights[5] = 1.41
+
+    kw = np.empty_like(samples)
+    for c in range(ch):
+        kw[:, c] = _apply_biquad(_apply_biquad(samples[:, c], s1), s2)
+
+    win = max(1, int(round(0.400 * sr)))
+    hop = max(1, int(round(0.100 * sr)))
+
+    if n_frames < win:
+        # Short clip fallback: single block over available audio.
+        energy = sum(weights[c] * float(np.mean(kw[:, c] ** 2)) for c in range(ch))
+        return -96.0 if energy < 1e-12 else (-0.691 + 10.0 * math.log10(energy))
+
+    block_energies: list[float] = []
+    for start in range(0, n_frames - win + 1, hop):
+        seg = kw[start : start + win]
+        e = sum(weights[c] * float(np.mean(seg[:, c] ** 2)) for c in range(ch))
+        block_energies.append(e)
+
+    # Stage 1: Absolute gate at -70.0 LUFS
+    abs_gated = [e for e in block_energies if e > 1e-12 and (-0.691 + 10.0 * math.log10(e)) > -70.0]
+    if not abs_gated:
+        return -96.0
+    l_ungated = -0.691 + 10.0 * math.log10(sum(abs_gated) / len(abs_gated))
+
+    # Stage 2: Relative gate at L_ungated - 10.0 LU
+    rel_thresh = l_ungated - 10.0
+    rel_gated = [e for e in abs_gated if (-0.691 + 10.0 * math.log10(e)) > rel_thresh]
+    if not rel_gated:
+        return -96.0
+    return -0.691 + 10.0 * math.log10(sum(rel_gated) / len(rel_gated))
+
+
+def rms_db_1d(x: np.ndarray) -> float:
+    if x.size == 0:
+        return -96.0
+    m = float(np.mean(x * x))
+    return -96.0 if m < 1e-12 else 10.0 * math.log10(m)
+
+
+def peak_db(samples: np.ndarray) -> float:
+    p = float(np.max(np.abs(samples))) if samples.size else 0.0
+    return -96.0 if p < 1e-6 else 20.0 * math.log10(p)
+
+
+def onset_ms(sr: int, samples: np.ndarray, thresh: float = 0.01) -> float:
+    mag = np.max(np.abs(samples), axis=1)
+    hits = np.flatnonzero(mag >= thresh)
+    if hits.size == 0:
+        return -1.0
+    return 1000.0 * float(hits[0]) / float(sr)
+
+
+def envelope_corr(sr: int, a: np.ndarray, b: np.ndarray, win_ms: int = 20) -> float:
+    win = max(1, int(sr * win_ms / 1000))
+    n = min(a.shape[0], b.shape[0]) // win
+    if n < 2:
+        return 1.0
+    ma = np.mean(a[: n * win], axis=1).reshape((n, win))
+    mb = np.mean(b[: n * win], axis=1).reshape((n, win))
+    ea = np.sqrt(np.mean(ma * ma, axis=1))
+    eb = np.sqrt(np.mean(mb * mb, axis=1))
+    da = ea - np.mean(ea)
+    db = eb - np.mean(eb)
+    den = float(np.sqrt(np.sum(da * da) * np.sum(db * db)))
+    if den < 1e-12:
+        # Both constant envelopes (e.g. steady sine or silence): compare level closeness instead of returning 1.0 blindly.
+        ra, rb = rms_db_1d(ma.ravel()), rms_db_1d(mb.ravel())
+        return 1.0 if abs(ra - rb) < 1.5 else 0.0
+    return float(max(0.0, min(1.0, float(np.sum(da * db)) / den)))
+
+
+def _norm_corr_1d(x: np.ndarray, y: np.ndarray) -> float:
+    n = min(x.size, y.size)
+    if n == 0:
+        return 0.0
+    a = x[:n] - np.mean(x[:n])
+    b = y[:n] - np.mean(y[:n])
+    den = float(np.sqrt(np.sum(a * a) * np.sum(b * b)))
+    if den < 1e-12:
+        return 1.0 if (np.max(np.abs(x[:n])) < 1e-5 and np.max(np.abs(y[:n])) < 1e-5) else 0.0
+    return float(max(-1.0, min(1.0, float(np.sum(a * b)) / den)))
+
+
+def stereo_metrics(a: np.ndarray, b: np.ndarray) -> dict[str, Any]:
+    """Preserve stereo channels: measure L/R balance delta, inter-channel L-R corr delta, and per-channel phase corr."""
+    ch_a, ch_b = a.shape[1], b.shape[1]
+    n = min(a.shape[0], b.shape[0])
+    if ch_a < 2 or ch_b < 2:
+        c0 = _norm_corr_1d(a[:n, 0], b[:n, 0])
+        return {
+            "channels_oracle": ch_a,
+            "channels_shift": ch_b,
+            "lr_balance_delta_db": 0.0 if ch_a == ch_b else 12.0,
+            "oracle_lr_corr": 1.0,
+            "shift_lr_corr": 1.0,
+            "interchannel_corr_delta": 0.0,
+            "min_channel_corr": round(c0, 4),
+        }
+
+    o_bal = rms_db_1d(a[:n, 0]) - rms_db_1d(a[:n, 1])
+    s_bal = rms_db_1d(b[:n, 0]) - rms_db_1d(b[:n, 1])
+    lr_bal_delta = abs(o_bal - s_bal)
+
+    o_lr = _norm_corr_1d(a[:n, 0], a[:n, 1])
+    s_lr = _norm_corr_1d(b[:n, 0], b[:n, 1])
+    ic_delta = abs(o_lr - s_lr)
+
+    corr_l = _norm_corr_1d(a[:n, 0], b[:n, 0])
+    corr_r = _norm_corr_1d(a[:n, 1], b[:n, 1])
+    return {
+        "channels_oracle": ch_a,
+        "channels_shift": ch_b,
+        "lr_balance_delta_db": round(lr_bal_delta, 3),
+        "oracle_lr_corr": round(o_lr, 4),
+        "shift_lr_corr": round(s_lr, 4),
+        "interchannel_corr_delta": round(ic_delta, 4),
+        "channel_corr_l": round(corr_l, 4),
+        "channel_corr_r": round(corr_r, 4),
+        "min_channel_corr": round(min(corr_l, corr_r), 4),
+    }
+
+
+def spectral_3band_delta(sr: int, a: np.ndarray, b: np.ndarray) -> dict[str, float]:
+    """3-band spectral energy delta (dB): Low 20-250 Hz, Mid 250-4000 Hz, High 4-16 kHz."""
+    n = min(a.shape[0], b.shape[0])
+    if n < 32:
+        return {"low_20_250hz": 0.0, "mid_250_4000hz": 0.0, "high_4000_16000hz": 0.0, "max_band_delta_db": 0.0}
+
+    win = np.hanning(n)
+    freqs = np.fft.rfftfreq(n, d=1.0 / sr)
+    # Sum power spectrum across channels (preserves L/R energy without phase cancellation!).
+    pa = np.zeros(freqs.size, dtype=np.float64)
+    pb = np.zeros(freqs.size, dtype=np.float64)
+    for c in range(a.shape[1]):
+        pa += np.abs(np.fft.rfft(a[:n, c] * win)) ** 2
+    for c in range(b.shape[1]):
+        pb += np.abs(np.fft.rfft(b[:n, c] * win)) ** 2
+    pa /= max(1, a.shape[1])
+    pb /= max(1, b.shape[1])
+
+    bands = [
+        ("low_20_250hz", 20.0, 250.0),
+        ("mid_250_4000hz", 250.0, 4000.0),
+        ("high_4000_16000hz", 4000.0, min(16000.0, 0.49 * sr)),
+    ]
+    out: dict[str, float] = {}
+    for name, f_lo, f_hi in bands:
+        mask = (freqs >= f_lo) & (freqs < f_hi)
+        if not np.any(mask):
+            out[name] = 0.0
+            continue
+        ea = float(np.mean(pa[mask]))
+        eb = float(np.mean(pb[mask]))
+        da = -96.0 if ea < 1e-12 else 10.0 * math.log10(ea)
+        db = -96.0 if eb < 1e-12 else 10.0 * math.log10(eb)
+        # Ignore pure noise-floor bands where both are below -80 dB.
+        if da < -80.0 and db < -80.0:
+            out[name] = 0.0
+        else:
+            out[name] = round(abs(da - db), 3)
+    out["max_band_delta_db"] = round(max(out.values()), 3)
+    return out
+
+
+def compare_audio_pair(
+    oracle_wav: Path,
+    shift_wav: Path,
+    probe_name: str | None = None,
+    strict_sample_rate: bool = False,
+    max_lufs_delta_db: float = 1.5,
+) -> dict[str, Any]:
+    sr_o, sa = read_wav_multichannel(oracle_wav)
+    sr_s, sb = read_wav_multichannel(shift_wav)
+
+    resampled_from = None
+    if sr_o != sr_s:
+        if strict_sample_rate:
+            raise AudioValidationError(f"Sample rate mismatch for '{probe_name or oracle_wav.stem}': oracle={sr_o}Hz vs shift={sr_s}Hz")
+        sb = resample_linear(sb, sr_s, sr_o)
+        resampled_from = sr_s
+
+    lufs_o = integrated_lufs(sr_o, sa)
+    lufs_s = integrated_lufs(sr_o, sb)
+    d_lufs = abs(lufs_o - lufs_s)
+    d_rms = abs(rms_db_1d(sa) - rms_db_1d(sb))
+    d_peak = abs(peak_db(sa) - peak_db(sb))
+
+    o_o, o_s = onset_ms(sr_o, sa), onset_ms(sr_o, sb)
+    onset_error = None
+    if o_o >= 0.0 and o_s >= 0.0:
+        d_onset: float | None = abs(o_o - o_s)
+        onset_score = max(0.0, min(100.0, 100.0 - max(0.0, d_onset - 30.0) * 0.5))
+    elif o_o >= 0.0 and o_s < 0.0:
+        d_onset = None
+        onset_score = 0.0
+        onset_error = "missing_cue_in_shift"
+    elif o_o < 0.0 and o_s >= 0.0:
+        d_onset = None
+        onset_score = 0.0
+        onset_error = "spurious_cue_in_shift"
+    else:
+        d_onset = 0.0
+        onset_score = 100.0
+
+    env_corr = envelope_corr(sr_o, sa, sb)
+    st = stereo_metrics(sa, sb)
+    bands = spectral_3band_delta(sr_o, sa, sb)
+
+    lufs_score = max(0.0, min(100.0, 100.0 - max(0.0, d_lufs - max_lufs_delta_db) * 8.0))
+    band_score = max(0.0, min(100.0, 100.0 - max(0.0, bands["max_band_delta_db"] - 2.0) * 5.0))
+    stereo_pen = max(0.0, st["lr_balance_delta_db"] - 1.5) * 8.0 + max(0.0, st["interchannel_corr_delta"] - 0.15) * 60.0
+    if st["min_channel_corr"] < 0.2:
+        stereo_pen += (0.2 - st["min_channel_corr"]) * 50.0
+    stereo_score = max(0.0, min(100.0, 100.0 - stereo_pen))
+
+    score_pct = round(
+        0.35 * lufs_score + 0.20 * (env_corr * 100.0) + 0.15 * onset_score + 0.15 * stereo_score + 0.15 * band_score,
+        2,
+    )
+    if onset_error is not None:
+        # Missing/spurious cue hard-caps score and forces passed=False.
+        score_pct = min(score_pct, 45.0)
+
+    passed = (
+        onset_error is None
+        and onset_score > 0.0
+        and d_lufs <= max_lufs_delta_db
+        and st["lr_balance_delta_db"] <= 1.5
+        and st["interchannel_corr_delta"] <= 0.25
+        and st["min_channel_corr"] >= 0.5
+        and bands["max_band_delta_db"] <= 3.5
+    )
+
+    return {
+        "probe": probe_name or oracle_wav.stem,
+        "sample_rate_hz": sr_o,
+        "resampled_from_hz": resampled_from,
+        "oracle_lufs": round(lufs_o, 2),
+        "shift_lufs": round(lufs_s, 2),
+        "lufs_delta_db": round(d_lufs, 3),
+        "rms_delta_db": round(d_rms, 2),
+        "peak_delta_db": round(d_peak, 2),
+        "onset_oracle_ms": round(o_o, 1) if o_o >= 0 else None,
+        "onset_shift_ms": round(o_s, 1) if o_s >= 0 else None,
+        "onset_delta_ms": round(d_onset, 1) if d_onset is not None else None,
+        "onset_score": round(onset_score, 2),
+        "onset_error": onset_error,
+        "envelope_corr": round(env_corr, 4),
+        "stereo": st,
+        "spectral_band_delta_db": bands,
+        "score_pct": score_pct,
+        "passed": passed,
+    }
+
+
+def run_self_test() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        sr = 48000
+        dur = 1.2
+        t = np.arange(int(sr * dur), dtype=np.float64) / sr
+        # Stereo signal starting at t = 0.15s: 440 Hz + 120 Hz + 6000 Hz, slight L/R pan.
+        env = np.where(t >= 0.15, 1.0, 0.0)
+        sig_l = env * (0.25 * np.sin(2 * math.pi * 120 * t) + 0.25 * np.sin(2 * math.pi * 440 * t) + 0.10 * np.sin(2 * math.pi * 6000 * t))
+        sig_r = env * (0.20 * np.sin(2 * math.pi * 120 * t) + 0.20 * np.sin(2 * math.pi * 440 * t) + 0.08 * np.sin(2 * math.pi * 6000 * t))
+        stereo = np.stack([sig_l, sig_r], axis=1)
+
+        # 1. 16-bit PCM vs 24-bit PCM vs 32-bit float -> all decode cleanly & pass!
+        w16 = tmp / "ref_16.wav"
+        w24 = tmp / "cand_24.wav"
+        w32 = tmp / "cand_32f.wav"
+        write_wav_multichannel(w16, sr, stereo, bit_depth=16)
+        write_wav_multichannel(w24, sr, stereo, bit_depth=24)
+        write_wav_multichannel(w32, sr, stereo, bit_depth=32, ieee_float=True)
+
+        m24 = compare_audio_pair(w16, w24, "pcm24")
+        m32 = compare_audio_pair(w16, w32, "float32")
+        assert m24["passed"] and m24["lufs_delta_db"] < 0.05 and m24["score_pct"] >= 99.5, m24
+        assert m32["passed"] and m32["lufs_delta_db"] < 0.05 and m32["score_pct"] >= 99.5, m32
+
+        # 2. Negative control: silent candidate -> onset_score == 0.0 & passed == False!
+        w_silent = tmp / "silent.wav"
+        write_wav_multichannel(w_silent, sr, np.zeros_like(stereo), bit_depth=16)
+        m_silent = compare_audio_pair(w16, w_silent, "silent_cand")
+        assert m_silent["onset_score"] == 0.0 and not m_silent["passed"] and m_silent["onset_error"] == "missing_cue_in_shift", m_silent
+
+        # 3. Negative control: inverted-phase stereo (-R) -> fails inter-channel correlation & passed == False!
+        w_inv = tmp / "inverted_stereo.wav"
+        write_wav_multichannel(w_inv, sr, np.stack([sig_l, -sig_r], axis=1), bit_depth=16)
+        m_inv = compare_audio_pair(w16, w_inv, "inverted_stereo")
+        assert not m_inv["passed"] and m_inv["stereo"]["interchannel_corr_delta"] > 1.5, m_inv
+
+        # 4. Sample-rate mismatch: 48 kHz vs 44.1 kHz -> resamples cleanly in default mode, fails in strict mode!
+        sr2 = 44100
+        t2 = np.arange(int(sr2 * dur), dtype=np.float64) / sr2
+        env2 = np.where(t2 >= 0.15, 1.0, 0.0)
+        s2_l = env2 * (0.25 * np.sin(2 * math.pi * 120 * t2) + 0.25 * np.sin(2 * math.pi * 440 * t2) + 0.10 * np.sin(2 * math.pi * 6000 * t2))
+        s2_r = env2 * (0.20 * np.sin(2 * math.pi * 120 * t2) + 0.20 * np.sin(2 * math.pi * 440 * t2) + 0.08 * np.sin(2 * math.pi * 6000 * t2))
+        w44 = tmp / "cand_44100.wav"
+        write_wav_multichannel(w44, sr2, np.stack([s2_l, s2_r], axis=1), bit_depth=16)
+
+        m_44 = compare_audio_pair(w16, w44, "sr_44100")
+        assert m_44["resampled_from_hz"] == 44100 and m_44["lufs_delta_db"] < 0.5 and m_44["passed"], m_44
+        try:
+            compare_audio_pair(w16, w44, "sr_strict", strict_sample_rate=True)
+            raise AssertionError("Expected AudioValidationError under strict_sample_rate")
+        except AudioValidationError:
+            pass
+
+    print(
+        f"diff-audio self-test PASSED: 24b/32f LUFS_d={m32['lufs_delta_db']:.4f}dB, "
+        f"silent_onset={m_silent['onset_score']} (pass={m_silent['passed']}), "
+        f"inverted_ic_delta={m_inv['stereo']['interchannel_corr_delta']:.2f} (pass={m_inv['passed']}), "
+        f"48k_vs_44.1k_lufs_d={m_44['lufs_delta_db']:.3f}dB"
+    )
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="SPVA Pillar 6 Audio, BS.1770-4 LUFS & Stereo Parity Diff.")
+    parser.add_argument("--self-test", action="store_true", help="Run synthetic & negative-control self-tests")
+    parser.add_argument("--game", default="fh1")
+    parser.add_argument("--oracle-dir", default="")
+    parser.add_argument("--shift-dir", default="")
+    parser.add_argument("--strict-sample-rate", action="store_true", help="Fail instead of resampling if sr_o != sr_s")
+    args = parser.parse_args()
+
+    if args.self_test:
+        sys.exit(run_self_test())
+
+    if not args.oracle_dir or not args.shift_dir:
+        parser.error("--oracle-dir and --shift-dir are required unless --self-test is passed")
+
+    odir, sdir = Path(args.oracle_dir), Path(args.shift_dir)
+    owavs = {p.stem: p for p in sorted(odir.glob("*.wav"))}
+    swavs = {p.stem: p for p in sorted(sdir.glob("*.wav"))}
+    common = sorted(set(owavs) & set(swavs))
+    if not common:
+        sys.exit(f"No matching .wav stems between {odir} and {sdir}")
+
+    probes = []
+    try:
+        for k in common:
+            probes.append(compare_audio_pair(owavs[k], swavs[k], probe_name=k, strict_sample_rate=args.strict_sample_rate))
+    except AudioValidationError as exc:
+        print(f"[diff-audio] VALIDATION ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
+
+    score_pct = round(sum(p["score_pct"] for p in probes) / len(probes), 2)
+    max_lufs_d = round(max(p["lufs_delta_db"] for p in probes), 3)
+    report = {
+        "game": args.game,
+        "status": "measured",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "probes_compared": len(probes),
+        "max_lufs_delta_db": max_lufs_d,
+        "passed": all(p["passed"] for p in probes),
+        "score_pct": score_pct,
+        "probes": probes,
+    }
+    out_path = ROOT / "parity" / args.game / "audio_parity.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(f"[diff-audio] {args.game}: {len(probes)} probes, max LUFS delta={max_lufs_d:.2f} dB -> {score_pct:.2f}% (passed={report['passed']})")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,34 @@
+#!/usr/bin/env sh
+# Fast local pre-commit quality gate for shift-engine (<400 ms typical).
+set -eu
+
+if command -v python3 >/dev/null 2>&1; then
+  PY=python3
+elif command -v python >/dev/null 2>&1; then
+  PY=python
+else
+  echo "pre-commit: ERROR: python3/python not found in PATH." >&2
+  exit 1
+fi
+
+# 1. Clean-room provenance check (use --staged if supported, else full check).
+if [ -f tools/check-provenance.py ]; then
+  if grep -q -- "--staged" tools/check-provenance.py 2>/dev/null; then
+    "$PY" tools/check-provenance.py --staged
+  else
+    "$PY" tools/check-provenance.py
+  fi
+fi
+
+# 2. C++20 code quality & shrink-only monolith ratchet (auto-tightens & restages baseline on shrink).
+"$PY" tools/check-code-quality.py --staged --auto-tighten
+
+# 3. Diff-only / new-file clang-format check.
+"$PY" tools/check-clang-format.py --staged
+
+# 4. Shader manifest reminder when carview shaders are staged.
+STAGED_SHADERS="$(git diff --cached --name-only -- apps/carview/shaders/ || true)"
+if [ -n "$STAGED_SHADERS" ]; then
+  echo "pre-commit: NOTE: staged shader changes under apps/carview/shaders/."
+  echo "  Remember to run: python tools/regenerate-shaders.py && python tools/check-shader-portability.py"
+fi

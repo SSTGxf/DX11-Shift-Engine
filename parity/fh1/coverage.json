@@ -1,0 +1,1726 @@
+{
+  "game": "fh1",
+  "pillar": "p1_coverage",
+  "status": "measured",
+  "method": "comment_stripped_literals_and_sql_ast",
+  "generated_at": "2026-12-05T23:46:22.449479+00:00",
+  "score_pct": 46.93,
+  "subscores": {
+    "ui4_scenes": {
+      "covered": 62,
+      "total": 191,
+      "unused_verified": 4,
+      "dead_on_disc": 24,
+      "pct": 32.46
+    },
+    "xml_club_challenges": {
+      "files": 218,
+      "scoped_parser_files": 5,
+      "checked": 103,
+      "covered": 103,
+      "pct": 100.0,
+      "missing_tags": [],
+      "missing_attrs": []
+    },
+    "xml_all_schemas": {
+      "covered": 357,
+      "total": 1411,
+      "pct": 25.3
+    },
+    "db_key_tables": {
+      "covered": 24,
+      "total": 31,
+      "not_in_manifest": 0,
+      "pct": 77.42
+    },
+    "db_key_columns": {
+      "covered": 207,
+      "total": 464,
+      "pct": 44.61
+    },
+    "db_all_tables": {
+      "covered": 83,
+      "total": 230,
+      "pct": 36.09
+    },
+    "string_tables": {
+      "covered": 28,
+      "total": 35,
+      "locales": 20,
+      "pct": 80.0
+    },
+    "audio_fev_banks": {
+      "covered": 30,
+      "total": 74,
+      "fev_events_total": 2716,
+      "pct": 40.54
+    }
+  },
+  "invalid_parser_bindings": [],
+  "gaps": {
+    "ui4_scenes_missing": [
+      {
+        "scene": "030_BONUS_CONTENT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "032_d_pop_message",
+        "source": "tu",
+        "has_bgf": false
+      },
+      {
+        "scene": "036B_D_POPUP",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "037_D_POP_DIALOG",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "039_D_SPINNER_LIST",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "039_I_SPINNER_LIST",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "040_D_WMV_Exporter",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "042_D_POP_RATE_ITEM",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "043_D_POP_UP",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "043_I_D_POP_UP",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "044_D_POP_UP",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "050_D_POP_TOKEN",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "076_I_PLAYERCARD_MENU",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "100_p_pre_backgroundmain",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "104_C_CAR_DETAILS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "118_D_MNU_ASSISTS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "122_F_TRK_LOCSELECT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "122_f_trk_locselect_2",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "123_F_TRK_TRACKSELECT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "124_marketplace_home",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "17_DYNAMIC_LOADING_FREEPLAY",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "18_DYNAMIC_LOADING_KINECT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "19_DYNAMIC_LOADING_WORLDTOUR",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "1_C_INI_IE_LOADING",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "200_WORLD_TOUR",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "201_SPECIAL_EVENT_DIALOG",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "202_WORLD_TOUR_START",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "204_C_RACE_INFO",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "207_SEASON_LIST_DIALOG",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "208_SEASON_END",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "209_SPECIAL_EVENT_PAYOUT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "20_DYNAMIC_LOADING_MULTIPLAYER",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "242_C_CAL_GRID",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "245_C_CAL_GIFTCAR",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "300_C_OPT_ASSISTS_DIFFICULTY",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "308_C_OPT_RESTRICTIONS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "313_M_LOB_LOBBY",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "316_D_HOPPER",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "317_LOB_PUBLIC_HOPPER",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "318_user_created_hopper",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "3_C_INI_IE_LOADING",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "3_DEMO_INI_IE_LOADING",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "427_TIME_TRIAL_VS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "430_COMMUNITY_FIND_FRIENDS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "450_MY_CLUB",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "451_CLUB_SETTINGS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "452_CLUB_POP_DIALOG",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "455_public_lobby_select",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "4_C_INI_PRERACE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "507_C_LIV_POSITION",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "508_C_LIV_VINYL_SELECT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "509_c_liv_select",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "510_C_LIV_ADVANCED_COLOR",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "526_C_LIV_PHOTOMODE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "554_D_INSTALL_UPGRADES",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "554_i_install_upgrades",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "569_C_UPG_WIZ_RECOMMEND",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "569_I_UPG_WIZ_RECOMMEND",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "5_SALE_UNLOADING",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "603_d_file_details",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "605_X_MYS_MY_STOREFRONT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "606_D_POP_FILTER",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "610_x_mys_share_files",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "6_C_INI_UNLOADING",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "6_DEMO_EXIT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "700_KINECT_CAR_SELECT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "701_HOMESPACE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "703_LOADING",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "704_KINECT_MAIN_MENU",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "705_MESSAGE_BOX",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "706_MESSAGE_BOX_SPLIT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "708_PAUSE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "709_PHOTO_MODE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "710_POST_RACE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "711_PRE_RACE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "713_CURSORS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "714_KINECT_VOICE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "715_KINECT_ENVIRONMENT_SELECT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "716_KINECT_RIBBON_SELECT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "717_KINECT_MFR_SELECT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "802_C_MESSAGE_CENTER",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "833_C_VIEW_SAVED",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "833_I_VIEW_SAVED",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "835_C_MULTISCREEN_SETUP",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "837_C_AUDIO_OPTIONS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "837_C_OPT_AUDIO",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "837_I_OPT_AUDIO",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "838_C_PRO_OPTIONS_SET_DIFFICULTY",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "838_I_PRO_OPTIONS_SET_DIFFICULTY",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "839_D_PLAYERCARD",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "839_I_D_PLAYERCARD",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "948_HUD_Split_Screen",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "968_TELEMETRY",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "998_LOADING",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "999_DEV_ATTRACT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "AMBIENT_LEADERBOARD",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "CAREER_EVENT_DESCRIPTION",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "CAREER_REWARD_CAR",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "DEV_IMPORT_PROFILE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "DEV_WATERMARK",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "E3_PlaceHolderSellSheet",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "EMPTY_SCENE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "h_background_movie",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_BARN_FIND_HUD",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_LOAD_SAVE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_LOBBY_PI_VOTE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_MESSAGE_POPUP_MENU",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "h_nemesis_summary",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "h_party_lobby",
+        "source": "tu",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_POPULARITY_BAR_DEMO",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_POST_MISSION",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_POST_RACE_CREDITS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_POST_RACE_ONLINE_XP",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_RIVAL_OFFER_CAREER_EVENT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_RIVAL_VS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_RIVALS_CHALLENGE_DESCRIPTION",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_RIVALS_CHALLENGE_RESULTS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "H_SPLASH_SCREENS",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "LAP_TIME_LEADERBOARD",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "LEADERBOARD_EVENT_SELECT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "LEADERBOARD_SELECT",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "NATAL_VO_WHEEL",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "NotImplemented",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "ONLINE_LEADERBOARD",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "POST_RACE_CAREER_XP",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "POST_RACE_FINISH",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "PRE_CAREER_EVENT_TITLE",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "RESULTS_LEADERBOARD",
+        "source": "disc_zip",
+        "has_bgf": true
+      },
+      {
+        "scene": "WRISTBAND_LEADERBOARD",
+        "source": "disc_zip",
+        "has_bgf": true
+      }
+    ],
+    "ui4_scenes_verified_unused": [
+      {
+        "scene": "h_car_challenge_screen",
+        "reason": "Unused legacy 2-list hub layout in TU4; superseded by H_CAR_CHALLENGE_HUB in car_challenge_menus.xml"
+      },
+      {
+        "scene": "h_horizon_rally_champion",
+        "reason": "Unused duplicate of H_HORIZON_CHAMPION; RallyChampionSequence binds H_HORIZON_CHAMPION"
+      },
+      {
+        "scene": "h_post_race_rally_finished",
+        "reason": "Unused duplicate of H_POST_RACE_FINISHED; CShowPostRaceFinishPositionScreen binds H_POST_RACE_FINISHED"
+      },
+      {
+        "scene": "h_rally_event_summary",
+        "reason": "Defined in ui_show_screens.xml but has 0 callers; career_event_activations.xml routes straight to H_RALLY_HUB"
+      }
+    ],
+    "ui4_scenes_dead_on_disc": [
+      {
+        "scene": "1000_HorizonTest",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "205_D_CAL_MESSAGE",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "206_SEASON_WELCOME",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "243_C_CAL_YEAR_END",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "244_C_CAL_EVENTRESULTS",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "704_NATAL_MAIN_MENU",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "720_KINECT_PHOTO_SELECT",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "7_E3_LOADING",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "997_DEV_WELCOME_VIDEO",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "CrashTest",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEBUG_FOCUS_GROUP_TEST",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEBUG_SCROLLING_TEXT_TEST",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEBUG_TEMPLATE",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEBUG_THUMBNAIL_EDITOR",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEBUG_THUMBNAIL_POPUP",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "DEV_REPLAY_HUD_TRIAL",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "FontTest",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "Headline_Champion_Placeholder",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "MER_SLSAMG_11_BRAKES_TIRES",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "MER_SLSAMG_11_DRIVETRAIN",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "MER_SLSAMG_11_ENGINE",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "MER_SLSAMG_11_TOUR",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "MIN_MEMORY",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      },
+      {
+        "scene": "TEST_OPACITY",
+        "reason": "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+      }
+    ],
+    "db_key_tables_missing": [
+      "Environments",
+      "List_ColorClass",
+      "List_ColorFinish",
+      "List_UpgradeDrivetrainTransmission",
+      "List_UpgradeSpringDamper",
+      "MultiStageSeriesEvents",
+      "MultiStageSeriesRaces"
+    ],
+    "db_key_tables_not_in_manifest": [],
+    "db_key_columns_missing_sample": [
+      "AIPlayers.UISkill",
+      "AIPlayers.Fee",
+      "AIPlayers.HiredSkill",
+      "AIPlayers.HiredAggro",
+      "AIPlayers.DriverTypeID",
+      "AIPlayers.Bio",
+      "AIPlayers.Rank",
+      "AIPlayers.IsFreeRoam",
+      "AIPlayers.DriverModelStreet",
+      "AIPlayers.DriverModelRace",
+      "AIPlayers.ShortCutChance",
+      "CarChallengeTitles.ChallengeIndex",
+      "CarChallengeTitles.LocHash",
+      "CarChallenges.Total",
+      "CarClasses.Description",
+      "CarClasses.CarImagePath",
+      "CarClasses.ClassColor",
+      "CarClasses.SecondaryColor",
+      "CarClasses.BadgeTexturePathPrefix",
+      "CarClasses.CareerMinEligiblePI",
+      "Combo_Colors.ColorClassId",
+      "ContentOffers.Description",
+      "ContentOffers.LicenseLevel",
+      "ContentOffers.LicenseMask",
+      "ContentOffers.IsDLC",
+      "ContentOffers.ImagePath",
+      "ContentOffers.ThumbPath",
+      "ContentOffers.IsInstalled",
+      "ContentOffers.IsPurchased",
+      "ContentOffers.IsVIP",
+      "ContentOffers.Hidden",
+      "ContentOffers.IsALaCarte",
+      "ContentOffers.SeasonPassOffer",
+      "Data_Car.CarTypeID",
+      "Data_Car.CarClassModifier",
+      "Data_Car.MaterialTypeID",
+      "Data_Car.PowertrainID",
+      "Data_Car.WeightDistribution",
+      "Data_Car.NumGears",
+      "Data_Car.TireBrandID",
+      "Data_Car.BaseRarity",
+      "Data_Car.Time:0-60-sec",
+      "Data_Car.Time:0-100-sec",
+      "Data_Car.QuarterMileTime-sec",
+      "Data_Car.QuarterMileSpeed-mph",
+      "Data_Car.TopSpeed-mph",
+      "Data_Car.SpeedLimiterID",
+      "Data_Car.SteerMaxAngle",
+      "Data_Car.SteerMaxAngVelTurning",
+      "Data_Car.SteerMaxAngVelStraighten",
+      "Data_Car.SteerAngVelCountersteer",
+      "Data_Car.SteerAngVelDynFindPeak",
+      "Data_Car.SteerAccelTimeToMaxRate",
+      "Data_Car.SteerSpeedSensitiveMaxGees",
+      "Data_Car.SteerSpeedSensitiveMinMaxAngle",
+      "Data_Car.SteerSpeedSensitiveSlowSpeed",
+      "Data_Car.SteerSpeedSensitiveFastSpeed",
+      "Data_Car.SteerSpeedSensitiveFastRateScale",
+      "Data_Car.AssistsTCSSlipDefTakeoff",
+      "Data_Car.AssistsTCSSlipDefMoving",
+      "Data_Car.AutoSteerOverrideID",
+      "Data_Car.FixListingRearFricScale",
+      "Data_Car.FixListingNormSlip0",
+      "Data_Car.FixListingNormSlip1",
+      "Data_Car.FixListingSteerAngle0",
+      "Data_Car.FixListingSteerAngle1",
+      "Data_Car.BodyAeroLongitudinalDrag",
+      "Data_Car.BodyAeroVerticalDrag",
+      "Data_Car.BodyAeroLateralDragFront",
+      "Data_Car.BodyAeroLateralDragRear",
+      "Data_Car.BodyAeroForwardDownforceFront",
+      "Data_Car.BodyAeroForwardDownforceRear",
+      "Data_Car.BodyAeroAngleZeroDownforce",
+      "Data_Car.BodyAeroWIForceScale",
+      "Data_Car.TireAeroHackShouldApply",
+      "Data_Car.TireAeroHackMinSpringLoad",
+      "Data_Car.TireAeroHackMaxSpringLoad",
+      "Data_Car.SimPeakAngVel",
+      "Data_Car.SimPeakTorqueAngVel",
+      "Data_Car.SimRedlineAngVel"
+    ],
+    "db_all_tables_unreferenced_top": [
+      {
+        "table": "List_SpringDamperPhysics",
+        "rows": 2786,
+        "source": "disc"
+      },
+      {
+        "table": "Livery_DecalsSortOrder",
+        "rows": 2646,
+        "source": "disc"
+      },
+      {
+        "table": "List_AntiSwayPhysics",
+        "rows": 2138,
+        "source": "disc"
+      },
+      {
+        "table": "GraffitiPoints",
+        "rows": 2063,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeDrivetrainTransmission",
+        "rows": 1517,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeSpringDamper",
+        "rows": 1397,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineFlywheel",
+        "rows": 1344,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeDrivetrainDriveline",
+        "rows": 1334,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeDrivetrainClutch",
+        "rows": 1241,
+        "source": "disc"
+      },
+      {
+        "table": "List_TorqueCurve",
+        "rows": 1189,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineIntake",
+        "rows": 1189,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineCamshaft",
+        "rows": 1188,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeDrivetrainDifferential",
+        "rows": 1168,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineValves",
+        "rows": 1168,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineOilCooling",
+        "rows": 1139,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineIgnition",
+        "rows": 1117,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeBrakes",
+        "rows": 1114,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineExhaust",
+        "rows": 1110,
+        "source": "disc"
+      },
+      {
+        "table": "TurnSections",
+        "rows": 1095,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineFuelSystem",
+        "rows": 1093,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeAntiSwayRear",
+        "rows": 1080,
+        "source": "disc"
+      },
+      {
+        "table": "StartGridPositions",
+        "rows": 1073,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeAntiSwayFront",
+        "rows": 1058,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineIntercooler",
+        "rows": 1048,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEnginePistonsCompression",
+        "rows": 1048,
+        "source": "disc"
+      },
+      {
+        "table": "Livery_VinylsDecals",
+        "rows": 880,
+        "source": "disc"
+      },
+      {
+        "table": "CameraOverrides",
+        "rows": 862,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineManifold",
+        "rows": 666,
+        "source": "disc"
+      },
+      {
+        "table": "List_AeroPhysics",
+        "rows": 606,
+        "source": "disc"
+      },
+      {
+        "table": "List_PartAttribute",
+        "rows": 546,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineTurboSingle",
+        "rows": 523,
+        "source": "disc"
+      },
+      {
+        "table": "List_UpgradeEngineTurboTwin",
+        "rows": 504,
+        "source": "disc"
+      },
+      {
+        "table": "Livery_Decals",
+        "rows": 486,
+        "source": "disc"
+      },
+      {
+        "table": "GameOptionCategoryMap",
+        "rows": 391,
+        "source": "disc"
+      },
+      {
+        "table": "Combo_Engines",
+        "rows": 312,
+        "source": "disc"
+      },
+      {
+        "table": "EventRecommendedCars",
+        "rows": 297,
+        "source": "disc"
+      },
+      {
+        "table": "PerformanceBudget",
+        "rows": 276,
+        "source": "disc"
+      },
+      {
+        "table": "GameOptionMap",
+        "rows": 253,
+        "source": "disc"
+      },
+      {
+        "table": "StripeColors",
+        "rows": 243,
+        "source": "disc"
+      },
+      {
+        "table": "ArcadeCarList",
+        "rows": 215,
+        "source": "disc"
+      }
+    ],
+    "string_tables_missing": [
+      {
+        "table": "carchallengeprogress",
+        "count": 1,
+        "source": "tu"
+      },
+      {
+        "table": "gameoptionpresets",
+        "count": 39,
+        "source": "tu"
+      },
+      {
+        "table": "ingamemarketplace",
+        "count": 57,
+        "source": "tu"
+      },
+      {
+        "table": "storefront",
+        "count": 258,
+        "source": "tu"
+      },
+      {
+        "table": "titleupdate2",
+        "count": 13,
+        "source": "tu"
+      },
+      {
+        "table": "upgradecar",
+        "count": 26,
+        "source": "tu"
+      },
+      {
+        "table": "wmv_export",
+        "count": 14,
+        "source": "tu"
+      }
+    ],
+    "audio_fev_missing": [
+      "AMB_Festival.fev",
+      "AMB_Foothills.fev",
+      "AMB_Main_Town.fev",
+      "AMB_Mountains.fev",
+      "AMB_Plains.fev",
+      "AMB_Red_Rock.fev",
+      "AMB_Redstone.fev",
+      "AMB_Reservoir.fev",
+      "CoDriver_BR.fev",
+      "CoDriver_CHT.fev",
+      "CoDriver_DE.fev",
+      "CoDriver_ES.fev",
+      "CoDriver_FR.fev",
+      "CoDriver_IT.fev",
+      "CoDriver_JP.fev",
+      "CoDriver_KO.fev",
+      "CoDriver_MX.fev",
+      "CoDriver_NB.fev",
+      "CoDriver_NL.fev",
+      "CoDriver_PL.fev",
+      "CoDriver_RU.fev",
+      "CoDriver_SV.fev",
+      "Horns.fev",
+      "Rally_VO_BR.fev",
+      "Rally_VO_CHT.fev",
+      "Rally_VO_DE.fev",
+      "Rally_VO_ES.fev",
+      "Rally_VO_FR.fev",
+      "Rally_VO_IT.fev",
+      "Rally_VO_JP.fev",
+      "Rally_VO_KO.fev",
+      "Rally_VO_MX.fev",
+      "Rally_VO_NB.fev",
+      "Rally_VO_NL.fev",
+      "Rally_VO_PL.fev",
+      "Rally_VO_RU.fev",
+      "Rally_VO_SV.fev",
+      "SatNav_BR.fev",
+      "SatNav_FR.fev",
+      "SatNav_MX.fev",
+      "VO_BR.fev",
+      "VO_EN.fev",
+      "VO_FR.fev",
+      "VO_MX.fev"
+    ],
+    "xml_by_category": {
+      "club_challenges": {
+        "files": 218,
+        "scoped_parser_files": 5,
+        "checked": 103,
+        "covered": 103,
+        "pct": 100.0,
+        "missing_tags": [],
+        "missing_attrs": []
+      },
+      "effects_xml": {
+        "files": 26,
+        "scoped_parser_files": 4,
+        "checked": 177,
+        "covered": 26,
+        "pct": 14.69,
+        "missing_tags": [
+          "Amplitude",
+          "Animation",
+          "Behavior",
+          "BlendType",
+          "BubbleMotion",
+          "Composite",
+          "Density",
+          "DisplayUntil",
+          "Effect",
+          "EmitTime",
+          "EmitterName",
+          "EmitterProperties",
+          "FadeInTo",
+          "FadeOutFrom",
+          "FileName",
+          "FinishOffset",
+          "Friction",
+          "Gradient",
+          "Gravity",
+          "HeadLightPower",
+          "Life",
+          "LockTo",
+          "Material",
+          "MotionInheritance",
+          "NearFade",
+          "OffAxis",
+          "OffPlane",
+          "ParticleShaderType",
+          "ParticleSpawn",
+          "ParticleType",
+          "PosOffset",
+          "Quantity",
+          "RGBEnd",
+          "RGBMid",
+          "RGBStart",
+          "Render",
+          "RenderInMirror",
+          "RepeatPeriod",
+          "Size",
+          "SpinAxis"
+        ],
+        "missing_attrs": [
+          "Amplitude.variation",
+          "Animation.numFramesX",
+          "Animation.numFramesY",
+          "Animation.rate",
+          "Density.Version",
+          "Effect.Version",
+          "Effect.budget",
+          "Effect.lowerbudget",
+          "EmitTime.end",
+          "EmitTime.infinite",
+          "EmitTime.start",
+          "EmitterProperties.type",
+          "FadeInTo.fadeInTo",
+          "FadeOutFrom.fadeOutFrom",
+          "FinishOffset.time",
+          "Friction.startFrom",
+          "Friction.strength",
+          "Friction.velocityKept",
+          "Gradient.numGradientRows",
+          "Gravity.decay",
+          "Gravity.strength",
+          "Life.variation",
+          "LockTo.camera",
+          "MotionInheritance.influence",
+          "MotionInheritance.multiplier",
+          "MotionInheritance.offset",
+          "MotionInheritance.variation",
+          "NearFade.nearFade",
+          "OffAxis.variation",
+          "OffPlane.variation",
+          "ParticleShaderType.Version",
+          "ParticleSpawn.type",
+          "ParticleType.dynamic_lighting",
+          "ParticleType.facingMatchesVelocity",
+          "ParticleType.forceEdgeOnFadeOff",
+          "ParticleType.max_screen_size",
+          "ParticleType.zsort",
+          "PosOffset.v.w",
+          "PosOffset.v.x",
+          "PosOffset.v.y",
+          "PosOffset.v.z",
+          "Quantity.var",
+          "RGBEnd.a",
+          "RGBEnd.b",
+          "RGBEnd.g",
+          "RGBMid.a",
+          "RGBMid.b",
+          "RGBMid.g",
+          "RGBStart.a",
+          "RGBStart.b",
+          "RGBStart.g",
+          "RepeatPeriod.time",
+          "Size.endValueX",
+          "Size.endValueY",
+          "Size.growFrom",
+          "Size.growforX",
+          "Size.growforY",
+          "Size.height",
+          "Size.length",
+          "Size.maxValueX"
+        ]
+      },
+      "gamemodes": {
+        "files": 32,
+        "scoped_parser_files": 12,
+        "checked": 279,
+        "covered": 128,
+        "pct": 45.88,
+        "missing_tags": [
+          "ActivityManager",
+          "Attribute",
+          "CarPositioning",
+          "DynamicLimiting",
+          "Entry",
+          "EntryFlag",
+          "FadeOptions",
+          "Immediate",
+          "Node",
+          "StateSubstitute",
+          "Transition",
+          "entry",
+          "node"
+        ],
+        "missing_attrs": [
+          "Anim.ListenerPositionType",
+          "Anim.NumKeys",
+          "Behaviour.accessType",
+          "Behaviour.achievement",
+          "Behaviour.activate",
+          "Behaviour.activityName",
+          "Behaviour.all_cars",
+          "Behaviour.all_players",
+          "Behaviour.allowIntroFlow",
+          "Behaviour.allow_failure",
+          "Behaviour.ambientEvent",
+          "Behaviour.bankDrivingFeats",
+          "Behaviour.blendFrom",
+          "Behaviour.blendTo",
+          "Behaviour.block",
+          "Behaviour.check_wristband",
+          "Behaviour.cleanUp",
+          "Behaviour.clear_reload_flag",
+          "Behaviour.compress",
+          "Behaviour.confirmskip",
+          "Behaviour.cutsceneFile",
+          "Behaviour.cutscene_looping",
+          "Behaviour.cutscene_transition",
+          "Behaviour.deSpawnExisting",
+          "Behaviour.decompress",
+          "Behaviour.delay",
+          "Behaviour.destination",
+          "Behaviour.destination_object",
+          "Behaviour.disable",
+          "Behaviour.disableAI",
+          "Behaviour.discover",
+          "Behaviour.doinitialspawn",
+          "Behaviour.doneOnCutsceneFinish",
+          "Behaviour.duck",
+          "Behaviour.ease",
+          "Behaviour.enable",
+          "Behaviour.enableFestival",
+          "Behaviour.enableTraffic",
+          "Behaviour.enabled",
+          "Behaviour.fadeTime",
+          "Behaviour.fade_duration",
+          "Behaviour.fade_in",
+          "Behaviour.filename",
+          "Behaviour.final_nemesis_race",
+          "Behaviour.finished_type",
+          "Behaviour.first",
+          "Behaviour.flag",
+          "Behaviour.force_take_control",
+          "Behaviour.fromGameOptions",
+          "Behaviour.gameplayEvent",
+          "Behaviour.homespace",
+          "Behaviour.ignoreAudioSnapshot",
+          "Behaviour.initialSpawn",
+          "Behaviour.location_name",
+          "Behaviour.lock",
+          "Behaviour.money",
+          "Behaviour.multistage",
+          "Behaviour.musicTrack",
+          "Behaviour.mute",
+          "Behaviour.normalBehaviourAfterListPlayed"
+        ]
+      },
+      "physics_xml": {
+        "files": 1,
+        "scoped_parser_files": 5,
+        "checked": 359,
+        "covered": 2,
+        "pct": 0.56,
+        "missing_tags": [
+          "Aerodynamics",
+          "AngularDrag",
+          "Asphalt",
+          "Asphault2",
+          "Asphault2NoPenalty",
+          "AsphaultNoPenalty",
+          "BowlingPin",
+          "BowlingPinGold",
+          "BrakeMarkerPlastic",
+          "Brick",
+          "BrickNoPenalty",
+          "Bumpiness",
+          "BumpyAsphaltExtreme",
+          "BumpyAsphaltModerate",
+          "BumpyAsphaltSlight",
+          "BumpyConcreteExtreme",
+          "BumpyConcreteModerate",
+          "BumpyConcreteSlight",
+          "CameraCollision",
+          "Car",
+          "CarAluminum",
+          "CarCarbonFiber",
+          "CarDamageScalar",
+          "CarPartAluminum",
+          "CarPartAluminumSmall",
+          "CarPartCarbonFiber",
+          "CarPartCarbonFiberSmall",
+          "CarUpAxisY0",
+          "CarUpAxisY1",
+          "CarWorldCollFricMods",
+          "CategoryToCategoryParams",
+          "ChaseCamSpringMultiplier",
+          "ClampMax",
+          "ClampMin",
+          "CobblestoneBig",
+          "CobblestoneBig2",
+          "CobblestoneSmall",
+          "ColorAlpha",
+          "ColorBlue",
+          "ColorGreen"
+        ],
+        "missing_attrs": [
+          "AngularDrag.value",
+          "Asphalt.Category",
+          "Asphault2.Category",
+          "Asphault2NoPenalty.Category",
+          "AsphaultNoPenalty.Category",
+          "BowlingPin.Category",
+          "BowlingPinGold.Category",
+          "BrakeMarkerPlastic.Category",
+          "Brick.Category",
+          "BrickNoPenalty.Category",
+          "BumpyAsphaltExtreme.Category",
+          "BumpyAsphaltModerate.Category",
+          "BumpyAsphaltSlight.Category",
+          "BumpyConcreteExtreme.Category",
+          "BumpyConcreteModerate.Category",
+          "BumpyConcreteSlight.Category",
+          "CameraCollision.Category",
+          "CarAluminum.Category",
+          "CarCarbonFiber.Category",
+          "CarDamageScalar.value",
+          "CarPartAluminum.Category",
+          "CarPartAluminumSmall.Category",
+          "CarPartCarbonFiber.Category",
+          "CarPartCarbonFiberSmall.Category",
+          "CarUpAxisY0.value",
+          "CarUpAxisY1.value",
+          "ChaseCamSpringMultiplier.value",
+          "ClampMax.value",
+          "ClampMin.value",
+          "CobblestoneBig.Category",
+          "CobblestoneBig2.Category",
+          "CobblestoneSmall.Category",
+          "ColorAlpha.value",
+          "ColorBlue.value",
+          "ColorGreen.value",
+          "ColorRed.value",
+          "Concrete.Category",
+          "Concrete2.Category",
+          "Concrete2NoPenalty.Category",
+          "Concrete2Slow.Category",
+          "ConcreteBarrier.Category",
+          "ConcreteHighFriction.Category",
+          "ConcreteNoPenalty.Category",
+          "ConcreteSlow.Category",
+          "Dirt.Category",
+          "Dirt2.Category",
+          "Dirt3.Category",
+          "FoamBarrier.Category",
+          "Frequency.value",
+          "FrictionScale.value",
+          "FrictionScale0.value",
+          "FrictionScale1.value",
+          "FrictionTorqueScale.value",
+          "Grass.Category",
+          "Grasscrete.Category",
+          "Gravel.Category",
+          "GravelBits.Category",
+          "GuardRail.Category",
+          "HandbrakeGripMultiplier.value",
+          "HayBails.Category"
+        ]
+      },
+      "rally_xml": {
+        "files": 53,
+        "scoped_parser_files": 7,
+        "checked": 375,
+        "covered": 65,
+        "pct": 17.33,
+        "missing_tags": [
+          "ActivityManager",
+          "Advanced",
+          "Anim",
+          "Band1",
+          "Band2",
+          "Band3",
+          "Basic",
+          "Cam",
+          "CameraPhysics",
+          "Cams",
+          "Car",
+          "CarPositioning",
+          "CenterFrequency",
+          "Cockpit",
+          "Compressor",
+          "Cone",
+          "CutoffFrequency",
+          "Cutscene",
+          "CutsceneManager",
+          "DSPScalar",
+          "Default",
+          "DialogueScript",
+          "Distance",
+          "Distortion",
+          "DynamicLimiting",
+          "EmissionGroup0",
+          "EmissionGroup1",
+          "EmissionGroup2",
+          "EmissionGroupVolumes",
+          "Engine",
+          "EngineSettings",
+          "EventTrigger",
+          "Events",
+          "Exhaust",
+          "ExhaustReflection",
+          "Expander",
+          "FadeInOptions",
+          "FadeOutOptions",
+          "Filename",
+          "FocusPEQ"
+        ],
+        "missing_attrs": [
+          "Activity.type",
+          "Anim.ConstVelCamSpeed",
+          "Anim.EaseIn",
+          "Anim.EaseOut",
+          "Anim.IsInCockpit",
+          "Anim.ListenerPositionType",
+          "Anim.NumKeys",
+          "Anim.PosAnimType",
+          "Anim.RotAnimType",
+          "Anim.TimeAnimType",
+          "Band1.effecttype",
+          "Band1.inputgain",
+          "Band1.mix",
+          "Band1.outputgain",
+          "Band1.overdrive",
+          "Band2.effecttype",
+          "Band2.inputgain",
+          "Band2.mix",
+          "Band2.outputgain",
+          "Band2.overdrive",
+          "Band3.effecttype",
+          "Band3.inputgain",
+          "Band3.mix",
+          "Band3.outputgain",
+          "Band3.overdrive",
+          "Cam.AllowSeemlessTransition",
+          "Cam.ApplyMotionBlur",
+          "Cam.AutoZoomOn",
+          "Cam.AutoZoomScale",
+          "Cam.CameraManShakeAngVelModOn",
+          "Cam.CameraManShakeOn",
+          "Cam.DisableCSM",
+          "Cam.DisableCarRendering",
+          "Cam.DisableCubemap",
+          "Cam.MirrorForRightHandDrive",
+          "Cam.OverrideShakyCamParams",
+          "Cam.OverrideTargetSmoothingParams",
+          "Cam.StartCut",
+          "Cam.TargetName",
+          "Cam.TargetSmoothingOn",
+          "Cam.Type",
+          "Cam.Version",
+          "Cam.duration",
+          "CameraPhysics.NumLayers",
+          "Cams.CutQueueType",
+          "Cams.NumCams",
+          "CarPositioning.CarPosition.w",
+          "CarPositioning.CarPosition.x",
+          "CarPositioning.CarPosition.y",
+          "CarPositioning.CarPosition.z",
+          "CarPositioning.CarSteerAngle",
+          "CarPositioning.CarYaw",
+          "Compressor.Attack",
+          "Compressor.GainMakeup",
+          "Compressor.Release",
+          "Cone.innerAngle",
+          "Cone.outerAngle",
+          "Cone.outerVolume",
+          "Cone.rotateX",
+          "Cone.rotateY"
+        ]
+      },
+      "ui_xml": {
+        "files": 4,
+        "scoped_parser_files": 7,
+        "checked": 118,
+        "covered": 33,
+        "pct": 27.97,
+        "missing_tags": [
+          "Angle",
+          "Animation",
+          "Atlas",
+          "Clamping",
+          "ColourPrimary",
+          "ColourSecondary",
+          "DynamicFinalOffset",
+          "DynamicOffset",
+          "DynamicSize",
+          "DynamicSnapSize",
+          "Filter",
+          "Group",
+          "LayerSortBias",
+          "LayerSortScale",
+          "LoadingDefinitions",
+          "LoadingGroup",
+          "MapRenderProfiles",
+          "MaxSortOrder",
+          "MinSortOrder",
+          "Mode",
+          "Offset",
+          "PlacementRatio",
+          "Profile",
+          "Size",
+          "SnapSize",
+          "Symbolizer",
+          "Texture",
+          "Tiles",
+          "Tip",
+          "VisibleRange",
+          "animation",
+          "animations",
+          "font",
+          "frame",
+          "key",
+          "package",
+          "resource",
+          "scene",
+          "texture"
+        ],
+        "missing_attrs": [
+          "Angle.angle",
+          "Animation.animation",
+          "Atlas.x_slots",
+          "Atlas.y_slots",
+          "Clamping.clamp",
+          "Clamping.clip",
+          "Clamping.rotate",
+          "ColourPrimary.g",
+          "ColourSecondary.g",
+          "DynamicSize.value",
+          "DynamicSnapSize.value",
+          "Filter.tag",
+          "Filter.value",
+          "LayerSortBias.value",
+          "LayerSortScale.value",
+          "MaxSortOrder.value",
+          "MinSortOrder.value",
+          "Mode.value",
+          "PlacementRatio.value",
+          "Size.value",
+          "SnapSize.pull",
+          "SnapSize.value",
+          "Symbolizer.sort_order",
+          "Symbolizer.type",
+          "Symbolizer.wait_for_load",
+          "Texture.value",
+          "Tiles.horizontal",
+          "Tiles.low_priority",
+          "Tiles.vertical",
+          "VisibleRange.max_distance",
+          "VisibleRange.max_fade_distance",
+          "VisibleRange.min_distance",
+          "VisibleRange.min_fade_distance",
+          "animation.animation",
+          "animation.loop",
+          "font.path",
+          "font.size",
+          "frame.advance",
+          "key.ease",
+          "key.type",
+          "key.value",
+          "package.useHeap",
+          "scene.path",
+          "texture.path",
+          "trigger.type",
+          "trigger.value"
+        ]
+      }
+    }
+  }
+}

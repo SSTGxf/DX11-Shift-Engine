@@ -1,0 +1,63 @@
+{
+  "game": "fh1",
+  "suite": "ui",
+  "status": "measured",
+  "generated_at": "2026-12-06T00:48:38.725739+00:00",
+  "score_pct": 14.23,
+  "mean_ssim": 0.1423,
+  "min_ssim": 0.1269,
+  "mean_psnr_db": 13.64,
+  "median_anchor_px": 0.0,
+  "p95_anchor_px": 0.0,
+  "semantic_text_match_pct": null,
+  "bgf_slide_match_pct": null,
+  "passed": false,
+  "shots_compared": 3,
+  "shots": [
+    {
+      "screen": "free-roam",
+      "passed": false,
+      "ssim": 0.15089497179197192,
+      "psnr": 11.452474252846683,
+      "max_channel_delta": 202.0,
+      "masked_pixels": 2206,
+      "mean_iou": 1.0,
+      "median_anchor_px": 0.0,
+      "p95_anchor_px": 0.0,
+      "missing_elements": 0,
+      "shot": "free-roam",
+      "psnr_db": 11.45,
+      "heatmap": "C:\\Users\\neri\\code\\shift-engine\\.local\\truth\\fh1\\reports\\latest\\diffs\\ui_free-roam_diff.png"
+    },
+    {
+      "screen": "pause",
+      "passed": false,
+      "ssim": 0.14906857101741225,
+      "psnr": 17.963144554232738,
+      "max_channel_delta": 127.0,
+      "masked_pixels": 2206,
+      "mean_iou": 1.0,
+      "median_anchor_px": 0.0,
+      "p95_anchor_px": 0.0,
+      "missing_elements": 0,
+      "shot": "pause",
+      "psnr_db": 17.96,
+      "heatmap": "C:\\Users\\neri\\code\\shift-engine\\.local\\truth\\fh1\\reports\\latest\\diffs\\ui_pause_diff.png"
+    },
+    {
+      "screen": "resumed",
+      "passed": false,
+      "ssim": 0.1269262744588518,
+      "psnr": 11.50710878389791,
+      "max_channel_delta": 202.0,
+      "masked_pixels": 2206,
+      "mean_iou": 1.0,
+      "median_anchor_px": 0.0,
+      "p95_anchor_px": 0.0,
+      "missing_elements": 0,
+      "shot": "resumed",
+      "psnr_db": 11.51,
+      "heatmap": "C:\\Users\\neri\\code\\shift-engine\\.local\\truth\\fh1\\reports\\latest\\diffs\\ui_resumed_diff.png"
+    }
+  ]
+}

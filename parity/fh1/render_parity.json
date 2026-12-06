@@ -1,0 +1,88 @@
+{
+  "game": "fh1",
+  "suite": "render",
+  "status": "measured",
+  "generated_at": "2026-12-06T00:48:34.305208+00:00",
+  "score_pct": 16.63,
+  "mean_ssim": 0.1663,
+  "min_ssim": 0.1654,
+  "mean_p05_window_ssim": -0.1684,
+  "worst_tile_ssim": -0.8791,
+  "mean_psnr_db": 9.43,
+  "mean_delta_e00": 25.542,
+  "max_p95_delta_e00": 71.308,
+  "mean_flip_edge_error": 0.7367,
+  "passed": false,
+  "shots_compared": 3,
+  "shots": [
+    {
+      "shot": "probe-1200",
+      "resolution": "1280x720",
+      "ssim": 0.1677,
+      "p05_window_ssim": -0.1714,
+      "p01_window_ssim": -0.3556,
+      "worst_tile_ssim": -0.8077,
+      "worst_tile": {
+        "x": 562,
+        "y": 501,
+        "w": 8,
+        "h": 8,
+        "ssim": -0.8077
+      },
+      "psnr_db": 9.46,
+      "mean_abs_rgb": 63.62,
+      "mean_delta_e00": 25.203,
+      "p95_delta_e00": 71.308,
+      "flip_edge_error": 0.7255,
+      "p95_flip_edge_error": 1.0,
+      "passed": false,
+      "heatmap": "C:\\Users\\neri\\code\\shift-engine\\.local\\truth\\fh1\\reports\\latest\\diffs\\render_probe-1200_diff.png"
+    },
+    {
+      "shot": "probe-1500",
+      "resolution": "1280x720",
+      "ssim": 0.1654,
+      "p05_window_ssim": -0.1687,
+      "p01_window_ssim": -0.3483,
+      "worst_tile_ssim": -0.8759,
+      "worst_tile": {
+        "x": 642,
+        "y": 501,
+        "w": 8,
+        "h": 8,
+        "ssim": -0.8759
+      },
+      "psnr_db": 9.42,
+      "mean_abs_rgb": 65.06,
+      "mean_delta_e00": 25.693,
+      "p95_delta_e00": 70.796,
+      "flip_edge_error": 0.7418,
+      "p95_flip_edge_error": 1.0,
+      "passed": false,
+      "heatmap": "C:\\Users\\neri\\code\\shift-engine\\.local\\truth\\fh1\\reports\\latest\\diffs\\render_probe-1500_diff.png"
+    },
+    {
+      "shot": "probe-1800",
+      "resolution": "1280x720",
+      "ssim": 0.1657,
+      "p05_window_ssim": -0.1652,
+      "p01_window_ssim": -0.3463,
+      "worst_tile_ssim": -0.8791,
+      "worst_tile": {
+        "x": 536,
+        "y": 498,
+        "w": 8,
+        "h": 8,
+        "ssim": -0.8791
+      },
+      "psnr_db": 9.41,
+      "mean_abs_rgb": 65.17,
+      "mean_delta_e00": 25.73,
+      "p95_delta_e00": 70.85,
+      "flip_edge_error": 0.7429,
+      "p95_flip_edge_error": 1.0,
+      "passed": false,
+      "heatmap": "C:\\Users\\neri\\code\\shift-engine\\.local\\truth\\fh1\\reports\\latest\\diffs\\render_probe-1800_diff.png"
+    }
+  ]
+}

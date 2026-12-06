@@ -1,0 +1,94 @@
+# SPVA Pillar 1 — Machine-Verified Parser Scopes & Dynamic Token Bindings (FH1)
+#
+# `tools/parity/audit-coverage.py` strips all C/C++ comments and extracts ONLY
+# string literals and SQL identifiers from source files. For XML categories,
+# scanning is scoped to each category's real parser files below so incidental
+# words elsewhere in the repo cannot inflate coverage.
+#
+# For dynamically constructed attribute/tag/column names (e.g. `desc_param0..4`),
+# every [[binding]] MUST point to an existing `file` and a `pattern` verified to
+# appear in the comment-stripped source text of that file.
+
+[xml_scopes]
+club_challenges = [
+  "libs/freeroam/src/club.cpp",
+  "games/fh1/gameplay/club_menu.cpp",
+  "games/fh1/gameplay/club_screens.cpp",
+  "games/fh1/gameplay/club_view.cpp",
+  "apps/carview/drive_club.cpp",
+]
+rally_xml = [
+  "libs/race/src/rally.cpp",
+  "libs/race/src/rally_championship.cpp",
+  "libs/race/src/rally_codriver.cpp",
+  "libs/world/src/world.cpp",
+  "libs/drive/src/from_physics.cpp",
+  "libs/audio/src/event_configs.cpp",
+  "libs/audio/src/snapshots.cpp",
+]
+gamemodes = [
+  "libs/race/src/career.cpp",
+  "libs/race/src/rally.cpp",
+  "libs/race/src/reset_rules.cpp",
+  "libs/cutscene/src/cutscene.cpp",
+  "libs/freeroam/src/collectibles.cpp",
+  "libs/freeroam/src/outposts.cpp",
+  "libs/freeroam/src/speed_zones.cpp",
+  "libs/freeroam/src/skills.cpp",
+  "libs/freeroam/src/freeroam_challenges.cpp",
+  "libs/traffic/src/config.cpp",
+  "apps/carview/drive_camera_input.cpp",
+  "apps/carview/drive_cutscene.cpp",
+]
+physics_xml = [
+  "libs/drive/src/from_physics.cpp",
+  "libs/drive/src/vehicle.cpp",
+  "libs/world/src/collision.cpp",
+  "libs/world/src/world.cpp",
+  "apps/carview/drive_camera_input.cpp",
+]
+ui_xml = [
+  "libs/fh1data/src/ui_scene.cpp",
+  "libs/fh1data/src/ui_overlay.cpp",
+  "libs/ui/src/anark_runtime.cpp",
+  "libs/ui/src/overlay_theme.cpp",
+  "apps/carview/ui4_chrome.cpp",
+  "apps/carview/ui4_gpu_bridge.cpp",
+  "apps/carview/ui.cpp",
+]
+effects_xml = [
+  "libs/audio/src/event_configs.cpp",
+  "libs/audio/src/world_acoustics.cpp",
+  "apps/carview/drive_frame_render.cpp",
+  "apps/carview/drive_render_loop.cpp",
+]
+
+[sql_scopes]
+# Primary C++ files executing SQLite queries against gamedb.slt / DLC merges.
+files = [
+  "libs/cars/src/database.cpp",
+  "libs/cars/src/db_patch.cpp",
+  "libs/catalog/src/racing_catalog.cpp",
+  "libs/garage/src/garage.cpp",
+  "libs/garage/src/auto_upgrade.cpp",
+  "libs/garage/src/pi_calc.cpp",
+  "libs/race/src/career.cpp",
+  "libs/race/src/rally.cpp",
+  "libs/race/src/rally_championship.cpp",
+  "libs/race/src/rewards.cpp",
+  "libs/freeroam/src/club.cpp",
+  "libs/profile/src/profile.cpp",
+  "apps/carview/autoshow.cpp",
+  "apps/carview/upgrade_shop.cpp",
+  "apps/carview/car_list_screen.cpp",
+  "apps/carview/drive_car_lists.cpp",
+]
+
+# Verified dynamic bindings (each pattern is machine-checked in comment-stripped source).
+[[binding]]
+kind = "xml_attr"
+category = "club_challenges"
+tokens = ["desc_param0", "desc_param1", "desc_param2", "desc_param3", "desc_param4"]
+file = "libs/freeroam/src/club.cpp"
+pattern = '"desc_param" + std::to_string(idx)'
+note = "Indexed loop reads desc_param0..4 dynamically in collect_desc_params()"

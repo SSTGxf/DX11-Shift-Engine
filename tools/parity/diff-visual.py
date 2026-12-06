@@ -1,0 +1,868 @@
+#!/usr/bin/env python3
+"""SPVA Pillar 4 & 5 — Automated Render & UI Visual Diff Driver.
+
+Compares matched PNG / PPM pairs between `.local/truth/<game>/oracles/<suite>/`
+and Shift Engine `--headless --parity-retail` captures:
+  - Pillar 4 (`--suite render`):
+      * True 8x8 sliding-window luminance SSIM (`mean_ssim`, `p05_window_ssim`,
+        `worst_tile_ssim` + `(x, y)` coordinates)
+      * CIEDE2000 perceptual color difference (`mean_delta_e00`, `p95_delta_e00`)
+      * Edge-gradient / FLIP-style perceptual error (`flip_edge_error`)
+      * Amplified diff heatmap PNGs saved to `.local/truth/<game>/reports/latest/diffs/`
+  - Pillar 5 (`--suite ui`):
+      * Delegates masked SSIM + anchor IoU + filmstrip scoring directly to
+        `tools/ui-parity-diff.py` (`evaluate_batch_manifest`)
+      * Diffs optional `<shot>.ui.json` semantic UI4 node trees (100% text match,
+        node count, active `.bgf` slide match, `median_anchor_px`, `p95_anchor_px`)
+  - Writes `parity/<game>/render_parity.json` or `parity/<game>/ui_parity.json`
+
+Usage:
+  python tools/parity/diff-visual.py --game fh1 --suite render --oracle-dir <dirA> --shift-dir <dirB>
+  python tools/parity/diff-visual.py --game fh1 --suite ui --oracle-dir <dirA> --shift-dir <dirB>
+  python tools/parity/diff-visual.py --self-test
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import math
+import statistics
+import struct
+import sys
+import tempfile
+import zlib
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+try:
+    import numpy as np  # type: ignore
+
+    HAS_NUMPY = True
+except ImportError:
+    np = None  # type: ignore
+    HAS_NUMPY = False
+
+ROOT = Path(__file__).resolve().parents[2]
+UI_DIFF_SCRIPT = ROOT / "tools" / "ui-parity-diff.py"
+
+
+def _load_ui_diff_module():
+    spec = importlib.util.spec_from_file_location("ui_parity_diff_mod", UI_DIFF_SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def _read_ppm_bytes(path: Path) -> tuple[int, int, bytes]:
+    data = path.read_bytes()
+    pos = 0
+    n = len(data)
+
+    def tok() -> bytes:
+        nonlocal pos
+        while pos < n:
+            b = data[pos : pos + 1]
+            if b in b" \t\r\n":
+                pos += 1
+            elif b == b"#":
+                while pos < n and data[pos : pos + 1] != b"\n":
+                    pos += 1
+            else:
+                break
+        start = pos
+        while pos < n and data[pos : pos + 1] not in b" \t\r\n#":
+            pos += 1
+        return data[start:pos]
+
+    magic = tok()
+    w = int(tok())
+    h = int(tok())
+    maxval = int(tok())
+    if maxval != 255:
+        raise ValueError(f"Unsupported PPM maxval={maxval}: {path}")
+    if magic == b"P6":
+        if pos < n and data[pos : pos + 1] in b" \t\r\n":
+            pos += 1
+        rgb = data[pos : pos + w * h * 3]
+        if len(rgb) != w * h * 3:
+            raise ValueError(f"Truncated P6 PPM: {path}")
+        return w, h, rgb
+    if magic == b"P3":
+        vals = bytearray(int(tok()) & 0xFF for _ in range(w * h * 3))
+        return w, h, bytes(vals)
+    raise ValueError(f"Unsupported PPM header {magic!r}: {path}")
+
+
+def _encode_png_rgb_bytes(w: int, h: int, rgb: bytes) -> bytes:
+    def chunk(ctype: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+
+    stride = w * 3
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        raw.extend(rgb[y * stride : (y + 1) * stride])
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b"")
+
+
+def load_image_array(path: Path) -> tuple[int, int, Any]:
+    """Load `.png` or `.ppm` into an `(H, W, 3)` float64 numpy array (or flat RGB tuple list if numpy missing)."""
+    suffix = path.suffix.lower()
+    if suffix == ".ppm":
+        try:
+            from PIL import Image  # type: ignore
+
+            with Image.open(path) as img:
+                rgb = img.convert("RGB")
+                if HAS_NUMPY:
+                    arr = np.asarray(rgb, dtype=np.float64)
+                    return rgb.width, rgb.height, arr
+                return rgb.width, rgb.height, list(rgb.getdata())
+        except ImportError:
+            w, h, raw = _read_ppm_bytes(path)
+            if HAS_NUMPY:
+                arr = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 3)).astype(np.float64)
+                return w, h, arr
+            return w, h, [(raw[i], raw[i + 1], raw[i + 2]) for i in range(0, len(raw), 3)]
+
+    try:
+        from PIL import Image  # type: ignore
+
+        with Image.open(path) as img:
+            rgb = img.convert("RGB")
+            if HAS_NUMPY:
+                arr = np.asarray(rgb, dtype=np.float64)
+                return rgb.width, rgb.height, arr
+            return rgb.width, rgb.height, list(rgb.getdata())
+    except ImportError:
+        mod = _load_ui_diff_module()
+        w, h, pix = mod._load_png_rgb(path)
+        if HAS_NUMPY:
+            arr = np.asarray(pix, dtype=np.float64).reshape((h, w, 3))
+            return w, h, arr
+        return w, h, pix
+
+
+def _box_sum_2d(arr: Any, k: int) -> Any:
+    """Exact O(HW) sliding k x k box sum via 2D integral image."""
+    cs = np.pad(arr, ((1, 0), (1, 0)), mode="constant", constant_values=0.0)
+    cs = np.cumsum(np.cumsum(cs, axis=0), axis=1)
+    return cs[k:, k:] - cs[:-k, k:] - cs[k:, :-k] + cs[:-k, :-k]
+
+
+def _srgb_to_lab_np(rgb_255: Any) -> tuple[Any, Any, Any]:
+    """Convert `(H, W, 3)` sRGB [0..255] to CIE L*a*b* (D65)."""
+    c = np.clip(rgb_255 / 255.0, 0.0, 1.0)
+    lin = np.where(c <= 0.04045, c / 12.92, np.power((c + 0.055) / 1.055, 2.4))
+    r, g, b = lin[..., 0], lin[..., 1], lin[..., 2]
+    # sRGB D65 -> XYZ
+    x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047
+    y = (0.2126729 * r + 0.7151522 * g + 0.0721750 * b) / 1.00000
+    z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883
+
+    eps = 216.0 / 24389.0
+    kappa = 24389.0 / 27.0
+
+    def f(t: Any) -> Any:
+        return np.where(t > eps, np.cbrt(t), (kappa * t + 16.0) / 116.0)
+
+    fx, fy, fz = f(x), f(y), f(z)
+    L = 116.0 * fy - 16.0
+    a = 500.0 * (fx - fy)
+    b_ch = 200.0 * (fy - fz)
+    return L, a, b_ch
+
+
+def _ciede2000_np(L1: Any, a1: Any, b1: Any, L2: Any, a2: Any, b2: Any) -> Any:
+    """Exact Sharma et al. (2005) CIEDE2000 vectorized over `(H, W)` arrays."""
+    C1 = np.hypot(a1, b1)
+    C2 = np.hypot(a2, b2)
+    C_bar = 0.5 * (C1 + C2)
+    C_bar7 = np.power(C_bar, 7.0)
+    G = 0.5 * (1.0 - np.sqrt(C_bar7 / (C_bar7 + 25.0 ** 7)))
+
+    a1p = (1.0 + G) * a1
+    a2p = (1.0 + G) * a2
+    C1p = np.hypot(a1p, b1)
+    C2p = np.hypot(a2p, b2)
+
+    h1p = np.degrees(np.arctan2(b1, a1p)) % 360.0
+    h2p = np.degrees(np.arctan2(b2, a2p)) % 360.0
+    h1p = np.where((C1p < 1e-12), 0.0, h1p)
+    h2p = np.where((C2p < 1e-12), 0.0, h2p)
+
+    dLp = L2 - L1
+    dCp = C2p - C1p
+
+    dh_raw = h2p - h1p
+    dhp = np.where(
+        (C1p * C2p) < 1e-12,
+        0.0,
+        np.where(np.abs(dh_raw) <= 180.0, dh_raw, np.where(dh_raw > 180.0, dh_raw - 360.0, dh_raw + 360.0)),
+    )
+    dHp = 2.0 * np.sqrt(np.maximum(0.0, C1p * C2p)) * np.sin(np.radians(0.5 * dhp))
+
+    L_barp = 0.5 * (L1 + L2)
+    C_barp = 0.5 * (C1p + C2p)
+    h_sum = h1p + h2p
+    h_abs = np.abs(h1p - h2p)
+    h_barp = np.where(
+        (C1p * C2p) < 1e-12,
+        h_sum,
+        np.where(
+            h_abs <= 180.0,
+            0.5 * h_sum,
+            np.where(h_sum < 360.0, 0.5 * (h_sum + 360.0), 0.5 * (h_sum - 360.0)),
+        ),
+    )
+
+    T = (
+        1.0
+        - 0.17 * np.cos(np.radians(h_barp - 30.0))
+        + 0.24 * np.cos(np.radians(2.0 * h_barp))
+        + 0.32 * np.cos(np.radians(3.0 * h_barp + 6.0))
+        - 0.20 * np.cos(np.radians(4.0 * h_barp - 63.0))
+    )
+    d_theta = 30.0 * np.exp(-np.square((h_barp - 275.0) / 25.0))
+    C_barp7 = np.power(C_barp, 7.0)
+    RC = 2.0 * np.sqrt(C_barp7 / (C_barp7 + 25.0 ** 7))
+    Lm50_sq = np.square(L_barp - 50.0)
+    SL = 1.0 + (0.015 * Lm50_sq) / np.sqrt(20.0 + Lm50_sq)
+    SC = 1.0 + 0.045 * C_barp
+    SH = 1.0 + 0.015 * C_barp * T
+    RT = -np.sin(np.radians(2.0 * d_theta)) * RC
+
+    tL = dLp / SL
+    tC = dCp / SC
+    tH = dHp / SH
+    return np.sqrt(np.maximum(0.0, tL * tL + tC * tC + tH * tH + RT * tC * tH))
+
+
+def _sobel_mag_np(ch: Any) -> Any:
+    """Sobel gradient magnitude over a 2D array."""
+    p = np.pad(ch, ((1, 1), (1, 1)), mode="edge")
+    gx = (p[:-2, 2:] + 2.0 * p[1:-1, 2:] + p[2:, 2:]) - (p[:-2, :-2] + 2.0 * p[1:-1, :-2] + p[2:, :-2])
+    gy = (p[2:, :-2] + 2.0 * p[2:, 1:-1] + p[2:, 2:]) - (p[:-2, :-2] + 2.0 * p[:-2, 1:-1] + p[:-2, 2:])
+    return np.hypot(gx, gy)
+
+
+def _write_heatmap_png(out_path: Path, o_arr: Any, s_arr: Any, worst_tile: dict[str, Any]) -> None:
+    """Write an amplified perceptual diff heatmap PNG with a highlight box around the worst 8x8 tile."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    h, w, _ = o_arr.shape
+    diff = np.max(np.abs(o_arr - s_arr), axis=2)
+    amp = np.clip(diff * 6.0, 0.0, 255.0).astype(np.uint8)
+    heat = np.zeros((h, w, 3), dtype=np.uint8)
+    # Color ramp: dark slate for 0, amber->red for elevated diffs.
+    heat[..., 0] = amp
+    heat[..., 1] = np.minimum(255, (amp.astype(np.int32) // 2)).astype(np.uint8)
+    heat[..., 2] = np.where(amp == 0, 28, 0).astype(np.uint8)
+
+    # Draw a crisp 1px cyan box around worst_tile (expanded by 4px for visibility).
+    wx = int(worst_tile.get("x", 0))
+    wy = int(worst_tile.get("y", 0))
+    ww = int(worst_tile.get("w", 8))
+    wh = int(worst_tile.get("h", 8))
+    x0, y0 = max(0, wx - 4), max(0, wy - 4)
+    x1, y1 = min(w - 1, wx + ww + 4), min(h - 1, wy + wh + 4)
+    heat[y0, x0 : x1 + 1] = (0, 255, 255)
+    heat[y1, x0 : x1 + 1] = (0, 255, 255)
+    heat[y0 : y1 + 1, x0] = (0, 255, 255)
+    heat[y0 : y1 + 1, x1] = (0, 255, 255)
+
+    try:
+        from PIL import Image  # type: ignore
+
+        Image.fromarray(heat, mode="RGB").save(out_path, format="PNG")
+    except ImportError:
+        out_path.write_bytes(_encode_png_rgb_bytes(w, h, heat.tobytes()))
+
+
+def compute_pair_metrics(
+    oracle_img: Path,
+    shift_img: Path,
+    heatmap_out: Path | None = None,
+    mask_img: Path | None = None,
+) -> dict[str, Any]:
+    """Compute true 8x8 sliding-window SSIM, CIEDE2000, FLIP-style edge delta, and PSNR."""
+    ow, oh, o_raw = load_image_array(oracle_img)
+    sw, sh, s_raw = load_image_array(shift_img)
+    if (ow, oh) != (sw, sh):
+        return {
+            "shot": oracle_img.stem,
+            "resolution": f"{ow}x{oh} vs {sw}x{sh}",
+            "error": f"dimension mismatch oracle={ow}x{oh} vs shift={sw}x{sh}",
+            "ssim": 0.0,
+            "p05_window_ssim": 0.0,
+            "p01_window_ssim": 0.0,
+            "worst_tile_ssim": 0.0,
+            "worst_tile": {"x": 0, "y": 0, "w": 8, "h": 8, "ssim": 0.0},
+            "psnr_db": 0.0,
+            "mean_abs_rgb": 255.0,
+            "mean_delta_e00": 100.0,
+            "p95_delta_e00": 100.0,
+            "flip_edge_error": 1.0,
+            "passed": False,
+        }
+
+    if not HAS_NUMPY:
+        # Pure-Python fallback delegates windowed 8x8 SSIM to ui-parity-diff.py.
+        mod = _load_ui_diff_module()
+        m_px = load_image_array(mask_img)[2] if mask_img and mask_img.is_file() else None
+        m = mod.compute_masked_ssim_psnr(ow, oh, o_raw, s_raw, m_px)
+        return {
+            "shot": oracle_img.stem,
+            "resolution": f"{ow}x{oh}",
+            "ssim": round(float(m["ssim"]), 4),
+            "p05_window_ssim": round(float(m["ssim"]), 4),
+            "p01_window_ssim": round(float(m["ssim"]), 4),
+            "worst_tile_ssim": round(float(m["ssim"]), 4),
+            "worst_tile": {"x": 0, "y": 0, "w": 8, "h": 8, "ssim": round(float(m["ssim"]), 4)},
+            "psnr_db": round(float(m["psnr"]), 2),
+            "mean_abs_rgb": round(float(m["max_channel_delta"]), 2),
+            "mean_delta_e00": 0.0,
+            "p95_delta_e00": 0.0,
+            "flip_edge_error": 0.0,
+            "passed": float(m["ssim"]) >= 0.96,
+        }
+
+    o_arr = o_raw
+    s_arr = s_raw
+    active_mask = None
+    if mask_img and mask_img.is_file():
+        mw, mh, m_arr = load_image_array(mask_img)
+        if (mw, mh) == (ow, oh):
+            active_mask = m_arr[..., 0] >= 128.0
+
+    # Pixel RGB PSNR & MAE
+    diff_rgb = o_arr - s_arr
+    if active_mask is not None and np.any(active_mask):
+        mse = float(np.mean(np.square(diff_rgb[active_mask])))
+        mean_abs = float(np.mean(np.abs(diff_rgb[active_mask])))
+    else:
+        mse = float(np.mean(np.square(diff_rgb)))
+        mean_abs = float(np.mean(np.abs(diff_rgb)))
+    psnr = 99.0 if mse < 1e-9 else 10.0 * math.log10((255.0 * 255.0) / mse)
+
+    # True 8x8 sliding-window luminance SSIM via O(HW) integral images
+    luma_o = 0.2126 * o_arr[..., 0] + 0.7152 * o_arr[..., 1] + 0.0722 * o_arr[..., 2]
+    luma_s = 0.2126 * s_arr[..., 0] + 0.7152 * s_arr[..., 1] + 0.0722 * s_arr[..., 2]
+    win = min(8, ow, oh)
+    inv_n = 1.0 / (win * win)
+
+    mu_o = _box_sum_2d(luma_o, win) * inv_n
+    mu_s = _box_sum_2d(luma_s, win) * inv_n
+    var_o = np.maximum(0.0, _box_sum_2d(luma_o * luma_o, win) * inv_n - mu_o * mu_o)
+    var_s = np.maximum(0.0, _box_sum_2d(luma_s * luma_s, win) * inv_n - mu_s * mu_s)
+    cov = _box_sum_2d(luma_o * luma_s, win) * inv_n - mu_o * mu_s
+
+    c1 = (0.01 * 255.0) ** 2
+    c2 = (0.03 * 255.0) ** 2
+    ssim_map = ((2.0 * mu_o * mu_s + c1) * (2.0 * cov + c2)) / (
+        (mu_o * mu_o + mu_s * mu_s + c1) * (var_o + var_s + c2)
+    )
+    ssim_map = np.clip(ssim_map, -1.0, 1.0)
+
+    if active_mask is not None:
+        win_mask = _box_sum_2d(active_mask.astype(np.float64), win) >= (0.5 * win * win)
+        if np.any(win_mask):
+            vals = ssim_map[win_mask]
+            masked_map = np.where(win_mask, ssim_map, 2.0)
+            min_idx = int(np.argmin(masked_map))
+            wy, wx = divmod(min_idx, ssim_map.shape[1])
+            worst_val = float(masked_map[wy, wx])
+        else:
+            vals = ssim_map.ravel()
+            min_idx = int(np.argmin(ssim_map))
+            wy, wx = divmod(min_idx, ssim_map.shape[1])
+            worst_val = float(ssim_map[wy, wx])
+    else:
+        vals = ssim_map.ravel()
+        min_idx = int(np.argmin(ssim_map))
+        wy, wx = divmod(min_idx, ssim_map.shape[1])
+        worst_val = float(ssim_map[wy, wx])
+
+    mean_ssim = float(np.mean(vals))
+    p05_ssim = float(np.percentile(vals, 5))
+    p01_ssim = float(np.percentile(vals, 1))
+    worst_tile = {"x": int(wx), "y": int(wy), "w": int(win), "h": int(win), "ssim": round(worst_val, 4)}
+
+    # CIEDE2000 perceptual color difference
+    L1, a1, b1 = _srgb_to_lab_np(o_arr)
+    L2, a2, b2 = _srgb_to_lab_np(s_arr)
+    de00 = _ciede2000_np(L1, a1, b1, L2, a2, b2)
+    de_vals = de00[active_mask] if (active_mask is not None and np.any(active_mask)) else de00.ravel()
+    mean_de00 = float(np.mean(de_vals))
+    p95_de00 = float(np.percentile(de_vals, 95))
+
+    # Edge-gradient / FLIP-style perceptual error (combines Lab color + luminance edge gradient mismatch)
+    g_o = _sobel_mag_np(L1)
+    g_s = _sobel_mag_np(L2)
+    edge_diff = np.abs(g_o - g_s) / 400.0  # normalized to ~[0, 1]
+    color_err = np.clip(de00 / 25.0, 0.0, 1.0)
+    flip_map = np.clip(1.0 - (1.0 - color_err) * (1.0 - np.clip(edge_diff, 0.0, 1.0)), 0.0, 1.0)
+    flip_vals = flip_map[active_mask] if (active_mask is not None and np.any(active_mask)) else flip_map.ravel()
+    flip_mean = float(np.mean(flip_vals))
+    flip_p95 = float(np.percentile(flip_vals, 95))
+
+    heatmap_rel = None
+    if heatmap_out is not None:
+        try:
+            _write_heatmap_png(heatmap_out, o_arr, s_arr, worst_tile)
+            heatmap_rel = str(heatmap_out)
+        except OSError:
+            heatmap_rel = None
+
+    res: dict[str, Any] = {
+        "shot": oracle_img.stem,
+        "resolution": f"{ow}x{oh}",
+        "ssim": round(mean_ssim, 4),
+        "p05_window_ssim": round(p05_ssim, 4),
+        "p01_window_ssim": round(p01_ssim, 4),
+        "worst_tile_ssim": round(worst_val, 4),
+        "worst_tile": worst_tile,
+        "psnr_db": round(psnr, 2),
+        "mean_abs_rgb": round(mean_abs, 2),
+        "mean_delta_e00": round(mean_de00, 3),
+        "p95_delta_e00": round(p95_de00, 3),
+        "flip_edge_error": round(flip_mean, 4),
+        "p95_flip_edge_error": round(flip_p95, 4),
+        "passed": mean_ssim >= 0.96 and worst_val >= 0.80,
+    }
+    if heatmap_rel:
+        res["heatmap"] = heatmap_rel
+    return res
+
+
+def _extract_ui_nodes(doc: Any) -> dict[str, dict[str, Any]]:
+    """Normalize `<shot>.ui.json` into a dict keyed by node path/name."""
+    if isinstance(doc, dict) and isinstance(doc.get("nodes"), list):
+        items = doc["nodes"]
+    elif isinstance(doc, list):
+        items = doc
+    else:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for idx, n in enumerate(items):
+        if not isinstance(n, dict):
+            continue
+        if n.get("visible") is False:
+            continue
+        key = str(n.get("path") or n.get("name") or f"node_{idx}")
+        out[key] = n
+    return out
+
+
+def diff_ui_semantic_tree(oracle_ui_json: Path, shift_ui_json: Path) -> tuple[dict[str, Any], dict[str, list[float]], dict[str, list[float]]]:
+    """Diff two `<shot>.ui.json` UI4 semantic node trees and extract bounding boxes for anchor IoU."""
+    o_nodes = _extract_ui_nodes(json.loads(oracle_ui_json.read_text(encoding="utf-8")))
+    s_nodes = _extract_ui_nodes(json.loads(shift_ui_json.read_text(encoding="utf-8")))
+
+    all_keys = sorted(set(o_nodes) | set(s_nodes))
+    missing = [k for k in all_keys if k not in s_nodes]
+    extra = [k for k in all_keys if k not in o_nodes]
+    common = [k for k in all_keys if k in o_nodes and k in s_nodes]
+
+    text_checked = 0
+    text_matched = 0
+    text_mismatches: list[dict[str, Any]] = []
+    slide_checked = 0
+    slide_matched = 0
+    slide_mismatches: list[dict[str, Any]] = []
+    o_boxes: dict[str, list[float]] = {}
+    s_boxes: dict[str, list[float]] = {}
+
+    for k in common:
+        on, sn = o_nodes[k], s_nodes[k]
+        if on.get("text") is not None or sn.get("text") is not None:
+            text_checked += 1
+            if str(on.get("text", "")) == str(sn.get("text", "")):
+                text_matched += 1
+            else:
+                text_mismatches.append({"node": k, "oracle": on.get("text"), "shift": sn.get("text")})
+        if on.get("active_bgf_slide") is not None or sn.get("active_bgf_slide") is not None:
+            slide_checked += 1
+            if str(on.get("active_bgf_slide", "")) == str(sn.get("active_bgf_slide", "")):
+                slide_matched += 1
+            else:
+                slide_mismatches.append(
+                    {"node": k, "oracle": on.get("active_bgf_slide"), "shift": sn.get("active_bgf_slide")}
+                )
+        ob = on.get("screen_bbox")
+        sb = sn.get("screen_bbox")
+        if isinstance(ob, list) and len(ob) == 4 and isinstance(sb, list) and len(sb) == 4:
+            o_boxes[k] = [float(v) for v in ob]
+            s_boxes[k] = [float(v) for v in sb]
+
+    text_pct = 100.0 if text_checked == 0 else round(100.0 * text_matched / text_checked, 2)
+    slide_pct = 100.0 if slide_checked == 0 else round(100.0 * slide_matched / slide_checked, 2)
+    sem = {
+        "oracle_node_count": len(o_nodes),
+        "shift_node_count": len(s_nodes),
+        "missing_nodes": missing[:30],
+        "extra_nodes": extra[:30],
+        "text_checked": text_checked,
+        "text_match_pct": text_pct,
+        "text_mismatches": text_mismatches[:20],
+        "bgf_slide_checked": slide_checked,
+        "bgf_slide_match_pct": slide_pct,
+        "bgf_slide_mismatches": slide_mismatches[:20],
+        "semantic_passed": (len(missing) == 0 and text_pct == 100.0 and slide_pct == 100.0),
+    }
+    return sem, o_boxes, s_boxes
+
+
+def _discover_images(directory: Path) -> dict[str, Path]:
+    """Discover `.png` and `.ppm` files (excluding `*.mask.png` masks), preferring `.png` over `.ppm`."""
+    found: dict[str, Path] = {}
+    for ext in ("*.ppm", "*.png"):
+        for p in sorted(directory.glob(ext)):
+            if p.name.lower().endswith(".mask.png"):
+                continue
+            found[p.stem] = p
+    return found
+
+
+def _ensure_png_for_ui_diff(src: Path, tmp_dir: Path) -> Path:
+    if src.suffix.lower() == ".png":
+        return src
+    w, h, raw = _read_ppm_bytes(src)
+    dst = tmp_dir / f"{src.stem}.png"
+    dst.write_bytes(_encode_png_rgb_bytes(w, h, raw))
+    return dst
+
+
+def run_ui_suite(
+    game: str,
+    odir: Path,
+    sdir: Path,
+    common: list[str],
+    oimgs: dict[str, Path],
+    simgs: dict[str, Path],
+    heatmaps_dir: Path | None,
+) -> dict[str, Any]:
+    """Delegate Pillar 5 UI scoring to `tools/ui-parity-diff.py` + optional `<shot>.ui.json` semantic diff."""
+    ui_mod = _load_ui_diff_module()
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        screens_spec: list[dict[str, Any]] = []
+        sem_by_shot: dict[str, dict[str, Any]] = {}
+
+        for stem in common:
+            ref_png = _ensure_png_for_ui_diff(oimgs[stem], tmp / "ref")
+            cand_png = _ensure_png_for_ui_diff(simgs[stem], tmp / "cand")
+            ref_png.parent.mkdir(parents=True, exist_ok=True)
+            cand_png.parent.mkdir(parents=True, exist_ok=True)
+
+            # Auto-discover optional 2D UI alpha mask (prefer shift-exported mask, fallback to oracle mask).
+            mask_path = None
+            for cand_mask in (sdir / f"{stem}.mask.png", odir / f"{stem}.mask.png"):
+                if cand_mask.is_file():
+                    mask_path = cand_mask
+                    break
+
+            item: dict[str, Any] = {
+                "screen": stem,
+                "ref": str(ref_png),
+                "cand": str(cand_png),
+            }
+            if mask_path:
+                item["mask"] = str(mask_path)
+
+            # Semantic UI4 node tree diff (`<shot>.ui.json`) + anchor boxes extraction.
+            o_ui = odir / f"{stem}.ui.json"
+            s_ui = sdir / f"{stem}.ui.json"
+            if o_ui.is_file() and s_ui.is_file():
+                sem, ob, sb = diff_ui_semantic_tree(o_ui, s_ui)
+                sem_by_shot[stem] = sem
+                if ob and sb:
+                    item["boxes_ref"] = ob
+                    item["boxes_cand"] = sb
+            elif (odir / f"{stem}.boxes.json").is_file() and (sdir / f"{stem}.boxes.json").is_file():
+                item["boxes_ref"] = str(odir / f"{stem}.boxes.json")
+                item["boxes_cand"] = str(sdir / f"{stem}.boxes.json")
+
+            screens_spec.append(item)
+
+        manifest_path = tmp / "ui_batch_manifest.json"
+        manifest_path.write_text(json.dumps({"screens": screens_spec}, indent=2), encoding="utf-8")
+        batch = ui_mod.evaluate_batch_manifest(manifest_path, include_heatmap=False)
+
+    # Merge semantic tree results and save amplified heatmaps.
+    shots_out: list[dict[str, Any]] = []
+    sem_passes = True
+    for entry in batch["screens"]:
+        stem = entry["screen"]
+        # Normalize psnr_db key so consumers never hit KeyError.
+        shot_rec: dict[str, Any] = {
+            **entry,
+            "shot": stem,
+            "psnr_db": round(float(entry.get("psnr", 0.0)), 2),
+        }
+        if stem in sem_by_shot:
+            shot_rec["ui_semantic"] = sem_by_shot[stem]
+            if not sem_by_shot[stem]["semantic_passed"]:
+                shot_rec["passed"] = False
+                sem_passes = False
+        if heatmaps_dir is not None and not entry.get("error"):
+            try:
+                ow, oh, o_arr = load_image_array(oimgs[stem])
+                sw, sh, s_arr = load_image_array(simgs[stem])
+                if HAS_NUMPY and (ow, oh) == (sw, sh):
+                    hm_path = heatmaps_dir / f"ui_{stem}_diff.png"
+                    _write_heatmap_png(hm_path, o_arr, s_arr, {"x": 0, "y": 0, "w": 8, "h": 8})
+                    shot_rec["heatmap"] = str(hm_path)
+            except Exception:
+                pass
+        shots_out.append(shot_rec)
+
+    mean_ssim = float(batch["mean_ssim"])
+    min_ssim = float(batch["min_ssim"])
+    med_anchor = float(batch["median_anchor_px"])
+    p95_anchor = float(batch["p95_anchor_px"])
+    mean_psnr = sum(s["psnr_db"] for s in shots_out) / max(1, len(shots_out))
+
+    # Overall UI score reflects masked SSIM and semantic penalties.
+    score_pct = round(max(0.0, min(100.0, mean_ssim * 100.0)), 2)
+    if sem_by_shot:
+        avg_text = sum(v["text_match_pct"] for v in sem_by_shot.values()) / len(sem_by_shot)
+        avg_slide = sum(v["bgf_slide_match_pct"] for v in sem_by_shot.values()) / len(sem_by_shot)
+        score_pct = round(0.75 * score_pct + 0.15 * avg_text + 0.10 * avg_slide, 2)
+    else:
+        avg_text = None
+        avg_slide = None
+
+    return {
+        "game": game,
+        "suite": "ui",
+        "status": "measured",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "score_pct": score_pct,
+        "mean_ssim": round(mean_ssim, 4),
+        "min_ssim": round(min_ssim, 4),
+        "mean_psnr_db": round(mean_psnr, 2),
+        "median_anchor_px": round(med_anchor, 3),
+        "p95_anchor_px": round(p95_anchor, 3),
+        "semantic_text_match_pct": round(avg_text, 2) if avg_text is not None else None,
+        "bgf_slide_match_pct": round(avg_slide, 2) if avg_slide is not None else None,
+        "passed": bool(batch["passed"]) and sem_passes,
+        "shots_compared": len(shots_out),
+        "shots": shots_out,
+    }
+
+
+def run_self_test() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        hm_dir = tmp / "heatmaps"
+
+        # 1. Negative control: 1280x720 image with 95%+ identical sky/road and a corrupted 160x60 HUD region!
+        w, h = 1280, 720
+        if HAS_NUMPY:
+            yy = np.linspace(0, 1, h, dtype=np.float64)[:, None]
+            xx = np.linspace(0, 1, w, dtype=np.float64)[None, :]
+            sky = np.zeros((h, w, 3), dtype=np.uint8)
+            sky[..., 0] = np.clip(40 + 140 * yy, 0, 255).astype(np.uint8)
+            sky[..., 1] = np.clip(90 + 80 * (1 - yy), 0, 255).astype(np.uint8)
+            sky[..., 2] = np.clip(180 - 90 * yy + 20 * xx, 0, 255).astype(np.uint8)
+            # Draw crisp HUD speedometer box in bottom-right (x=1040..1200, y=620..680 -> 160x60)
+            ref_img = sky.copy()
+            ref_img[620:680, 1040:1200] = (240, 240, 245)
+            ref_img[630:670, 1055:1185] = (20, 24, 30)
+            ref_img[645:655, 1070:1170] = (255, 60, 20)
+
+            cand_corrupt = ref_img.copy()
+            # Corrupt the 160x60 HUD region with inverted high-frequency stripes!
+            cand_corrupt[620:680, 1040:1200] = (15, 220, 30)
+            cand_corrupt[620:680:2, 1040:1200] = (240, 10, 220)
+
+            mask_hud = np.zeros((h, w, 3), dtype=np.uint8)
+            mask_hud[620:680, 1040:1200] = (255, 255, 255)
+
+            from PIL import Image  # type: ignore
+
+            ref_p = tmp / "hud_720p.png"
+            cand_p = tmp / "hud_720p_corrupt.png"
+            mask_p = tmp / "hud_720p.mask.png"
+            ppm_p = tmp / "hud_720p.ppm"
+            Image.fromarray(ref_img, "RGB").save(ref_p)
+            Image.fromarray(cand_corrupt, "RGB").save(cand_p)
+            Image.fromarray(mask_hud, "RGB").save(mask_p)
+            # Write genuine P6 PPM to test PPM support
+            ppm_p.write_bytes(f"P6\n{w} {h}\n255\n".encode("ascii") + ref_img.tobytes())
+        else:
+            raise RuntimeError("numpy required for 1280x720 self-test")
+
+        # 1a. Exact PNG vs PPM match -> SSIM 1.0, DeltaE00 0.0
+        m_exact = compute_pair_metrics(ref_p, ppm_p)
+        assert m_exact["ssim"] == 1.0 and m_exact["mean_delta_e00"] == 0.0 and m_exact["worst_tile_ssim"] == 1.0, m_exact
+
+        # 1b. Corrupted 160x60 HUD region inside 1280x720 frame MUST fail worst_tile_ssim < 0.85 AND masked SSIM < 0.85!
+        m_hud_unmasked = compute_pair_metrics(ref_p, cand_p, heatmap_out=hm_dir / "hud_diff.png")
+        m_hud_masked = compute_pair_metrics(ref_p, cand_p, mask_img=mask_p)
+        assert m_hud_unmasked["worst_tile_ssim"] < 0.85, f"expected worst_tile_ssim < 0.85, got {m_hud_unmasked}"
+        assert m_hud_masked["ssim"] < 0.85, f"expected masked HUD SSIM < 0.85, got {m_hud_masked}"
+        wt = m_hud_unmasked["worst_tile"]
+        assert 1030 <= wt["x"] <= 1200 and 610 <= wt["y"] <= 680, f"worst_tile outside HUD box: {wt}"
+        assert (hm_dir / "hud_diff.png").is_file() and (hm_dir / "hud_diff.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+        # 2. Negative control: resolution mismatch MUST NOT raise KeyError('psnr_db')!
+        small_p = tmp / "small.png"
+        Image.fromarray(np.zeros((32, 32, 3), dtype=np.uint8), "RGB").save(small_p)
+        m_mis = compute_pair_metrics(ref_p, small_p)
+        assert "error" in m_mis and m_mis["psnr_db"] == 0.0 and m_mis["ssim"] == 0.0 and not m_mis["passed"], m_mis
+
+        # 3. `--suite ui` delegation to tools/ui-parity-diff.py + `<shot>.ui.json` semantic node tree diff!
+        uo, us = tmp / "ui_oracle", tmp / "ui_shift"
+        uo.mkdir()
+        us.mkdir()
+        Image.fromarray(ref_img[:128, :128], "RGB").save(uo / "pause.png")
+        Image.fromarray(ref_img[:128, :128], "RGB").save(us / "pause.png")
+        (uo / "pause.ui.json").write_text(
+            json.dumps(
+                {
+                    "nodes": [
+                        {
+                            "path": "Root/Title",
+                            "visible": True,
+                            "text": "HORIZON FESTIVAL",
+                            "active_bgf_slide": "INTRO_IN",
+                            "screen_bbox": [10, 10, 110, 30],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        (us / "pause.ui.json").write_text(
+            json.dumps(
+                {
+                    "nodes": [
+                        {
+                            "path": "Root/Title",
+                            "visible": True,
+                            "text": "HORIZON FESTIVAL",
+                            "active_bgf_slide": "INTRO_IN",
+                            "screen_bbox": [10, 10, 110, 30],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        ui_ok = run_ui_suite("fh1", uo, us, ["pause"], {"pause": uo / "pause.png"}, {"pause": us / "pause.png"}, hm_dir)
+        assert ui_ok["passed"] and ui_ok["mean_ssim"] >= 0.999 and ui_ok["semantic_text_match_pct"] == 100.0, ui_ok
+
+        # Mutate text & slide -> semantic tree MUST fail!
+        (us / "pause.ui.json").write_text(
+            json.dumps(
+                {
+                    "nodes": [
+                        {
+                            "path": "Root/Title",
+                            "visible": True,
+                            "text": "WRONG LABEL",
+                            "active_bgf_slide": "IDLE",
+                            "screen_bbox": [20, 10, 120, 30],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        ui_bad = run_ui_suite("fh1", uo, us, ["pause"], {"pause": uo / "pause.png"}, {"pause": us / "pause.png"}, None)
+        assert not ui_bad["passed"] and ui_bad["semantic_text_match_pct"] == 0.0 and ui_bad["median_anchor_px"] == 10.0, ui_bad
+
+    print(
+        f"diff-visual self-test PASSED: 720p corrupted-HUD worst_tile_ssim={m_hud_unmasked['worst_tile_ssim']:.4f} "
+        f"at ({wt['x']},{wt['y']}), masked_hud_ssim={m_hud_masked['ssim']:.4f}, "
+        f"dim_mismatch_psnr_db={m_mis['psnr_db']}, ui_suite_pass={ui_ok['score_pct']:.2f}%, ui_mutated_fail={ui_bad['passed']}"
+    )
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="SPVA Visual & UI4 Oracle Diff Runner.")
+    parser.add_argument("--self-test", action="store_true", help="Run synthetic & negative-control self-tests")
+    parser.add_argument("--game", default="fh1")
+    parser.add_argument("--suite", choices=["render", "ui"], default="render")
+    parser.add_argument("--oracle-dir", default="")
+    parser.add_argument("--shift-dir", default="")
+    parser.add_argument("--heatmaps-dir", default="", help="Optional output folder for amplified diff heatmap PNGs")
+    args = parser.parse_args()
+
+    if args.self_test:
+        sys.exit(run_self_test())
+
+    if not args.oracle_dir or not args.shift_dir:
+        parser.error("--oracle-dir and --shift-dir are required unless --self-test is passed")
+
+    odir = Path(args.oracle_dir)
+    sdir = Path(args.shift_dir)
+    oimgs = _discover_images(odir)
+    simgs = _discover_images(sdir)
+    common = sorted(set(oimgs) & set(simgs))
+    if not common:
+        sys.exit(f"No matching PNG/PPM stems between {odir} and {sdir}")
+
+    heatmaps_dir = Path(args.heatmaps_dir) if args.heatmaps_dir else (ROOT / ".local" / "truth" / args.game / "reports" / "latest" / "diffs")
+    try:
+        heatmaps_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        heatmaps_dir = None
+
+    if args.suite == "ui":
+        report = run_ui_suite(args.game, odir, sdir, common, oimgs, simgs, heatmaps_dir)
+        out_name = "ui_parity.json"
+    else:
+        shots = []
+        for k in common:
+            hm = (heatmaps_dir / f"render_{k}_diff.png") if heatmaps_dir is not None else None
+            shots.append(compute_pair_metrics(oimgs[k], simgs[k], heatmap_out=hm))
+        mean_ssim = sum(s["ssim"] for s in shots) / len(shots)
+        min_ssim = min(s["ssim"] for s in shots)
+        mean_p05 = sum(s["p05_window_ssim"] for s in shots) / len(shots)
+        worst_tile_ssim = min(s["worst_tile_ssim"] for s in shots)
+        mean_psnr = sum(s["psnr_db"] for s in shots) / len(shots)
+        mean_de00 = sum(s["mean_delta_e00"] for s in shots) / len(shots)
+        p95_de00 = max(s["p95_delta_e00"] for s in shots)
+        mean_flip = sum(s["flip_edge_error"] for s in shots) / len(shots)
+        score_pct = round(max(0.0, min(100.0, mean_ssim * 100.0)), 2)
+        report = {
+            "game": args.game,
+            "suite": "render",
+            "status": "measured",
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "score_pct": score_pct,
+            "mean_ssim": round(mean_ssim, 4),
+            "min_ssim": round(min_ssim, 4),
+            "mean_p05_window_ssim": round(mean_p05, 4),
+            "worst_tile_ssim": round(worst_tile_ssim, 4),
+            "mean_psnr_db": round(mean_psnr, 2),
+            "mean_delta_e00": round(mean_de00, 3),
+            "max_p95_delta_e00": round(p95_de00, 3),
+            "mean_flip_edge_error": round(mean_flip, 4),
+            "passed": all(s.get("passed", False) for s in shots) and mean_ssim >= 0.96,
+            "shots_compared": len(shots),
+            "shots": shots,
+        }
+        out_name = "render_parity.json"
+
+    out_path = ROOT / "parity" / args.game / out_name
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(
+        f"[diff-visual] {args.game}/{args.suite}: {report['shots_compared']} shots, "
+        f"mean SSIM={report['mean_ssim']:.4f}, mean PSNR={report['mean_psnr_db']:.2f} dB -> {report['score_pct']:.2f}%"
+    )
+    for s in sorted(report["shots"], key=lambda x: x["ssim"])[:10]:
+        extra = f" dE00={s['mean_delta_e00']:.2f} worstTile={s['worst_tile_ssim']:.3f}" if "mean_delta_e00" in s else ""
+        print(f"  {s['shot']:<36s} SSIM={s['ssim']:.4f} PSNR={s['psnr_db']:5.2f} dB{extra}")
+
+
+if __name__ == "__main__":
+    main()
