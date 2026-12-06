@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <span>
 #include <string>
@@ -164,5 +165,39 @@ struct Fh1TestResultSummary {
 
 bool write_fh1test_result_json(const std::filesystem::path& path, const Fh1TestResultSummary& summary,
                                std::string& error);
+
+struct DriveSession;
+struct ShowroomFrame;
+
+// Dispatches rising-edge XInput controller buttons (Start/Back/A/B/X/Y/D-pad)
+// and camera look/cycle controls to DriveSession's pause, map, hub, title, and
+// free-roam state machines during lockstep `.fh1test` execution.
+void dispatch_fh1test_ui_input(DriveSession& session, const Fh1TestGamepad& pad, uint16_t prev_buttons,
+                               bool switch_cam_edge, double look_yaw, double logical_dt);
+
+// Returns true when DriveSession has a modal menu or overlay open that freezes
+// vehicle physics (matching retail pause/map behavior).
+bool fh1test_is_sim_paused(const DriveSession& session);
+
+// Updates free-roam world trigger/marker projection, minimap, pause map overlay,
+// and HUD on `session` before an offscreen capture, and populates `out_ui` with
+// the matching UI draw list for `.ui.json` and `.mask.png` export.
+void prepare_fh1test_capture_ui(DriveSession& session, const ShowroomFrame& cam_frame, double logical_dt,
+                                ui::List& out_ui);
+
+inline void write_fh1test_profile_json(const std::filesystem::path& out_dir, std::string_view game_id,
+                                       std::string_view car, int64_t credits, int num_races, int num_victories,
+                                       size_t garage_cars, const drive::Vec3& vp) {
+  std::error_code ec;
+  std::filesystem::create_directories(out_dir, ec);
+  if (std::FILE* pf = std::fopen((out_dir / "profile_export.json").string().c_str(), "wb")) {
+    std::fprintf(pf,
+                 "{\n  \"game_id\": \"%.*s\",\n  \"car\": \"%.*s\",\n  \"credits\": %lld,\n  \"num_races\": %d,\n"
+                 "  \"num_victories\": %d,\n  \"garage_cars\": %zu,\n  \"position\": [%.6f, %.6f, %.6f]\n}\n",
+                 static_cast<int>(game_id.size()), game_id.data(), static_cast<int>(car.size()), car.data(),
+                 static_cast<long long>(credits), num_races, num_victories, garage_cars, vp.x, vp.y, vp.z);
+    std::fclose(pf);
+  }
+}
 
 }  // namespace carview

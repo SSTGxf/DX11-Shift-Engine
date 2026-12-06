@@ -181,7 +181,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
     for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
   }
-  bool cli_vrs_explicit = false, cli_shadows_explicit = false, cli_bloom_explicit = false;
+  bool cli_vrs_explicit = false, cli_shadows_explicit = false, cli_bloom_explicit = false, cli_no_hud = false;
   bool cli_size_explicit = false, cli_traffic_seed_explicit = false, cli_race_seed_explicit = false;
   for (size_t i = 0; i < args.size(); ++i) {
     const std::string a = args[i];
@@ -542,9 +542,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--demo-touch-hud") demo_touch_hud_png = next(), headless = true;
     else if (a == "--demo-upgrade-shop") demo_upgrade_shop_png = next(), headless = true;
     else if (a == "--parity-retail") {
-      // SPVA pure retail baseline (enforced again after resolve_graphics_preset()).
-      parity_retail = true;
-      mods_off = true;
+      parity_retail = mods_off = true;
     } else if (a == "--fh1test") {
       fh1test_script_path = next();
       headless = true;
@@ -558,9 +556,14 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       physics_jsonl_path = next();
     else if (a == "--export-profile-out")
       export_profile_out = next();
-    else if (a == "--exposure") exposure_given = std::atof(next());
-    else if (a == "--world-reference") world_reference_path = next();
-    else if (a == "--hud") hud = true;
+    else if (a == "--exposure")
+      exposure_given = std::atof(next());
+    else if (a == "--world-reference")
+      world_reference_path = next();
+    else if (a == "--hud")
+      hud = true, cli_no_hud = false;
+    else if (a == "--no-hud")
+      hud = false, cli_no_hud = true;
     else if (a == "--sound") sound_dir = next(), sound_given = true;
     else if (a == "--play") play_dir = next();
     else if (carview::AudioConfig::parse_arg(args, i, audio_cfg)) {
@@ -941,10 +944,10 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
 #endif
   }
-  // Enforce --parity-retail AFTER resolve_graphics_preset() and resolution defaults so
-  // neither preset expansion nor platform defaults can overwrite retail parity locks.
+  // Enforce --parity-retail after preset and resolution defaults.
   if (parity_retail) {
     mods_off = true;
+    if (!fh1test_script_path.empty() && !cli_no_hud) hud = true;
     if (!cli_size_explicit) {
       width = 1280;
       height = 720;
@@ -974,13 +977,9 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     cli_graphics.safe_zone = 0.0f;
     cli_graphics.hud_lock_16_9 = true;
     cli_graphics.fps_cap = (game_id == "fh1" || game_id == "fh2") ? 30 : 60;
-    cli_perf_overlay = false;
-    cli_frame_inspector = false;
-    cli_dev_hints = false;
-    debug_title = false;
-    timed_autosave = false;
+    cli_perf_overlay = cli_frame_inspector = cli_dev_hints = debug_title = timed_autosave = false;
     metric_units = false;
-    display_brightness = 60;
+    display_brightness = 50;
     touch_controls.set_visibility(carview::TouchVisibility::kOff);
     if (!cli_traffic_seed_explicit) traffic_seed = 1;
     if (!cli_race_seed_explicit) race_options.seed = 1;
