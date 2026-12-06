@@ -2,15 +2,15 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-06T13:51:58.232570+00:00",
-  "overall_archival_pct": 74.24,
-  "overall_measured_pct": 74.24,
+  "generated_at": "2026-12-06T14:08:00.699708+00:00",
+  "overall_archival_pct": 75.37,
+  "overall_measured_pct": 75.37,
   "overall_gates_passed": false,
   "failed_gates": [
-    "p3_physics_gameplay (physics(89.33%>=92.0%), gameplay(98.95%>=99.0%))",
+    "p3_physics_gameplay (physics(92.26%>=92.0%), gameplay(98.95%>=99.0%))",
     "p4_visual_render (ms_ssim=0.5401>=0.88, dE00=11.79<=4.0, p05_tile=0.028>=0.65)",
-    "p5_ui_ux (mean=0.3384>=0.98, min=0.1889>=0.95, anchor=0.00px<=2.0px)",
-    "p6_audio_mix (lufs=0.74dB<=1.5dB, score=69.7%>=90%, env=0.095>=0.85, oct=7.47dB<=3.0dB, cent=21.6%<=15%)"
+    "p5_ui_ux (mean=0.3378>=0.98, min=0.1889>=0.95, anchor=0.00px<=2.0px)",
+    "p6_audio_mix (lufs=0.39dB<=1.5dB, score=74.4%>=90%, env=0.098>=0.85, oct=2.55dB<=3.0dB, cent=23.8%<=15%)"
   ],
   "weights": {
     "p1_coverage": 0.15,
@@ -205,13 +205,13 @@
     },
     "p3_physics_gameplay": {
       "status": "measured",
-      "score_pct": 93.18,
+      "score_pct": 94.94,
       "physics_status": "measured",
-      "physics_score_pct": 89.33,
+      "physics_score_pct": 92.26,
       "gameplay_status": "measured",
       "gameplay_score_pct": 98.95,
       "gate_passed": false,
-      "gate_detail": "physics(89.33%>=92.0%), gameplay(98.95%>=99.0%)"
+      "gate_detail": "physics(92.26%>=92.0%), gameplay(98.95%>=99.0%)"
     },
     "p4_visual_render": {
       "status": "measured",
@@ -229,26 +229,26 @@
     },
     "p5_ui_ux": {
       "status": "measured",
-      "score_pct": 31.21,
-      "mean_ssim": 0.3384,
+      "score_pct": 31.17,
+      "mean_ssim": 0.3378,
       "min_ssim": 0.1889,
       "anchor_measured": true,
       "anchor_ok": true,
       "median_anchor_px": 0.0,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "mean=0.3384>=0.98, min=0.1889>=0.95, anchor=0.00px<=2.0px"
+      "gate_detail": "mean=0.3378>=0.98, min=0.1889>=0.95, anchor=0.00px<=2.0px"
     },
     "p6_audio_mix": {
       "status": "measured",
-      "score_pct": 69.74,
-      "max_lufs_delta_db": 0.741,
-      "min_envelope_corr": 0.0952,
-      "max_oct_band_delta_db": 7.467,
-      "max_centroid_rel_err_pct": 21.61,
+      "score_pct": 74.37,
+      "max_lufs_delta_db": 0.386,
+      "min_envelope_corr": 0.0982,
+      "max_oct_band_delta_db": 2.549,
+      "max_centroid_rel_err_pct": 23.79,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "lufs=0.74dB<=1.5dB, score=69.7%>=90%, env=0.095>=0.85, oct=7.47dB<=3.0dB, cent=21.6%<=15%"
+      "gate_detail": "lufs=0.39dB<=1.5dB, score=74.4%>=90%, env=0.098>=0.85, oct=2.55dB<=3.0dB, cent=23.8%<=15%"
     }
   }
 }

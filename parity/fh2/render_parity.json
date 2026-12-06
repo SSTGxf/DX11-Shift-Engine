@@ -2,7 +2,7 @@
   "game": "fh2",
   "suite": "render",
   "status": "measured",
-  "generated_at": "2026-12-06T07:52:12.164938+00:00",
+  "generated_at": "2026-12-06T14:07:54.226598+00:00",
   "score_pct": 54.01,
   "mean_ms_ssim": 0.5401,
   "min_ms_ssim": 0.5288,

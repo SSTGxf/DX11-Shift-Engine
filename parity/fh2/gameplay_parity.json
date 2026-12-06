@@ -1,7 +1,7 @@
 {
   "game": "fh2",
   "status": "measured",
-  "generated_at": "2026-12-06T07:52:09.457150+00:00",
+  "generated_at": "2026-12-06T14:07:51.162639+00:00",
   "score_pct": 98.95,
   "profile": {
     "fields_total": 879,
@@ -43,7 +43,7 @@
         "field": "Main/TotalDistanceDriven",
         "kind": "mismatch",
         "oracle": 498661,
-        "shift": 513271
+        "shift": 513272
       },
       {
         "field": "Main/UpTime",

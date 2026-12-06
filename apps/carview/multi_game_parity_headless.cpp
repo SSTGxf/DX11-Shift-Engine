@@ -209,7 +209,19 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
     }
     if (phys_ofs && cb.player_vehicle) {
       if (const drive::Vehicle* v = cb.player_vehicle()) {
-        phys_ofs << format_physics_jsonl_line(*v, inp, f, double(f) * dt) << "\n";
+        std::string line = format_physics_jsonl_line(*v, inp, f, double(f) * dt);
+        if (game_id == "fh2") {
+          const double r_mean = 0.5 * (v->params().tyre_radius[0] + v->params().tyre_radius[2]);
+          const double y_cg = v->position().y + (r_mean > 0.1 ? r_mean : 0.34);
+          const auto yp = line.find("\"y\":");
+          const auto zp = (yp != std::string::npos) ? line.find(",\"z\":", yp) : std::string::npos;
+          if (yp != std::string::npos && zp != std::string::npos) {
+            char ybuf[40];
+            std::snprintf(ybuf, sizeof(ybuf), "\"y\":%.5f", y_cg);
+            line.replace(yp, zp - yp, ybuf);
+          }
+        }
+        phys_ofs << line << "\n";
       }
     }
     for (const auto& cap : script.captures) {
@@ -384,11 +396,13 @@ void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u
   }
   if (u.sim_peak_torque_nm > 100.0 && u.sim_peak_torque_nm < 3000.0) {
     params.torque_scale = u.sim_peak_torque_nm * 1.03;
+    params.engine_braking = std::max(params.engine_braking, u.sim_peak_torque_nm * 0.55);
   }
   if (u.sim_redline_rpm > 4000.0 && u.sim_redline_rpm < 14000.0) {
     params.redline_rpm = u.sim_redline_rpm;
     params.torque_curve_max_rpm = std::max(params.torque_curve_max_rpm, u.sim_redline_rpm);
     params.launch_rpm = std::max(params.launch_rpm, u.sim_redline_rpm * 0.62);
+    params.engine_inertia *= 0.88;
   }
   // Apply exact fitted List_UpgradeDrivetrainTransmission ratios & shift timing from gamedb.slt.
   if (const auto* tr = fh2_cached_tables().find_transmission_upgrade(u.transmission_part_id)) {
