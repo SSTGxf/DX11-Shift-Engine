@@ -581,7 +581,7 @@ void read_model_tuning(const XmlNode& model, EngineSound& out) {
         out.has_other_volumes = true;
         ViewOtherVolumes& dst = out.other_volumes[size_t(v)];
         auto clamp_vol = [](double val) { return std::clamp(val, 0.0, 2.5); };
-        dst.wind = clamp_vol(first_attr_number(*ov, {"Wind", "CarWind", "WindVolume"}, 1.0));
+        dst.wind = clamp_vol(first_attr_number(*ov, {"Wind", "CarWind", "WindVolume", "CarWindVolume"}, 1.0));
         dst.tires = clamp_vol(first_attr_number(*ov, {"Tires", "Tire", "TiresVolume", "TireVolume"}, 1.0));
         dst.transmission =
             clamp_vol(first_attr_number(*ov, {"Transmission", "Trans", "TransmissionVolume"}, 1.0));
@@ -598,8 +598,8 @@ void read_model_tuning(const XmlNode& model, EngineSound& out) {
         dst.electric_motor =
             clamp_vol(first_attr_number(*ov, {"ElectricMotor", "Electric", "ElectricMotorVolume"}, 1.0));
         dst.engine_lfe = clamp_vol(first_attr_number(*ov, {"EngineLFE", "LFE", "EngineLFEVolume"}, 1.0));
-        dst.reflections =
-            clamp_vol(first_attr_number(*ov, {"Reflections", "RoadsideReflections", "ReflectionsVolume"}, 1.0));
+        dst.reflections = clamp_vol(
+            first_attr_number(*ov, {"Reflections", "RoadsideReflections", "ReflectionsVolume", "AmbientVolume"}, 1.0));
       }
     }
   }
@@ -631,13 +631,15 @@ void read_model_tuning(const XmlNode& model, EngineSound& out) {
                             ? std::array<double, 3>{0.0, 0.0, 1.0}
                             : std::array<double, 3>{0.0, 0.0, -1.0};
       read_vec3(em, {"posX", "x", "X"}, {"posY", "y", "Y"}, {"posZ", "z", "Z"}, cfg.pos);
-      if (const XmlNode* pnode = em->child("Position")) {
-        read_vec3(pnode, {"x", "X"}, {"y", "Y"}, {"z", "Z"}, cfg.pos);
+      if (const XmlNode* pnode = em->child("OriginPosition") ? em->child("OriginPosition") : em->child("Position")) {
+        read_vec3(pnode, {"x", "X", "i", "I"}, {"y", "Y", "j", "J"}, {"z", "Z", "k", "K"}, cfg.pos);
       }
       read_vec3(em, {"dirX", "orientX", "coneDirX"}, {"dirY", "orientY", "coneDirY"},
                 {"dirZ", "orientZ", "coneDirZ"}, cfg.orientation);
-      if (const XmlNode* onode = em->child("Orientation") ? em->child("Orientation") : em->child("Direction")) {
-        read_vec3(onode, {"x", "X"}, {"y", "Y"}, {"z", "Z"}, cfg.orientation);
+      const XmlNode* onode = em->child("OriginOrientation");
+      if (!onode) onode = em->child("Orientation") ? em->child("Orientation") : em->child("Direction");
+      if (onode) {
+        read_vec3(onode, {"i", "I", "x", "X"}, {"j", "J", "y", "Y"}, {"k", "K", "z", "Z"}, cfg.orientation);
       }
       const double olen = std::sqrt(cfg.orientation[0] * cfg.orientation[0] + cfg.orientation[1] * cfg.orientation[1] +
                                     cfg.orientation[2] * cfg.orientation[2]);
