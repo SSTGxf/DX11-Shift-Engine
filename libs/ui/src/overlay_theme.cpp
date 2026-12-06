@@ -149,7 +149,7 @@ EngineOverlayTheme engine_overlay_theme(std::string_view game_id) {
   t.border = argb(0x00, 0xF0, 0xFF, 76);
   t.text_primary = argb(0xF0, 0xFA, 0xFF);
   t.text_secondary = argb(0x90, 0xB8, 0xCE);
-  t.text_on_accent = argb(0x0A, 0x14, 0x1E);    // dark ink on bright cyan
+  t.text_on_accent = argb(0x0A, 0x14, 0x1E);  // dark ink on bright cyan
   t.status_ok = argb(0x3A, 0xF2, 0x9C);
   t.status_warn = argb(0xFF, 0xC8, 0x32);
   t.status_err = argb(0xFF, 0x42, 0x62);
@@ -168,6 +168,18 @@ EngineOverlayTheme engine_overlay_theme(std::string_view game_id) {
 
 std::array<std::string_view, 5> supported_overlay_theme_games() {
   return {"fh1", "fh2", "fm3", "fm4", "demo_arcade"};
+}
+
+BackdropBlurProfile engine_overlay_backdrop(std::string_view game_id, BackdropOverlayKind kind) {
+  return backdrop_blur_profile(game_id, kind);
+}
+
+float engine_overlay_hdr_scale(float paper_white_nits) {
+  return HdrUiCalibration::scrgb_scale(paper_white_nits);
+}
+
+RichTextDocument format_overlay_rich_text(std::string_view raw, PromptGlyphFamily family, uint32_t default_rgba) {
+  return parse_rich_str_markup(raw, {}, family, default_rgba);
 }
 
 }  // namespace shift::ui

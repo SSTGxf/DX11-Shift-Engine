@@ -124,6 +124,11 @@ natal_vo_wheel = "FM4 Project Natal (Kinect) voice-over radial wheel (2012-05-14
 948_hud_split_screen = "FM4 2-player local Split-Screen HUD (2012-05-14 UI.zip, 0 XML refs; FH1 has no split-screen mode)"
 998_loading = "FM4 legacy loading screen (2012-05-14 UI.zip, 0 XML/XEX refs; FH1 uses 2_C_INI_LOADING)"
 post_race_finish = "Early 2011-11-08 prototype finish banner (0 XML/XEX refs; superseded by H_POST_RACE_FINISHED)"
+526_c_liv_photomode = "Unused 1133 B livery photo mode stub in disc UI.zip (0 XML refs, 0 TU4 XEX refs; FH1 uses 516_I_EFFECTSMODE)"
+career_event_description = "Early 2011-10-31 prototype event description screen in disc UI.zip (0 XML refs, 0 TU4 XEX refs; superseded by h_event_summary)"
+career_reward_car = "Unused 825 B reward car stub in disc UI.zip (0 XML refs, 0 TU4 XEX refs; superseded by H_POST_RACE_WON_CAR)"
+h_splash_screens = "Unused 754 B splash screen stub in disc UI.zip (0 XML refs, 0 TU4 XEX refs; boot uses 1_C_INI_LOGO / H_TITLE_SCREEN)"
+post_race_career_xp = "Early 2011-11-09 prototype career XP stub in disc UI.zip (825 B, 0 XML refs, 0 TU4 XEX refs; superseded by H_POST_RACE_RESULTS)"
 
 # Retail Demo / E3 / Sales Kiosk & Dev / Debug / Unimplemented stubs:
 3_demo_ini_ie_loading = "Retail Demo build loading screen (2012-05-14 UI.zip, 0 XML refs)"
@@ -143,7 +148,32 @@ max_grad = "Retail typo for max_grade in one 1000 Club XML; ignored per SPEC-V4-
 "xsi:noNamespaceSchemaLocation" = "XML schema validation hint attribute"
 
 [db_tables]
-# Tables proven unused or Xbox-Live-only (binary-checked against XEX strings_xrefs) can be listed here.
+# Tables proven unused, Kinect/Splitscreen-only, E3/Demo-only, Dev-only, FM4 Multi-Disc,
+# or Xbox-Live-only (verified against TU4 gamedb.slt row counts and TU4 binary string xrefs):
+KinectSplitscreenCars = "FM4 Kinect/Split-Screen car list (FH1 has no Kinect menu mode or local split-screen)"
+KinectSplitscreenTracks = "FM4 Kinect/Split-Screen track list (FH1 has no Kinect menu mode or local split-screen)"
+Demo_CarList = "Retail Demo build car list (0 TU4 XEX refs; demo-only)"
+E3Drivers = "E3 2012 showfloor demo AI driver roster (demo-only)"
+TrialLoadingImages = "Retail Trial/Demo loading slide list (demo-only)"
+OnlinePlayerLevelDef = "Xbox Live Online Multiplayer player level progression table (unreachable offline)"
+OnlineWristbandLevels = "Xbox Live Online Multiplayer wristband tier table (unreachable offline)"
+HopperRaces = "Xbox Live Multiplayer public hopper race presets (unreachable offline)"
+MPAIDifficultyMap = "Xbox Live Multiplayer lobby AI difficulty mapping (unreachable offline)"
+VolatileHostOptions = "Xbox Live Multiplayer host migration options (0 TU4 XEX refs; unreachable offline)"
+AuctionSearchValues = "FM4 Xbox Live Auction House search bounds (0 TU4 XEX refs; unreachable offline)"
+VipDiscounts = "Xbox Live VIP Storefront/Marketplace discount table (0 rows in TU4 gamedb.slt; unreachable offline)"
+MultiDiscContentPacks = "FM4 2-disc install content pack metadata (0 TU4 XEX refs; FH1 is single-disc)"
+MultiDiscSlides = "FM4 2-disc install slide images (0 TU4 XEX refs; FH1 is single-disc)"
+PerformanceBudget = "Developer frame-time/memory profiling budget table (0 TU4 XEX refs; dev-only)"
+PerformanceBudgetCameras = "Developer profiling camera list (0 TU4 XEX refs; dev-only)"
+Data_Motor = "FM4 electric motor spec table (0 rows in TU4 gamedb.slt; FH1 has no EV motor upgrades)"
+List_UpgradeMotor = "FM4 electric motor upgrade catalog (0 rows in TU4 gamedb.slt)"
+List_UpgradeMotorParts = "FM4 electric motor parts catalog (0 rows in TU4 gamedb.slt)"
+List_UpgradeEngineTurboQuad = "Quad-turbo upgrade catalog (0 rows in TU4 gamedb.slt)"
+List_WheelStyle = "Legacy FM4 wheel style table (0 rows in TU4 gamedb.slt, 0 TU4 XEX refs)"
+List_BadgeAndTitleUnlocks = "FM4 online badge/title unlocks table (0 rows in TU4 gamedb.slt)"
+CarInvalidDefaultParts = "Empty default-part exclusion table (0 rows in TU4 gamedb.slt, 0 TU4 XEX refs)"
+ContentRestrictions = "Xbox Live marketplace content restriction bitfields (0 rows in TU4 gamedb.slt)"
 
 [string_tables]
 # Xbox Live Marketplace, Storefront, and Xbox 360 WMV replay-upload tables (unreachable offline):

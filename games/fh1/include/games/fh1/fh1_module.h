@@ -9,12 +9,15 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "data/event_restrictions.h"
+#include "fh1data/car_recording.h"
 #include "forzatech360/layout.h"
+#include "games/fh1/fh1_ui_catalog.h"
 #include "shift/game_module.h"
 #include "shift/title_registry.h"
 #include "shift/vfs/vfs.h"
@@ -29,9 +32,9 @@ struct Fh1OpeningCarSpec {
 };
 
 struct Fh1FestivalOutpostMeta {
-  std::string id;            // e.g. "GasStation_01"
-  int index = 0;             // 1..10
-  std::string name_key;      // e.g. "IDS_GasStationName_01"
+  std::string id;        // e.g. "GasStation_01"
+  int index = 0;         // 1..10
+  std::string name_key;  // e.g. "IDS_GasStationName_01"
   std::string display_name;
 };
 
@@ -84,6 +87,11 @@ class Fh1GameModule final : public shift::IGameModule {
   Fh1OpeningCarSpec starter_corrado() const;
   std::vector<Fh1FestivalOutpostMeta> festival_outposts() const;
   std::vector<Fh1BarnFindMeta> barn_finds() const;
+  std::span<const Fh1UiSceneEntry> ui4_scene_catalog() const;
+
+  // Parses a recorded AI/showcase vehicle trajectory from the mounted VFS.
+  bool load_car_recording(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, ::fh1::CarRecording& out,
+                          std::string* error = nullptr) const;
 
   // Mounts FH1 Base Disc (directory or XISO), optional Title Update v4 media.zip,
   // installed DLC folders, and user mods into `vfs` in priority order.

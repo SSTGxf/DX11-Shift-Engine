@@ -20,6 +20,9 @@
 #include "cutscene/cutscene.h"
 #include "drive/cameras.h"
 #include "drive/vehicle.h"
+#include "fh1data/car_recording.h"
+#include "fh1data/db_parity_tables.h"
+#include "fh1data/ui_overlay.h"
 #include "world/sky_lighting.h"
 
 namespace {
@@ -245,6 +248,99 @@ void test_tyre_curves() {
   check(v_tail < v_peak && v_tail > 0.5, "TyreCurves::value decays smoothly into sliding tail");
 }
 
+void test_ui_xml_parsers() {
+  static constexpr const char* kRespackXml =
+      "<resource><package name=\"PaintshopInt\" useHeap=\"fixed\">"
+      "<scene path=\"GAME:\\Media\\UI\\Scenes\\UI4\\508_C_LIV_VINYL_SELECT.bgf\"/>"
+      "<texture path=\"T:ui/palette\"/><font path=\"A\" size=\"24\"/>"
+      "</package></resource>";
+  fh1::UiRespack respack;
+  check(fh1::parse_ui_respack_xml(kRespackXml, respack), "parse_ui_respack_xml parses packages");
+  check(respack.packages.size() == 1 && respack.packages[0].name == "PaintshopInt" &&
+            respack.packages[0].use_heap == "fixed" && respack.packages[0].scenes.size() == 1 &&
+            respack.packages[0].textures.size() == 1 && respack.packages[0].fonts.size() == 1 &&
+            respack.packages[0].fonts[0].size == 24,
+        "UiRespack preserves package scenes, textures, and fonts");
+
+  static constexpr const char* kLoadingXml =
+      "<LoadingDefinitions><LoadingGroup name=\"freeroam\" order=\"random\" tipcount=\"2\">"
+      "<Tip layout=\"1\" displaytime=\"8\" title=\"Tips:T1\" message=\"Tips:M1\"/>"
+      "</LoadingGroup></LoadingDefinitions>";
+  fh1::UiLoadingDefs defs;
+  check(fh1::parse_ui_loading_defs_xml(kLoadingXml, defs), "parse_ui_loading_defs_xml parses groups");
+  check(defs.groups.size() == 1 && defs.groups[0].tip_count == 2 && defs.groups[0].tips.size() == 1 &&
+            std::fabs(defs.groups[0].tips[0].display_time - 8.0f) < 1e-3f,
+        "UiLoadingDefs preserves group order, tipcount, and tips");
+
+  static constexpr const char* kMapXml =
+      "<MapRenderProfiles><Profile name=\"fullscreen\">"
+      "<animations><animation name=\"pulse\" loop=\"pingpong\" speed=\"1.5\">"
+      "<frame advance=\"0.6\"><key type=\"alpha\" value=\"1\" ease=\"both\"/>"
+      "<trigger type=\"audio\" value=\"Map_Reveal\"/></frame></animation></animations>"
+      "<Group name=\"roads\"><Filter tag=\"road_type\" value=\"dirt\"/>"
+      "<Symbolizer type=\"line_coloured\" sort_order=\"110\" wait_for_load=\"true\">"
+      "<Atlas name=\"icons\" x=\"1\" y=\"2\" x_slots=\"8\" y_slots=\"4\"/>"
+      "<Tiles horizontal=\"4\" vertical=\"4\" low_priority=\"true\"/>"
+      "<VisibleRange min_distance=\"10\" max_distance=\"500\" min_fade_distance=\"5\" max_fade_distance=\"600\"/>"
+      "<Clamping clamp=\"true\" clip=\"false\" rotate=\"true\"/>"
+      "<ColourPrimary r=\"250\" g=\"0\" b=\"100\" a=\"255\"/>"
+      "<ColourSecondary r=\"120\" g=\"120\" b=\"120\" a=\"200\"/>"
+      "<Angle angle=\"45\"/><Size value=\"14\"/><SnapSize value=\"60\" pull=\"false\"/>"
+      "<Offset x=\"1\" y=\"2\" z=\"3\"/><Mode value=\"world\"/><PlacementRatio value=\"0.5\"/>"
+      "<Texture value=\"horizon/map/road.tga\"/></Symbolizer></Group></Profile></MapRenderProfiles>";
+  std::vector<fh1::UiMapRenderProfile> profiles;
+  check(fh1::parse_ui_map_profile_xml(kMapXml, profiles), "parse_ui_map_profile_xml parses profiles");
+  check(profiles.size() == 1 && profiles[0].animations.size() == 1 && profiles[0].groups.size() == 1 &&
+            profiles[0].groups[0].symbolizers.size() == 1 &&
+            profiles[0].groups[0].symbolizers[0].colour_primary[0] == 250 &&
+            profiles[0].groups[0].symbolizers[0].atlas_x_slots == 8 &&
+            profiles[0].groups[0].symbolizers[0].tiles_horizontal == 4,
+        "UiMapRenderProfile preserves animations, filters, symbolizer atlas, tiles, and colors");
+}
+
+void test_db_parity_extended_loaders() {
+  static constexpr const char* kSql =
+      "CREATE TABLE Data_Car (Id INTEGER, CarTypeID INT, \"Time:0-60-sec\" REAL, \"TopSpeed-mph\" REAL, "
+      "SteerMaxAngle REAL, BodyAeroLongitudinalDrag REAL, OffRoadEnginePowerScale REAL);"
+      "INSERT INTO Data_Car VALUES (1544, 3, 3.2, 206.0, 0.72, 0.34, 0.92);"
+      "CREATE TABLE Data_Engine (EngineID INTEGER, \"EngineMass-kg\" REAL, \"StockBoost-bar\" REAL, Rotary INT);"
+      "INSERT INTO Data_Engine VALUES (10, 215.5, 1.2, 0);"
+      "CREATE TABLE Data_CarBody (Id INTEGER, ModelFrontStockRideHeight REAL, ModelRearStockRideHeight REAL, "
+      "BottomCenterWheelbasePosx REAL, BottomCenterWheelbasePosZ REAL, PristineBoundingBoxMinX REAL, "
+      "PristineBoundingBoxMinY REAL, PristineBoundingBoxMinZ REAL, PristineBoundingBoxMaxX REAL, "
+      "PristineBoundingBoxMaxY REAL, PristineBoundingBoxMaxZ REAL);"
+      "INSERT INTO Data_CarBody VALUES (1544, 0.14, 0.15, 0.0, 0.05, -0.95, 0.1, -2.2, 0.95, 1.3, 2.2);"
+      "CREATE TABLE List_UpgradeEngineIntake (Id INTEGER, EngineID INT, Level INT, IsStock INT, "
+      "ManufacturerID INT, MassDiff REAL, Price INT, TorqueScale REAL);"
+      "INSERT INTO List_UpgradeEngineIntake VALUES (1, 10, 2, 0, 5, -2.5, 1400, 1.06);"
+      "CREATE TABLE CameraOverrides (CarId INTEGER, CamFollowLowHeightOffset REAL, CamFollowLowRadiusOffset REAL, "
+      "CamFollowLowTargetYOffset REAL, CamFollowHighHeightOffset REAL, CamFollowHighRadiusOffset REAL, "
+      "CamFollowHighTargetYOffset REAL);"
+      "INSERT INTO CameraOverrides VALUES (1544, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6);"
+      "CREATE TABLE VersionInfo (database_version INTEGER); INSERT INTO VersionInfo VALUES (42);";
+
+  fh1::DbParityTables tables;
+  std::string err;
+  check(fh1::load_db_parity_tables_from_sql_script(kSql, tables, &err),
+        "load_db_parity_tables_from_sql_script loads extended parity tables");
+  const auto* car = fh1::find_car_spec_by_id(tables.car_specs, 1544);
+  check(car != nullptr && std::fabs(car->benchmarks.time_0_60_sec - 3.2f) < 1e-3f &&
+            std::fabs(car->benchmarks.top_speed_mph - 206.0f) < 1e-2f &&
+            std::fabs(car->steering.steer_max_angle - 0.72f) < 1e-3f,
+        "Data_Car loader reads quoted hyphen/colon benchmark columns and steering specs");
+  const auto* eng = fh1::find_engine_spec_by_id(tables.car_specs, 10);
+  check(eng != nullptr && std::fabs(eng->engine_mass_kg - 215.5f) < 1e-2f &&
+            std::fabs(eng->stock_boost_bar - 1.2f) < 1e-2f,
+        "Data_Engine loader reads EngineMass-kg and StockBoost-bar");
+  check(tables.car_specs.car_bodies.size() == 1 && tables.upgrade_catalog.upgrade_parts.size() == 1 &&
+            fh1::count_upgrade_parts_in_category(tables.upgrade_catalog, fh1::UpgradePartCategory::kEngineIntake) == 1,
+        "Data_CarBody and List_UpgradeEngineIntake load cleanly");
+  const auto* cam_ovr = fh1::find_camera_override_by_car(tables.world_livery_catalog, 1544);
+  check(cam_ovr != nullptr && std::fabs(cam_ovr->follow_low_height - 0.1f) < 1e-3f &&
+            tables.world_livery_catalog.database_version == 42,
+        "CameraOverrides and VersionInfo load cleanly");
+}
+
 }  // namespace
 
 int main() {
@@ -254,8 +350,10 @@ int main() {
   test_cutscene_camera_tracks();
   test_sky_lighting_model();
   test_tyre_curves();
+  test_ui_xml_parsers();
+  test_db_parity_extended_loaders();
   if (g_failures == 0) {
-    std::printf("fh1_contracts_tests: PASS (all 6 subsystem contract suites)\n");
+    std::printf("fh1_contracts_tests: PASS (all 8 subsystem contract suites)\n");
     return 0;
   }
   std::fprintf(stderr, "fh1_contracts_tests: %d failure(s)\n", g_failures);

@@ -8,6 +8,9 @@
 #include <string>
 #include <string_view>
 
+#include "shift/ui/backdrop_calibration.h"
+#include "shift/ui/text_markup.h"
+
 namespace shift::ui {
 
 enum class OverlayFontRole : uint8_t {
@@ -65,5 +68,16 @@ EngineOverlayTheme engine_overlay_theme(std::string_view game_id);
 
 // Lists all 5 canonical game identifiers with dedicated overlay themes.
 std::array<std::string_view, 5> supported_overlay_theme_games();
+
+// Resolves the per-title backdrop blur profile for an overlay kind.
+BackdropBlurProfile engine_overlay_backdrop(std::string_view game_id, BackdropOverlayKind kind);
+
+// Computes the linear scRGB scale factor for UI paper-white calibration.
+float engine_overlay_hdr_scale(float paper_white_nits);
+
+// Parses Forza rich .str markup (color/font/size tags and controller prompts)
+// for rendering inside an overlay panel.
+RichTextDocument format_overlay_rich_text(std::string_view raw, PromptGlyphFamily family = PromptGlyphFamily::kXbox360,
+                                          uint32_t default_rgba = 0xFFFFFFFFu);
 
 }  // namespace shift::ui

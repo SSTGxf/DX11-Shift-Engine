@@ -18,6 +18,8 @@
 // Rally package's (by CoDriverIconSet.xds) after the overlay misses.
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <span>
@@ -29,6 +31,118 @@
 #include "fh1data/ui_scene.h"
 
 namespace fh1 {
+
+struct UiRespackFont {
+  std::string path;
+  int32_t size = 0;
+};
+
+struct UiRespackPackage {
+  std::string name;
+  std::string use_heap;
+  std::vector<std::string> scenes;
+  std::vector<std::string> textures;
+  std::vector<UiRespackFont> fonts;
+  std::vector<std::string> nested_packages;
+};
+
+struct UiRespack {
+  std::vector<UiRespackPackage> packages;
+};
+
+struct UiLoadingDefTip {
+  int32_t layout = 0;
+  float display_time = 0.0f;
+  std::string title;
+  std::string message;
+};
+
+struct UiLoadingGroup {
+  std::string name;
+  std::string order;
+  int32_t tip_count = 0;
+  std::vector<UiLoadingDefTip> tips;
+};
+
+struct UiLoadingDefs {
+  std::vector<UiLoadingGroup> groups;
+};
+
+struct UiMapAnimKey {
+  std::string type;
+  std::string value;
+  std::string ease;
+};
+
+struct UiMapAnimTrigger {
+  std::string type;
+  std::string value;
+};
+
+struct UiMapAnimFrame {
+  float advance = 0.0f;
+  std::vector<UiMapAnimKey> keys;
+  std::vector<UiMapAnimTrigger> triggers;
+};
+
+struct UiMapAnimation {
+  std::string name;
+  std::string animation;
+  std::string event;
+  std::string loop;
+  float speed = 1.0f;
+  std::vector<UiMapAnimFrame> frames;
+};
+
+struct UiMapSymbolizer {
+  std::string type;
+  int32_t sort_order = 0;
+  bool wait_for_load = false;
+  std::string mode;
+  std::string texture;
+  std::string atlas_name;
+  int32_t atlas_x = 0, atlas_y = 0, atlas_x_slots = 0, atlas_y_slots = 0;
+  int32_t tiles_horizontal = 0, tiles_vertical = 0;
+  bool tiles_low_priority = false;
+  float min_distance = 0.0f, max_distance = 0.0f;
+  float min_fade_distance = 0.0f, max_fade_distance = 0.0f;
+  bool clamp = false, clip = false, rotate = false;
+  std::array<uint8_t, 4> colour_primary{255, 255, 255, 255};
+  std::array<uint8_t, 4> colour_secondary{255, 255, 255, 255};
+  float angle = 0.0f;
+  std::string anim_name;
+  std::string anim_event;
+  std::array<float, 3> offset{0.0f, 0.0f, 0.0f};
+  std::array<float, 3> dynamic_offset{0.0f, 0.0f, 0.0f};
+  std::array<float, 3> dynamic_final_offset{0.0f, 0.0f, 0.0f};
+  float size = 0.0f, dynamic_size = 0.0f;
+  float snap_size = 0.0f, dynamic_snap_size = 0.0f;
+  bool snap_pull = false;
+  float layer_sort_bias = 0.0f, layer_sort_scale = 0.0f;
+  int32_t min_sort_order = 0, max_sort_order = 0;
+  float placement_ratio = 0.0f;
+};
+
+struct UiMapFilter {
+  std::string tag;
+  std::string value;
+};
+
+struct UiMapGroup {
+  std::string name;
+  std::vector<UiMapSymbolizer> symbolizers;
+  std::vector<UiMapFilter> filters;
+};
+
+struct UiMapRenderProfile {
+  std::string name;
+  std::vector<UiMapAnimation> animations;
+  std::vector<UiMapGroup> groups;
+};
+
+bool parse_ui_respack_xml(std::string_view xml, UiRespack& out);
+bool parse_ui_loading_defs_xml(std::string_view xml, UiLoadingDefs& out);
+bool parse_ui_map_profile_xml(std::string_view xml, std::vector<UiMapRenderProfile>& out);
 
 class UiOverlay {
  public:
@@ -45,8 +159,7 @@ class UiOverlay {
   // in descending priority order (`pri_99 > pri_65 > base`). When omitted and
   // `v4_media_zip` lives inside `title-update-v4/`, the parent directory is
   // inferred automatically.
-  UiOverlay(std::filesystem::path game_root, std::filesystem::path v4_media_zip,
-            std::filesystem::path state_root = {});
+  UiOverlay(std::filesystem::path game_root, std::filesystem::path v4_media_zip, std::filesystem::path state_root = {});
   // <state_root>/title-update-v4/media.zip when it exists, else empty.
   static std::filesystem::path v4_media_zip_of(const std::filesystem::path& state_root);
 
@@ -66,6 +179,10 @@ class UiOverlay {
   File texture(std::string_view path);
   // A loose UI file under media/ui ("LoadingDefs.xml").
   File ui_file(std::string_view name);
+  // Parses `respack.xml`, `LoadingDefs.xml`, and `MapProfile*.xml` from the mounted UI overlay.
+  bool load_respack(UiRespack& out);
+  bool load_loading_defs(UiLoadingDefs& out);
+  bool load_map_render_profile(std::string_view xml_name, std::vector<UiMapRenderProfile>& out);
   // The scene names whose .fbf v4 ships (lower case, sorted).
   std::vector<std::string> v4_scene_names();
 

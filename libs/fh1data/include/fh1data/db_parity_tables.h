@@ -13,6 +13,10 @@
 #include <string_view>
 #include <vector>
 
+#include "fh1data/db_car_specs.h"
+#include "fh1data/db_event_specs.h"
+#include "fh1data/db_upgrade_catalog.h"
+#include "fh1data/db_world_livery_catalog.h"
 #include "fh1data/stringtables.h"
 
 struct sqlite3;
@@ -97,6 +101,10 @@ struct DbParityTables {
   std::vector<UpgradeSpringDamperRow> upgrade_spring_dampers;
   std::vector<MultiStageSeriesEventRow> multi_stage_series_events;
   std::vector<MultiStageSeriesRaceRow> multi_stage_series_races;
+  DbCarSpecs car_specs;
+  DbEventSpecs event_specs;
+  DbUpgradeCatalog upgrade_catalog;
+  DbWorldLiveryCatalog world_livery_catalog;
 
   // Merges overlay/TU/DLC rows by primary key (later entries replace matching IDs).
   void merge_from(const DbParityTables& overlay);
@@ -124,6 +132,10 @@ bool load_db_parity_tables_from_file(const std::filesystem::path& db_path, DbPar
 // Loads base `gamedb.slt` followed by TU/DLC merge `.slt` files in priority order.
 bool load_db_parity_tables_merged(const std::vector<std::filesystem::path>& db_paths, DbParityTables& out,
                                   std::string* error = nullptr);
+
+// Creates a temporary in-memory SQLite DB from `sql_script` and runs `load_db_parity_tables`.
+bool load_db_parity_tables_from_sql_script(std::string_view sql_script, DbParityTables& out,
+                                           std::string* error = nullptr);
 
 // Lookup helpers over loaded parity tables.
 const EnvironmentRow* find_environment_by_id(const DbParityTables& tables, int32_t id);

@@ -91,6 +91,10 @@ void DbParityTables::merge_from(const DbParityTables& overlay) {
                [](const MultiStageSeriesEventRow& r) { return r.id; });
   merge_by_key(multi_stage_series_races, overlay.multi_stage_series_races,
                [](const MultiStageSeriesRaceRow& r) { return r.id; });
+  car_specs.merge_from(overlay.car_specs);
+  event_specs.merge_from(overlay.event_specs);
+  upgrade_catalog.merge_from(overlay.upgrade_catalog);
+  world_livery_catalog.merge_from(overlay.world_livery_catalog);
 }
 
 bool load_environments(sqlite3* db, std::vector<EnvironmentRow>& out, std::string* error) {
@@ -287,6 +291,10 @@ bool load_db_parity_tables(sqlite3* db, DbParityTables& out, std::string* error)
   if (!load_upgrade_spring_dampers(db, out.upgrade_spring_dampers, error)) return false;
   if (!load_multi_stage_series_events(db, out.multi_stage_series_events, error)) return false;
   if (!load_multi_stage_series_races(db, out.multi_stage_series_races, error)) return false;
+  if (!load_db_car_specs(db, out.car_specs, error)) return false;
+  if (!load_db_event_specs(db, out.event_specs, error)) return false;
+  if (!load_db_upgrade_catalog(db, out.upgrade_catalog, error)) return false;
+  if (!load_db_world_livery_catalog(db, out.world_livery_catalog, error)) return false;
   return true;
 }
 
@@ -313,6 +321,25 @@ bool load_db_parity_tables_merged(const std::vector<std::filesystem::path>& db_p
     out.merge_from(layer);
   }
   return true;
+}
+
+bool load_db_parity_tables_from_sql_script(std::string_view sql_script, DbParityTables& out, std::string* error) {
+  out = DbParityTables{};
+  sqlite3* raw = nullptr;
+  if (sqlite3_open(":memory:", &raw) != SQLITE_OK) {
+    std::string msg = raw ? sqlite3_errmsg(raw) : "failed to open in-memory SQLite database";
+    if (raw) sqlite3_close(raw);
+    return fail(error, msg);
+  }
+  UniqueDb db(raw);
+  std::string script(sql_script);
+  char* err_msg = nullptr;
+  if (sqlite3_exec(db.get(), script.c_str(), nullptr, nullptr, &err_msg) != SQLITE_OK) {
+    std::string msg = err_msg ? err_msg : sqlite3_errmsg(db.get());
+    if (err_msg) sqlite3_free(err_msg);
+    return fail(error, msg);
+  }
+  return load_db_parity_tables(db.get(), out, error);
 }
 
 const EnvironmentRow* find_environment_by_id(const DbParityTables& tables, int32_t id) {

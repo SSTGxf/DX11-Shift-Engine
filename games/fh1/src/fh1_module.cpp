@@ -154,6 +154,17 @@ std::vector<Fh1BarnFindMeta> Fh1GameModule::barn_finds() const {
   return out;
 }
 
+std::span<const Fh1UiSceneEntry> Fh1GameModule::ui4_scene_catalog() const {
+  return fh1_sp_ui4_scene_catalog();
+}
+
+bool Fh1GameModule::load_car_recording(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                                       ::fh1::CarRecording& out, std::string* error) const {
+  std::vector<uint8_t> bytes;
+  if (!vfs.read_file(std::string(vpath), bytes, error)) return false;
+  return ::fh1::parse_car_recording(bytes, out, error);
+}
+
 bool Fh1GameModule::matches_directory(const fs::path& game_root) const {
   std::error_code ec;
   if (game_root.empty() || !fs::is_directory(game_root, ec)) return false;
