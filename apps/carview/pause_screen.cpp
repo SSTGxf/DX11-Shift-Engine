@@ -204,7 +204,7 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
   } else {
     if (car >= 0) sc.at(car).dx += kMidRowDx;
     if (const int cls_sm = sc.node("MiddleRow/CLASS_SM", bar); cls_sm >= 0) sc.at(cls_sm).dx += kMidRowDx;
-    fit_pill(sc, sc.node("middle_Pill", bar), car, name, kMidRowDx, bar_right);
+    fit_pill(sc, sc.node("middle_Pill", bar), car, name, kMidRowDx - 3.0f, bar_right + 4.0f);
   }
   if (!st.car_class.empty()) {
     sc.text(pi, std::to_string(st.car_pi));
@@ -300,7 +300,7 @@ bool pause_rows_anim(SceneScreen& sc, const PauseScreenHud& ps, int first, int s
 
 void crop_pause_row_tapes(SceneScreen& sc, int body, int text, float tw, uint32_t tape, bool timeline, float sel) {
   const SceneDraw& sd = sc.scene();
-  const float tape_right = (text >= 0 ? sd.at(text)[0] : 0.0f) + tw + 18.0f + 15.0f * sel;
+  const float tape_right = (text >= 0 ? sd.at(text)[0] : 0.0f) + tw + 18.0f + 21.0f * sel;
   for (const char* name : {"Dirt_Tile", "Crisp_Tape", "Smudge_Tape"}) {
     const int t = child(sd, body, name);
     if (t < 0) continue;
@@ -367,6 +367,7 @@ void draw_list(ui::List& l, const DriveHud& st, const PauseScreenHud& ps, float 
     const int body = child(sd, btn, "Button");
     const int text = child(sd, body, "Text");
     sc.text(text, ps.rows[size_t(i)]);
+    if (text >= 0) sc.at(text).tint = ui::rgba(244, 244, 244);
     float sel = 0.0f;
     if (i == ps.selected) sel = float(ps.fade);
     else if (i == ps.from) sel = 1.0f - float(ps.fade);

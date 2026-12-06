@@ -251,12 +251,11 @@ struct Canvas {
   }
   // Rasterize an antialiased capsule into a per-pass coverage mask using max() so
   // overlapping semicircular endcaps at shared road vertices never double-blend into dots.
-  void line_mask(double ax, double ay, double bx, double by, double width, std::vector<float>& mask) const {
-    const float r = float(width * 0.5);
-    const float r_out = r + 0.5f;
-    const float r_in = std::max(0.0f, r - 0.5f);
-    const float r_out2 = r_out * r_out;
-    const float r_in2 = r_in * r_in;
+  void line_mask(double ax, double ay, double bx, double by, double width, std::vector<float>& mask,
+                 double feather = 1.0) const {
+    const float r = float(width * 0.5), hf = std::max(0.5f, float(feather * 0.5));
+    const float r_out = r + hf, r_in = std::max(0.0f, r - hf);
+    const float r_out2 = r_out * r_out, r_in2 = r_in * r_in;
     const int x0 = std::max(0, int(std::floor(std::min(ax, bx) - r_out)));
     const int x1 = std::min(w - 1, int(std::ceil(std::max(ax, bx) + r_out)));
     const int y0 = std::max(0, int(std::floor(std::min(ay, by) - r_out)));
@@ -285,7 +284,7 @@ struct Canvas {
         const float ex = px - t * dx, ey = py - t * dy;
         const float d2 = ex * ex + ey * ey;
         if (d2 >= r_out2) continue;
-        const float cover = (d2 <= r_in2) ? 1.0f : (r_out - std::sqrt(d2));
+        const float cover = (d2 <= r_in2) ? 1.0f : std::clamp((r_out - std::sqrt(d2)) / (2.0f * hf), 0.0f, 1.0f);
         if (cover > mask[row + size_t(x)]) mask[row + size_t(x)] = cover;
       }
     }
@@ -340,7 +339,7 @@ struct Canvas {
   // One cell of an 8 x 8 icon atlas, `size` pixels square, centred on
   // (cx, cy), turned by `angle` (rad, clockwise on screen), tinted.
   void icon(const MapView::Atlas& atlas, int cell_x, int cell_y, double cx, double cy, double size, double angle,
-            const MapView::Rgba& tint) {
+            const MapView::Rgba& tint, double aspect_y = 1.0) {
     if (atlas.rgba.empty() || size < 1) return;
     const double cell = atlas.width / 8.0;
     const double r = size * 0.75;
@@ -351,7 +350,7 @@ struct Canvas {
       for (int x = x0; x <= x1; ++x) {
         // Back through the turn into the cell's unit square.
         const double px = x + 0.5 - cx, py = y + 0.5 - cy;
-        const double u = (c * px + s * py) / size + 0.5, v = (-s * px + c * py) / size + 0.5;
+        const double u = (c * px + s * py) / size + 0.5, v = (-s * px + c * py) / (size * aspect_y) + 0.5;
         if (u < 0 || v < 0 || u >= 1 || v >= 1) continue;
         // Bilinear inside the cell (half a texel in from its edges).
         const double tx = std::clamp((cell_x + u) * cell - 0.5, cell_x * cell, (cell_x + 1) * cell - 1.0);
@@ -1497,7 +1496,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
   static thread_local std::vector<float> road_mask;
   road_mask.resize(size_t(size) * size_t(size));
   auto draw_projected_segment_mask = [&](double ax, double az, double bx, double bz, double world_width, double pad_px,
-                                         double min_px, std::vector<float>& mask) {
+                                         double min_px, std::vector<float>& mask, double feather = 1.0) {
     const double seg_len = std::hypot(bx - ax, bz - az);
     const int steps = std::clamp(int(std::ceil(seg_len / 28.0)), 1, 24);
     const double inv_steps = 1.0 / double(steps);
@@ -1563,11 +1562,8 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
             any = true;
             const auto& a = roads_[r].points[s];
             const auto& b = roads_[r].points[s + 1];
-            if (pass == 0) {
-              draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 1.5, 1.6, road_mask);
-            } else {
-              draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 0.0, 1.1, road_mask);
-            }
+            draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, pass == 0 ? 1.5 : 0.0,
+                                        pass == 0 ? 1.6 : 1.1, road_mask);
           }
           if (any) {
             const Rgba col = (pass == 0) ? (want_driven ? shadow_vis : shadow_unvis)
@@ -1825,7 +1821,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
     // The arrow's glyph about 35 px at 720 lines, as the frames show (its own
     // size: the event icons' gain would draw it 50 px).
     for (const auto& ic : it->second)
-      cv.icon(active_icons, ic.cell_x, ic.cell_y, p.x, p.y, 1.08 * ic.size * u, player_angle, ic.colour);
+      cv.icon(active_icons, ic.cell_x, ic.cell_y, p.x, p.y, 1.38 * ic.size * u, player_angle, ic.colour, 0.64);
   }
   return cv.image();
 }
@@ -2085,7 +2081,7 @@ void MapView::render_pause_base(std::vector<uint8_t>& rgba, int width, int heigh
       const double line = std::clamp(ls.line_size * 1.8 * inv_scale, 1.8, 7.5);
       const Rgba driven_col{ls.core.r, ls.core.g, ls.core.b, 255.0f};
       const Rgba undriven_col{ls.edge.r, ls.edge.g, ls.edge.b, 236.0f};
-      const Rgba outline_col{ls.under.r, ls.under.g, ls.under.b, 210.0f};
+      const Rgba outline_col{ls.under.r, ls.under.g, ls.under.b, style == 0 ? 60.0f : 96.0f};
       for (const auto& road : roads_) {
         if (road.style != style) continue;
         if (road.max_x < view_min_x || road.min_x > view_max_x || road.max_z < view_min_z || road.min_z > view_max_z)
@@ -2110,7 +2106,7 @@ void MapView::render_pause_base(std::vector<uint8_t>& rgba, int width, int heigh
                            (py < -8 && cury < -8) || (py > height + 8 && cury > height + 8);
           if (!off) {
             if (pass == 0) {
-              cv.line(px, py, curx, cury, line + 2.2, outline_col);
+              cv.line(px, py, curx, cury, line + 1.5, outline_col);
             } else {
               bool driven = true;
               if (has_disc && k < road.nodes.size()) {
@@ -2334,7 +2330,7 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
     }
 
   // Icons lying flat; profile sizes in internal pixels, frustum-culled to viewport.
-  const double unit = std::min(2.0, 0.8 + zoom * 0.2) * std::max(0.75, rh / 900.0);
+  const double unit = std::min(2.0, 0.8 + zoom * 0.2) * std::max(0.92, rh / 780.0);
   const double icon_pad = 96.0 * unit;
   const bool sel_hover = !scene.has_hover && scene.selected_marker >= 0;
   for (const auto& m : marks(scene, true)) {
@@ -2354,7 +2350,7 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
       const mapanim::IconLook look = icon_look(full_.anims, ic.anims, ev, scene.anim_time);
       Rgba tint = layer.colour;
       tint.a *= std::clamp(look.alpha, 0.0f, 1.0f);
-      const double sz = ic.size * unit * std::min(1.24, 0.5 * double(look.scale_x + look.scale_y));
+      const double sz = ic.size * unit * std::min(1.22, 0.5 * double(look.scale_x + look.scale_y));
       if (tint.a <= 0.5f || sz <= 0.5) continue;
       cv.icon(large_icons_, layer.cell_x, layer.cell_y, p[0], p[1], sz, look.angle_deg * kPi / 180, tint);
     }
@@ -2434,7 +2430,7 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
       const mapanim::IconLook look = icon_look(full_.anims, ic.anims, ev, scene.anim_time);
       Rgba tint = ic.colour;
       tint.a *= std::clamp(look.alpha, 0.0f, 1.0f);
-      const double sz = std::max(28.0, ic.size * unit) * 0.5 * double(look.scale_x + look.scale_y);
+      const double sz = std::max(33.0, ic.size * unit) * 0.5 * double(look.scale_x + look.scale_y);
       if (tint.a <= 0.5f || sz <= 0.5) continue;
       cv.icon(large_icons_, ic.cell_x, ic.cell_y, p[0], p[1], sz, arrow ? scene.heading : 0, tint);
     }
