@@ -1,7 +1,7 @@
 {
   "game": "fh2",
   "status": "measured",
-  "generated_at": "2026-12-06T16:43:22.613887+00:00",
+  "generated_at": "2026-12-06T17:41:07.237657+00:00",
   "score_pct": 99.72,
   "profile": {
     "fields_total": 879,
@@ -13,7 +13,7 @@
         "field": "Main/CurrentCarDistanceDriven",
         "kind": "mismatch",
         "oracle": 20,
-        "shift": 69
+        "shift": 68
       },
       {
         "field": "Main/CurrentCarTimeDriven",
@@ -31,7 +31,7 @@
         "field": "Main/TotalDistanceDriven",
         "kind": "mismatch",
         "oracle": 513222,
-        "shift": 513272
+        "shift": 513271
       },
       {
         "field": "tail/block0/DialoguesState/CHorizonDialoguesState/sha256",

@@ -3,9 +3,9 @@
   "pillar": "p1_coverage",
   "status": "measured",
   "method": "reachable_runtime_literals_and_table_scoped_sql_ast",
-  "generated_at": "2026-12-06T16:43:22.279984+00:00",
+  "generated_at": "2026-12-06T17:41:06.886334+00:00",
   "score_pct": 100.0,
-  "staged_unwired_count": 13,
+  "staged_unwired_count": 11,
   "staged_unwired_files": [
     "libs/drive/src/driving_line.cpp",
     "libs/drive/src/profile_ground.cpp",
@@ -17,8 +17,6 @@
     "libs/race/src/driving_tutor.cpp",
     "libs/race/src/rally_dialogue.cpp",
     "libs/traffic/src/scripted.cpp",
-    "libs/ui/src/backdrop_calibration.cpp",
-    "libs/ui/src/text_markup.cpp",
     "libs/vfs/src/codecs.cpp"
   ],
   "subscores": {

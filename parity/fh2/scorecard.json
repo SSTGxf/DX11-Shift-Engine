@@ -2,14 +2,14 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-06T16:43:31.186129+00:00",
-  "overall_archival_pct": 78.67,
-  "overall_measured_pct": 78.67,
+  "generated_at": "2026-12-06T17:41:14.994373+00:00",
+  "overall_archival_pct": 78.68,
+  "overall_measured_pct": 78.68,
   "overall_gates_passed": false,
   "failed_gates": [
-    "p4_visual_render (ms_ssim=0.5524>=0.88, dE00=8.01<=4.0, p05_tile=0.000>=0.65)",
-    "p5_ui_ux (mean=0.4214>=0.98, min=0.2556>=0.95, anchor=0.00px<=2.0px)",
-    "p6_audio_mix (lufs=0.29dB<=1.5dB, score=78.8%>=90%, env=0.265>=0.85, oct=2.26dB<=3.0dB, cent=24.1%<=15%)"
+    "p4_visual_render (ms_ssim=0.5475>=0.88, dE00=8.20<=4.0, p05_tile=0.000>=0.65)",
+    "p5_ui_ux (mean=0.4225>=0.98, min=0.2557>=0.95, anchor=0.00px<=2.0px)",
+    "p6_audio_mix (lufs=0.29dB<=1.5dB, score=79.2%>=90%, env=0.265>=0.85, oct=2.29dB<=3.0dB, cent=24.1%<=15%)"
   ],
   "weights": {
     "p1_coverage": 0.15,
@@ -40,7 +40,7 @@
     "p1_coverage": {
       "status": "measured",
       "score_pct": 100.0,
-      "staged_unwired_count": 13,
+      "staged_unwired_count": 11,
       "staged_unwired_files": [
         "libs/drive/src/driving_line.cpp",
         "libs/drive/src/profile_ground.cpp",
@@ -52,8 +52,6 @@
         "libs/race/src/driving_tutor.cpp",
         "libs/race/src/rally_dialogue.cpp",
         "libs/traffic/src/scripted.cpp",
-        "libs/ui/src/backdrop_calibration.cpp",
-        "libs/ui/src/text_markup.cpp",
         "libs/vfs/src/codecs.cpp"
       ],
       "subscores": {
@@ -125,7 +123,7 @@
       "missing": 0,
       "invalid_entries": [],
       "downgraded_entries": [],
-      "ctest_targets_registered": 126,
+      "ctest_targets_registered": 128,
       "ctest_log": "build/Testing/Temporary/LastTest.log",
       "subsystems": {
         "physics": {
@@ -204,50 +202,50 @@
     },
     "p3_physics_gameplay": {
       "status": "measured",
-      "score_pct": 95.24,
+      "score_pct": 95.38,
       "physics_status": "measured",
-      "physics_score_pct": 92.26,
+      "physics_score_pct": 92.48,
       "gameplay_status": "measured",
       "gameplay_score_pct": 99.72,
       "gate_passed": true,
-      "gate_detail": "physics(92.26%>=92.0%), gameplay(99.72%>=99.0%)"
+      "gate_detail": "physics(92.48%>=92.0%), gameplay(99.72%>=99.0%)"
     },
     "p4_visual_render": {
       "status": "measured",
-      "score_pct": 55.23,
-      "mean_ms_ssim": 0.5524,
-      "min_ms_ssim": 0.5183,
+      "score_pct": 54.75,
+      "mean_ms_ssim": 0.5475,
+      "min_ms_ssim": 0.5089,
       "mean_p05_tile_ms_ssim": 0.0,
-      "mean_ssim": 0.5875,
-      "min_ssim": 0.571,
-      "mean_delta_e00": 8.011,
+      "mean_ssim": 0.5863,
+      "min_ssim": 0.5661,
+      "mean_delta_e00": 8.204,
       "hud_excluded_pct": 0.0,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "ms_ssim=0.5524>=0.88, dE00=8.01<=4.0, p05_tile=0.000>=0.65"
+      "gate_detail": "ms_ssim=0.5475>=0.88, dE00=8.20<=4.0, p05_tile=0.000>=0.65"
     },
     "p5_ui_ux": {
       "status": "measured",
-      "score_pct": 46.61,
-      "mean_ssim": 0.4214,
-      "min_ssim": 0.2556,
+      "score_pct": 46.69,
+      "mean_ssim": 0.4225,
+      "min_ssim": 0.2557,
       "anchor_measured": true,
       "anchor_ok": true,
       "median_anchor_px": 0.0,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "mean=0.4214>=0.98, min=0.2556>=0.95, anchor=0.00px<=2.0px"
+      "gate_detail": "mean=0.4225>=0.98, min=0.2557>=0.95, anchor=0.00px<=2.0px"
     },
     "p6_audio_mix": {
       "status": "measured",
-      "score_pct": 78.84,
+      "score_pct": 79.2,
       "max_lufs_delta_db": 0.29,
       "min_envelope_corr": 0.2652,
-      "max_oct_band_delta_db": 2.261,
+      "max_oct_band_delta_db": 2.29,
       "max_centroid_rel_err_pct": 24.05,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "lufs=0.29dB<=1.5dB, score=78.8%>=90%, env=0.265>=0.85, oct=2.26dB<=3.0dB, cent=24.1%<=15%"
+      "gate_detail": "lufs=0.29dB<=1.5dB, score=79.2%>=90%, env=0.265>=0.85, oct=2.29dB<=3.0dB, cent=24.1%<=15%"
     }
   }
 }

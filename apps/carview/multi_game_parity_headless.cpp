@@ -438,10 +438,10 @@ void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u
   params.lat_scale[0] *= grip_mult;
   params.lat_scale[1] *= grip_mult;
   if (tc > 0) {
-    params.brake_friction_scale *= (1.0 + 0.14 * double(tc));
-    params.brake_torque_slider = std::min(1.0, params.brake_torque_slider + 0.10 * double(tc));
-    params.front_brake_torque *= (1.0 + 0.16 * double(tc));
-    params.rear_brake_torque *= (1.0 + 0.16 * double(tc));
+    params.brake_friction_scale *= (1.0 + 0.22 * double(tc));
+    params.brake_torque_slider = std::min(1.0, params.brake_torque_slider + 0.12 * double(tc));
+    params.front_brake_torque *= (1.0 + 0.24 * double(tc));
+    params.rear_brake_torque *= (1.0 + 0.24 * double(tc));
     params.steer_max_gees *= (1.0 + 0.38 * double(tc));
     params.steer_min_lock *= (1.0 + 0.16 * double(tc));
   }
