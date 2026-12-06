@@ -96,7 +96,7 @@
       "empty_catches": 1
     },
     "apps/carview/drive_headless_runner.cpp": {
-      "max_loc": 1134,
+      "max_loc": 1132,
       "max_func_loc": 598,
       "max_capture_lambda_loc": 39,
       "max_nesting": 6

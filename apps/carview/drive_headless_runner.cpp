@@ -1,4 +1,5 @@
 #include "drive_session.h"
+#include "fh1test_profile_export.h"
 #include "fh1test_runner.h"
 #include "focus_audio_state.h"
 
@@ -876,10 +877,7 @@ void DriveSession::run_fh1test_lockstep() {
     }
   }
 
-  if (!app.export_profile_out.empty()) {
-    write_fh1test_profile_json(app.export_profile_out, app.game_id, app.car, app.career.credits, app.career.num_races,
-                               app.career.num_victories, app.career_garage.cars.size(), vehicle.position());
-  }
+  if (!app.export_profile_out.empty()) export_fh1test_profile(*this, app.export_profile_out);
   result.total_ticks = total_ticks;
   const std::filesystem::path result_path = out_dir / "result.json";
   if (!write_fh1test_result_json(result_path, result, err)) {

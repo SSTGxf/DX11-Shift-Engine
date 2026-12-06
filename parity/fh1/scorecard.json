@@ -2,16 +2,16 @@
   "game": "fh1",
   "name": "Forza Horizon (2012)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-06T01:44:36.131002+00:00",
-  "overall_archival_pct": 30.36,
-  "overall_measured_pct": 30.36,
+  "generated_at": "2026-12-06T03:00:47.408922+00:00",
+  "overall_archival_pct": 39.66,
+  "overall_measured_pct": 39.66,
   "overall_gates_passed": false,
   "failed_gates": [
-    "p1_coverage (46.93% >= 100.0%)",
+    "p1_coverage (64.65% >= 100.0%)",
     "p2_code_trace (0.50% >= 99.0% (invalid_entries=0))",
-    "p3_physics_gameplay (35.52% >= 99.5%)",
-    "p4_visual_render (mean_ssim=0.1991 >= 0.960)",
-    "p5_ui_ux (mean=0.1653>=0.990, min=0.1447>=0.975, anchor=0.00px<=1.0px)"
+    "p3_physics_gameplay (56.52% >= 99.5%)",
+    "p4_visual_render (mean_ssim=0.2321 >= 0.960)",
+    "p5_ui_ux (mean=0.1817>=0.990, min=0.1721>=0.975, anchor=0.00px<=1.0px)"
   ],
   "weights": {
     "p1_coverage": 0.15,
@@ -34,14 +34,14 @@
   "pillars": {
     "p1_coverage": {
       "status": "measured",
-      "score_pct": 46.93,
+      "score_pct": 64.65,
       "subscores": {
         "ui4_scenes": {
           "covered": 62,
-          "total": 191,
-          "unused_verified": 4,
+          "total": 89,
+          "unused_verified": 106,
           "dead_on_disc": 24,
-          "pct": 32.46
+          "pct": 69.66
         },
         "xml_club_challenges": {
           "files": 218,
@@ -58,26 +58,26 @@
           "pct": 25.3
         },
         "db_key_tables": {
-          "covered": 24,
+          "covered": 31,
           "total": 31,
           "not_in_manifest": 0,
-          "pct": 77.42
+          "pct": 100.0
         },
         "db_key_columns": {
-          "covered": 207,
+          "covered": 275,
           "total": 464,
-          "pct": 44.61
+          "pct": 59.27
         },
         "db_all_tables": {
-          "covered": 83,
+          "covered": 90,
           "total": 230,
-          "pct": 36.09
+          "pct": 39.13
         },
         "string_tables": {
-          "covered": 28,
+          "covered": 32,
           "total": 35,
           "locales": 20,
-          "pct": 80.0
+          "pct": 91.43
         },
         "audio_fev_banks": {
           "covered": 30,
@@ -87,7 +87,7 @@
         }
       },
       "gate_passed": false,
-      "gate_detail": "46.93% >= 100.0%"
+      "gate_detail": "64.65% >= 100.0%"
     },
     "p2_code_trace": {
       "status": "measured",
@@ -110,38 +110,38 @@
     },
     "p3_physics_gameplay": {
       "status": "measured",
-      "score_pct": 35.52,
-      "physics_score_pct": 25.26,
-      "gameplay_score_pct": 50.92,
+      "score_pct": 56.52,
+      "physics_score_pct": 29.29,
+      "gameplay_score_pct": 97.37,
       "gate_passed": false,
-      "gate_detail": "35.52% >= 99.5%"
+      "gate_detail": "56.52% >= 99.5%"
     },
     "p4_visual_render": {
       "status": "measured",
-      "score_pct": 19.91,
-      "mean_ssim": 0.1991,
-      "min_ssim": 0.1978,
+      "score_pct": 23.21,
+      "mean_ssim": 0.2321,
+      "min_ssim": 0.2306,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "mean_ssim=0.1991 >= 0.960"
+      "gate_detail": "mean_ssim=0.2321 >= 0.960"
     },
     "p5_ui_ux": {
       "status": "measured",
-      "score_pct": 16.53,
-      "mean_ssim": 0.1653,
-      "min_ssim": 0.1447,
+      "score_pct": 18.17,
+      "mean_ssim": 0.1817,
+      "min_ssim": 0.1721,
       "median_anchor_px": 0.0,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "mean=0.1653>=0.990, min=0.1447>=0.975, anchor=0.00px<=1.0px"
+      "gate_detail": "mean=0.1817>=0.990, min=0.1721>=0.975, anchor=0.00px<=1.0px"
     },
     "p6_audio_mix": {
       "status": "measured",
-      "score_pct": 79.05,
-      "max_lufs_delta_db": 0.778,
+      "score_pct": 83.86,
+      "max_lufs_delta_db": 0.201,
       "passed": true,
       "gate_passed": true,
-      "gate_detail": "max_lufs_delta=0.78dB <= 1.5dB"
+      "gate_detail": "max_lufs_delta=0.20dB <= 1.5dB"
     }
   }
 }

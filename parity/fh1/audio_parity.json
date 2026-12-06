@@ -1,45 +1,45 @@
 {
   "game": "fh1",
   "status": "measured",
-  "generated_at": "2026-12-06T01:44:35.208195+00:00",
+  "generated_at": "2026-12-06T03:00:46.518210+00:00",
   "probes_compared": 1,
-  "max_lufs_delta_db": 0.778,
+  "max_lufs_delta_db": 0.201,
   "passed": true,
-  "score_pct": 79.05,
+  "score_pct": 83.86,
   "probes": [
     {
       "probe": "rally-audio-probe",
       "sample_rate_hz": 48000,
       "resampled_from_hz": null,
       "oracle_lufs": -18.23,
-      "shift_lufs": -17.45,
-      "lufs_delta_db": 0.778,
-      "rms_delta_db": 0.38,
-      "peak_delta_db": 0.34,
+      "shift_lufs": -18.43,
+      "lufs_delta_db": 0.201,
+      "rms_delta_db": 0.44,
+      "peak_delta_db": 0.96,
       "onset_oracle_ms": 0.0,
-      "onset_shift_ms": 10.1,
-      "onset_delta_ms": 10.1,
+      "onset_shift_ms": 7.6,
+      "onset_delta_ms": 7.6,
       "onset_score": 100.0,
       "onset_error": null,
-      "envelope_corr": 0.0,
+      "envelope_corr": 0.2164,
       "stereo": {
         "channels_oracle": 6,
         "channels_shift": 2,
-        "lr_balance_delta_db": 0.329,
+        "lr_balance_delta_db": 0.384,
         "oracle_lr_corr": 0.9625,
-        "shift_lr_corr": 0.9783,
-        "interchannel_corr_delta": 0.0158,
-        "channel_corr_l": -0.0066,
-        "channel_corr_r": -0.005,
-        "min_channel_corr": -0.0066
+        "shift_lr_corr": 0.9778,
+        "interchannel_corr_delta": 0.0153,
+        "channel_corr_l": -0.001,
+        "channel_corr_r": 0.0015,
+        "min_channel_corr": -0.001
       },
       "spectral_band_delta_db": {
-        "low_20_250hz": 3.268,
-        "mid_250_4000hz": 0.326,
-        "high_4000_16000hz": 0.873,
-        "max_band_delta_db": 3.268
+        "low_20_250hz": 2.621,
+        "mid_250_4000hz": 0.007,
+        "high_4000_16000hz": 1.55,
+        "max_band_delta_db": 2.621
       },
-      "score_pct": 79.05,
+      "score_pct": 83.86,
       "passed": true
     }
   ]
