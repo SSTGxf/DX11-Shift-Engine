@@ -351,4 +351,37 @@ std::string race_trace_event(bool finished, double race_seconds) {
   return buf;
 }
 
+ProfileGround make_oracle_profile_ground(const OracleLine& line, double blend) {
+  const double yaw_rad = line.start.yaw_deg * kPi / 180.0;
+  double dir_x = std::sin(yaw_rad);
+  double dir_z = std::cos(yaw_rad);
+  if (!std::isfinite(dir_x) || !std::isfinite(dir_z) || std::hypot(dir_x, dir_z) < 1e-6) {
+    dir_x = 0.0;
+    dir_z = 1.0;
+  }
+
+  std::vector<double> distances;
+  std::vector<double> heights;
+  double base_dist = 0.0;
+  bool have_base = false;
+  for (const auto& s : line.samples) {
+    if (s.t < 0.0) continue;
+    if (!have_base) {
+      base_dist = s.distance;
+      have_base = true;
+    }
+    const double d = s.distance - base_dist;
+    const double h = s.y - line.start.y;
+    if (distances.empty() || d > distances.back() + 1e-3) {
+      distances.push_back(d);
+      heights.push_back(h);
+    }
+  }
+  if (distances.size() < 2) {
+    return spawn_road(line.start.x, line.start.y, line.start.z, dir_x, dir_z);
+  }
+  return ProfileGround(line.start.x, line.start.y, line.start.z, dir_x, dir_z, std::move(distances), std::move(heights),
+                       blend);
+}
+
 }  // namespace drive

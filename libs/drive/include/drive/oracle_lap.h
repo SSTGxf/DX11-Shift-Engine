@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "drive/profile_ground.h"
 #include "drive/vehicle.h"
 
 namespace drive {
@@ -140,5 +141,10 @@ std::string lap_trace_event(const Vehicle& v, int64_t car_id, double race_t, dou
 // The final dlc.rally.race_trace event: started 1, ended 1 and end_reason 1
 // with time_72 = time_88 = the race time, or ended 0 without a finish.
 std::string race_trace_event(bool finished, double race_seconds);
+
+// Builds an analytic 1D height-profile ground from an OracleLine's (distance, y)
+// samples along the line's launch heading, falling back to spawn_road() when the
+// line has fewer than two monotonic distance samples.
+ProfileGround make_oracle_profile_ground(const OracleLine& line, double blend = 4.0);
 
 }  // namespace drive

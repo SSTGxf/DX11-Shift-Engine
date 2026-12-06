@@ -899,6 +899,55 @@ void check_speed_camera_phase() {
   CHECK(speed_camera_phase(h).slide.empty());
 }
 
+// Driving HUD CPU rasterizer contract (apps/carview/hud.cpp: draw_hud, draw_radio_popup, hud_scale).
+void test_driving_hud_raster() {
+  CHECK(carview::hud_scale(200) == 1 && carview::hud_scale(720) == 2 && carview::hud_scale(1080) == 3);
+  auto count_rgb = [](const carview::HudImage& img, auto pred) {
+    size_t n = 0;
+    for (size_t i = 0; i + 3 < img.rgba.size(); i += 4)
+      if (pred(img.rgba[i], img.rgba[i + 1], img.rgba[i + 2])) ++n;
+    return n;
+  };
+  auto is_red = [](uint8_t r, uint8_t g, uint8_t b) { return r > 200 && g < 80 && b < 80; };
+  auto is_green = [](uint8_t r, uint8_t g, uint8_t b) { return g > 180 && r < 110 && b < 140; };
+  auto is_amber = [](uint8_t r, uint8_t g, uint8_t b) { return r > 230 && g > 150 && b < 60; };
+  auto is_pink = [](uint8_t r, uint8_t g, uint8_t b) { return r > 200 && g < 60 && b > 100; };
+
+  carview::HudState st;
+  st.kmh = 180.0, st.gear = 4, st.rpm = 3500.0, st.redline_rpm = 7000.0, st.abs = false, st.metric_units = true;
+  const auto base = carview::draw_hud(st, 2);
+  CHECK(base.width == 280u && base.height == 70u && base.rgba.size() == size_t(base.width) * base.height * 4u);
+  CHECK(base.rgba[3] == 255u && count_rgb(base, is_green) > 200 && count_rgb(base, is_red) == 0);
+  CHECK(count_rgb(base, is_amber) == 0);
+
+  st.metric_units = false, st.rpm = 6850.0, st.abs = true, st.gear = -1;
+  const auto hot = carview::draw_hud(st, 2);
+  CHECK(hot.width == base.width && hot.height == base.height);
+  CHECK(count_rgb(hot, is_red) > 20 && count_rgb(hot, is_amber) > 20 && hot.rgba != base.rgba);
+
+  st.gear = 0, st.banner = "2009 FERRARI CALIFORNIA RED ROCK";
+  const auto with_banner = carview::draw_hud(st, 2);
+  CHECK(with_banner.width > base.width && with_banner.height == base.height + 22u);
+
+  st.menu_title = "paused", st.menu = {"MAP", "SETTINGS", "QUIT"}, st.menu_selected = 1;
+  const auto with_menu = carview::draw_hud(st, 2);
+  CHECK(with_menu.height > with_banner.height && count_rgb(with_menu, is_amber) > count_rgb(hot, is_amber));
+
+  std::vector<uint8_t> logo(32u * 32u * 4u, 255u);
+  carview::RadioPopupState rp;
+  rp.logo = logo.data(), rp.logo_width = 32, rp.logo_height = 32;
+  rp.title = "LEVELS", rp.artist = "AVICII", rp.off = false, rp.alpha = 1.0;
+  const auto pop = carview::draw_radio_popup(rp, 720);
+  CHECK(pop.width > 0 && pop.height > 0 && pop.rgba.size() == size_t(pop.width) * pop.height * 4u);
+  CHECK(count_rgb(pop, is_pink) > 100);
+  rp.alpha = 0.0;
+  const auto faded = carview::draw_radio_popup(rp, 720);
+  CHECK(count_rgb(faded, is_pink) == 0);
+  rp.off = true, rp.alpha = 1.0;
+  const auto off = carview::draw_radio_popup(rp, 720);
+  CHECK(count_rgb(off, is_pink) == 0 && off.height < pop.height);
+}
+
 }  // namespace
 
 int main() {
@@ -928,28 +977,18 @@ int main() {
   CHECK(outside == 0);
 
   test_hud_abs_tcs_lamps();
-  // Verify all new Career & Horizon HUD screens build and rasterize cleanly at 1280x720.
-  auto check_screen = [&](const carview::DriveHud& d) {
-    List l;
-    carview::build_drive_hud(l, d, 1280, 720);
-    CHECK(!l.items().empty());
-    std::vector<uint8_t> out_px;
-    rasterize(l.items(), out_px, 1280, 720);
-    size_t lit = 0;
-    for (size_t i = 3; i < out_px.size(); i += 4) lit += out_px[i] > 0;
-    CHECK(lit > 5000);
-  };
+  test_driving_hud_raster();
   {
     carview::TitleScreenHud ts;
     ts.active = true;
     carview::DriveHud d;
     d.title_screen = &ts, d.time = 1.0;
-    check_screen(d);
+    check_hud_screen(d);
     ts.menu.has_save = true;
     ts.menu.show_menu();
-    check_screen(d);
+    check_hud_screen(d);
     ts.menu.move(4);
-    check_screen(d);
+    check_hud_screen(d);
   }
   {
     carview::WorldMarkerHud wm;
@@ -960,7 +999,7 @@ int main() {
     sk.popularity_rank = 240, sk.popularity_progress = 0.5;
     carview::DriveHud d;
     d.world_marker = &wm, d.skills = &sk, d.time = 2.0;
-    check_screen(d);
+    check_hud_screen(d);
   }
   {
     carview::RaceHud r;
@@ -968,7 +1007,7 @@ int main() {
     r.grid_menu_open = true, r.grid_menu = {"START RACE", "< DIFFICULTY: MED (+15%) >", "QUIT RACE"};
     carview::DriveHud d;
     d.race = &r, d.time = 1.0;
-    check_screen(d);
+    check_hud_screen(d);
   }
   {
     carview::CeremonyHud c;
@@ -976,7 +1015,7 @@ int main() {
     c.subtitle = "7 NEW FESTIVAL EVENTS UNLOCKED", c.bonus_car = "1997 Mazda RX-7";
     carview::DriveHud d;
     d.ceremony = &c;
-    check_screen(d);
+    check_hud_screen(d);
   }
   test_events_page();
   test_pause_menu();
@@ -1394,18 +1433,10 @@ int main() {
 
     // PT-37c: WorldMarker ("MONTANO PLAINS") vs Festival AI nameplate ("[C 395] JAMIE CAMPBELL") never collide.
     carview::WorldMarkerHud wm;
-    wm.visible = true;
-    wm.in_range = false;
-    wm.is_festival = true;
-    wm.screen_x = 560.0f;
-    wm.screen_y = 285.0f;
-    wm.distance_m = 141.0;
-    wm.title = "MONTANO PLAINS";
+    wm.visible = true, wm.in_range = false, wm.is_festival = true, wm.screen_x = 560.0f, wm.screen_y = 285.0f;
+    wm.distance_m = 141.0, wm.title = "MONTANO PLAINS";
     carview::NameTagHud jamie;
-    jamie.screen_x = 640.0f;
-    jamie.screen_y = 288.0f;
-    jamie.name = "[C 395] JAMIE CAMPBELL";
-    jamie.distance_m = 38.0;
+    jamie.screen_x = 640.0f, jamie.screen_y = 288.0f, jamie.name = "[C 395] JAMIE CAMPBELL", jamie.distance_m = 38.0;
     std::vector<carview::ResolvedNameTag> resolved_fr;
     carview::WorldMarkerLayout wm_box{};
     carview::layout_world_labels({jamie}, &wm, /*in_race=*/false, 1280.0f, 720.0f, resolved_fr, &wm_box);
@@ -1446,14 +1477,8 @@ int main() {
     {
       carview::PopularityBadgeAnimator anim;
       carview::SkillChainHud sk;
-      sk.active = true;
-      sk.chain_points = 500;
-      sk.multiplier = 2;
-      sk.last_skill = "SPEED";
-      sk.last_points = 100;
-      sk.last_skill_at = 10.0;
-      sk.popularity_rank = 250;
-      sk.popularity_progress = 0.10;
+      sk.active = true, sk.chain_points = 500, sk.multiplier = 2, sk.last_skill = "SPEED", sk.last_points = 100;
+      sk.last_skill_at = 10.0, sk.popularity_rank = 250, sk.popularity_progress = 0.10;
       anim.update(sk, 10.0);
       anim.apply(sk);
       CHECK(std::fabs(sk.pop_anim_progress - 0.10) < 1e-3);
@@ -1569,13 +1594,8 @@ int main() {
       });
 
       carview::DriveHud d;
-      d.driving = true;
-      d.speedo_mode = 2;  // isolate popup banner rasterization
-      d.time = 2.0;
-      d.popup_title = "ROAD DISCOVERED  2 / 216";
-      d.popup_text = "COLORADO ROAD #88";
-      d.popup_at = 1.0;
-      d.popup_progress = 2.0 / 216.0;
+      d.driving = true, d.speedo_mode = 2, d.time = 2.0, d.popup_at = 1.0, d.popup_progress = 2.0 / 216.0;
+      d.popup_title = "ROAD DISCOVERED  2 / 216", d.popup_text = "COLORADO ROAD #88";
       d.popup_colour = rgba(74, 238, 97);
 
       List l_pop;
@@ -1583,16 +1603,11 @@ int main() {
       std::vector<uint8_t> pop_px;
       rasterize(l_pop.items(), pop_px, 1280, 720);
 
-      size_t bright_white = 0;
-      size_t magenta_accent = 0;
-      size_t stray_yellow = 0;
+      size_t bright_white = 0, magenta_accent = 0, stray_yellow = 0;
       for (uint32_t y = 520; y < 680; ++y) {
         for (uint32_t x = 380; x < 900; ++x) {
           const size_t idx = (size_t(y) * 1280u + x) * 4u;
-          const uint8_t r = pop_px[idx + 0];
-          const uint8_t g = pop_px[idx + 1];
-          const uint8_t b = pop_px[idx + 2];
-          const uint8_t a = pop_px[idx + 3];
+          const uint8_t r = pop_px[idx + 0], g = pop_px[idx + 1], b = pop_px[idx + 2], a = pop_px[idx + 3];
           if (a < 140) continue;
           if (y >= 595 && y <= 665) {
             if (r > 215 && g > 215 && b > 215) ++bright_white;
@@ -1699,10 +1714,7 @@ int main() {
 
     // With minimap visible, draws green pin + distance glyphs beneath y=600.
     carview::DriveHud d_mm = d_gps_default;
-    d_mm.minimap_visible = true;
-    d_mm.minimap_x = 90.0f;
-    d_mm.minimap_y = 420.0f;
-    d_mm.minimap_size = 180.0f;
+    d_mm.minimap_visible = true, d_mm.minimap_x = 90.0f, d_mm.minimap_y = 420.0f, d_mm.minimap_size = 180.0f;
     d_mm.metric_units = false;
     List l_mm_imp;
     carview::build_drive_hud(l_mm_imp, d_mm, 1280.0f, 720.0f);
@@ -1725,12 +1737,8 @@ int main() {
 
     // Large FTC banner suppresses 3D world-marker billboard ("DAK'S GARAGE / ENTER NOW").
     carview::WorldMarkerHud wm;
-    wm.visible = true;
-    wm.in_range = true;
-    wm.screen_x = 640.0f;
-    wm.screen_y = 300.0f;
-    wm.title = "DAK'S GARAGE";
-    wm.prompt = "ENTER NOW";
+    wm.visible = true, wm.in_range = true, wm.screen_x = 640.0f, wm.screen_y = 300.0f;
+    wm.title = "DAK'S GARAGE", wm.prompt = "ENTER NOW";
     carview::DriveHud d_wm = d_base;
     d_wm.world_marker = &wm;
     List l_wm_shown;
@@ -1804,15 +1812,10 @@ int main() {
     // 2. Skill chain does not render a "0 x1.0" badge before points > 0.
     {
       carview::DriveHud d_zero;
-      d_zero.driving = true;
-      d_zero.time = 20.0;
+      d_zero.driving = true, d_zero.time = 20.0;
       carview::SkillChainHud sk_zero;
-      sk_zero.active = true;
-      sk_zero.chain_points = 0;
-      sk_zero.shown_points = 0;
-      sk_zero.multiplier = 1;
-      sk_zero.multiplier_f = 1.0f;
-      d_zero.skills = &sk_zero;
+      sk_zero.active = true, sk_zero.chain_points = 0, sk_zero.shown_points = 0, sk_zero.multiplier = 1;
+      sk_zero.multiplier_f = 1.0f, d_zero.skills = &sk_zero;
       List l_zero, l_none;
       carview::build_drive_hud(l_zero, d_zero, 1280.0f, 720.0f);
       d_zero.skills = nullptr;
@@ -1822,11 +1825,8 @@ int main() {
     // 3. Barn find rumour popup stays alive for 10 s (GlobalRegistry BarnFindDiscovered).
     {
       carview::DriveHud d_barn;
-      d_barn.driving = true;
-      d_barn.time = 27.0;
-      d_barn.popup_kind = carview::NotifyKind::kBarnRumour;
-      d_barn.popup_title = "NEW BARN FIND RUMOR";
-      d_barn.popup_text = "A classic car was spotted near Eagle Ridge.";
+      d_barn.driving = true, d_barn.time = 27.0, d_barn.popup_kind = carview::NotifyKind::kBarnRumour;
+      d_barn.popup_title = "NEW BARN FIND RUMOR", d_barn.popup_text = "A classic car was spotted near Eagle Ridge.";
       d_barn.popup_at = 20.0;  // age = 7.0 s (> 4.5 s, < 10.0 s)
       List l_barn, l_empty;
       carview::build_drive_hud(l_barn, d_barn, 1280.0f, 720.0f);

@@ -5,6 +5,8 @@
 // - camera.cutscene_anark (Cutscene::cam_at, Catmull-Rom sampling & world transform)
 // - sky.lighting_model (Dynamic24hSkyModel::evaluate across 24h cycle)
 // - physics.tyre_curves (TyreCurves::blend & slip-curve response)
+// - physics.vehicle_step (Vehicle::step 60Hz/360Hz WOT/brake/steer & ProfileGround)
+// - ui.anark_scene_runtime (FH1 FBF/BSG scene graph, fontmap, stacker & Bezier curves)
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -21,11 +23,14 @@
 #include "audio/world_acoustics.h"
 #include "cutscene/cutscene.h"
 #include "drive/cameras.h"
+#include "drive/oracle_lap.h"
+#include "drive/profile_ground.h"
 #include "drive/vehicle.h"
 #include "fh1data/car_recording.h"
 #include "fh1data/collision.h"
 #include "fh1data/db_parity_tables.h"
 #include "fh1data/ui_overlay.h"
+#include "fh1data/ui_scene.h"
 #include "fh1data/xml_audio_tuning.h"
 #include "fh1data/xml_effects.h"
 #include "fh1data/xml_gamemode_flow.h"
@@ -537,6 +542,188 @@ void test_xml_gamemode_and_audio_parsers() {
         "parse_dialogue_script_xml parses dialogue triggers and zones");
 }
 
+drive::CarParams make_contract_sports_car() {
+  drive::CarParams p{};
+  const double r = 0.30;
+  p.wheel_centres = {drive::Vec3{-0.75, r, 1.25}, drive::Vec3{0.75, r, 1.25}, drive::Vec3{-0.75, r, -1.25},
+                     drive::Vec3{0.75, r, -1.25}};
+  p.tyre_radius = {r, r, r, r};
+  p.centre_of_mass = {0.0, 0.45, 0.05};
+  p.mass = 1150.0;
+  p.layout = drive::CarParams::Layout::kRear;
+  p.redline_rpm = 7200.0;
+  p.torque_curve_max_rpm = 8200.0;
+  p.torque_scale = 360.0;
+  p.gears = {3.20, 1.95, 1.35, 1.00, 0.80};
+  p.final_drive = 4.05;
+  p.max_steer = 40.0 * 3.14159265358979323846 / 180.0;
+  p.use_per_car_brakes = false;
+  p.front_brake_torque = 3400.0;
+  p.rear_brake_torque = 1900.0;
+  return p;
+}
+
+void test_vehicle_step_and_profile_ground() {
+  const drive::CarParams params = make_contract_sports_car();
+  const drive::FlatGround flat;
+
+  // 1. WOT launch acceleration, full braking, and steering yaw response through Vehicle::step.
+  drive::Vehicle v(params);
+  v.reset({0.0, 0.0, 0.0}, 0.0);
+  for (int i = 0; i < 240; ++i) v.step({0.0, 1.0, 0.0, false}, flat);
+  const double wot_speed = v.speed();
+  const drive::Vec3 wot_pos = v.position();
+  check(std::isfinite(wot_speed) && wot_speed > 8.0, "Vehicle::step accelerates smoothly under WOT");
+  check(std::isfinite(wot_pos.z) && wot_pos.z > 5.0, "Vehicle::step integrates forward displacement");
+  check(v.rpm() > params.idle_rpm && v.gear() >= 1, "Vehicle::step drives engine RPM and forward gear");
+  for (const auto& w : v.wheels()) check(w.contact, "Vehicle::step maintains 4-wheel contact on FlatGround");
+
+  for (int i = 0; i < 120; ++i) v.step({0.0, 0.0, 0.45, false}, flat);
+  check(std::isfinite(v.speed()) && v.speed() >= -0.2 && v.speed() < wot_speed * 0.6,
+        "Vehicle::step decelerates cleanly under full braking");
+
+  drive::Vehicle vs(params);
+  vs.launch({0.0, 0.0, 0.0}, 0.0, 16.0);
+  for (int i = 0; i < 60; ++i) vs.step({0.6, 0.35, 0.0, false}, flat);
+  const drive::Vec3 fwd = drive::rotate(vs.orientation(), {0.0, 0.0, 1.0});
+  check(std::isfinite(fwd.x) && fwd.x > 0.05, "Vehicle::step turns heading right under positive steer input");
+
+  // 2. ProfileGround & make_oracle_profile_ground fallback and downhill elevation tracking.
+  drive::OracleLine empty_line;
+  empty_line.start = {0.0, 10.0, 5.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0};
+  const drive::ProfileGround fallback = drive::make_oracle_profile_ground(empty_line);
+  check(std::fabs(fallback.height(0.0) - 5.0) < 1e-6 && std::fabs(fallback.height(50.0) - 3.20) < 0.05,
+        "make_oracle_profile_ground falls back to spawn_road profile when samples < 2");
+
+  drive::OracleLine downhill;
+  downhill.start = {0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0};
+  for (int i = 0; i <= 10; ++i) {
+    drive::LineSample s{};
+    s.t = double(i) * 0.5;
+    s.distance = double(i) * 10.0;
+    s.z = s.distance;
+    s.y = 10.0 - 0.05 * s.distance;
+    downhill.samples.push_back(s);
+  }
+  const drive::ProfileGround slope_ground = drive::make_oracle_profile_ground(downhill, 3.0);
+  check(std::fabs(slope_ground.height(40.0) - 8.0) < 1e-4 && std::fabs(slope_ground.slope(40.0) + 0.05) < 1e-4,
+        "make_oracle_profile_ground builds exact elevation and slope from OracleLine");
+  drive::Hit hit{};
+  check(slope_ground.raycast({0.0, 15.0, 40.0}, {0.0, -1.0, 0.0}, 20.0, hit) && std::fabs(hit.distance - 7.0) < 1e-3 &&
+            hit.normal.z > 0.04 && hit.normal.y > 0.99,
+        "ProfileGround::raycast reports exact downhill hit distance and tilted normal");
+
+  drive::Vehicle vp(params);
+  vp.launch({0.0, 10.0, 0.0}, 0.0, 14.0);
+  for (int i = 0; i < 180; ++i) vp.step({0.0, 0.4, 0.0, false}, slope_ground);
+  const drive::Vec3 p_end = vp.position();
+  const double expected_y = slope_ground.height(slope_ground.distance_along(p_end.x, p_end.z));
+  check(p_end.z > 15.0 && p_end.y < 9.5 && std::fabs(p_end.y - expected_y) < 0.8,
+        "Vehicle::step tracks downhill ProfileGround elevation smoothly");
+  for (const auto& w : vp.wheels()) check(w.contact, "Vehicle::step keeps all 4 wheels grounded on ProfileGround");
+}
+
+void push_be32(std::vector<uint8_t>& out, uint32_t v) {
+  out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+  out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+  out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+  out.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+
+void push_bef32(std::vector<uint8_t>& out, float f) {
+  uint32_t bits = 0;
+  std::memcpy(&bits, &f, sizeof(bits));
+  push_be32(out, bits);
+}
+
+void push_be_str(std::vector<uint8_t>& out, std::string_view s) {
+  push_be32(out, static_cast<uint32_t>(s.size()));
+  out.insert(out.end(), s.begin(), s.end());
+}
+
+void push_bsg_node(std::vector<uint8_t>& bsg, uint32_t obj_id, float px, float py, float sx, float sy) {
+  push_be32(bsg, 0xFFFFFFFFu);
+  push_be32(bsg, obj_id);
+  push_be32(bsg, 0u);
+  const float vals[] = {px,   py,   0.0f,   0.0f,   0.0f, 0.0f,  sx,    sy,   1.0f, 0.0f,
+                        0.0f, 0.0f, -50.0f, -50.0f, 0.0f, 50.0f, 50.0f, 0.0f, 1.0f};
+  for (float v : vals) push_bef32(bsg, v);
+  push_be32(bsg, 0u);
+  push_be32(bsg, 1u);
+}
+
+void test_ui_scene_anark_contract() {
+  // Synthetic v1008 FBF (kModel + kMaterial + kText with shadow) + BSG scene graph.
+  std::vector<uint8_t> fbf;
+  push_be32(fbf, 1008u);
+  push_be32(fbf, 3u);
+  push_be32(fbf, 4u);
+  push_be32(fbf, 100u);
+  push_be_str(fbf, "HudPanel");
+  push_be32(fbf, 0u);
+  push_bef32(fbf, 0.0f);
+  push_be32(fbf, 5u);
+  push_be32(fbf, 101u);
+  push_be_str(fbf, "HudMat");
+  for (float c : {0.1f, 0.2f, 0.3f, 0.9f}) push_bef32(fbf, c);
+  fbf.insert(fbf.end(), 76u, 0u);
+  push_be32(fbf, 0u);
+  fbf.insert(fbf.end(), 8u, 0u);
+  push_be32(fbf, 1u);
+  push_be32(fbf, 200u);
+  push_be_str(fbf, "SpeedText");
+  push_be32(fbf, 0u);
+  push_be_str(fbf, "180");
+  push_be_str(fbf, "");
+  push_bef32(fbf, 0.25f);
+  push_bef32(fbf, 0.10f);
+  push_be_str(fbf, "horizon_d");
+  for (uint32_t w : {32u, 1u, 1u, 2u}) push_be32(fbf, w);
+  fbf.insert(fbf.end(), 16u, 0u);
+  fbf.push_back(0u);
+  push_bef32(fbf, -1.0f);
+  fbf.push_back(1u);
+  fbf.push_back(1u);
+  for (float s : {0.0f, 0.0f, 0.0f, 0.75f, 2.0f, 2.0f}) push_bef32(fbf, s);
+  fbf.insert(fbf.end(), 34u, 0u);
+
+  std::vector<uint8_t> bsg(8u, 0u);
+  const char tag[8] = {'F', 'G', 'B', 'k', 'r', 'a', 'n', 'A'};
+  bsg.insert(bsg.end(), tag, tag + 8);
+  bsg.insert(bsg.end(), 20u, 0u);
+  push_be32(bsg, 2u);
+  push_be32(bsg, 0u);
+  push_be32(bsg, 2u * 96u);
+  push_bsg_node(bsg, 100u, 120.0f, -80.0f, 3.0f, 1.5f);
+  push_bsg_node(bsg, 200u, 120.0f, -80.0f, 1.0f, 1.0f);
+  push_be32(bsg, 0u);
+
+  fh1::UiScene scene;
+  std::string err;
+  check(fh1::parse_ui_fbf(fbf, scene, &err), "parse_ui_fbf parses v1008 FBF objects and text effects");
+  check(fh1::parse_ui_bsg(bsg, scene, &err), "parse_ui_bsg resolves BSG nodes onto FBF objects");
+  check(scene.objects.size() == 3 && scene.nodes.size() == 2 && scene.nodes[0].object_index == 0 &&
+            scene.nodes[1].object_index == 2 && std::fabs(scene.nodes[0].x - 120.0f) < 1e-3f &&
+            scene.objects[2].text_has_shadow && scene.objects[2].text_default == "180",
+        "UiScene preserves node canvas transforms and FBF text shadow/default fields");
+
+  fh1::UiBgfCurve curve;
+  curve.keys.push_back({0.0f, 0.0f, 200.0f, 0.0f, 800.0f, 1.0f});
+  curve.keys.push_back({1000.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f});
+  check(std::fabs(fh1::evaluate_bgf_curve(curve, 0.0f)) < 1e-4f &&
+            std::fabs(fh1::evaluate_bgf_curve(curve, 500.0f) - 0.5f) < 0.05f &&
+            std::fabs(fh1::evaluate_bgf_curve(curve, 1000.0f) - 1.0f) < 1e-4f,
+        "evaluate_bgf_curve evaluates cubic Bezier timeline cleanly");
+
+  fh1::UiFontMap fm;
+  check(fh1::parse_fontmap_xml("<fontmap><mapping fontname=\"Horizon D Bold\" target=\"D\"/></fontmap>", fm) &&
+            fm.resolve("horizon d bold") == "D",
+        "parse_fontmap_xml resolves case-insensitive FBF font targets");
+  const auto stacked = fh1::reflow_stacker(100.0f, -40.0f, 3);
+  check(stacked.size() == 3 && std::fabs(stacked[0] - 100.0f) < 1e-4f && std::fabs(stacked[2] - 20.0f) < 1e-4f,
+        "reflow_stacker computes deterministic SuperStacker offsets");
+}
+
 }  // namespace
 
 int main() {
@@ -551,8 +738,10 @@ int main() {
   test_fiz_hend3n_normals();
   test_xml_surface_and_effects_parsers();
   test_xml_gamemode_and_audio_parsers();
+  test_vehicle_step_and_profile_ground();
+  test_ui_scene_anark_contract();
   if (g_failures == 0) {
-    std::printf("fh1_contracts_tests: PASS (all 11 subsystem contract suites)\n");
+    std::printf("fh1_contracts_tests: PASS (all 13 subsystem contract suites)\n");
     return 0;
   }
   std::fprintf(stderr, "fh1_contracts_tests: %d failure(s)\n", g_failures);
