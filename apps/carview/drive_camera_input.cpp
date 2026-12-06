@@ -687,7 +687,7 @@ float brake_glow(const drive::Vehicle& v) {
   static const char* held = std::getenv("SHIFT_BRAKE_GLOW");
   if (held) return float(std::atof(held));
   const auto& w = v.wheels();
-  return w[0].brake > 0.02 || w[1].brake > 0.02 || v.abs_active() ? 1.0f : 0.0f;
+  return !v.rest_hold() && (w[0].brake > 0.02 || w[1].brake > 0.02 || v.abs_active()) ? 1.0f : 0.0f;
 }
 
 void wheel_poses(const drive::Vehicle& v, WheelPose poses[4]) {

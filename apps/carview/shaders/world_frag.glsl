@@ -327,7 +327,9 @@ mediump vec3 apply_haze_dir(mediump vec3 colour, highp float d, mediump vec3 vie
     highp float h_span = max(frame.fog_params.z - frame.fog_params.y, 1.0);
     mediump float h_u = clamp((world_y - frame.fog_params.y) / h_span, 0.0, 1.0);
     mediump float h_smooth = h_u * h_u * (3.0 - 2.0 * h_u);
-    mediump float fog_amt = clamp(fog_dist * (1.0 - h_smooth * frame.fog_params.w), 0.0, 1.0);
+    mediump float day_haze = smoothstep(-0.02, 0.16, dot(up, sun)) * (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
+    mediump float min_aerial = clamp(fog_dist * 0.22 * day_haze, 0.0, 0.35);
+    mediump float fog_amt = clamp(max(fog_dist * (1.0 - h_smooth * frame.fog_params.w), min_aerial), 0.0, 1.0);
     // Single XML-aligned sun-scatter distance ramp (frame.fog_scatter.rgb carries un-attenuated scatter color).
     mediump float sc_dist = clamp(d / 10000.0, 0.0, 1.0);
     mediump vec3 fog_col = frame.fog_color.rgb;
@@ -377,7 +379,7 @@ vec3 out_rgb(vec3 c) { return kLinearOut ? sanitize_hdr(c, 64.0) : encode_srgb(s
 float sample_cascade_pcf(highp vec4 s, highp float layer, bool is_far) {
   highp vec2 uv = s.xy * 0.5 + 0.5;
   if (!is_far && frame.shadow.w > 1.5) {
-    highp float pcf_r = kMobileFast ? 0.95 : 0.72;
+    highp float pcf_r = kMobileFast ? 0.95 : 1.35;
     highp float t = frame.shadow.y * pcf_r;
     highp vec2 uv0 = clamp(uv + vec2(-t, -0.5 * t), vec2(0.0005), vec2(0.9995));
     highp vec2 uv1 = clamp(uv + vec2(0.5 * t, -t), vec2(0.0005), vec2(0.9995));
@@ -886,14 +888,14 @@ void main() {
         smoothstep(-0.02, 0.18, dot(bb_up, bb_sun)) * (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
     mediump vec3 bb_hemi = mix(bb_gnd_col, bb_sky_col, 0.5 + 0.5 * dot(bb_n, bb_up)) * mix(1.0, 1.24, bb_day_bounce);
     mediump vec3 bb_col =
-        bb_albedo * (bb_sun_col * mix(1.0, 1.32, bb_day_bounce) * bb_ndl * bb_shade + bb_hemi) * draw.up.w;
+        bb_albedo * (bb_sun_col * mix(1.0, 1.36, bb_day_bounce) * bb_ndl * bb_shade + bb_hemi) * draw.up.w;
     float bb_sss_vis = smoothstep(0.02, 0.22, clamp(dot(bb_up, bb_sun), 0.0, 1.0));
     if (bb_sss_vis > 0.001) {
       mediump float bb_bsd = clamp(dot(bb_view, -bb_sun), 0.0, 1.0);
       mediump float bb_bs = pow(bb_bsd, 1.8);
       mediump float bb_rw = clamp(dot(-bb_n, bb_sun) * 0.5 + 0.5, 0.0, 1.0);
-      bb_col += bb_albedo * vec3(1.16, 1.12, 0.82) * bb_sun_col * (bb_bs * 0.62 + bb_rw * 0.38) *
-                mix(0.42, 1.0, bb_shade) * (0.56 * bb_sss_vis) * draw.up.w;
+      bb_col += bb_albedo * vec3(1.26, 1.08, 0.74) * bb_sun_col * (bb_bs * 0.62 + bb_rw * 0.38) *
+                mix(0.50, 1.0, bb_shade) * (0.66 * bb_sss_vis) * draw.up.w;
     }
     bb_col = apply_haze_dir(bb_col, bb_eye_dist, -bb_view, bb_up, bb_sun);
     out_color = vec4(out_rgb(bb_col), early_a2c_alpha);
@@ -934,7 +936,7 @@ void main() {
                                          : mix(cov_gnd_col, cov_sky_col, 0.5 + 0.5 * dot(cov_n, cov_up))) *
                             mix(1.0, 1.24, cov_day_bounce);
     mediump vec3 cov_col =
-        cov_t.rgb * ((cov_sun_col * mix(1.0, 1.32, cov_day_bounce) * cov_ndl * cov_shade + cov_hemi) * cov_ao) *
+        cov_t.rgb * ((cov_sun_col * mix(1.0, 1.36, cov_day_bounce) * cov_ndl * cov_shade + cov_hemi) * cov_ao) *
         draw.up.w;
     if ((flags & (kFlagAnimFlag | kFlagGrass)) == (kFlagAnimFlag | kFlagGrass)) {
       float cov_sss_vis = smoothstep(0.02, 0.22, clamp(dot(cov_up, cov_sun), 0.0, 1.0));
@@ -942,8 +944,8 @@ void main() {
         mediump float cbsd = clamp(dot(cov_view, -cov_sun), 0.0, 1.0);
         mediump float cbs = pow(cbsd, 1.8);
         mediump float crw = clamp(dot(-cov_n, cov_sun) * 0.5 + 0.5, 0.0, 1.0);
-        cov_col += cov_t.rgb * vec3(1.16, 1.12, 0.82) * cov_sun_col * (cbs * 0.62 + crw * 0.38) *
-                   mix(0.42, 1.0, cov_shade) * (0.60 * cov_sss_vis) * cov_ao * draw.up.w;
+        cov_col += cov_t.rgb * vec3(1.26, 1.08, 0.74) * cov_sun_col * (cbs * 0.62 + crw * 0.38) *
+                   mix(0.50, 1.0, cov_shade) * (0.72 * cov_sss_vis) * cov_ao * draw.up.w;
       }
     }
     if (!kEnvProbe && !kWorldDayOnly && cov_eye_dist < 42.0) {
@@ -1590,7 +1592,7 @@ void main() {
   mediump float day_bounce = (frame.ground_color.w >= -0.5 ? 1.0 : 0.0) * smoothstep(-0.02, 0.18, dot(up, sun)) *
                              (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
   mediump vec3 hemi_amb = (is_prop_pix ? (0.7 * sky_col + 0.3 * gnd_col) : mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up))) *
-                          mix(1.0, 1.24, day_bounce);
+                          mix(1.0, is_prop_pix ? 1.24 : 1.14, day_bounce);
   // World night Light_Map (slot 7): sums into diffuse irradiance BEFORE multiplying by albedo.
   // c3.w (emissive_force) encoded in fractional part of draw.params.z enables daytime interior/sign glow.
   float emissive_force = clamp((draw.params.z - floor(draw.params.z + 0.01)) / 0.45, 0.0, 1.0);
@@ -1609,7 +1611,7 @@ void main() {
                             ((flags & (kFlagVertexFade | kFlagBillboard | kFlagWater | kFlagVertexLit | kFlagAnimFlag)) == 0u);
   float vcol_a_dark = (is_terrain_or_road && v_colour.a < 0.995) ? (v_colour.a * v_colour.a) : 1.0;
   mediump vec3 albedo_shaded = t.rgb * vcol_a_dark;
-  mediump vec3 light = (sun_col * mix(1.0, 1.32, day_bounce) * ndl * shade + hemi_amb) * ao + lm_irrad;
+  mediump vec3 light = (sun_col * mix(1.0, 1.36, day_bounce) * ndl * shade + hemi_amb) * ao + lm_irrad;
   mediump vec3 colour = albedo_shaded * light * draw.up.w;
 
   // Soft view-dependent backlit subsurface translucency on tree billboards and animated 3D tree foliage.
@@ -1623,9 +1625,9 @@ void main() {
       mediump float bs_d = clamp(dot(view, -sun), 0.0, 1.0);
       mediump float back_scatter = pow(bs_d, 1.8);
       mediump float rim_wrap = clamp(dot(-n, sun) * 0.5 + 0.5, 0.0, 1.0);
-      mediump float sss_gain = ((flags & kFlagBillboard) != 0u ? 0.56 : 0.60) * sss_vis;
-      mediump vec3 fol_sss = t.rgb * vec3(1.16, 1.12, 0.82) * sun_col * (back_scatter * 0.62 + rim_wrap * 0.38) *
-                             mix(0.42, 1.0, shade) * sss_gain * ao;
+      mediump float sss_gain = ((flags & kFlagBillboard) != 0u ? 0.66 : 0.72) * sss_vis;
+      mediump vec3 fol_sss = t.rgb * vec3(1.26, 1.08, 0.74) * sun_col * (back_scatter * 0.62 + rim_wrap * 0.38) *
+                             mix(0.50, 1.0, shade) * sss_gain * ao;
       colour += fol_sss * draw.up.w;
     }
   }
@@ -1641,15 +1643,15 @@ void main() {
   bool is_road_pix = (kWorldPassMode != 2) && (flags & kFlagRoad) != 0u && (flags & kFlagBillboard) == 0u;
   if (is_road_pix) {
     // Earthy ochre/tan dirt road has R > G > B without saturated red curb/rumble-strip chroma (R >> G),
-    // and is damped when an explicit asphalt SpecularMap is bound.
+    // and stays matte even when a packed asphalt SpecularMap is bound.
     float inv_b = 1.0 / max(t.b, 0.02);
     float rb_ratio = t.r * inv_b;
     float gb_ratio = t.g * inv_b;
     float rg_ratio = t.r / max(t.g, 0.02);
-    float ochre_mask = smoothstep(1.35, 1.90, rb_ratio) * smoothstep(1.12, 1.45, gb_ratio) *
+    float ochre_mask = smoothstep(1.30, 1.85, rb_ratio) * smoothstep(1.10, 1.42, gb_ratio) *
                        (1.0 - smoothstep(1.75, 2.35, rg_ratio));
-    float dirt_road = has_real_spec ? (ochre_mask * 0.35) : ochre_mask;
-    float road_asphalt_w = 1.0 - 0.85 * dirt_road;
+    float dirt_road = has_real_spec ? (ochre_mask * 0.78) : ochre_mask;
+    float road_asphalt_w = 1.0 - 0.94 * dirt_road;
     road_layer_spec = mix(1.0, 0.40, layer_b_w) * mix(1.0, 0.26, layer_c_w) * road_asphalt_w;
     road_layer_gloss = mix(1.0, 0.34, layer_b_w) * mix(1.0, 0.22, layer_c_w) * mix(1.0, 0.35, dirt_road);
     if (kEnableSsr) surf_gloss = clamp((0.18 + 0.24 * spec_mask) * road_spec_mod * road_layer_spec, 0.02, 0.44);
@@ -1730,7 +1732,11 @@ void main() {
                            fres_g * refl_mask * ndl * shade;
       colour += sun_col * float(spec_g) * draw.up.w;
     } else if (has_real_spec) {
-      float terrain_layer_spec = mix(1.0, 0.50, layer_b_w) * mix(1.0, 0.36, layer_c_w);
+      float inv_bt = 1.0 / max(t.b, 0.02);
+      float ochre_t = smoothstep(1.30, 1.85, t.r * inv_bt) * smoothstep(1.10, 1.42, t.g * inv_bt) *
+                      (1.0 - smoothstep(1.75, 2.35, t.r / max(t.g, 0.02)));
+      float matte_soil = mix(1.0, 0.25, ochre_t);
+      float terrain_layer_spec = mix(1.0, 0.50, layer_b_w) * mix(1.0, 0.36, layer_c_w) * matte_soil;
       float terrain_layer_gloss = mix(14.0, 8.0, clamp(layer_b_w * 0.72 + layer_c_w * 0.88, 0.0, 1.0));
       if (kEnableSsr) surf_gloss = clamp((0.05 + 0.08 * spec_mask) * terrain_layer_spec, 0.0, 0.13);
       highp float fres = 0.03 + 0.12 * (omv_s2 * omv_s2);
@@ -1785,6 +1791,9 @@ void main() {
     mediump float w_spec_gain =
         is_road_pix ? (0.28 * road_layer_spec * road_spec_mod * spec_mask)
                     : (refl_strength > 0.01 ? (0.35 * refl_mask) : (has_real_spec ? (0.12 * spec_mask) : 0.0));
+    mediump float day_sun_w = (frame.ground_color.w >= -0.5 ? 1.0 : 0.0) *
+                              smoothstep(0.06, 0.30, dot(up, sun)) *
+                              (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
     for (int i = 0; i < dyn_count; ++i) {
       highp vec3 lpos = frame.dyn_light_pos[i].xyz;
       highp float radius = max(frame.dyn_light_pos[i].w, 0.5);
@@ -1799,7 +1808,10 @@ void main() {
       mediump float ratio = float(d2 / r2);
       mediump float win = clamp(1.0 - ratio * ratio, 0.0, 1.0);
       mediump float att = (win * win) / float(1.0 + 0.28 * d2);
-      mediump vec3 lcol = frame.dyn_light_col[i].rgb * att;
+      mediump vec3 raw_lc = frame.dyn_light_col[i].rgb;
+      bool is_red_brake = (raw_lc.r > raw_lc.g * 4.5) && (raw_lc.r > raw_lc.b * 6.0);
+      mediump float dyn_day_atten = is_red_brake ? mix(1.0, 0.05, day_sun_w) : mix(1.0, 0.65, day_sun_w);
+      mediump vec3 lcol = raw_lc * (att * dyn_day_atten);
       dyn_diff += lcol * ndl_l;
       if (!kMobileFast && w_spec_gain > 0.005) {
         vec3 H_l = safe_half_vec(L, view);

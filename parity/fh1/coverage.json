@@ -3,23 +3,20 @@
   "pillar": "p1_coverage",
   "status": "measured",
   "method": "reachable_runtime_literals_and_table_scoped_sql_ast",
-  "generated_at": "2026-12-06T10:55:45.272485+00:00",
-  "score_pct": 69.73,
-  "staged_unwired_count": 5,
+  "generated_at": "2026-12-06T15:13:12.331209+00:00",
+  "score_pct": 88.78,
+  "staged_unwired_count": 2,
   "staged_unwired_files": [
     "libs/drive/src/profile_ground.cpp",
-    "libs/fh1data/src/car_recording.cpp",
-    "libs/ui/src/backdrop_calibration.cpp",
-    "libs/ui/src/text_markup.cpp",
     "libs/vfs/src/codecs.cpp"
   ],
   "subscores": {
     "ui4_scenes": {
-      "covered": 62,
-      "total": 89,
-      "unused_verified": 106,
+      "covered": 84,
+      "total": 84,
+      "unused_verified": 111,
       "dead_on_disc": 24,
-      "pct": 69.66
+      "pct": 100.0
     },
     "xml_club_challenges": {
       "files": 218,
@@ -31,9 +28,9 @@
       "missing_attrs": []
     },
     "xml_all_schemas": {
-      "covered": 357,
+      "covered": 442,
       "total": 1411,
-      "pct": 25.3
+      "pct": 31.33
     },
     "db_key_tables": {
       "covered": 31,
@@ -42,14 +39,14 @@
       "pct": 100.0
     },
     "db_key_columns": {
-      "covered": 214,
+      "covered": 464,
       "total": 464,
-      "pct": 46.12
+      "pct": 100.0
     },
     "db_all_tables": {
-      "covered": 90,
-      "total": 230,
-      "pct": 39.13
+      "covered": 187,
+      "total": 206,
+      "pct": 90.78
     },
     "string_tables": {
       "covered": 32,
@@ -69,143 +66,7 @@
   },
   "invalid_parser_bindings": [],
   "gaps": {
-    "ui4_scenes_missing": [
-      {
-        "scene": "032_d_pop_message",
-        "source": "tu",
-        "has_bgf": false
-      },
-      {
-        "scene": "043_I_D_POP_UP",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "100_p_pre_backgroundmain",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "104_C_CAR_DETAILS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "1_C_INI_IE_LOADING",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "507_C_LIV_POSITION",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "508_C_LIV_VINYL_SELECT",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "509_c_liv_select",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "510_C_LIV_ADVANCED_COLOR",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "526_C_LIV_PHOTOMODE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "554_i_install_upgrades",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "569_I_UPG_WIZ_RECOMMEND",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "606_D_POP_FILTER",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "968_TELEMETRY",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "CAREER_EVENT_DESCRIPTION",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "CAREER_REWARD_CAR",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "EMPTY_SCENE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "h_background_movie",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "H_BARN_FIND_HUD",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "H_LOAD_SAVE",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "H_MESSAGE_POPUP_MENU",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "h_nemesis_summary",
-        "source": "tu",
-        "has_bgf": true
-      },
-      {
-        "scene": "H_POST_MISSION",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "H_POST_RACE_CREDITS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "H_SPLASH_SCREENS",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "POST_RACE_CAREER_XP",
-        "source": "disc_zip",
-        "has_bgf": true
-      },
-      {
-        "scene": "PRE_CAREER_EVENT_TITLE",
-        "source": "disc_zip",
-        "has_bgf": true
-      }
-    ],
+    "ui4_scenes_missing": [],
     "ui4_scenes_verified_unused": [
       {
         "scene": "030_BONUS_CONTENT",
@@ -384,6 +245,10 @@
         "reason": "FM4 legacy pre-race loading screen (2012-05-14 UI.zip, 0 XML refs; FH1 uses PRE_AND_POST_RACE)"
       },
       {
+        "scene": "526_C_LIV_PHOTOMODE",
+        "reason": "Unused 1133 B livery photo mode stub in disc UI.zip (0 XML refs, 0 TU4 XEX refs; FH1 uses 516_I_EFFECTSMODE)"
+      },
+      {
         "scene": "554_D_INSTALL_UPGRADES",
         "reason": "FM4 legacy install upgrades dialog (2012-05-14 UI.zip, 0 XML/XEX refs; superseded by 554_i_install_upgrades)"
       },
@@ -536,6 +401,14 @@
         "reason": "Xbox Live online speed trap/zone Ambient Challenge leaderboard (CShowAmbientChallengeScoreboard; requires LSP server)"
       },
       {
+        "scene": "CAREER_EVENT_DESCRIPTION",
+        "reason": "Early 2011-10-31 prototype event description screen in disc UI.zip (0 XML refs, 0 TU4 XEX refs; superseded by h_event_summary)"
+      },
+      {
+        "scene": "CAREER_REWARD_CAR",
+        "reason": "Unused 825 B reward car stub in disc UI.zip (0 XML refs, 0 TU4 XEX refs; superseded by H_POST_RACE_WON_CAR)"
+      },
+      {
         "scene": "DEV_IMPORT_PROFILE",
         "reason": "Developer debug profile import scene (2012-05-14 UI.zip, 0 XML refs; dev-only)"
       },
@@ -596,6 +469,10 @@
         "reason": "Xbox Live Rivals post-run comparison results screen (requires Xbox Live Rivals server)"
       },
       {
+        "scene": "H_SPLASH_SCREENS",
+        "reason": "Unused 754 B splash screen stub in disc UI.zip (0 XML refs, 0 TU4 XEX refs; boot uses 1_C_INI_LOGO / H_TITLE_SCREEN)"
+      },
+      {
         "scene": "LAP_TIME_LEADERBOARD",
         "reason": "Xbox Live online lap/event time leaderboard (CShowLapTimeScoreboard; requires LSP server)"
       },
@@ -618,6 +495,10 @@
       {
         "scene": "ONLINE_LEADERBOARD",
         "reason": "Xbox Live Online Leaderboards table screen (requires LSP server)"
+      },
+      {
+        "scene": "POST_RACE_CAREER_XP",
+        "reason": "Early 2011-11-09 prototype career XP stub in disc UI.zip (825 B, 0 XML refs, 0 TU4 XEX refs; superseded by H_POST_RACE_RESULTS)"
       },
       {
         "scene": "POST_RACE_FINISH",
@@ -732,287 +613,101 @@
     ],
     "db_key_tables_missing": [],
     "db_key_tables_not_in_manifest": [],
-    "db_key_columns_missing_sample": [
-      "AIPlayers.CountryId",
-      "AIPlayers.UISkill",
-      "AIPlayers.Fee",
-      "AIPlayers.HiredSkill",
-      "AIPlayers.HiredAggro",
-      "AIPlayers.DriverTypeID",
-      "AIPlayers.Bio",
-      "AIPlayers.Rank",
-      "AIPlayers.WristbandLevel",
-      "AIPlayers.IsFreeRoam",
-      "AIPlayers.DriverModelStreet",
-      "AIPlayers.DriverModelRace",
-      "AIPlayers.ShortCutChance",
-      "CarChallengeTitles.CarId",
-      "CarChallengeTitles.ChallengeIndex",
-      "CarChallengeTitles.LocHash",
-      "CarChallenges.CarId",
-      "CarChallenges.Total",
-      "CarClasses.DisplayName",
-      "CarClasses.Description",
-      "CarClasses.CarImagePath",
-      "CarClasses.ClassColor",
-      "CarClasses.SecondaryColor",
-      "CarClasses.BadgeTexturePathPrefix",
-      "CarClasses.CareerMinEligiblePI",
-      "Combo_Colors.ColorClassId",
-      "ContentOffers.ID",
-      "ContentOffers.DisplayName",
-      "ContentOffers.Description",
-      "ContentOffers.LicenseLevel",
-      "ContentOffers.LicenseMask",
-      "ContentOffers.IsDLC",
-      "ContentOffers.ImagePath",
-      "ContentOffers.ThumbPath",
-      "ContentOffers.IsInstalled",
-      "ContentOffers.IsPurchased",
-      "ContentOffers.IsVIP",
-      "ContentOffers.Hidden",
-      "ContentOffers.IsALaCarte",
-      "ContentOffers.SeasonPassOffer",
-      "ContentOffersMapping.Id",
-      "Data_Car.CarTypeID",
-      "Data_Car.CarClassModifier",
-      "Data_Car.FamilyModelID",
-      "Data_Car.FamilyBodyID",
-      "Data_Car.MaterialTypeID",
-      "Data_Car.PowertrainID",
-      "Data_Car.WeightDistribution",
-      "Data_Car.NumGears",
-      "Data_Car.TireBrandID",
-      "Data_Car.BaseRarity",
-      "Data_Car.Time:0-60-sec",
-      "Data_Car.Time:0-100-sec",
-      "Data_Car.QuarterMileTime-sec",
-      "Data_Car.QuarterMileSpeed-mph",
-      "Data_Car.TopSpeed-mph",
-      "Data_Car.SpeedLimiterID",
-      "Data_Car.SteerMaxAngle",
-      "Data_Car.SteerMaxAngVelTurning",
-      "Data_Car.SteerMaxAngVelStraighten",
-      "Data_Car.SteerAngVelCountersteer",
-      "Data_Car.SteerAngVelDynFindPeak",
-      "Data_Car.SteerAccelTimeToMaxRate",
-      "Data_Car.SteerSpeedSensitiveMaxGees",
-      "Data_Car.SteerSpeedSensitiveMinMaxAngle",
-      "Data_Car.SteerSpeedSensitiveSlowSpeed",
-      "Data_Car.SteerSpeedSensitiveFastSpeed",
-      "Data_Car.SteerSpeedSensitiveFastRateScale",
-      "Data_Car.AssistsTCSSlipDefTakeoff",
-      "Data_Car.AssistsTCSSlipDefMoving",
-      "Data_Car.AutoSteerOverrideID",
-      "Data_Car.FixListingRearFricScale",
-      "Data_Car.FixListingNormSlip0",
-      "Data_Car.FixListingNormSlip1",
-      "Data_Car.FixListingSteerAngle0",
-      "Data_Car.FixListingSteerAngle1",
-      "Data_Car.BodyAeroLongitudinalDrag",
-      "Data_Car.BodyAeroVerticalDrag",
-      "Data_Car.BodyAeroLateralDragFront",
-      "Data_Car.BodyAeroLateralDragRear"
-    ],
+    "db_key_columns_missing_sample": [],
     "db_all_tables_unreferenced_top": [
       {
-        "table": "List_SpringDamperPhysics",
-        "rows": 2786,
+        "table": "NewProfile_CarExperienceUnlocks",
+        "rows": 4,
         "source": "disc"
       },
       {
-        "table": "Livery_DecalsSortOrder",
-        "rows": 2646,
+        "table": "NewProfile_LastUsedGarageId",
+        "rows": 1,
         "source": "disc"
       },
       {
-        "table": "List_AntiSwayPhysics",
-        "rows": 2138,
+        "table": "NewProfile_BadgeTitleProgress",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "GraffitiPoints",
-        "rows": 2063,
+        "table": "NewProfile_BadgeTitleUnlocks",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeEngineFlywheel",
-        "rows": 1344,
+        "table": "NewProfile_CarExperienceRevealsSeen",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeDrivetrainDriveline",
-        "rows": 1334,
+        "table": "NewProfile_CarPointsOfInterestProgress",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeDrivetrainClutch",
-        "rows": 1241,
+        "table": "NewProfile_CareerEventUnlocks",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_TorqueCurve",
-        "rows": 1189,
+        "table": "NewProfile_CareerHubUnlocks",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeEngineIntake",
-        "rows": 1189,
+        "table": "NewProfile_Career_AIHistory",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeEngineCamshaft",
-        "rows": 1188,
+        "table": "NewProfile_Career_Affinity",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeDrivetrainDifferential",
-        "rows": 1168,
+        "table": "NewProfile_Career_CarGroups",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeEngineValves",
-        "rows": 1168,
+        "table": "NewProfile_Career_EventResults",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeEngineOilCooling",
-        "rows": 1139,
+        "table": "NewProfile_Career_Garage",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeEngineIgnition",
-        "rows": 1117,
+        "table": "NewProfile_Career_PurchasedParts",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeBrakes",
-        "rows": 1114,
+        "table": "NewProfile_Career_RaceResults",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeEngineExhaust",
-        "rows": 1110,
+        "table": "NewProfile_Career_TrackUsage",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "TurnSections",
-        "rows": 1095,
+        "table": "NewProfile_ChangeTracking",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeEngineFuelSystem",
-        "rows": 1093,
+        "table": "NewProfile_ContentSeen",
+        "rows": 0,
         "source": "disc"
       },
       {
-        "table": "List_UpgradeAntiSwayRear",
-        "rows": 1080,
-        "source": "disc"
-      },
-      {
-        "table": "StartGridPositions",
-        "rows": 1073,
-        "source": "disc"
-      },
-      {
-        "table": "List_UpgradeAntiSwayFront",
-        "rows": 1058,
-        "source": "disc"
-      },
-      {
-        "table": "List_UpgradeEngineIntercooler",
-        "rows": 1048,
-        "source": "disc"
-      },
-      {
-        "table": "List_UpgradeEnginePistonsCompression",
-        "rows": 1048,
-        "source": "disc"
-      },
-      {
-        "table": "Livery_VinylsDecals",
-        "rows": 880,
-        "source": "disc"
-      },
-      {
-        "table": "CameraOverrides",
-        "rows": 862,
-        "source": "disc"
-      },
-      {
-        "table": "List_UpgradeEngineManifold",
-        "rows": 666,
-        "source": "disc"
-      },
-      {
-        "table": "List_AeroPhysics",
-        "rows": 606,
-        "source": "disc"
-      },
-      {
-        "table": "List_PartAttribute",
-        "rows": 546,
-        "source": "disc"
-      },
-      {
-        "table": "List_UpgradeEngineTurboSingle",
-        "rows": 523,
-        "source": "disc"
-      },
-      {
-        "table": "List_UpgradeEngineTurboTwin",
-        "rows": 504,
-        "source": "disc"
-      },
-      {
-        "table": "Livery_Decals",
-        "rows": 486,
-        "source": "disc"
-      },
-      {
-        "table": "GameOptionCategoryMap",
-        "rows": 391,
-        "source": "disc"
-      },
-      {
-        "table": "Combo_Engines",
-        "rows": 312,
-        "source": "disc"
-      },
-      {
-        "table": "EventRecommendedCars",
-        "rows": 297,
-        "source": "disc"
-      },
-      {
-        "table": "PerformanceBudget",
-        "rows": 276,
-        "source": "disc"
-      },
-      {
-        "table": "GameOptionMap",
-        "rows": 253,
-        "source": "disc"
-      },
-      {
-        "table": "StripeColors",
-        "rows": 243,
-        "source": "disc"
-      },
-      {
-        "table": "ArcadeCarList",
-        "rows": 215,
-        "source": "disc"
-      },
-      {
-        "table": "TrackStartingMerges",
-        "rows": 157,
-        "source": "disc"
-      },
-      {
-        "table": "GameOptionValues",
-        "rows": 148,
+        "table": "NewProfile_GameplayAggregate",
+        "rows": 0,
         "source": "disc"
       }
     ],
@@ -1670,97 +1365,10 @@
         "files": 4,
         "scoped_parser_files": 7,
         "checked": 118,
-        "covered": 33,
-        "pct": 27.97,
-        "missing_tags": [
-          "Angle",
-          "Animation",
-          "Atlas",
-          "Clamping",
-          "ColourPrimary",
-          "ColourSecondary",
-          "DynamicFinalOffset",
-          "DynamicOffset",
-          "DynamicSize",
-          "DynamicSnapSize",
-          "Filter",
-          "Group",
-          "LayerSortBias",
-          "LayerSortScale",
-          "LoadingDefinitions",
-          "LoadingGroup",
-          "MapRenderProfiles",
-          "MaxSortOrder",
-          "MinSortOrder",
-          "Mode",
-          "Offset",
-          "PlacementRatio",
-          "Profile",
-          "Size",
-          "SnapSize",
-          "Symbolizer",
-          "Texture",
-          "Tiles",
-          "Tip",
-          "VisibleRange",
-          "animation",
-          "animations",
-          "font",
-          "frame",
-          "key",
-          "package",
-          "resource",
-          "scene",
-          "texture"
-        ],
-        "missing_attrs": [
-          "Angle.angle",
-          "Animation.animation",
-          "Atlas.x_slots",
-          "Atlas.y_slots",
-          "Clamping.clamp",
-          "Clamping.clip",
-          "Clamping.rotate",
-          "ColourPrimary.g",
-          "ColourSecondary.g",
-          "DynamicSize.value",
-          "DynamicSnapSize.value",
-          "Filter.tag",
-          "Filter.value",
-          "LayerSortBias.value",
-          "LayerSortScale.value",
-          "MaxSortOrder.value",
-          "MinSortOrder.value",
-          "Mode.value",
-          "PlacementRatio.value",
-          "Size.value",
-          "SnapSize.pull",
-          "SnapSize.value",
-          "Symbolizer.sort_order",
-          "Symbolizer.type",
-          "Symbolizer.wait_for_load",
-          "Texture.value",
-          "Tiles.horizontal",
-          "Tiles.low_priority",
-          "Tiles.vertical",
-          "VisibleRange.max_distance",
-          "VisibleRange.max_fade_distance",
-          "VisibleRange.min_distance",
-          "VisibleRange.min_fade_distance",
-          "animation.animation",
-          "animation.loop",
-          "font.path",
-          "font.size",
-          "frame.advance",
-          "key.ease",
-          "key.type",
-          "key.value",
-          "package.useHeap",
-          "scene.path",
-          "texture.path",
-          "trigger.type",
-          "trigger.value"
-        ]
+        "covered": 118,
+        "pct": 100.0,
+        "missing_tags": [],
+        "missing_attrs": []
       }
     }
   }

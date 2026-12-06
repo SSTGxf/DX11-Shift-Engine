@@ -225,7 +225,7 @@ void main() {
         float sun_wrap = clamp(dot(V, D) * 0.5 + 0.5, 0.0, 1.0);
         // Hoist identical sun phase terms shared by front and back close cloud layers.
         float back_phase = pow(sun_dot, max(sky.close_back_col.w, 0.5));
-        float top_phase = mix(0.32, 1.0, pow(sun_wrap, max(sky.close_top_col.w * 0.5, 0.5)));
+        float top_phase = mix(0.42, 1.0, pow(sun_wrap, max(sky.close_top_col.w * 0.5, 0.5)));
         float top_mask_pow = max(sky.close_masks.x, 0.25);
         float bot_mask_pow = max(sky.close_masks.y, 0.25);
         float alpha_curve = clamp(sky.close_intens.w * 0.10, 0.45, 2.2);
@@ -243,7 +243,7 @@ void main() {
           vec3 back_f = sky.close_back_col.rgb * sky.close_intens.x * back_phase * (1.0 - ad_f.g);
           vec3 top_f = sky.close_top_col.rgb * sky.close_intens.y * top_phase * pow(tb_f.r, top_mask_pow);
           vec3 bot_f = sky.close_bot_col.rgb * sky.close_intens.z *
-                       mix(0.28, 1.0, pow(sun_wrap, max(sky.close_bot_col.w * 0.5, 0.5))) *
+                       mix(0.36, 1.0, pow(sun_wrap, max(sky.close_bot_col.w * 0.5, 0.5))) *
                        pow(tb_f.g, bot_mask_pow);
           lit_f = base_f + back_f + top_f + bot_f;
           ca_f = pow(smoothstep(0.03, 0.96, ad_f.r), alpha_curve) * sky.close_layers.x;
@@ -260,7 +260,7 @@ void main() {
           vec3 back_b = sky.close_back_col.rgb * sky.close_intens.x * back_phase * (1.0 - ad_b.g);
           vec3 top_b = sky.close_top_col.rgb * sky.close_intens.y * top_phase * pow(tb_b.r, top_mask_pow);
           vec3 bot_b = sky.close_back_bot_col.rgb * sky.close_back_thin_col.w *
-                       mix(0.28, 1.0, pow(sun_wrap, max(sky.close_back_bot_col.w * 0.5, 0.5))) *
+                       mix(0.36, 1.0, pow(sun_wrap, max(sky.close_back_bot_col.w * 0.5, 0.5))) *
                        pow(tb_b.g, bot_mask_pow);
           lit_b = base_b + back_b + top_b + bot_b;
           ca_b = pow(smoothstep(0.03, 0.96, ad_b.r), alpha_curve) * sky.close_layers.y;

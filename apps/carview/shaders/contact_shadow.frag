@@ -24,13 +24,13 @@ void main() {
 
   // Suspension clearance softens penumbra spread and gently lifts under-chassis core darkness.
   float spread = mix(0.18, 0.30, clearance);
-  float core_w = mix(0.60, 0.42, clearance);
-  float outer_w = mix(0.62, 0.50, clearance);
+  float core_w = mix(0.72, 0.48, clearance);
+  float outer_w = mix(0.66, 0.52, clearance);
 
   // Soft outer body AO + tight dark core directly under the chassis sill & bumper overhangs.
-  float d_body = rounded_box_sdf(v_uv, vec2(0.78, 0.84), corner_r);
+  float d_body = rounded_box_sdf(v_uv, vec2(0.80, 0.86), corner_r);
   float body_edge = 1.0 - smoothstep(-0.08, 0.18, d_body);
-  float sd_core = rounded_box_sdf(v_uv, vec2(0.58, 0.72), corner_r * 0.82);
+  float sd_core = rounded_box_sdf(v_uv, vec2(0.66, 0.78), corner_r * 0.82);
   float body_core = 1.0 - smoothstep(-0.16, spread * 0.72, sd_core);
 
   // Four per-car wheel contact patch darkenings aligned to actual LF/RF & LR/RR track/wheelbase.
@@ -41,7 +41,7 @@ void main() {
   float rear_tires = exp(-dot(wr * vec2(tire_sharp, tire_sharp * 0.82), wr * vec2(tire_sharp, tire_sharp * 0.82)));
   float wheel_ao = max(front_tires, rear_tires);
 
-  float ao = clamp(body_edge * outer_w + body_core * core_w + wheel_ao * 0.52, 0.0, 1.0);
+  float ao = clamp(body_edge * outer_w + body_core * core_w + wheel_ao * 0.64, 0.0, 1.0);
   // Smooth fade to zero strictly inside quad bounds so edges never show hard clipping.
   // CAR-20: Airborne height fades `strength` to 0 on CPU over 0.05..0.85 m, while suspension
   // clearance softens remaining ground contact AO down to 0.55x.

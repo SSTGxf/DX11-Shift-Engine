@@ -657,7 +657,7 @@ fn main_1() {
                                 back_phase = pow(_e958, max(_e959.close_back_col.w, 0.5f));
                                 let _e968 = sun_wrap;
                                 let _e969 = sky;
-                                top_phase = mix(0.32f, 1f, pow(_e968, max((_e969.close_top_col.w * 0.5f), 0.5f)));
+                                top_phase = mix(0.42f, 1f, pow(_e968, max((_e969.close_top_col.w * 0.5f), 0.5f)));
                                 let _e979 = sky;
                                 top_mask_pow = max(_e979.close_masks.x, 0.25f);
                                 let _e985 = sky;
@@ -705,7 +705,7 @@ fn main_1() {
                                         let _e1098 = sky;
                                         let _e1108 = tb_f;
                                         let _e1110 = bot_mask_pow;
-                                        bot_f = (((_e1088.close_bot_col.xyz * _e1091.close_intens.z) * mix(0.28f, 1f, pow(_e1097, max((_e1098.close_bot_col.w * 0.5f), 0.5f)))) * pow(_e1108.y, _e1110));
+                                        bot_f = (((_e1088.close_bot_col.xyz * _e1091.close_intens.z) * mix(0.36f, 1f, pow(_e1097, max((_e1098.close_bot_col.w * 0.5f), 0.5f)))) * pow(_e1108.y, _e1110));
                                         let _e1114 = base_f;
                                         let _e1115 = back_f;
                                         let _e1117 = top_f;
@@ -757,7 +757,7 @@ fn main_1() {
                                         let _e1219 = sky;
                                         let _e1229 = tb_b;
                                         let _e1231 = bot_mask_pow;
-                                        bot_b = (((_e1209.close_back_bot_col.xyz * _e1212.close_back_thin_col.w) * mix(0.28f, 1f, pow(_e1218, max((_e1219.close_back_bot_col.w * 0.5f), 0.5f)))) * pow(_e1229.y, _e1231));
+                                        bot_b = (((_e1209.close_back_bot_col.xyz * _e1212.close_back_thin_col.w) * mix(0.36f, 1f, pow(_e1218, max((_e1219.close_back_bot_col.w * 0.5f), 0.5f)))) * pow(_e1229.y, _e1231));
                                         let _e1235 = base_b;
                                         let _e1236 = back_b;
                                         let _e1238 = top_b;
