@@ -978,7 +978,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     cli_graphics.hud_lock_16_9 = true;
     cli_graphics.fps_cap = (game_id == "fh1" || game_id == "fh2") ? 30 : 60;
     cli_perf_overlay = cli_frame_inspector = cli_dev_hints = debug_title = timed_autosave = false;
-    metric_units = false;
+    metric_units = true;
     display_brightness = 50;
     touch_controls.set_visibility(carview::TouchVisibility::kOff);
     if (!cli_traffic_seed_explicit) traffic_seed = 1;

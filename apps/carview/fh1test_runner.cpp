@@ -553,12 +553,11 @@ void update_fh1test_world_marker(DriveSession& s, const ShowroomFrame& cam_frame
   if (s.active_trigger.kind == WorldTrigger::kOutpost && s.active_trigger.outpost) {
     const auto& op = *s.active_trigger.outpost;
     p = {op.trigger.x, op.trigger.y, op.trigger.z};
-    int done_st = 0;
-    for (const auto& mid : op.mission_ids) done_st += s.app.outpost_progress.is_stunt_completed(mid);
     s.world_marker.is_festival = true, s.world_marker.title = op.display_name;
-    s.world_marker.subtitle = "HORIZON OUTPOST  \xE2\x80\xA2  PR STUNTS " + std::to_string(done_st) + "/" +
-                              std::to_string(op.mission_ids.size());
-    s.world_marker.prompt = "ENTER OUTPOST HUB";
+    s.world_marker.sponsor = text_of({"Activities", "IDS_Description_GasStation", 0, "HORIZON OUTPOST"});
+    s.world_marker.subtitle = s.world_marker.sponsor;
+    s.world_marker.prompt = text_of(hud_text::kEnterNow);
+    s.world_marker.icon = "ICONS/ACTIVATIONZONEICONS/HORIZONOUTPOST";
     s.world_marker.badge = s.app.outpost_progress.is_outpost_discovered(op.id) ? "HUB" : "NEW";
   } else if (s.active_trigger.site) {
     p = s.active_trigger.site->pos;

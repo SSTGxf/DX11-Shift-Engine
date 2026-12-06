@@ -74,6 +74,7 @@ struct PauseMenu {
   bool can_restart_championship = false;
   // The 1000 Club and Horizon Rally packages are installed and on.
   bool has_club = false, has_rally = false;
+  bool parity_retail = false;
   Screen screen = Screen::kList;
   std::string events_label;      // e.g. "COLLECT GREEN WRISTBAND!" or "RACE CENTRAL"
   std::string difficulty_label;  // e.g. "< DIFFICULTY: MED (+5%) >"
@@ -90,26 +91,37 @@ struct PauseMenu {
   // window_first): retail rows plus engine screens and CHEATS (F10 trainer),
   // with QUIT / QUIT RACE anchored at the bottom. Without a package neither
   // 1000 CLUB nor HORIZON RALLY shows anywhere (V4-22); in the Rally world
-  // RALLY HUB stays reachable.
+  // RALLY HUB stays reachable. Under --parity-retail, omit Shift-only rows
+  // (CHEATS and engine shortcuts) so the 7-row retail layout matches 1:1.
   std::vector<Action> items() const {
     if (in_race) {
       if (in_rally_world) {
         std::vector<Action> v = {kRestartRace};
         if (can_restart_championship) v.push_back(kRestartChampionship);
-        for (Action a : {kSettings, kDifficulty, kCheats, kPhotoMode, kCareer, kQuitRace}) v.push_back(a);
+        for (Action a : {kSettings, kDifficulty, kCheats, kPhotoMode, kCareer, kQuitRace}) {
+          if (parity_retail && a == kCheats) continue;
+          v.push_back(a);
+        }
         return v;
       }
-      return {kRestartRace, kMap,    kSettings,          kDifficulty, kCheats,
-              kPhotoMode,   kReplay, kSponsorChallenges, kCareer,     kQuitRace};
+      std::vector<Action> v = {kRestartRace, kMap, kSettings, kDifficulty};
+      if (!parity_retail) v.push_back(kCheats);
+      for (Action a : {kPhotoMode, kReplay, kSponsorChallenges, kCareer, kQuitRace}) v.push_back(a);
+      return v;
     }
     std::vector<Action> v = {kMap};
     if (!in_rally_world && has_club) v.push_back(kClub);
     if (!in_rally_world && has_rally) v.push_back(kRally);
-    for (Action a : {kSettings, kCheats, kPhotoMode, kMessageCentre, kSponsorChallenges, kCareer}) v.push_back(a);
-    v.push_back(kEvents);
-    if (in_rally_world && has_rally) v.push_back(kRally);
-    for (Action a : {kGarage, kUpgrades, kPaint, kAutoshow, kCareerPage, kCarClub, kAchievements, kReplay})
+    for (Action a : {kSettings, kCheats, kPhotoMode, kMessageCentre, kSponsorChallenges, kCareer}) {
+      if (parity_retail && a == kCheats) continue;
       v.push_back(a);
+    }
+    if (!parity_retail) v.push_back(kEvents);
+    if (in_rally_world && has_rally) v.push_back(kRally);
+    if (!parity_retail) {
+      for (Action a : {kGarage, kUpgrades, kPaint, kAutoshow, kCareerPage, kCarClub, kAchievements, kReplay})
+        v.push_back(a);
+    }
     v.push_back(kQuitToTitle);
     return v;
   }

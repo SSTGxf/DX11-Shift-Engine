@@ -895,8 +895,7 @@ void DriveSession::sync_pause_labels() {
           menu.difficulty_label = db;
           menu.in_rally_world = !app.colorado_world();
           menu.can_restart_championship = app.rally_session.active() && !app.rally_session.is_heats();
-          // The packages' rows (SPEC-V4-CONTENT: Rally is offer 1600, the
-          // 1000 Club 2700), read once per drive.
+          // Package rows (SPEC-V4-CONTENT: Rally=1600, 1000 Club=2700), read once per drive.
           if (!pause_packs_read) {
             pause_packs_read = true;
             for (const auto& p : cars::list_packs(app.state_root)) {
@@ -907,6 +906,7 @@ void DriveSession::sync_pause_labels() {
           }
           menu.has_rally = pause_has_rally;
           menu.has_club = pause_has_club;
+          menu.parity_retail = app.parity_retail;
 }
 
 void DriveSession::cycle_difficulty(int by) {

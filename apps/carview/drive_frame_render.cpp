@@ -1942,11 +1942,11 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 p = {op.trigger.x, op.trigger.y, op.trigger.z};
                 world_marker.is_festival = true;
                 world_marker.title = op.display_name;
-                int done_st = 0;
-                for (const auto& mid : op.mission_ids) done_st += app.outpost_progress.is_stunt_completed(mid);
-                world_marker.subtitle = "HORIZON OUTPOST  •  PR STUNTS " + std::to_string(done_st) + "/" +
-                                        std::to_string(op.mission_ids.size());
-                world_marker.prompt = "ENTER OUTPOST HUB";
+                world_marker.sponsor =
+                    carview::text_of({"Activities", "IDS_Description_GasStation", 0, "HORIZON OUTPOST"});
+                world_marker.subtitle = world_marker.sponsor;
+                world_marker.prompt = carview::text_of(carview::hud_text::kEnterNow);
+                world_marker.icon = "ICONS/ACTIVATIONZONEICONS/HORIZONOUTPOST";
                 world_marker.badge = app.outpost_progress.is_outpost_discovered(op.id) ? "HUB" : "NEW";
               } else if (active_trigger.site) {
                 p = active_trigger.site->pos;
