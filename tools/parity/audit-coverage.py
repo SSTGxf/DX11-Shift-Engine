@@ -71,6 +71,45 @@ FH1_KEY_DB_TABLES = {
     "List_UpgradeDrivetrainTransmission",
 }
 
+# 35 core retail gameplay/UI/world/road-trip/upgrade DB tables present in FH2 disc+TU2 SQLite schemas.
+FH2_KEY_DB_TABLES = {
+    "Data_Car",
+    "Data_CarBody",
+    "Data_Engine",
+    "Data_Car_Buckets",
+    "CarBuckets",
+    "List_CarMake",
+    "CarClasses",
+    "List_Country",
+    "List_Wheels",
+    "List_ColorClass",
+    "List_ColorFinish",
+    "Combo_Colors",
+    "Events",
+    "CampaignEvents",
+    "EventParticipants",
+    "EventRestrictions",
+    "EventUIColors",
+    "EventHubs",
+    "EventBonuses",
+    "EventShowroomChallenges",
+    "Tracks",
+    "Environments",
+    "AIPlayers",
+    "BarnfindCars",
+    "Perks",
+    "RoadTrips",
+    "RoadTripLocations",
+    "RoadTripEventTypes",
+    "DestinationEventSets",
+    "DestinationEvents",
+    "MultiStageSeriesEvents",
+    "CareerWristbandLevels",
+    "List_UpgradeSpringDamper",
+    "List_UpgradeTireCompound",
+    "List_UpgradeDrivetrainTransmission",
+}
+
 _SQL_KEYWORDS = {
     "select", "distinct", "from", "where", "join", "inner", "left", "right", "outer", "cross",
     "on", "and", "or", "not", "in", "is", "null", "as", "order", "by", "group", "having", "limit",
@@ -735,6 +774,14 @@ def audit_from_inputs(
     unused_fevs = {k.lower(): str(v) for k, v in known_unused.get("audio_fev", {}).items()}
 
     all_cpp_files = collect_repo_cpp_files(engine_roots, base_root=base_root)
+    if game == "fh2":
+        # Exclude FH1-only TUs (`apps/carview/drive_*.cpp`, `fh1*`, `rally_*`, `libs/fh1data/*`)
+        # so FH1/Rally/1000-Club code cannot inflate FH2 runtime reachability or coverage.
+        fh1_only_prefixes = ("libs/fh1data/", "apps/carview/drive_", "apps/carview/fh1", "apps/carview/rally_")
+        all_cpp_files = [
+            p for p in all_cpp_files
+            if not p.relative_to(base_root).as_posix().startswith(fh1_only_prefixes)
+        ]
     file_cache = scan_source_files(all_cpp_files)
 
     # Call-graph / #include reachability gate: staged_unwired TUs get 0% runtime coverage credit!
@@ -899,7 +946,11 @@ def audit_from_inputs(
         else:
             db_unreferenced.append({"table": tbl, "rows": info.get("rows", 0), "source": info.get("source", "")})
 
-    key_set = key_tables_override if key_tables_override is not None else (FH1_KEY_DB_TABLES if game == "fh1" else set(db_schema.keys()))
+    key_set = (
+        key_tables_override
+        if key_tables_override is not None
+        else (FH1_KEY_DB_TABLES if game == "fh1" else (FH2_KEY_DB_TABLES if game == "fh2" else set(db_schema.keys())))
+    )
     key_tables = [t for t in sorted(key_set) if t in db_schema]
     key_tables_not_in_manifest = [t for t in sorted(key_set) if t not in db_schema]
     key_used = [t for t in key_tables if table_is_referenced(t)]
@@ -979,7 +1030,10 @@ def audit_from_inputs(
             "dead_on_disc": len(ui_dead_on_disc),
             "pct": pct(len(ui_wired), ui_eff_total) if ui_eff_total else 100.0,
         },
-        "xml_club_challenges": xml_audit.get("club_challenges", {"covered": 0, "checked": 0, "pct": 100.0}),
+        "xml_club_challenges": xml_audit.get(
+            "club_challenges",
+            xml_audit.get("carchallenges", {"covered": 0, "checked": 0, "pct": 0.0}),
+        ),
         "xml_all_schemas": {"covered": xml_covered, "total": xml_total, "pct": pct(xml_covered, xml_total) if xml_total else 100.0},
         "db_key_tables": {
             "covered": len(key_used),

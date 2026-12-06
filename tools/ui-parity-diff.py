@@ -147,7 +147,7 @@ def compute_masked_ssim_psnr(
         count += 1
 
     if count == 0:
-        return {"ssim": 1.0, "psnr": 100.0, "max_channel_delta": 0.0, "masked_pixels": 0}
+        return {"ssim": 0.0, "psnr": 0.0, "max_channel_delta": 255.0, "masked_pixels": 0}
 
     mse = sq_err / count
     psnr = 100.0 if mse <= 1e-12 else 10.0 * math.log10((255.0 * 255.0) / mse)

@@ -1,0 +1,83 @@
+// Headless SPVA parity runner for multi-game titles (FH2 / FM3 / FM4):
+// supports `--parity-retail`, `--fh1test`, `--fh1test-out`, `--camera-lock`,
+// `--physics-jsonl`, `--dump-ui-tree` (GPU pixel-tight `.mask.png` + `.ui.json`),
+// `--export-profile-out`, and deterministic WAV capture.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "audio/live_multi_title_mixer.h"
+#include "drive/cameras.h"
+#include "drive/controls.h"
+#include "drive/vehicle.h"
+#include "drive_cli.h"
+#include "fh1test_ui_dump.h"
+#include "games/fh2/fh2_profile_export.h"
+#include "ui.h"
+#include "ui4_gpu_bridge.h"
+
+namespace carview {
+
+class Renderer;
+
+struct MultiGameParityFrame {
+  float vp[16]{};
+  std::array<float, 3> eye{0.0f, 0.0f, 0.0f};
+  bool is_cockpit = false;
+  bool hide_hud = false;
+  std::string cam_name;
+  float near_z = 0.25f;
+  float far_z = 4500.0f;
+  float proj00 = 1.0f;
+  float proj11 = 1.0f;
+};
+
+struct MultiGameHeadlessParityCallbacks {
+  // Advances one 1/60s simulation step (interactive_player=true for .fh1test XInput).
+  std::function<void(int step, bool interactive_player, const drive::Input& input)> step_sim;
+  // Builds camera view/projection (or uses camera_lock when supplied).
+  std::function<void(int step, const drive::CameraView* lock_view, MultiGameParityFrame& out)> eval_camera;
+  // Builds UI draw list + semantic text nodes for the current screen/HUD state.
+  std::function<void(int step, const MultiGameParityFrame& cam, ui::List& out_ui,
+                     std::vector<Fh1UiTextNode>& out_nodes)>
+      build_ui;
+  // Syncs GPU scene, poses, ToD, post/LUT, and renders RGBA offscreen frame.
+  std::function<bool(int step, const MultiGameParityFrame& cam, const ui::List& ui_list, std::vector<uint8_t>& out_rgba,
+                     std::string& err)>
+      render_frame;
+  // Samples current frame audio telemetry for LiveMultiTitleMixer WAV export.
+  std::function<audio::LiveAudioTelemetry(bool handbrake)> sample_audio;
+  // Writes WAV capture synchronously.
+  std::function<bool(const std::filesystem::path& wav_path, const std::vector<audio::LiveAudioTelemetry>& frames,
+                     std::string& summary)>
+      write_audio_wav;
+  // Switches active UI screen on Start/Back/Menu button edges in .fh1test scripts.
+  std::function<void(MultiGameUiScreen screen)> set_ui_screen;
+  std::function<MultiGameUiScreen()> get_ui_screen;
+  // Exports binary retail profile (ForzaProfile.body + PlayerDatabase.sqlite) when requested.
+  std::function<void(const std::filesystem::path& out_dir)> export_profile;
+  // Returns player vehicle pointer for 60 Hz physics JSONL telemetry.
+  std::function<const drive::Vehicle*()> player_vehicle;
+};
+
+// Applies fitted retail FH2 Career_Garage upgrades (weight, power, torque,
+// redline, tyre compound) onto CarParams so SPVA physics runs match the oracle car.
+void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u, drive::CarParams& params);
+
+// Appends screen-accurate semantic FH2 UI anchor boxes for `.ui.json` verification.
+void append_fh2_ui_anchor_nodes(MultiGameUiScreen screen, uint32_t fb_w, uint32_t fb_h, double speed_disp, int gear,
+                                const std::string& car_label, const std::string& hub_name,
+                                std::vector<Fh1UiTextNode>& out_nodes);
+
+// Executes the multi-game headless loop (standard multi-shot OR lockstep `.fh1test`
+// SPVA parity capture) and returns 0 on success.
+int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, const std::string& game_id,
+                                   const std::string& badge, uint32_t fb_w, uint32_t fb_h,
+                                   const MultiGameHeadlessParityCallbacks& cb);
+
+}  // namespace carview

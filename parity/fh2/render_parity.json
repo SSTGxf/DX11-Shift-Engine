@@ -1,0 +1,91 @@
+{
+  "game": "fh2",
+  "suite": "render",
+  "status": "measured",
+  "generated_at": "2026-12-06T06:40:47.047351+00:00",
+  "score_pct": 29.38,
+  "mean_ms_ssim": 0.2938,
+  "min_ms_ssim": 0.2896,
+  "mean_p05_tile_ms_ssim": 0.0,
+  "min_p05_tile_ms_ssim": 0.0,
+  "mean_ssim": 0.2674,
+  "min_ssim": 0.2547,
+  "mean_p05_window_ssim": 0.0013,
+  "worst_tile_ssim": -0.9059,
+  "mean_psnr_db": 8.38,
+  "mean_delta_e00": 28.727,
+  "max_p95_delta_e00": 78.378,
+  "mean_regional_delta_e00": {
+    "sky": 13.2,
+    "center": 33.826,
+    "ground": 39.156
+  },
+  "mean_flip_edge_error": 0.7227,
+  "hud_excluded_pct": 0.0,
+  "passed": false,
+  "shots_compared": 2,
+  "shots": [
+    {
+      "shot": "freeroam_day",
+      "resolution": "1280x720",
+      "ssim": 0.2547,
+      "ms_ssim": 0.2896,
+      "p05_tile_ms_ssim": 0.0,
+      "p05_window_ssim": 0.0019,
+      "p01_window_ssim": -0.1326,
+      "worst_tile_ssim": -0.7834,
+      "worst_tile": {
+        "x": 1066,
+        "y": 295,
+        "w": 8,
+        "h": 8,
+        "ssim": -0.7834
+      },
+      "psnr_db": 8.25,
+      "mean_abs_rgb": 77.58,
+      "mean_delta_e00": 29.318,
+      "p95_delta_e00": 78.378,
+      "regional_delta_e00": {
+        "sky": 13.2,
+        "center": 31.552,
+        "ground": 43.202
+      },
+      "flip_edge_error": 0.7132,
+      "p95_flip_edge_error": 1.0,
+      "hud_excluded_pct": 0.0,
+      "passed": false,
+      "heatmap": "C:\\Users\\neri\\code\\shift-engine-fh2\\.local\\truth\\fh2\\reports\\latest\\diffs\\render_freeroam_day_diff.png"
+    },
+    {
+      "shot": "town_night",
+      "resolution": "1280x720",
+      "ssim": 0.2802,
+      "ms_ssim": 0.298,
+      "p05_tile_ms_ssim": 0.0,
+      "p05_window_ssim": 0.0006,
+      "p01_window_ssim": -0.1305,
+      "worst_tile_ssim": -0.9059,
+      "worst_tile": {
+        "x": 922,
+        "y": 300,
+        "w": 8,
+        "h": 8,
+        "ssim": -0.9059
+      },
+      "psnr_db": 8.5,
+      "mean_abs_rgb": 76.0,
+      "mean_delta_e00": 28.137,
+      "p95_delta_e00": 71.377,
+      "regional_delta_e00": {
+        "sky": 13.2,
+        "center": 36.101,
+        "ground": 35.109
+      },
+      "flip_edge_error": 0.7321,
+      "p95_flip_edge_error": 1.0,
+      "hud_excluded_pct": 0.0,
+      "passed": false,
+      "heatmap": "C:\\Users\\neri\\code\\shift-engine-fh2\\.local\\truth\\fh2\\reports\\latest\\diffs\\render_town_night_diff.png"
+    }
+  ]
+}

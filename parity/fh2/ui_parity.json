@@ -1,0 +1,298 @@
+{
+  "game": "fh2",
+  "suite": "ui",
+  "status": "measured",
+  "generated_at": "2026-12-06T06:40:50.970717+00:00",
+  "score_pct": 23.33,
+  "mean_ssim": 0.2555,
+  "raw_mean_ssim": 0.2555,
+  "min_ssim": 0.1555,
+  "mean_psnr_db": 9.42,
+  "anchor_measured": true,
+  "anchor_ok": false,
+  "median_anchor_px": 5.192,
+  "p95_anchor_px": 124.601,
+  "semantic_text_match_pct": 27.78,
+  "bgf_slide_match_pct": 0.0,
+  "overrides_applied": [],
+  "exempt_shots": [],
+  "passed": false,
+  "shots_compared": 3,
+  "shots_gated": 3,
+  "shots": [
+    {
+      "screen": "hud_freeroam",
+      "passed": false,
+      "anchor_ok": false,
+      "ssim": 0.19637418873277487,
+      "psnr": 10.136068635934492,
+      "max_channel_delta": 255.0,
+      "masked_pixels": 65396,
+      "anchor_measured": true,
+      "mean_iou": 0.7006364887815706,
+      "median_anchor_px": 5.192301994298893,
+      "p95_anchor_px": 9.604165762834414,
+      "missing_elements": 0,
+      "shot": "hud_freeroam",
+      "psnr_db": 10.14,
+      "ui_semantic": {
+        "oracle_node_count": 3,
+        "shift_node_count": 154,
+        "missing_nodes": [],
+        "extra_nodes": [
+          "draw/arc/24",
+          "draw/arc/25",
+          "draw/arc/26",
+          "draw/arc/27",
+          "draw/arc/28",
+          "draw/arc/29",
+          "draw/arc/30",
+          "draw/arc/31",
+          "draw/arc/32",
+          "draw/arc/33",
+          "draw/arc/34",
+          "draw/arc/35",
+          "draw/arc/36",
+          "draw/arc/37",
+          "draw/arc/38",
+          "draw/arc/39",
+          "draw/arc/40",
+          "draw/arc/41",
+          "draw/image/0",
+          "draw/image/1",
+          "draw/image/10",
+          "draw/image/100",
+          "draw/image/101",
+          "draw/image/102",
+          "draw/image/103",
+          "draw/image/104",
+          "draw/image/105",
+          "draw/image/106",
+          "draw/image/107",
+          "draw/image/108"
+        ],
+        "text_checked": 3,
+        "text_match_pct": 33.33,
+        "text_mismatches": [
+          {
+            "node": "hud/minimap",
+            "oracle": "SISTERON",
+            "shift": "Nice"
+          },
+          {
+            "node": "hud/tachometer",
+            "oracle": "000",
+            "shift": "0"
+          }
+        ],
+        "bgf_slide_checked": 3,
+        "bgf_slide_match_pct": 0.0,
+        "bgf_slide_mismatches": [
+          {
+            "node": "hud/gear",
+            "oracle": null,
+            "shift": "947_hud"
+          },
+          {
+            "node": "hud/minimap",
+            "oracle": null,
+            "shift": "947_hud"
+          },
+          {
+            "node": "hud/tachometer",
+            "oracle": null,
+            "shift": "947_hud"
+          }
+        ],
+        "semantic_passed": false
+      },
+      "heatmap": "C:\\Users\\neri\\code\\shift-engine-fh2\\.local\\truth\\fh2\\reports\\latest\\diffs\\ui_hud_freeroam_diff.png"
+    },
+    {
+      "screen": "pause_menu",
+      "passed": false,
+      "anchor_ok": false,
+      "ssim": 0.4146383930147399,
+      "psnr": 7.079655199771231,
+      "max_channel_delta": 255.0,
+      "masked_pixels": 589696,
+      "anchor_measured": true,
+      "mean_iou": 0.6501131886597404,
+      "median_anchor_px": 28.028103295576834,
+      "p95_anchor_px": 124.60144461441853,
+      "missing_elements": 0,
+      "shot": "pause_menu",
+      "psnr_db": 7.08,
+      "ui_semantic": {
+        "oracle_node_count": 4,
+        "shift_node_count": 367,
+        "missing_nodes": [],
+        "extra_nodes": [
+          "draw/image/1",
+          "draw/image/10",
+          "draw/image/100",
+          "draw/image/101",
+          "draw/image/102",
+          "draw/image/103",
+          "draw/image/104",
+          "draw/image/105",
+          "draw/image/106",
+          "draw/image/107",
+          "draw/image/108",
+          "draw/image/109",
+          "draw/image/11",
+          "draw/image/110",
+          "draw/image/111",
+          "draw/image/112",
+          "draw/image/113",
+          "draw/image/114",
+          "draw/image/115",
+          "draw/image/116",
+          "draw/image/117",
+          "draw/image/118",
+          "draw/image/119",
+          "draw/image/12",
+          "draw/image/120",
+          "draw/image/121",
+          "draw/image/122",
+          "draw/image/123",
+          "draw/image/124",
+          "draw/image/125"
+        ],
+        "text_checked": 4,
+        "text_match_pct": 50.0,
+        "text_mismatches": [
+          {
+            "node": "pause/tile_grid",
+            "oracle": "WORLD MAP",
+            "shift": "Nice"
+          },
+          {
+            "node": "pause/top_bar",
+            "oracle": "2013 AUDI R8 COUPE V10 PLUS 5.2 FSI QUATTRO",
+            "shift": "Audi R8 Coupe V10 plus 5.2 FSI quattro"
+          }
+        ],
+        "bgf_slide_checked": 4,
+        "bgf_slide_match_pct": 0.0,
+        "bgf_slide_mismatches": [
+          {
+            "node": "pause/footer",
+            "oracle": null,
+            "shift": "anth_925_pause_menu_firstpass"
+          },
+          {
+            "node": "pause/tabs",
+            "oracle": null,
+            "shift": "anth_925_pause_menu_firstpass"
+          },
+          {
+            "node": "pause/tile_grid",
+            "oracle": null,
+            "shift": "anth_925_pause_menu_firstpass"
+          },
+          {
+            "node": "pause/top_bar",
+            "oracle": null,
+            "shift": "anth_925_pause_menu_firstpass"
+          }
+        ],
+        "semantic_passed": false
+      },
+      "heatmap": "C:\\Users\\neri\\code\\shift-engine-fh2\\.local\\truth\\fh2\\reports\\latest\\diffs\\ui_pause_menu_diff.png"
+    },
+    {
+      "screen": "world_map",
+      "passed": false,
+      "anchor_ok": true,
+      "ssim": 0.15547352770671333,
+      "psnr": 11.050443823791314,
+      "max_channel_delta": 255.0,
+      "masked_pixels": 921600,
+      "anchor_measured": true,
+      "mean_iou": 0.6840775153783283,
+      "median_anchor_px": 1.0,
+      "p95_anchor_px": 101.60177163809696,
+      "missing_elements": 0,
+      "shot": "world_map",
+      "psnr_db": 11.05,
+      "ui_semantic": {
+        "oracle_node_count": 3,
+        "shift_node_count": 614,
+        "missing_nodes": [],
+        "extra_nodes": [
+          "draw/arc/259",
+          "draw/image/1",
+          "draw/image/10",
+          "draw/image/100",
+          "draw/image/101",
+          "draw/image/102",
+          "draw/image/103",
+          "draw/image/104",
+          "draw/image/105",
+          "draw/image/106",
+          "draw/image/107",
+          "draw/image/108",
+          "draw/image/109",
+          "draw/image/11",
+          "draw/image/110",
+          "draw/image/111",
+          "draw/image/112",
+          "draw/image/113",
+          "draw/image/114",
+          "draw/image/115",
+          "draw/image/116",
+          "draw/image/117",
+          "draw/image/118",
+          "draw/image/119",
+          "draw/image/12",
+          "draw/image/120",
+          "draw/image/121",
+          "draw/image/122",
+          "draw/image/123",
+          "draw/image/124"
+        ],
+        "text_checked": 3,
+        "text_match_pct": 0.0,
+        "text_mismatches": [
+          {
+            "node": "map/footer",
+            "oracle": "Set Route / Exit Map",
+            "shift": "Set Route / Back"
+          },
+          {
+            "node": "map/top_bar",
+            "oracle": "2013 AUDI R8 COUPE V10 PLUS 5.2 FSI QUATTRO",
+            "shift": "Audi R8 Coupe V10 plus 5.2 FSI quattro"
+          },
+          {
+            "node": "map/viewport",
+            "oracle": "SISTERON",
+            "shift": "Nice"
+          }
+        ],
+        "bgf_slide_checked": 3,
+        "bgf_slide_match_pct": 0.0,
+        "bgf_slide_mismatches": [
+          {
+            "node": "map/footer",
+            "oracle": null,
+            "shift": "h_map"
+          },
+          {
+            "node": "map/top_bar",
+            "oracle": null,
+            "shift": "h_map"
+          },
+          {
+            "node": "map/viewport",
+            "oracle": null,
+            "shift": "h_map"
+          }
+        ],
+        "semantic_passed": false
+      },
+      "heatmap": "C:\\Users\\neri\\code\\shift-engine-fh2\\.local\\truth\\fh2\\reports\\latest\\diffs\\ui_world_map_diff.png"
+    }
+  ]
+}

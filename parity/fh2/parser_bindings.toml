@@ -1,0 +1,73 @@
+# SPVA Pillar 1 — Machine-Verified Parser Scopes & Dynamic Token Bindings (FH2)
+#
+# Scopes XML tag/attribute scanning and SQLite table/column scanning strictly to
+# FH2's real parser files so incidental English strings elsewhere in the repo
+# cannot falsely credit unparsed DB tables or XML schemas.
+
+[xml_scopes]
+carchallenges = [
+  "games/fh2/src/fh2_challenges.cpp",
+  "games/fh2/src/fh2_session.cpp",
+  "games/fh2/src/fh2_catalog.cpp",
+]
+gamemodes = [
+  "games/fh2/src/fh2_road_trip.cpp",
+  "games/fh2/src/fh2_challenges.cpp",
+  "games/fh2/src/fh2_collectibles.cpp",
+  "games/fh2/src/fh2_progression.cpp",
+  "games/fh2/src/fh2_showcases.cpp",
+  "games/fh2/src/fh2_session.cpp",
+  "libs/race/src/career.cpp",
+  "libs/freeroam/src/collectibles.cpp",
+  "libs/freeroam/src/speed_zones.cpp",
+  "libs/freeroam/src/skills.cpp",
+  "libs/traffic/src/config.cpp",
+]
+physics_xml = [
+  "libs/drive/src/from_physics.cpp",
+  "libs/drive/src/vehicle.cpp",
+  "libs/drive/src/motorsport_sim.cpp",
+  "libs/world/src/collision.cpp",
+  "libs/world/src/world.cpp",
+]
+track_xml = [
+  "libs/world/src/world_backend.cpp",
+  "libs/world/src/world.cpp",
+  "libs/world/src/open_world_env.cpp",
+  "libs/world/src/smashables.cpp",
+  "games/fh2/src/fh2_navigation.cpp",
+  "games/fh2/src/fh2_collectibles.cpp",
+]
+ui_xml = [
+  "apps/carview/ui4_chrome.cpp",
+  "apps/carview/ui4_gpu_bridge.cpp",
+  "apps/carview/fh2_retail_ui.cpp",
+  "libs/ui/src/anark_runtime.cpp",
+  "libs/ui/src/overlay_theme.cpp",
+]
+effects_xml = [
+  "libs/audio/src/event_configs.cpp",
+  "libs/audio/src/world_acoustics.cpp",
+  "libs/audio/src/snapshots.cpp",
+  "libs/render/src/vfx_particles.cpp",
+  "libs/render/src/post_zones.cpp",
+]
+
+[sql_scopes]
+files = [
+  "games/fh2/src/fh2_catalog.cpp",
+  "games/fh2/src/fh2_save.cpp",
+  "games/fh2/src/fh2_profile_export.cpp",
+  "games/fh2/src/fh2_road_trip.cpp",
+  "games/fh2/src/fh2_progression.cpp",
+  "games/fh2/src/fh2_challenges.cpp",
+  "libs/cars/src/database.cpp",
+  "libs/cars/src/db_patch.cpp",
+  "libs/catalog/src/racing_catalog.cpp",
+  "libs/garage/src/garage.cpp",
+  "libs/garage/src/auto_upgrade.cpp",
+  "libs/garage/src/pi_calc.cpp",
+  "libs/race/src/career.cpp",
+  "libs/race/src/rewards.cpp",
+  "libs/profile/src/profile.cpp",
+]

@@ -65,7 +65,10 @@ _DEAD_ON_DISC_PATTERNS = (
 
 
 def expand_path(raw: str) -> Path:
-    return Path(os.path.expandvars(raw)).expanduser()
+    if not raw:
+        return Path("")
+    p = Path(os.path.expandvars(raw)).expanduser()
+    return p if p.is_absolute() else (ROOT / p)
 
 
 def ensure_junction(link: Path, target: Path) -> bool:
@@ -206,16 +209,30 @@ def merge_sqlite_into(
     return merged_tables
 
 
-def collect_xml_tags(xml_paths: list[Path], category: str) -> dict[str, Any]:
+def collect_xml_tags(xml_paths: list[Path], category: str, collapse_indexed: bool = False) -> dict[str, Any]:
     tags: set[str] = set()
     attrs_by_tag: dict[str, set[str]] = defaultdict(set)
     file_count = 0
+    idx_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*?)(\d+)$")
     for p in xml_paths:
         try:
             root = ET.parse(p).getroot()
             file_count += 1
+            collapse_prefixes: set[str] = set()
+            if collapse_indexed:
+                prefix_nums: dict[str, set[str]] = defaultdict(set)
+                for el in root.iter():
+                    t = el.tag.split("}")[-1]
+                    m = idx_re.match(t)
+                    if m:
+                        prefix_nums[m.group(1)].add(m.group(2))
+                collapse_prefixes = {pfx for pfx, nums in prefix_nums.items() if len(nums) >= 3}
             for el in root.iter():
                 t = el.tag.split("}")[-1]
+                if collapse_prefixes:
+                    m = idx_re.match(t)
+                    if m and m.group(1) in collapse_prefixes:
+                        t = m.group(1)
                 tags.add(t)
                 for a in el.attrib.keys():
                     attrs_by_tag[t].add(a.split("}")[-1])
@@ -485,10 +502,11 @@ def _load_xex_string_xrefs(code_dir: Path) -> tuple[set[str], bool]:
         code_dir / "strings_xrefs.json",
         code_dir / "base" / "strings_xrefs.json",
         code_dir / "tu4" / "strings_xrefs.json",
+        code_dir / "tu2" / "strings_xrefs.json",
     ):
         if not cand.is_file():
             continue
-        if cand.parent.name == "tu4":
+        if cand.parent.name in ("tu4", "tu2"):
             has_tu4 = True
         try:
             entries = json.loads(cand.read_text(encoding="utf-8"))
@@ -896,6 +914,280 @@ def build_fh1_truth(cfg: dict[str, Any], truth_dir: Path) -> dict[str, Any]:
     return manifest
 
 
+def build_fh2_truth(cfg: dict[str, Any], truth_dir: Path) -> dict[str, Any]:
+    assets_dir = truth_dir / "assets"
+    code_dir = truth_dir / "code"
+    oracles_dir = truth_dir / "oracles"
+    for d in (
+        assets_dir / "strings",
+        assets_dir / "ui4",
+        code_dir / "decomp",
+        oracles_dir / "seeds",
+        oracles_dir / "replays",
+        oracles_dir / "ui",
+        oracles_dir / "render",
+        oracles_dir / "physics",
+        oracles_dir / "gameplay",
+        oracles_dir / "audio",
+        truth_dir / "reports",
+    ):
+        d.mkdir(parents=True, exist_ok=True)
+
+    disc_media = expand_path(cfg.get("disc_media_dir", ""))
+    unpacked_disc = expand_path(cfg.get("unpacked_disc_dir", ""))
+    tu_media = expand_path(cfg.get("tu_media_dir", ""))
+    update_dir = expand_path(cfg.get("update_dir", ""))
+    ghidra_src = expand_path(cfg.get("ghidra_project_dir", ""))
+    oracle_repo = expand_path(cfg.get("oracle_repo", ""))
+
+    linked = {
+        "disc": disc_media.is_dir(),
+        "unpacked_disc": unpacked_disc.is_dir(),
+        "tu": tu_media.is_dir(),
+        "update": update_dir.is_dir(),
+        "ghidra": ensure_junction(code_dir / "ghidra", ghidra_src) if ghidra_src.is_dir() else False,
+    }
+
+    manifest: dict[str, Any] = {
+        "game": "fh2",
+        "name": cfg["name"],
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "sources": {
+            "disc_media": str(disc_media),
+            "unpacked_disc": str(unpacked_disc),
+            "tu_media": str(tu_media),
+            "update_dir": str(update_dir),
+            "ghidra_project": str(ghidra_src),
+            "oracle_repo": cfg.get("oracle_repo", ""),
+            "linked": linked,
+            "db_sources": [],
+        },
+        "db_schema": {},
+        "string_locales": [],
+        "string_tables": {},
+        "ui4_scenes": {},
+        "xml_schemas": {},
+        "audio_banks": {"fev": [], "fsb": [], "fev_details": {}, "snapshots": []},
+        "dlc_packages": [],
+    }
+
+    # 1. SQLite DB Schema: Base disc gamedb.slt -> TU2 unpacked gamedb.slt.
+    db_schema: dict[str, dict[str, Any]] = {}
+    db_sources_used: list[dict[str, Any]] = []
+    disc_db = disc_media / "db" / "gamedb.slt"
+    if disc_db.is_file():
+        n = merge_sqlite_into(db_schema, disc_db, "disc", is_delta=False)
+        db_sources_used.append({"source": "disc", "path": str(disc_db), "tables": n})
+    tu_db = tu_media / "db" / "gamedb.slt"
+    if tu_db.is_file():
+        n = merge_sqlite_into(db_schema, tu_db, "tu", is_delta=False)
+        db_sources_used.append({"source": "tu", "path": str(tu_db), "tables": n})
+        manifest["sources"]["primary_db"] = str(tu_db)
+    elif disc_db.is_file():
+        manifest["sources"]["primary_db"] = str(disc_db)
+    manifest["db_schema"] = db_schema
+    manifest["sources"]["db_sources"] = db_sources_used
+
+    # 2. Decode ALL shipping `.str` locales (unpacked disc overlaid with TU2; exclude DEV/LOC debug packs).
+    locale_str_sources: dict[str, dict[str, tuple[Path, str]]] = defaultdict(dict)
+    for label, base_d in (("disc", unpacked_disc), ("tu", tu_media)):
+        st_root = base_d / "stringtables"
+        if not st_root.is_dir():
+            continue
+        for loc_dir in sorted(st_root.iterdir()):
+            if not loc_dir.is_dir():
+                continue
+            loc = loc_dir.name.lower()
+            if loc in ("dev", "loc"):
+                continue
+            for sp in sorted(loc_dir.glob("*.str")):
+                locale_str_sources[loc][sp.stem.lower()] = (sp, label)
+
+    manifest["string_locales"] = sorted(locale_str_sources.keys())
+    str_tables_meta: dict[str, dict[str, Any]] = {}
+    for loc, tbl_map in sorted(locale_str_sources.items()):
+        loc_out_dir = assets_dir / "strings" / loc
+        loc_out_dir.mkdir(parents=True, exist_ok=True)
+        for tbl_name, (sp, src_label) in sorted(tbl_map.items()):
+            parsed = parse_lsb2(sp.read_bytes())
+            if not parsed:
+                continue
+            encoded_json = json.dumps(parsed, indent=2, ensure_ascii=False)
+            (loc_out_dir / f"{tbl_name}.json").write_text(encoded_json, encoding="utf-8")
+            if loc == "en":
+                (assets_dir / "strings" / f"{tbl_name}.json").write_text(encoded_json, encoding="utf-8")
+            entry = str_tables_meta.setdefault(
+                tbl_name,
+                {"count": 0, "source": src_label, "locales": {}, "placeholder_entries": 0},
+            )
+            entry["locales"][loc] = parsed["count"]
+            if loc == "en" or entry["count"] == 0:
+                entry["count"] = parsed["count"]
+                entry["source"] = src_label
+                entry["placeholder_entries"] = parsed.get("placeholder_entries", 0)
+    manifest["string_tables"] = dict(sorted(str_tables_meta.items()))
+
+    # 3. Gather XML schemas across gamemodes, carchallenges, ui, physics, effects, tracks/Anthem.
+    xml_groups: dict[str, list[Path]] = defaultdict(list)
+    all_ref_xml_paths: list[Path] = []
+    def _collect_overlaid_xml(cat: str, dirs: list[Path], add_to_refs: bool = False) -> None:
+        by_rel: dict[str, Path] = {}
+        for d in dirs:
+            if not d.is_dir():
+                continue
+            for xp in sorted(d.rglob("*.xml")):
+                key = xp.relative_to(d).as_posix().lower()
+                by_rel[key] = xp
+        paths = [by_rel[k] for k in sorted(by_rel)]
+        if paths:
+            xml_groups[cat].extend(paths)
+            if add_to_refs:
+                all_ref_xml_paths.extend(paths)
+
+    _collect_overlaid_xml("gamemodes", [unpacked_disc / "gamemodes", tu_media / "gamemodes"], add_to_refs=True)
+    _collect_overlaid_xml("carchallenges", [unpacked_disc / "carchallenges"])
+    _collect_overlaid_xml("ui_xml", [disc_media / "ui", tu_media / "ui"], add_to_refs=True)
+    _collect_overlaid_xml("physics_xml", [unpacked_disc / "physics"])
+    _collect_overlaid_xml("effects_xml", [unpacked_disc / "effects"])
+    _collect_overlaid_xml("track_xml", [disc_media / "tracks" / "Anthem", tu_media / "tracks" / "anthem"], add_to_refs=True)
+
+    for cat, paths in sorted(xml_groups.items()):
+        if paths:
+            manifest["xml_schemas"][cat] = collect_xml_tags(paths, cat, collapse_indexed=True)
+
+    xml_corpus_by_file: list[tuple[str, str]] = []
+    for xp in all_ref_xml_paths:
+        try:
+            xml_corpus_by_file.append((xp.name, xp.read_text(encoding="utf-8", errors="ignore").lower()))
+        except Exception:
+            continue
+    xex_strings, has_tu_xrefs = _load_xex_string_xrefs(code_dir)
+    if len(xex_strings) < 1000:
+        tu2_bin = code_dir / "default_tu2.bin"
+        if tu2_bin.is_file():
+            rdata = tu2_bin.read_bytes()[0x400:0x36CA00]
+            for tok in re.findall(rb"[ -~]{4,128}", rdata):
+                xex_strings.add(tok.decode("ascii", errors="ignore").lower())
+            has_tu_xrefs = True
+
+    unused_path = ROOT / "parity" / "fh2" / "known_unused.toml"
+    known_unused = tomllib.loads(unused_path.read_text(encoding="utf-8")) if unused_path.is_file() else {}
+    known_unused_scenes = {k.lower(): str(v) for k, v in known_unused.get("ui4_scenes", {}).items()}
+
+    # 4. UI4 scenes (.bsg + .bgf from unpacked UI.zip + TU2 ui/scenes).
+    ui_scenes: dict[str, dict[str, Any]] = {}
+    loose_bsg_paths: dict[str, Path] = {}
+    for label, base_d in (("disc_zip", unpacked_disc / "ui4"), ("tu", tu_media / "ui")):
+        if not base_d.is_dir():
+            continue
+        for bsg in sorted(base_d.rglob("*.bsg")):
+            key = bsg.stem.lower()
+            bgf = bsg.with_suffix(".bgf")
+            loose_bsg_paths[key] = bsg
+            ui_scenes[key] = {
+                "name": bsg.stem,
+                "source": label,
+                "bsg_bytes": bsg.stat().st_size,
+                "has_bgf": bgf.is_file(),
+                "bgf_bytes": bgf.stat().st_size if bgf.is_file() else 0,
+            }
+
+    reachable_count = 0
+    dead_count = 0
+    for key, info in sorted(ui_scenes.items()):
+        xml_refs = [fname for fname, txt in xml_corpus_by_file if key in txt]
+        xex_ref = any(key in s for s in xex_strings) if xex_strings else False
+        reachability = "reachable_retail"
+        dead_reason = ""
+        if key in known_unused_scenes:
+            reachability = "dead_on_disc"
+            dead_reason = known_unused_scenes[key]
+        elif not xml_refs and not xex_ref:
+            if any(pat in key for pat in _DEAD_ON_DISC_PATTERNS):
+                reachability = "dead_on_disc"
+                dead_reason = "FM4/Kinect/Demo/Debug/Test leftover with 0 XML and 0 XEX references"
+            elif has_tu_xrefs and info["source"] == "disc_zip":
+                reachability = "dead_on_disc"
+                dead_reason = "0 references in gamemodes/ui XMLs and 0 references in TU2 XEX strings_xrefs"
+        if reachability == "dead_on_disc":
+            dead_count += 1
+        else:
+            reachable_count += 1
+        info["reachability"] = reachability
+        info["refs_xml"] = xml_refs[:12]
+        info["refs_xex"] = xex_ref
+        if dead_reason:
+            info["dead_reason"] = dead_reason
+
+        nodes: list[str] = []
+        bgf_slides: list[str] = []
+        if key in loose_bsg_paths:
+            bsg_p = loose_bsg_paths[key]
+            nodes = extract_ascii_identifiers(bsg_p.read_bytes())[:120]
+            bgf_p = bsg_p.with_suffix(".bgf")
+            if bgf_p.is_file():
+                bgf_slides = _try_parse_loose_bgf_slides(bgf_p, oracle_repo)
+        info["node_sample_count"] = len(nodes)
+        info["bgf_slide_count"] = len(bgf_slides)
+        scene_doc = {**info, "nodes": nodes, "bgf_slides": bgf_slides}
+        (assets_dir / "ui4" / f"{key}.json").write_text(json.dumps(scene_doc, indent=2) + "\n", encoding="utf-8")
+
+    manifest["ui4_scenes"] = ui_scenes
+    manifest["ui4_summary"] = {
+        "total": len(ui_scenes),
+        "reachable_retail": reachable_count,
+        "dead_on_disc": dead_count,
+    }
+
+    # 5. Audio banks (.fev + .fsb + mixer snapshots from disc/Media/audio & update).
+    fev_paths: dict[str, Path] = {}
+    fsb_set: set[str] = set()
+    for base_d in (disc_media / "audio", update_dir):
+        if not base_d.is_dir():
+            continue
+        for p in sorted(base_d.rglob("*.fev")):
+            fev_paths[p.name] = p
+        for p in sorted(base_d.rglob("*.fsb")):
+            fsb_set.add(p.name)
+
+    fev_details: dict[str, Any] = {}
+    total_fev_events = 0
+    for fname, fp in sorted(fev_paths.items()):
+        inv = parse_fev_inventory(fp)
+        fev_details[fname] = inv
+        total_fev_events += int(inv.get("event_count", 0))
+
+    snapshots: set[str] = set()
+    for base_d in (disc_media / "audio", tu_media / "audio"):
+        if not base_d.is_dir():
+            continue
+        for snap_xml in base_d.rglob("*mixersnapshots*.xml"):
+            try:
+                root = ET.parse(snap_xml).getroot()
+                for child in root:
+                    tag = child.tag.split("}")[-1]
+                    if child.attrib.get("group") or child.attrib.get("Group"):
+                        snapshots.add(tag)
+                    else:
+                        nm = child.attrib.get("name") or child.attrib.get("Name")
+                        if nm and tag.lower().endswith("snapshot"):
+                            snapshots.add(nm)
+            except Exception:
+                continue
+
+    manifest["audio_banks"] = {
+        "fev": sorted(fev_paths.keys()),
+        "fsb": sorted(fsb_set),
+        "fev_events_total": total_fev_events,
+        "fev_details": fev_details,
+        "snapshots": sorted(snapshots),
+    }
+
+    manifest_path = truth_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Initialize .local/truth/<game>/ archival source-of-truth vault.")
     parser.add_argument("--game", default="fh1", help="Game id in parity/games.toml (fh1, fh2, fm3, fm4)")
@@ -919,6 +1211,19 @@ def main() -> None:
             f"  Audio banks:   {len(m['audio_banks']['fev'])} .fev ({m['audio_banks']['fev_events_total']} events), "
             f"{len(m['audio_banks']['fsb'])} .fsb, {len(m['audio_banks']['snapshots'])} snapshots\n"
             f"  DLC packages:  {len(m['dlc_packages'])}\n"
+            f"  Linked trees:  {m['sources']['linked']}"
+        )
+    elif args.game == "fh2":
+        m = build_fh2_truth(cfg, truth_dir)
+        ui_s = m.get("ui4_summary", {})
+        print(
+            f"[setup-truth] fh2 ready at {truth_dir}\n"
+            f"  DB tables:     {len(m['db_schema'])} (merged from {len(m['sources']['db_sources'])} SQLite sources)\n"
+            f"  String tables: {len(m['string_tables'])} across {len(m['string_locales'])} locales ({', '.join(m['string_locales'][:8])}...)\n"
+            f"  UI4 scenes:    {ui_s.get('total', 0)} ({ui_s.get('reachable_retail', 0)} reachable_retail, {ui_s.get('dead_on_disc', 0)} dead_on_disc)\n"
+            f"  XML groups:    {len(m['xml_schemas'])} ({sum(v['files'] for v in m['xml_schemas'].values())} files)\n"
+            f"  Audio banks:   {len(m['audio_banks']['fev'])} .fev ({m['audio_banks']['fev_events_total']} events), "
+            f"{len(m['audio_banks']['fsb'])} .fsb, {len(m['audio_banks']['snapshots'])} snapshots\n"
             f"  Linked trees:  {m['sources']['linked']}"
         )
     else:
