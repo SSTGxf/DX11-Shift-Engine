@@ -2,16 +2,16 @@
   "game": "fh1",
   "name": "Forza Horizon (2012)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-06T05:39:30.823702+00:00",
-  "overall_archival_pct": 67.97,
-  "overall_measured_pct": 67.97,
+  "generated_at": "2026-12-06T11:02:12.172668+00:00",
+  "overall_archival_pct": 73.1,
+  "overall_measured_pct": 73.1,
   "overall_gates_passed": false,
   "failed_gates": [
     "p1_coverage (69.73% >= 100.0%)",
-    "p3_physics_gameplay (physics(73.12%>=92.0%), gameplay(99.98%>=99.0%))",
-    "p4_visual_render (ms_ssim=0.3344>=0.88, dE00=12.83<=4.0, p05_tile=0.000>=0.65)",
-    "p5_ui_ux (mean=0.4603>=0.98, min=0.2971>=0.95, anchor=unmeasured<=2.0px)",
-    "p6_audio_mix (lufs=0.06dB<=1.5dB, score=88.4%>=90%, env=0.664>=0.85, oct=2.36dB<=3.0dB, cent=20.4%<=15%)"
+    "p3_physics_gameplay (physics(73.86%>=92.0%), gameplay(99.98%>=99.0%))",
+    "p4_visual_render (ms_ssim=0.5243>=0.88, dE00=10.51<=4.0, p05_tile=0.050>=0.65)",
+    "p5_ui_ux (mean=0.5339>=0.98, min=0.3620>=0.95, anchor=0.75px<=2.0px)",
+    "p6_audio_mix (lufs=0.30dB<=1.5dB, score=89.1%>=90%, env=0.667>=0.85, oct=4.00dB<=3.0dB, cent=14.1%<=15%)"
   ],
   "weights": {
     "p1_coverage": 0.15,
@@ -240,50 +240,50 @@
     },
     "p3_physics_gameplay": {
       "status": "measured",
-      "score_pct": 83.86,
+      "score_pct": 84.31,
       "physics_status": "measured",
-      "physics_score_pct": 73.12,
+      "physics_score_pct": 73.86,
       "gameplay_status": "measured",
       "gameplay_score_pct": 99.98,
       "gate_passed": false,
-      "gate_detail": "physics(73.12%>=92.0%), gameplay(99.98%>=99.0%)"
+      "gate_detail": "physics(73.86%>=92.0%), gameplay(99.98%>=99.0%)"
     },
     "p4_visual_render": {
       "status": "measured",
-      "score_pct": 33.44,
-      "mean_ms_ssim": 0.3344,
-      "min_ms_ssim": 0.3288,
-      "mean_p05_tile_ms_ssim": 0.0,
-      "mean_ssim": 0.2654,
-      "min_ssim": 0.2603,
-      "mean_delta_e00": 12.832,
-      "hud_excluded_pct": 7.33,
+      "score_pct": 52.43,
+      "mean_ms_ssim": 0.5243,
+      "min_ms_ssim": 0.4851,
+      "mean_p05_tile_ms_ssim": 0.0504,
+      "mean_ssim": 0.3822,
+      "min_ssim": 0.3456,
+      "mean_delta_e00": 10.51,
+      "hud_excluded_pct": 6.97,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "ms_ssim=0.3344>=0.88, dE00=12.83<=4.0, p05_tile=0.000>=0.65"
+      "gate_detail": "ms_ssim=0.5243>=0.88, dE00=10.51<=4.0, p05_tile=0.050>=0.65"
     },
     "p5_ui_ux": {
       "status": "measured",
-      "score_pct": 46.03,
-      "mean_ssim": 0.4603,
-      "min_ssim": 0.2971,
-      "anchor_measured": false,
-      "anchor_ok": false,
-      "median_anchor_px": null,
+      "score_pct": 53.39,
+      "mean_ssim": 0.5339,
+      "min_ssim": 0.362,
+      "anchor_measured": true,
+      "anchor_ok": true,
+      "median_anchor_px": 0.752,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "mean=0.4603>=0.98, min=0.2971>=0.95, anchor=unmeasured<=2.0px"
+      "gate_detail": "mean=0.5339>=0.98, min=0.3620>=0.95, anchor=0.75px<=2.0px"
     },
     "p6_audio_mix": {
       "status": "measured",
-      "score_pct": 88.39,
-      "max_lufs_delta_db": 0.056,
-      "min_envelope_corr": 0.6639,
-      "max_oct_band_delta_db": 2.358,
-      "max_centroid_rel_err_pct": 20.4,
+      "score_pct": 89.13,
+      "max_lufs_delta_db": 0.305,
+      "min_envelope_corr": 0.6674,
+      "max_oct_band_delta_db": 4.001,
+      "max_centroid_rel_err_pct": 14.07,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "lufs=0.06dB<=1.5dB, score=88.4%>=90%, env=0.664>=0.85, oct=2.36dB<=3.0dB, cent=20.4%<=15%"
+      "gate_detail": "lufs=0.30dB<=1.5dB, score=89.1%>=90%, env=0.667>=0.85, oct=4.00dB<=3.0dB, cent=14.1%<=15%"
     }
   }
 }

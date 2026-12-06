@@ -3562,7 +3562,7 @@ fn main_1() {
     }
     let _e2050 = local_48;
     let _e2053 = day_bounce;
-    hemi_amb = (_e2050 * mix(1f, 1.38f, _e2053));
+    hemi_amb = (_e2050 * mix(1f, 1.24f, _e2053));
     let _e2057 = draw;
     let _e2060 = draw;
     emissive_force = clamp(((_e2057.params.z - floor((_e2060.params.z + 0.01f))) / 0.45f), 0f, 1f);
@@ -3613,7 +3613,7 @@ fn main_1() {
     let _e2160 = hemi_amb;
     let _e2162 = ao;
     let _e2164 = lm_irrad;
-    light = ((((((_e2150 * mix(1f, 1.14f, _e2153)) * _e2156) * _e2158) + _e2160) * _e2162) + _e2164);
+    light = ((((((_e2150 * mix(1f, 1.32f, _e2153)) * _e2156) * _e2158) + _e2160) * _e2162) + _e2164);
     let _e2167 = albedo_shaded;
     let _e2168 = light;
     let _e2170 = draw;

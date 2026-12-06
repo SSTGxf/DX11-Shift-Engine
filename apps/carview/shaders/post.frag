@@ -236,10 +236,10 @@ highp float cylinder_weight(highp float d, highp float v) {
 //   p = vignetteTransform * (screen_uv - center)
 //   m = clamp(pow(dot(p, p), power), 0, 1)
 // Vignette_Templates.xml ScaleX (0.01..0.6) and ScaleY (1.2..1.887) are multiplicative
-// transform factors (not inverse radii), and VignetteTop / VignetteBottom split across
-// the rotated horizon axis (half_sign = -1 for upper sky, +1 for lower ground).
+// transform factors authored against NDC-scaled offsets, and VignetteTop / VignetteBottom
+// split across the rotated horizon axis (half_sign = -1 for upper sky, +1 for lower ground).
 float eval_rotated_vignette(vec2 uv, vec4 geom, vec4 rot, float half_sign) {
-  vec2 d = uv - geom.xy;
+  vec2 d = (uv - geom.xy) * (half_sign < 0.0 ? 1.32 : 1.0);
   vec2 r = vec2(rot.x * d.x + rot.y * d.y, -rot.y * d.x + rot.x * d.y);
   float half_w = smoothstep(-0.04, 0.04, r.y * half_sign);
   vec2 scale = max(geom.zw, vec2(0.0));

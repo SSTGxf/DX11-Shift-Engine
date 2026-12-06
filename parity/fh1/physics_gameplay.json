@@ -2,15 +2,15 @@
   "game": "fh1",
   "pillar": "p3_physics_gameplay",
   "status": "measured",
-  "generated_at": "2026-12-06T05:39:14.289928+00:00",
+  "generated_at": "2026-12-06T10:55:47.210626+00:00",
   "weights": {
     "physics": 0.6,
     "gameplay": 0.4
   },
   "physics_status": "measured",
-  "physics_score_pct": 73.12,
+  "physics_score_pct": 73.86,
   "physics_scenarios": 3,
   "gameplay_status": "measured",
   "gameplay_score_pct": 99.98,
-  "score_pct": 83.86
+  "score_pct": 84.31
 }
