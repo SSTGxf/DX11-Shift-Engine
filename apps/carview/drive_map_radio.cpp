@@ -434,7 +434,7 @@ void DriveSession::set_minimap(int height, bool force, int width_override) {
         const double k = double(eff_h) / 720.0;
         const bool touch_vis = app.touch_controls.visible(touch_clock_s()) && !touch_blocks_driving();
         carview::TouchRect mm_safe, tach_safe;
-        int display_px = std::max(96, int(std::lround(216 * k)));
+        int display_px = std::max(96, int(std::lround(184 * k)));
         if (touch_vis) {
           carview::TouchControls::hud_safe_rects(eff_w, eff_h, mm_safe, tach_safe,
                                                  app.touch_controls.safe_insets(), app.touch_controls.scale());
@@ -504,7 +504,7 @@ void DriveSession::set_minimap(int height, bool force, int width_override) {
             mm_x = mm_safe.x0 * eff_w;
             mm_y = mm_safe.y1 * eff_h - mm_size;
           } else {
-            mm_x = float(66 * k), mm_y = eff_h - float(94 * k) - mm_size;
+            mm_x = float(82 * k), mm_y = eff_h - float(126 * k) - mm_size;
           }
         } else {
           mm_size = 0;

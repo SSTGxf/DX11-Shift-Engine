@@ -77,7 +77,7 @@ constexpr float kRowAboveDy = -7.0f, kRowBelowDy = 6.0f;  // BLURREDABOVE / BLUR
 // starts a few pixels left of its right-aligned text.
 constexpr float kObjectiveRight = 1030.0f;
 constexpr float kPillPad = 10.0f;
-constexpr float kTopNextDx = 25.0f, kTopPtsDx = 26.0f, kTopPillDx = 29.0f, kMidRowDx = 4.0f, kBandPadX = 48.0f;
+constexpr float kTopNextDx = 29.0f, kTopPtsDx = 27.0f, kTopPillDx = 29.0f, kMidRowDx = 4.0f, kBandPadX = 48.0f;
 
 // Moves a pill left of right-aligned `text` and optionally crops its right edge.
 void fit_pill(SceneScreen& sc, int pill, int text, const std::string& s, float text_dx = 0.0f,
@@ -222,7 +222,8 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
         fit_left_pill(sc, cr_pill, sd.at(cr)[0] + sd.measure(cr, credits) + kPillPad + 4.0f, 96.0f,
                       ui::rgba(236, 236, 236, 248));
     } else {
-      fit_pill(sc, cr_pill, cr, credits, 0.0f, bar_right);
+      if (cr >= 0) sc.at(cr).dx -= 1.0f;
+      fit_pill(sc, cr_pill, cr, credits, -1.0f, bar_right);
     }
     if (cr >= 0) sc.at(cr).tint = kInk;
   } else {
@@ -299,7 +300,7 @@ bool pause_rows_anim(SceneScreen& sc, const PauseScreenHud& ps, int first, int s
 
 void crop_pause_row_tapes(SceneScreen& sc, int body, int text, float tw, uint32_t tape, bool timeline, float sel) {
   const SceneDraw& sd = sc.scene();
-  const float tape_right = (text >= 0 ? sd.at(text)[0] : 0.0f) + tw + 18.0f;
+  const float tape_right = (text >= 0 ? sd.at(text)[0] : 0.0f) + tw + 18.0f + 15.0f * sel;
   for (const char* name : {"Dirt_Tile", "Crisp_Tape", "Smudge_Tape"}) {
     const int t = child(sd, body, name);
     if (t < 0) continue;

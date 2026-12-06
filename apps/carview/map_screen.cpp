@@ -16,14 +16,14 @@ constexpr uint32_t kWhite = ui::rgba(255, 255, 255);
 constexpr uint32_t kGrey = ui::rgba(190, 190, 190);
 // The popup's box: one translucent black panel behind its rows
 // (map_popup_outpost_orig.png).
-constexpr uint32_t kBox = ui::rgba(0, 0, 0, 190);
+constexpr uint32_t kBox = ui::rgba(0, 0, 0, 182);
 constexpr float kBoxPad = 8.5f;
 // The rows sit a little higher than the scene's (map_popup_outpost_orig.png).
 constexpr float kRowsDy = -7.0f;
 // The lock-on ring: a faint white ring about 54 px across round the icon
 // (map_popup_event_orig.png); the scene's is pink and 90 px.
 constexpr uint32_t kLockRing = ui::rgba(255, 255, 255, 150);
-constexpr float kLockScale = 0.6f;
+constexpr float kLockScale = 0.67f;
 // The event chips (map_popup_event_orig.png): points pink, prize grey.
 constexpr uint32_t kChipPink = ui4::kPink;
 constexpr uint32_t kChipGrey = ui::rgba(112, 112, 112);

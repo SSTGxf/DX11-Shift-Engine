@@ -140,7 +140,7 @@ constexpr float kDialZero = 2.34f;
 // The red zone's band off the hub (canvas px), matching decoded Redline.xds
 // (r = 59..86 px) flush with MainBackRing.xds's dark band (r = 58.5..86.5 px):
 // translucent ramp from 59 to 84 px, under a 2.5 px solid rim at 84..86.5 px.
-constexpr float kRedBandInner = 59.0f, kRedBandRim = 84.0f;
+constexpr float kRedBandInner = 59.0f, kRedBandRim = 82.8f;
 constexpr float kRedBandAlpha0 = 0.27f, kRedBandAlpha1 = 0.74f;
 constexpr int kRedBandSteps = 8;
 constexpr uint32_t kRedZone = ui::rgba(255, 3, 96);
@@ -254,7 +254,6 @@ bool draw_hud_dial(ui::List& l, const DriveHud& st, const SceneFrame& f) {
     sc.at(down).dy = kNeedleTrailRadialDy;
   }
 
-  // Speed: three digits, the leading zeros dimmed.
   const double shown = st.metric_units ? std::fabs(st.kmh) : std::fabs(st.kmh) * 0.62137119;
   const int v = std::min(999, int(std::lround(shown)));
   char digits[8];
@@ -264,6 +263,7 @@ bool draw_hud_dial(ui::List& l, const DriveHud& st, const SceneFrame& f) {
   for (int i = 0; i < 3; ++i) {
     const int d = child(sd, speedo, "digit" + std::to_string(i));
     sc.text(d, std::string(1, digits[i]));
+    if (d >= 0 && i >= 1) sc.at(d).dx += 0.8f;
     if (d >= 0 && i < lead) sc.at(d).tint = kLeadingZero;
   }
   sc.text(child(sd, gauge, "TEXT_SPEED_UNIT_ANALOG"), unit_label(st.metric_units ? hud_text::kKmh : hud_text::kMph));

@@ -188,7 +188,7 @@ void collect_driving_text_nodes(const DriveSession& s, const DriveHud& d, const 
                  {0.82f * w, 0.76f * h, 0.96f * w, 0.92f * h},
                  true,
                  {}});
-  out.push_back({"HUD/Speedometer/Gear", gear_str, {0.88f * w, 0.80f * h, 0.94f * w, 0.88f * h}, true, {}});
+  out.push_back({"HUD/Speedometer/Gear", gear_str, {0.848f * w, 0.835f * h, 0.873f * w, 0.875f * h}, true, {}});
   if (s.world_marker.visible && s.world_marker.in_range && !s.app.race) {
     float tx0 = w, ty0 = h, tx1 = 0.0f, ty1 = 0.0f;
     float px0 = w, py0 = h, px1 = 0.0f, py1 = 0.0f;

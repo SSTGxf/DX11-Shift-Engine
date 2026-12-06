@@ -283,8 +283,8 @@
       "max_capture_lambda_loc": 33
     },
     "apps/carview/map_view.cpp": {
-      "max_loc": 2667,
-      "max_func_loc": 414,
+      "max_loc": 2664,
+      "max_func_loc": 405,
       "max_capture_lambda_loc": 103,
       "max_nesting": 7,
       "duplicate_helpers": 1
@@ -850,7 +850,7 @@
       "raw_new_delete": 21
     },
     "libs/audio/src/snapshots.cpp": {
-      "max_loc": 893,
+      "max_loc": 892,
       "max_nesting": 6
     },
     "libs/audio/src/video_decoder.cpp": {
@@ -1014,9 +1014,9 @@
       "duplicate_helpers": 1
     },
     "libs/drive/src/vehicle.cpp": {
-      "max_loc": 3252,
-      "max_func_loc": 967,
-      "max_capture_lambda_loc": 58
+      "max_loc": 3250,
+      "max_func_loc": 966,
+      "max_capture_lambda_loc": 55
     },
     "libs/drive/src/wheel_ffb.cpp": {
       "max_loc": 985,
@@ -1402,7 +1402,7 @@
       "max_func_loc": 137
     },
     "tests/audio_parity_tests.cpp": {
-      "max_loc": 1634,
+      "max_loc": 1626,
       "max_func_loc": 221
     },
     "tests/audio_tests.cpp": {

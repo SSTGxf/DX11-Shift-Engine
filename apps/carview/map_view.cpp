@@ -144,7 +144,26 @@ bool read_xml_file(const std::filesystem::path& path, audio::XmlNode& root, std:
   return true;
 }
 
-bool read_texture(fh1::Archive& zip, const std::string& name, MapView::Atlas& out, std::string* error) {
+void apply_map_pwl_lut(std::vector<uint8_t>& rgba) {
+  static const std::array<uint8_t, 256> kLut = [] {
+    std::array<uint8_t, 256> t{};
+    for (int i = 0; i < 256; ++i) {
+      const double p = double(i) / 255.0;
+      const double lin = p < 0.25    ? p * 0.25
+                         : p < 0.375 ? 0.0625 + (p - 0.25) * 0.5
+                         : p < 0.75  ? 0.125 + (p - 0.375)
+                                     : 0.5 + (p - 0.75) * 2.0;
+      const double sr = lin <= 0.0031308 ? lin * 12.92 : 1.055 * std::pow(lin, 1.0 / 2.4) - 0.055;
+      t[size_t(i)] = uint8_t(std::clamp(std::lround((p * 0.30 + sr * 0.70) * 255.0), 0L, 255L));
+    }
+    return t;
+  }();
+  for (size_t i = 0; i + 3 < rgba.size(); i += 4)
+    rgba[i] = kLut[rgba[i]], rgba[i + 1] = kLut[rgba[i + 1]], rgba[i + 2] = kLut[rgba[i + 2]];
+}
+
+bool read_texture(fh1::Archive& zip, const std::string& name, MapView::Atlas& out, std::string* error,
+                  bool map_pwl = false) {
   auto r = zip.read(name);
   if (!r.ok()) return fail(error, name + ": " + r.error);
   auto x = fh1::decode_xds(r.data);
@@ -152,6 +171,7 @@ bool read_texture(fh1::Archive& zip, const std::string& name, MapView::Atlas& ou
   out.width = x.levels[0].width;
   out.height = x.levels[0].height;
   out.rgba = std::move(x.levels[0].rgba);
+  if (map_pwl) apply_map_pwl_lut(out.rgba);
   return true;
 }
 
@@ -1239,7 +1259,7 @@ bool MapView::open(const std::filesystem::path& game_root, std::string* error, c
   auto zip = fh1::Archive::open(horizon_zip_path_, &why);
   if (!zip) return fail(error, why);
   horizon_zip_ = std::shared_ptr<fh1::Archive>(std::move(zip));
-  if (!read_texture(*horizon_zip_, "Map/background/low-0-0.xds", background_, error)) return false;
+  if (!read_texture(*horizon_zip_, "Map/background/low-0-0.xds", background_, error, true)) return false;
   find_art_bounds();
   const std::string lcode = lang.empty() ? std::string("EN") : lang;
   const std::string loc_small = "Map/icons/MapIcons/" + lcode + "/MapIconSheetSmall.xds";
@@ -1351,8 +1371,7 @@ void MapView::ensure_high_tiles(int c0, int c1, int r0, int r1, bool async_decod
     const size_t idx = size_t(r * kHighCols + c);
     const std::string member = "Map/background/high-" + std::to_string(c) + "-" + std::to_string(r) + ".xds";
     Atlas decoded;
-    if (read_texture(*zip, member, decoded, nullptr) &&
-        decoded.width == uint32_t(kHighTileSize) &&
+    if (read_texture(*zip, member, decoded, nullptr, true) && decoded.width == uint32_t(kHighTileSize) &&
         decoded.height == uint32_t(kHighTileSize)) {
       dst->tiles[idx] = std::move(decoded);
       dst->state[idx].store(1u, std::memory_order_release);
@@ -1393,39 +1412,27 @@ bool MapView::sample_high_pixel(int px, int py, uint8_t out_rgb[3]) const {
 }
 
 namespace {
-// The minimap's ground-to-panel map in 180 px panel pixels (MapView::minimap).
-constexpr double kMiniR = 857.0;          // m: the view's depth offset
-constexpr double kMiniHorizonY = -61.7;   // px: the horizon's row
-constexpr double kMiniT = 138880.0;       // px m
-constexpr double kMiniS = 461.0;          // px m
-// Roads 14 px wide at the car for a 12.6 m road (the frames' width, not the
-// camera's scale: the original draws its lines thicker than the ground).
+// Minimap ground-to-panel pinhole in 184 px panel coordinates (fitted to retail FH1 captures).
+constexpr double kMiniR = 620.0;         // m: depth offset
+constexpr double kMiniHorizonY = -49.0;  // px: horizon row in 184 px panel
+constexpr double kMiniT = 101000.0;      // px m
+constexpr double kMiniS = 333.5;         // px m (preserves S/R = 0.538 px/m at car)
 constexpr double kMiniLineGain = 14.0 / 12.6 / (kMiniS / kMiniR);
-constexpr double kMiniNearA = -340.0;     // m behind: past the panel's bottom
-constexpr double kMiniAheadMid = 560.0, kMiniGather = 960.0;  // the roads' gather disc
-constexpr double kMiniReach = 1500.0;     // m: the panel's top corners
-// An icon's cell, px per DynamicSize unit at the car: the event ring (45)
-// is 47 px across at the car and the gas station's H 28 px at 460 m.
+constexpr double kMiniNearA = -340.0;  // m behind: past panel bottom
+constexpr double kMiniAheadMid = 560.0, kMiniGather = 960.0;
+constexpr double kMiniReach = 1500.0;
 constexpr double kMiniIconGain = 1.65;
 }  // namespace
 
 HudImage MapView::minimap(const MapScene& scene, int size) const {
   static thread_local Canvas cv;
   cv.reset(size, size, {0, 0, 0, 0});
-  cv.edge_fade = 0.36f;
-  // The original's camera, fitted on its icons (Q89, first30j roam-map):
-  // a pitched pinhole over flat ground, turned with the car and fixed with
-  // speed, maps a point a m ahead and c m right to the 180 px panel as
-  //   x = 90 + S c / (a + R),  y = Yh + T / (a + R)
-  // (kMini*), within about 3 px of seven icon positions at rest and moving.
-  // The arrow sits 100 px down the panel; the panel's top shows about
-  // 1.4 km ahead, its bottom 280 m behind, its sides 170 m either way at
-  // the car. Lines and icons shrink with depth as R / (a + R).
+  cv.edge_fade = 0.30f;
   const double map_heading = scene.north_up ? 0.0 : scene.heading;
   const double fx = std::sin(map_heading), fz = std::cos(map_heading);
   const double rx = fz, rz = -fx;  // right of the heading (+X when facing +Z)
-  const double u = size / 216.0;   // panel pixels per 720-line pixel (216 px padded radar)
-  const double cxp = size / 2.0, cyp = u * (18.0 + kMiniHorizonY + kMiniT / kMiniR);  // the car
+  const double u = size / 184.0;   // panel pixels per 720-line pixel
+  const double cxp = size / 2.0, cyp = u * (kMiniHorizonY + kMiniT / kMiniR);  // the car
   struct P {
     double x, y, depth;  // depth: a + R, metres
   };
@@ -1433,7 +1440,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
     const double dx = x - scene.x, dz = z - scene.z;
     const double depth = dx * fx + dz * fz + kMiniR, c = dx * rx + dz * rz;
     if (depth < 1) return P{0, 0, -1};
-    return P{cxp + u * kMiniS * c / depth, u * (18.0 + kMiniHorizonY + kMiniT / depth), depth};
+    return P{cxp + u * kMiniS * c / depth, u * (kMiniHorizonY + kMiniT / depth), depth};
   };
   // The perspective scale of a line or icon at `depth` (1 at the car).
   auto persp = [](double depth) { return kMiniR / std::max(depth, 1.0); };
@@ -1463,10 +1470,12 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
         poly.push_back({p.x, p.y});
       }
       cv.polygon(poly, active_mini.region_fill);
+      Rgba rim = active_mini.region_rim;
+      rim.a *= 0.20f;
       for (size_t k = 0; k < ring.size(); ++k) {
         const P& p = ring[k];
         const P& q = ring[(k + 1) % ring.size()];
-        cv.line(p.x, p.y, q.x, q.y, 3, active_mini.region_rim);
+        cv.line(p.x, p.y, q.x, q.y, 2, rim);
       }
     }
 
@@ -1484,10 +1493,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
     std::sort(segs.begin(), segs.end());
     segs.erase(std::unique(segs.begin(), segs.end()), segs.end());
   }
-  // Road ribbons with subtle drop-shadow casing and road-discovery visited tint:
-  // subdivides long world segments into <= 28 m sub-segments, clips against the near plane,
-  // and rasterizes each (pass, style, driven) stroke into a max-coverage mask before compositing
-  // once so semi-transparent subdivided road capsules form smooth continuous ribbons with zero dot seams.
+  // Subdivide and max-coverage rasterize projected road capsules to avoid joint dot seams.
   static thread_local std::vector<float> road_mask;
   road_mask.resize(size_t(size) * size_t(size));
   auto draw_projected_segment_mask = [&](double ax, double az, double bx, double bz, double world_width, double pad_px,
@@ -1536,8 +1542,8 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
         // The profile's line Size is its width in px at the car (b roads 14).
         const double road_world_w = 12.6 * double(ls.line_size) / 14.0;
         const bool is_dirt = (style == 0);
-        const Rgba shadow_vis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 128.0f)};
-        const Rgba shadow_unvis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 128.0f) * 0.65f};
+        const Rgba shadow_vis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 68.0f)};
+        const Rgba shadow_unvis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 68.0f) * 0.65f};
         const Rgba core_vis = is_dirt ? Rgba{196.0f, 178.0f, 156.0f, 234.0f}
                                       : Rgba{ls.core.r, ls.core.g, ls.core.b, 248.0f};
         const Rgba core_unvis = is_dirt ? Rgba{126.0f, 118.0f, 108.0f, 142.0f}
@@ -1558,9 +1564,9 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
             const auto& a = roads_[r].points[s];
             const auto& b = roads_[r].points[s + 1];
             if (pass == 0) {
-              draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 2.4, 2.8, road_mask);
+              draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 1.5, 1.6, road_mask);
             } else {
-              draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 0.0, 2.0, road_mask);
+              draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 0.0, 1.1, road_mask);
             }
           }
           if (any) {
@@ -1708,7 +1714,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
       tint.a *= visible_range_alpha(ic, mm.dist);
       if (tint.a <= 0.5f) continue;
       const double isz = kMiniIconGain * ic.size * u * persp(p.depth);
-      const double iy = p.y - isz * 0.18;  // lifted about 12 px at the car (the fit)
+      const double iy = p.y - isz * 0.08;
       top_y = std::min(top_y, iy - isz * 0.45);
       cv.icon(active_icons, layer.cell_x, layer.cell_y, p.x, iy, isz, 0, tint);
     }
@@ -2190,10 +2196,7 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
   zoom = std::max(zoom, min_zoom(width, height));
   clamp_camera(width, height, zoom, cx, cz);
 
-  // Render internally at <= 1600x900 (matching authored map tile detail).
-  // When `allow_gpu_scale` is set, return the internal raster directly so the
-  // renderer blits it on the GPU with hardware bilinear filtering instead of
-  // allocating and upscaling a 4K/6K CPU buffer every frame.
+  // Render internally at <= 1600x900; GPU scales when `allow_gpu_scale` is set.
   const auto [rw, rh] = pause_internal_size(width, height);
   const bool needs_upscale = !allow_gpu_scale && (rw != width || rh != height);
   const double out_scale = map_scale(width, height, zoom);
@@ -2206,8 +2209,7 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
   const size_t vis_segs = has_rd ? scene.road_discovery->visited_segment_count() : 0u;
   const bool same_scale =
       base_cache_.width == rw && base_cache_.height == rh && std::fabs(scale - base_cache_.scale) <= scale * 1e-6;
-  // At steady zoom, cache a +256 px padded internal base map (background + roads)
-  // so dozens of consecutive pan frames hit the cache with zero re-rasterization.
+  // Cache a +256 px padded base map at steady zoom for zero-reraster pan frames.
   const int want_pad = same_scale ? std::min(256, std::max(rw, rh) / 2) : 0;
 
   if (hi_blend > 0.0) {
@@ -2331,11 +2333,9 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
       cv.polygon(poly, full_.region_fill);
     }
 
-  // Icons lying flat; profile sizes in internal pixels, growing a little with
-  // the zoom (frustum-culled to viewport).
-  const double unit = std::min(2.0, 0.8 + zoom * 0.2) * std::max(0.85, rh / 900.0);
+  // Icons lying flat; profile sizes in internal pixels, frustum-culled to viewport.
+  const double unit = std::min(2.0, 0.8 + zoom * 0.2) * std::max(0.75, rh / 900.0);
   const double icon_pad = 96.0 * unit;
-  // Without the live hover (still pictures), the selected marker is it.
   const bool sel_hover = !scene.has_hover && scene.selected_marker >= 0;
   for (const auto& m : marks(scene, true)) {
     const auto p = to_screen(m.x, m.z);
@@ -2343,9 +2343,6 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
     auto it = full_.icons.find(m.key);
     if (it == full_.icons.end()) it = full_.icons.find("gas_station");
     if (it == full_.icons.end()) continue;
-    // The icon under the cursor plays its "hover" (bulge, to 1.5x) and the
-    // others "ghost" (to alpha 0.3) (map_popup_outpost_orig.png); its ring
-    // is H_MAP's lock-on.
     const IconEvent ev =
         icon_event(scene, scene.has_hover || sel_hover,
                    near(scene.has_hover, scene.hover_x, scene.hover_z, m) ||
@@ -2357,7 +2354,7 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
       const mapanim::IconLook look = icon_look(full_.anims, ic.anims, ev, scene.anim_time);
       Rgba tint = layer.colour;
       tint.a *= std::clamp(look.alpha, 0.0f, 1.0f);
-      const double sz = ic.size * unit * 0.5 * double(look.scale_x + look.scale_y);
+      const double sz = ic.size * unit * std::min(1.24, 0.5 * double(look.scale_x + look.scale_y));
       if (tint.a <= 0.5f || sz <= 0.5) continue;
       cv.icon(large_icons_, layer.cell_x, layer.cell_y, p[0], p[1], sz, look.angle_deg * kPi / 180, tint);
     }

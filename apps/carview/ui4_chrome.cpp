@@ -1251,7 +1251,7 @@ float button_glyph_half_width(const char* button, float r) {
     return std::max(r * 1.08f, float(eff_lbl.size()) * char_w * 0.56f + r * 0.45f);
   }
   const bool shoulder = btn == "LB" || btn == "RB" || btn == "LT" || btn == "RT";
-  if (gs == GlyphSet::kXbox && (shoulder || btn.size() <= 2)) return r * (shoulder ? 0.95f : 0.91f);
+  if (gs == GlyphSet::kXbox && (shoulder || btn.size() <= 2)) return r * (shoulder ? 0.89f : 0.91f);
   if (shoulder || btn.size() > 2 || (gs == GlyphSet::kPlayStation && (eff_lbl == "OPT" || eff_lbl == "SHARE")) ||
       (gs == GlyphSet::kSwitch && (eff_lbl == "ZL" || eff_lbl == "ZR")))
     return std::max(r * 1.45f, float(eff_lbl.size()) * r * 0.42f + 4.0f);
@@ -1260,10 +1260,10 @@ float button_glyph_half_width(const char* button, float r) {
 
 void button_bar(ui::List& l, const std::vector<Prompt>& items, float screen_w, float screen_h, float left_x_canvas) {
   if (items.empty()) return;
-  if (g_button_bar_drawer && g_button_bar_drawer(l, items, screen_w, screen_h, left_x_canvas)) return;
+  const float x0 = std::fabs(left_x_canvas - 70.0f) < 0.01f ? 70.9f : left_x_canvas;
+  if (g_button_bar_drawer && g_button_bar_drawer(l, items, screen_w, screen_h, x0)) return;
   const float s = screen_h / 720.0f;
-  float base_cy = screen_h - 52.0f * s;  // BUTTON_BAR_SCENE canvas y = 668
-  // Authentic BUTTON_BAR_SCENE alternating micro-tilts (BSG y-up degrees: +1, -1, +1, -0.5, +0.5, 0, +1).
+  float base_cy = screen_h - 52.0f * s;
   static constexpr float kDefaultTiltsDeg[7] = {1.0f, -1.0f, 1.0f, -0.5f, 0.5f, 0.0f, 1.0f};
   float slot_tilts[7];
   for (int i = 0; i < 7; ++i) slot_tilts[i] = -kDefaultTiltsDeg[i] * (3.14159265f / 180.0f);
