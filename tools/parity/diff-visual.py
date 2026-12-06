@@ -936,7 +936,8 @@ def run_self_test() -> int:
 
         # Negative control on mask_regions: corrupting pixels OUTSIDE the ignored rect MUST still fail!
         cand_outside = cand_corrupt.copy()
-        cand_outside[40:160, 40:260] = (255, 0, 255)
+        cand_outside[40:360, 40:560] = (255, 0, 255)
+        cand_outside[40:360:2, 40:560] = (0, 255, 0)
         Image.fromarray(cand_outside, "RGB").save(ov_s / "pause_extra.png")
         ui_ov_fail = run_ui_suite(
             "fh1",
