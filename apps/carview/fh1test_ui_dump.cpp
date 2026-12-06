@@ -10,6 +10,7 @@
 #include "drive_helpers_runtime.h"
 #include "drive_session.h"
 #include "fh1test_runner.h"
+#include "focus_audio_state.h"
 #include "hud_screen.h"
 #include "pause_screen.h"
 #include "scene_screen.h"
@@ -462,6 +463,44 @@ void prepare_fh1test_audio_mix(DriveSession& s, bool script_has_audio_capture) {
     std::printf("fh1test audio: sfx banks ready after %.1f s\n",
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count());
   }
+}
+
+void prewarm_fh1test_audio(DriveSession& s, int frames) {
+  if (frames <= 0 || !s.app.audio_host.has_audio()) return;
+  const int samples_per_frame = AudioHost::kAudioRate / 60;
+  const audio::View view = s.audio_view();
+  const audio::EnginePlayer::Update eng = s.sound_inputs(view);
+  audio::VehicleAudioState vst{};
+  fill_focus_audio_state(s.vehicle, eng, s.host.collision, s.app.audio_host, vst);
+  vst.cockpit_view = (view == audio::View::kCockpit);
+  const drive::Vec3 vp = s.vehicle.position();
+  const drive::Vec3 vf = drive::rotate(s.vehicle.orientation(), {0.0, 0.0, 1.0});
+  const float heading = float(std::atan2(vf.x, vf.z));
+  std::vector<float> scratch(2u * size_t(samples_per_frame), 0.0f);
+  for (int i = 0; i < frames; ++i) {
+    s.app.audio_host.update_vehicle(vst, s.app.race != nullptr, false, false, 0);
+    s.app.audio_host.update_world_acoustics(float(vp.x), float(vp.y), float(vp.z), heading);
+    s.app.audio_host.render_offline(eng, scratch.data(), samples_per_frame);
+  }
+}
+
+void step_fh1test_audio_capture(DriveSession& s, bool script_has_audio_capture, double& audio_capture_remaining_s) {
+  if (audio_capture_remaining_s <= 0.0 || !s.app.audio_host.has_audio()) return;
+  const audio::View view = s.audio_view();
+  const audio::EnginePlayer::Update eng = s.sound_inputs(view);
+  if (s.app.audio_mix || script_has_audio_capture) {
+    audio::VehicleAudioState vst{};
+    fill_focus_audio_state(s.vehicle, eng, s.host.collision, s.app.audio_host, vst);
+    vst.cockpit_view = (view == audio::View::kCockpit);
+    s.app.audio_host.update_vehicle(vst, s.app.race != nullptr, false, false, 0);
+    const drive::Vec3 vp = s.vehicle.position(), vf = drive::rotate(s.vehicle.orientation(), {0.0, 0.0, 1.0});
+    s.app.audio_host.update_world_acoustics(float(vp.x), float(vp.y), float(vp.z), float(std::atan2(vf.x, vf.z)));
+  }
+  const int frames = int(std::lround(AudioHost::kAudioRate * drive::Vehicle::kStep));
+  const size_t at = s.audio_track.size();
+  s.audio_track.resize(at + 2u * size_t(frames), 0.0f);
+  s.app.audio_host.render_offline(eng, s.audio_track.data() + at, frames);
+  audio_capture_remaining_s = std::max(0.0, audio_capture_remaining_s - drive::Vehicle::kStep);
 }
 
 void prepare_fh1test_capture_ui(DriveSession& s, const ShowroomFrame& cam_frame, double logical_dt, double sim_t_s,

@@ -1732,7 +1732,7 @@ void main() {
     float F_coat_l = clamp(F0_coat + (1.0 - F0_coat) * p_fscl * (oml_c2 * oml_c2 * oml_c), F0_coat, 0.90) * coat_mask;
     // Clearcoat env reflection is decoupled from SpecularCubeScalar (0.0 in Normal.xml);
     // p_cube scales ONLY the metallic basecoat cube below.
-    float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? 0.88 : 0.72) *
+    float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? 0.96 : 0.72) *
                            (is_factory_matte ? mix(0.18, 0.65, clamp(p_fscl / 0.30, 0.0, 1.0)) : 1.0);
     float coat_env_lod = is_factory_matte ? 3.8 : ((klass == kCarbon && submat == 25u) ? 2.2 : 0.20);
     vec3 coat_refl = env(r_coat, coat_env_lod) * frame.reflect_tint.rgb * occ_refl * coat_env_scale;
@@ -1746,12 +1746,13 @@ void main() {
 
     float base_atten_direct = (1.0 - F_coat_v) * (1.0 - F_coat_l);
     float base_atten_ibl = 1.0 - F_coat_v;
-    // Calibrate outdoor car-paint basecoat depth & lower-body grounding shadow so saturated
-    // paints stay rich and grounded under bright sunlight while preserving clearcoat sky shine.
+    // Calibrate outdoor car-paint basecoat depth & lower-body grounding shadow so self-shadowed
+    // vertical panels stay deep and grounded while sunlit upper panels preserve clearcoat sky shine.
     float paint_drive_atten = 1.0;
     if ((kDriveMode || frame.drive.w > 0.5) && klass == kPaint) {
-      float lower_ao = mix(0.68, 1.0, smoothstep(-0.10, 0.48, v_local_pos.y));
-      paint_drive_atten = 0.72 * lower_ao;
+      float lower_ao = mix(0.52, 1.0, smoothstep(0.05, 0.95, v_local_pos.y));
+      float sun_face = mix(0.56, 0.80, clamp(ndl * lit, 0.0, 1.0));
+      paint_drive_atten = sun_face * lower_ao;
     }
     vec3 basecoat = base * paint_scale * paint_drive_atten * diffuse_light * base_atten_ibl;
     if (paint_metallic > 0.01) {
@@ -1769,7 +1770,7 @@ void main() {
         lobe_broad = float(ggx_d(nh, s3_alpha)) * 0.24 * s3_gain;
       }
       vec3 flake_tint = mix(base, vec3(0.95), 0.35);
-      basecoat += base * met_cube * 0.36 * paint_metallic * base_atten_ibl;
+      basecoat += base * met_cube * (0.36 * paint_drive_atten) * paint_metallic * base_atten_ibl;
       basecoat += base * direct_col * (lobe_mid + lobe_broad) * ndl * lit * paint_metallic * base_atten_direct;
       if (kEnableCarDetail && !kEnvProbe && !kMobileFast && !is_inst && flake_boost > 0.01) {
         float glint = eval_multiscale_flake(v_local_pos, n, h, T_frame, B_frame, 220.0, frame.phase_b_params.x);

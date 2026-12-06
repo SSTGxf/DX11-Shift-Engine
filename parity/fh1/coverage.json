@@ -3,8 +3,8 @@
   "pillar": "p1_coverage",
   "status": "measured",
   "method": "reachable_runtime_literals_and_table_scoped_sql_ast",
-  "generated_at": "2026-12-06T05:04:59.901671+00:00",
-  "score_pct": 67.23,
+  "generated_at": "2026-12-06T05:39:12.398391+00:00",
+  "score_pct": 69.73,
   "staged_unwired_count": 5,
   "staged_unwired_files": [
     "libs/drive/src/profile_ground.cpp",
@@ -59,12 +59,12 @@
       "pct": 100.0
     },
     "audio_fev_banks": {
-      "covered": 30,
+      "covered": 40,
       "total": 40,
       "unused_verified": 0,
       "locale_collapsed": 34,
       "fev_events_total": 2716,
-      "pct": 75.0
+      "pct": 100.0
     }
   },
   "invalid_parser_bindings": [],
@@ -1031,18 +1031,7 @@
         "reason": "Xbox 360 WMV replay video exporter string table for Forzamotorsport.net upload (unreachable offline)"
       }
     ],
-    "audio_fev_missing": [
-      "AMB_Festival.fev",
-      "AMB_Foothills.fev",
-      "AMB_Main_Town.fev",
-      "AMB_Mountains.fev",
-      "AMB_Plains.fev",
-      "AMB_Red_Rock.fev",
-      "AMB_Redstone.fev",
-      "AMB_Reservoir.fev",
-      "Horns.fev",
-      "VO_EN.fev"
-    ],
+    "audio_fev_missing": [],
     "audio_fev_verified_unused": [],
     "audio_fev_locale_collapsed": [
       {

@@ -2750,6 +2750,7 @@ fn main_1() {
     var base_atten_ibl: f32;
     var paint_drive_atten: f32 = 1f;
     var lower_ao: f32;
+    var sun_face: f32;
     var basecoat: vec3<f32>;
     var local_167: vec3<f32>;
     var met_cube: vec3<f32>;
@@ -6280,7 +6281,7 @@ fn main_1() {
                             F_coat_l = (clamp((_e5860 + (((1f - _e5862) * _e5864) * ((_e5866 * _e5867) * _e5869))), _e5873, 0.9f) * _e5876);
                             let _e5879 = frame;
                             if (kDriveMode || (_e5879.drive.w > 0.5f)) {
-                                local_160 = 0.88f;
+                                local_160 = 0.96f;
                             } else {
                                 local_160 = 0.72f;
                             }
@@ -6372,353 +6373,358 @@ fn main_1() {
                             let _e6026 = klass;
                             if ((kDriveMode || (_e6020.drive.w > 0.5f)) && (_e6026 == kPaint)) {
                                 {
-                                    let _e6034 = v_local_pos_1;
-                                    lower_ao = mix(0.68f, 1f, smoothstep(-0.1f, 0.48f, _e6034.y));
-                                    let _e6040 = lower_ao;
-                                    paint_drive_atten = (0.72f * _e6040);
+                                    let _e6033 = v_local_pos_1;
+                                    lower_ao = mix(0.52f, 1f, smoothstep(0.05f, 0.95f, _e6033.y));
+                                    let _e6040 = ndl;
+                                    let _e6041 = lit_2;
+                                    sun_face = mix(0.56f, 0.8f, clamp((_e6040 * _e6041), 0f, 1f));
+                                    let _e6048 = sun_face;
+                                    let _e6049 = lower_ao;
+                                    paint_drive_atten = (_e6048 * _e6049);
                                 }
                             }
-                            let _e6042 = base;
-                            let _e6043 = paint_scale;
-                            let _e6045 = paint_drive_atten;
-                            let _e6047 = diffuse_light;
-                            let _e6049 = base_atten_ibl;
-                            basecoat = ((((_e6042 * _e6043) * _e6045) * _e6047) * _e6049);
-                            let _e6052 = paint_metallic;
-                            if (_e6052 > 0.01f) {
+                            let _e6051 = base;
+                            let _e6052 = paint_scale;
+                            let _e6054 = paint_drive_atten;
+                            let _e6056 = diffuse_light;
+                            let _e6058 = base_atten_ibl;
+                            basecoat = ((((_e6051 * _e6052) * _e6054) * _e6056) * _e6058);
+                            let _e6061 = paint_metallic;
+                            if (_e6061 > 0.01f) {
                                 {
-                                    let _e6055 = coat_uses_smooth_normal;
-                                    if (kMobileFast && !(_e6055)) {
-                                        let _e6058 = coat_refl;
-                                        let _e6059 = p_cube;
-                                        let _e6060 = coat_env_scale;
-                                        local_167 = (_e6058 * (_e6059 / max(_e6060, 0.05f)));
+                                    let _e6064 = coat_uses_smooth_normal;
+                                    if (kMobileFast && !(_e6064)) {
+                                        let _e6067 = coat_refl;
+                                        let _e6068 = p_cube;
+                                        let _e6069 = coat_env_scale;
+                                        local_167 = (_e6067 * (_e6068 / max(_e6069, 0.05f)));
                                     } else {
-                                        let _e6065 = r;
-                                        let _e6067 = env(_e6065, 3.4f);
-                                        let _e6068 = frame;
-                                        let _e6072 = occ_refl;
-                                        let _e6074 = p_cube;
-                                        local_167 = (((_e6067 * _e6068.reflect_tint.xyz) * _e6072) * _e6074);
+                                        let _e6074 = r;
+                                        let _e6076 = env(_e6074, 3.4f);
+                                        let _e6077 = frame;
+                                        let _e6081 = occ_refl;
+                                        let _e6083 = p_cube;
+                                        local_167 = (((_e6076 * _e6077.reflect_tint.xyz) * _e6081) * _e6083);
                                     }
-                                    let _e6077 = local_167;
-                                    met_cube = _e6077;
-                                    let _e6079 = is_inst;
-                                    if _e6079 {
+                                    let _e6086 = local_167;
+                                    met_cube = _e6086;
+                                    let _e6088 = is_inst;
+                                    if _e6088 {
                                         local_168 = vec4<f32>(3f, 12f, 2f, 4f);
                                     } else {
-                                        let _e6085 = frame;
-                                        local_168 = _e6085.paint_shader_b;
+                                        let _e6094 = frame;
+                                        local_168 = _e6094.paint_shader_b;
                                     }
-                                    let _e6088 = local_168;
-                                    ps_b = _e6088;
-                                    let _e6090 = ps_b;
-                                    s2_gain = clamp((_e6090.x / 7f), 0.25f, 2.2f);
+                                    let _e6097 = local_168;
+                                    ps_b = _e6097;
                                     let _e6099 = ps_b;
-                                    s2_alpha = clamp((sqrt((2f / max((_e6099.y + 2f), 3f))) * 0.52f), 0.14f, 0.45f);
-                                    let _e6113 = nh_3;
-                                    let _e6114 = s2_alpha;
-                                    let _e6115 = ggx_d(_e6113, _e6114);
-                                    let _e6119 = s2_gain;
-                                    lobe_mid = ((f32(_e6115) * 0.15f) * _e6119);
-                                    let _e6124 = is_inst;
-                                    if !((kMobileFast && _e6124)) {
+                                    s2_gain = clamp((_e6099.x / 7f), 0.25f, 2.2f);
+                                    let _e6108 = ps_b;
+                                    s2_alpha = clamp((sqrt((2f / max((_e6108.y + 2f), 3f))) * 0.52f), 0.14f, 0.45f);
+                                    let _e6122 = nh_3;
+                                    let _e6123 = s2_alpha;
+                                    let _e6124 = ggx_d(_e6122, _e6123);
+                                    let _e6128 = s2_gain;
+                                    lobe_mid = ((f32(_e6124) * 0.15f) * _e6128);
+                                    let _e6133 = is_inst;
+                                    if !((kMobileFast && _e6133)) {
                                         {
-                                            let _e6127 = ps_b;
-                                            s3_gain = clamp((_e6127.z / 6f), 0.25f, 2.2f);
                                             let _e6136 = ps_b;
-                                            s3_alpha = clamp((sqrt((2f / max((_e6136.w + 2f), 3f))) * 0.82f), 0.28f, 0.72f);
-                                            let _e6150 = nh_3;
-                                            let _e6151 = s3_alpha;
-                                            let _e6152 = ggx_d(_e6150, _e6151);
-                                            let _e6156 = s3_gain;
-                                            lobe_broad = ((f32(_e6152) * 0.24f) * _e6156);
+                                            s3_gain = clamp((_e6136.z / 6f), 0.25f, 2.2f);
+                                            let _e6145 = ps_b;
+                                            s3_alpha = clamp((sqrt((2f / max((_e6145.w + 2f), 3f))) * 0.82f), 0.28f, 0.72f);
+                                            let _e6159 = nh_3;
+                                            let _e6160 = s3_alpha;
+                                            let _e6161 = ggx_d(_e6159, _e6160);
+                                            let _e6165 = s3_gain;
+                                            lobe_broad = ((f32(_e6161) * 0.24f) * _e6165);
                                         }
                                     }
-                                    let _e6158 = base;
-                                    flake_tint = mix(_e6158, vec3(0.95f), vec3(0.35f));
-                                    let _e6165 = basecoat;
-                                    let _e6166 = base;
-                                    let _e6167 = met_cube;
-                                    let _e6171 = paint_metallic;
-                                    let _e6173 = base_atten_ibl;
-                                    basecoat = (_e6165 + ((((_e6166 * _e6167) * 0.36f) * _e6171) * _e6173));
-                                    let _e6176 = basecoat;
-                                    let _e6177 = base;
-                                    let _e6178 = direct_col;
-                                    let _e6180 = lobe_mid;
-                                    let _e6181 = lobe_broad;
-                                    let _e6184 = ndl;
-                                    let _e6186 = lit_2;
-                                    let _e6188 = paint_metallic;
-                                    let _e6190 = base_atten_direct;
-                                    basecoat = (_e6176 + ((((((_e6177 * _e6178) * (_e6180 + _e6181)) * _e6184) * _e6186) * _e6188) * _e6190));
-                                    let _e6197 = is_inst;
-                                    let _e6200 = flake_boost;
-                                    if ((((kEnableCarDetail && !(kEnvProbe)) && !(kMobileFast)) && !(_e6197)) && (_e6200 > 0.01f)) {
+                                    let _e6167 = base;
+                                    flake_tint = mix(_e6167, vec3(0.95f), vec3(0.35f));
+                                    let _e6174 = basecoat;
+                                    let _e6175 = base;
+                                    let _e6176 = met_cube;
+                                    let _e6179 = paint_drive_atten;
+                                    let _e6182 = paint_metallic;
+                                    let _e6184 = base_atten_ibl;
+                                    basecoat = (_e6174 + ((((_e6175 * _e6176) * (0.36f * _e6179)) * _e6182) * _e6184));
+                                    let _e6187 = basecoat;
+                                    let _e6188 = base;
+                                    let _e6189 = direct_col;
+                                    let _e6191 = lobe_mid;
+                                    let _e6192 = lobe_broad;
+                                    let _e6195 = ndl;
+                                    let _e6197 = lit_2;
+                                    let _e6199 = paint_metallic;
+                                    let _e6201 = base_atten_direct;
+                                    basecoat = (_e6187 + ((((((_e6188 * _e6189) * (_e6191 + _e6192)) * _e6195) * _e6197) * _e6199) * _e6201));
+                                    let _e6208 = is_inst;
+                                    let _e6211 = flake_boost;
+                                    if ((((kEnableCarDetail && !(kEnvProbe)) && !(kMobileFast)) && !(_e6208)) && (_e6211 > 0.01f)) {
                                         {
-                                            let _e6204 = v_local_pos_1;
-                                            let _e6205 = n_6;
-                                            let _e6206 = h_6;
-                                            let _e6207 = T_frame;
-                                            let _e6208 = B_frame;
-                                            let _e6210 = frame;
-                                            let _e6213 = eval_multiscale_flake(_e6204, _e6205, _e6206, _e6207, _e6208, 220f, _e6210.phase_b_params.x);
-                                            glint = _e6213;
-                                            let _e6215 = basecoat;
-                                            let _e6216 = flake_tint;
-                                            let _e6217 = direct_col;
-                                            let _e6219 = glint;
-                                            let _e6221 = flake_boost;
-                                            let _e6223 = ndl;
-                                            let _e6225 = lit_2;
-                                            let _e6227 = paint_metallic;
-                                            let _e6229 = base_atten_direct;
-                                            basecoat = (_e6215 + (((((((_e6216 * _e6217) * _e6219) * _e6221) * _e6223) * _e6225) * _e6227) * _e6229));
+                                            let _e6215 = v_local_pos_1;
+                                            let _e6216 = n_6;
+                                            let _e6217 = h_6;
+                                            let _e6218 = T_frame;
+                                            let _e6219 = B_frame;
+                                            let _e6221 = frame;
+                                            let _e6224 = eval_multiscale_flake(_e6215, _e6216, _e6217, _e6218, _e6219, 220f, _e6221.phase_b_params.x);
+                                            glint = _e6224;
+                                            let _e6226 = basecoat;
+                                            let _e6227 = flake_tint;
+                                            let _e6228 = direct_col;
+                                            let _e6230 = glint;
+                                            let _e6232 = flake_boost;
+                                            let _e6234 = ndl;
+                                            let _e6236 = lit_2;
+                                            let _e6238 = paint_metallic;
+                                            let _e6240 = base_atten_direct;
+                                            basecoat = (_e6226 + (((((((_e6227 * _e6228) * _e6230) * _e6232) * _e6234) * _e6236) * _e6238) * _e6240));
                                         }
                                     }
                                 }
                             }
-                            let _e6232 = basecoat;
-                            let _e6233 = F_coat_v;
-                            let _e6234 = coat_refl;
-                            let _e6237 = coat_spec;
-                            let _e6239 = emissive;
-                            colour_2 = (((_e6232 + (_e6233 * _e6234)) + _e6237) + _e6239);
+                            let _e6243 = basecoat;
+                            let _e6244 = F_coat_v;
+                            let _e6245 = coat_refl;
+                            let _e6248 = coat_spec;
+                            let _e6250 = emissive;
+                            colour_2 = (((_e6243 + (_e6244 * _e6245)) + _e6248) + _e6250);
                         }
                     } else {
-                        let _e6241 = kAllowOpaqueMats;
-                        let _e6242 = kIsInstPass;
-                        let _e6246 = klass;
-                        let _e6249 = submat;
-                        let _e6252 = submat;
-                        if (((_e6241 && !((kMobileFast && _e6242))) && (_e6246 == kRim)) && ((_e6249 == 3u) || (_e6252 == 13u))) {
+                        let _e6252 = kAllowOpaqueMats;
+                        let _e6253 = kIsInstPass;
+                        let _e6257 = klass;
+                        let _e6260 = submat;
+                        let _e6263 = submat;
+                        if (((_e6252 && !((kMobileFast && _e6253))) && (_e6257 == kRim)) && ((_e6260 == 3u) || (_e6263 == 13u))) {
                             {
-                                let _e6257 = v_hub_radial_1;
-                                let _e6258 = n_6;
-                                let _e6259 = v_hub_radial_1;
-                                let _e6260 = n_6;
-                                rad_v = (_e6257 - (_e6258 * dot(_e6259, _e6260)));
-                                let _e6265 = rad_v;
-                                rlen = length(_e6265);
-                                let _e6268 = rlen;
-                                if (_e6268 > 0.0001f) {
-                                    let _e6271 = rad_v;
-                                    let _e6272 = rlen;
-                                    local_169 = (_e6271 / vec3(_e6272));
+                                let _e6268 = v_hub_radial_1;
+                                let _e6269 = n_6;
+                                let _e6270 = v_hub_radial_1;
+                                let _e6271 = n_6;
+                                rad_v = (_e6268 - (_e6269 * dot(_e6270, _e6271)));
+                                let _e6276 = rad_v;
+                                rlen = length(_e6276);
+                                let _e6279 = rlen;
+                                if (_e6279 > 0.0001f) {
+                                    let _e6282 = rad_v;
+                                    let _e6283 = rlen;
+                                    local_169 = (_e6282 / vec3(_e6283));
                                 } else {
-                                    let _e6275 = T_frame;
-                                    local_169 = _e6275;
+                                    let _e6286 = T_frame;
+                                    local_169 = _e6286;
                                 }
-                                let _e6277 = local_169;
-                                R_axis = _e6277;
-                                let _e6279 = n_6;
-                                let _e6280 = R_axis;
-                                T_axis = normalize(cross(_e6279, _e6280));
-                                let _e6284 = n_6;
-                                let _e6285 = h_6;
-                                let _e6286 = T_axis;
-                                let _e6287 = R_axis;
-                                let _e6290 = aniso_ggx_d(_e6284, _e6285, _e6286, _e6287, 0.09f, 0.45f);
-                                d_aniso = _e6290;
-                                let _e6294 = base;
-                                let _e6297 = metal;
-                                rotor_f0_ = mix(vec3(0.04f), (_e6294 * 1.15f), vec3(_e6297));
-                                let _e6302 = nv;
-                                omv_rot = (1f - _e6302);
-                                let _e6305 = omv_rot;
-                                let _e6306 = omv_rot;
-                                omv_rot2_ = (_e6305 * _e6306);
-                                let _e6309 = rotor_f0_;
-                                let _e6312 = rotor_f0_;
-                                let _e6314 = omv_rot2_;
-                                let _e6315 = omv_rot2_;
+                                let _e6288 = local_169;
+                                R_axis = _e6288;
+                                let _e6290 = n_6;
+                                let _e6291 = R_axis;
+                                T_axis = normalize(cross(_e6290, _e6291));
+                                let _e6295 = n_6;
+                                let _e6296 = h_6;
+                                let _e6297 = T_axis;
+                                let _e6298 = R_axis;
+                                let _e6301 = aniso_ggx_d(_e6295, _e6296, _e6297, _e6298, 0.09f, 0.45f);
+                                d_aniso = _e6301;
+                                let _e6305 = base;
+                                let _e6308 = metal;
+                                rotor_f0_ = mix(vec3(0.04f), (_e6305 * 1.15f), vec3(_e6308));
+                                let _e6313 = nv;
+                                omv_rot = (1f - _e6313);
+                                let _e6316 = omv_rot;
                                 let _e6317 = omv_rot;
-                                rotor_f = (_e6309 + ((vec3(1f) - _e6312) * ((_e6314 * _e6315) * _e6317)));
-                                let _e6322 = direct_col;
-                                let _e6323 = rotor_f;
-                                let _e6325 = d_aniso;
-                                let _e6329 = ndl;
-                                let _e6331 = lit_2;
-                                let _e6333 = dyn_spec_std;
-                                aniso_spec = (((((_e6322 * _e6323) * (_e6325 * 0.18f)) * _e6329) * _e6331) + (_e6333 * 0.45f));
-                                let _e6341 = kIsInstPass;
-                                if !(_e6341) {
+                                omv_rot2_ = (_e6316 * _e6317);
+                                let _e6320 = rotor_f0_;
+                                let _e6323 = rotor_f0_;
+                                let _e6325 = omv_rot2_;
+                                let _e6326 = omv_rot2_;
+                                let _e6328 = omv_rot;
+                                rotor_f = (_e6320 + ((vec3(1f) - _e6323) * ((_e6325 * _e6326) * _e6328)));
+                                let _e6333 = direct_col;
+                                let _e6334 = rotor_f;
+                                let _e6336 = d_aniso;
+                                let _e6340 = ndl;
+                                let _e6342 = lit_2;
+                                let _e6344 = dyn_spec_std;
+                                aniso_spec = (((((_e6333 * _e6334) * (_e6336 * 0.18f)) * _e6340) * _e6342) + (_e6344 * 0.45f));
+                                let _e6352 = kIsInstPass;
+                                if !(_e6352) {
                                     {
-                                        let _e6345 = flags;
-                                        if ((_e6345 & kFlagInstanced) == 0u) {
+                                        let _e6356 = flags;
+                                        if ((_e6356 & kFlagInstanced) == 0u) {
                                             {
-                                                let _e6349 = v_local_pos_1;
-                                                disc_r = length(_e6349.yz);
-                                                let _e6353 = draw;
-                                                let _e6358 = draw;
-                                                if ((_e6353.params.w >= 0.08f) && (_e6358.params.w <= 0.3f)) {
-                                                    let _e6364 = draw;
-                                                    local_170 = _e6364.params.w;
+                                                let _e6360 = v_local_pos_1;
+                                                disc_r = length(_e6360.yz);
+                                                let _e6364 = draw;
+                                                let _e6369 = draw;
+                                                if ((_e6364.params.w >= 0.08f) && (_e6369.params.w <= 0.3f)) {
+                                                    let _e6375 = draw;
+                                                    local_170 = _e6375.params.w;
                                                 } else {
                                                     local_170 = 0.175f;
                                                 }
-                                                let _e6369 = local_170;
-                                                rotor_r = _e6369;
-                                                let _e6371 = rotor_r;
-                                                let _e6374 = rotor_r;
-                                                let _e6377 = disc_r;
-                                                let _e6380 = rotor_r;
-                                                let _e6383 = rotor_r;
-                                                let _e6386 = disc_r;
-                                                pad_ring = (smoothstep((_e6371 * 0.42f), (_e6374 * 0.64f), _e6377) * (1f - smoothstep((_e6380 * 0.94f), (_e6383 * 1.18f), _e6386)));
-                                                let _e6391 = submat;
-                                                let _e6394 = v_position_1;
-                                                is_rear_rotor = ((_e6391 == 13u) || (_e6394.z > 0.15f));
-                                                let _e6400 = frame;
-                                                let _e6403 = frame;
-                                                front_h = max(_e6400.dyn_light_meta.y, _e6403.phase_b_params.y);
-                                                let _e6408 = frame;
-                                                let _e6413 = frame;
-                                                if ((_e6408.dyn_light_meta.y > 0.0001f) || (_e6413.dyn_light_meta.z > 0.0001f)) {
-                                                    let _e6419 = frame;
-                                                    local_171 = _e6419.dyn_light_meta.z;
+                                                let _e6380 = local_170;
+                                                rotor_r = _e6380;
+                                                let _e6382 = rotor_r;
+                                                let _e6385 = rotor_r;
+                                                let _e6388 = disc_r;
+                                                let _e6391 = rotor_r;
+                                                let _e6394 = rotor_r;
+                                                let _e6397 = disc_r;
+                                                pad_ring = (smoothstep((_e6382 * 0.42f), (_e6385 * 0.64f), _e6388) * (1f - smoothstep((_e6391 * 0.94f), (_e6394 * 1.18f), _e6397)));
+                                                let _e6402 = submat;
+                                                let _e6405 = v_position_1;
+                                                is_rear_rotor = ((_e6402 == 13u) || (_e6405.z > 0.15f));
+                                                let _e6411 = frame;
+                                                let _e6414 = frame;
+                                                front_h = max(_e6411.dyn_light_meta.y, _e6414.phase_b_params.y);
+                                                let _e6419 = frame;
+                                                let _e6424 = frame;
+                                                if ((_e6419.dyn_light_meta.y > 0.0001f) || (_e6424.dyn_light_meta.z > 0.0001f)) {
+                                                    let _e6430 = frame;
+                                                    local_171 = _e6430.dyn_light_meta.z;
                                                 } else {
-                                                    let _e6422 = frame;
-                                                    local_171 = (_e6422.phase_b_params.y * 0.4286f);
+                                                    let _e6433 = frame;
+                                                    local_171 = (_e6433.phase_b_params.y * 0.4286f);
                                                 }
-                                                let _e6428 = local_171;
-                                                rear_h = _e6428;
-                                                let _e6430 = is_rear_rotor;
-                                                if _e6430 {
-                                                    let _e6431 = rear_h;
-                                                    local_172 = _e6431;
+                                                let _e6439 = local_171;
+                                                rear_h = _e6439;
+                                                let _e6441 = is_rear_rotor;
+                                                if _e6441 {
+                                                    let _e6442 = rear_h;
+                                                    local_172 = _e6442;
                                                 } else {
-                                                    let _e6432 = front_h;
-                                                    local_172 = _e6432;
+                                                    let _e6443 = front_h;
+                                                    local_172 = _e6443;
                                                 }
-                                                let _e6434 = local_172;
-                                                rotor_heat = _e6434;
-                                                let _e6435 = rotor_heat;
-                                                let _e6436 = blackbody_rotor_rgb(_e6435);
-                                                let _e6437 = pad_ring;
-                                                thermal_glow = (_e6436 * _e6437);
+                                                let _e6445 = local_172;
+                                                rotor_heat = _e6445;
+                                                let _e6446 = rotor_heat;
+                                                let _e6447 = blackbody_rotor_rgb(_e6446);
+                                                let _e6448 = pad_ring;
+                                                thermal_glow = (_e6447 * _e6448);
                                             }
                                         }
                                     }
                                 }
-                                let _e6439 = r;
-                                let _e6441 = gloss;
-                                let _e6445 = env(_e6439, ((1f - _e6441) * 6f));
-                                let _e6446 = frame;
-                                let _e6450 = occ_refl;
-                                reflection = ((_e6445 * _e6446.reflect_tint.xyz) * _e6450);
-                                let _e6453 = base;
-                                let _e6455 = metal;
-                                let _e6458 = diffuse_light;
-                                let _e6460 = rotor_f;
-                                let _e6461 = reflection;
-                                let _e6466 = aniso_spec;
-                                let _e6468 = thermal_glow;
-                                let _e6470 = emissive;
-                                colour_2 = ((((((_e6453 * (1f - _e6455)) * _e6458) + ((_e6460 * _e6461) * 0.85f)) + _e6466) + _e6468) + _e6470);
+                                let _e6450 = r;
+                                let _e6452 = gloss;
+                                let _e6456 = env(_e6450, ((1f - _e6452) * 6f));
+                                let _e6457 = frame;
+                                let _e6461 = occ_refl;
+                                reflection = ((_e6456 * _e6457.reflect_tint.xyz) * _e6461);
+                                let _e6464 = base;
+                                let _e6466 = metal;
+                                let _e6469 = diffuse_light;
+                                let _e6471 = rotor_f;
+                                let _e6472 = reflection;
+                                let _e6477 = aniso_spec;
+                                let _e6479 = thermal_glow;
+                                let _e6481 = emissive;
+                                colour_2 = ((((((_e6464 * (1f - _e6466)) * _e6469) + ((_e6471 * _e6472) * 0.85f)) + _e6477) + _e6479) + _e6481);
                             }
                         } else {
                             {
-                                let _e6473 = nv;
-                                omv_std = (1f - _e6473);
-                                let _e6476 = omv_std;
-                                let _e6477 = omv_std;
-                                omv_std2_ = (_e6476 * _e6477);
-                                let _e6480 = reflectivity;
-                                let _e6481 = gloss;
-                                let _e6482 = reflectivity;
-                                let _e6484 = reflectivity;
-                                let _e6486 = omv_std2_;
-                                let _e6487 = omv_std2_;
-                                let _e6489 = omv_std;
-                                fresnel = (_e6480 + ((max(_e6481, _e6482) - _e6484) * ((_e6486 * _e6487) * _e6489)));
-                                let _e6494 = fresnel;
-                                let _e6496 = base;
-                                let _e6499 = fresnel;
-                                let _e6502 = metal;
-                                specular_colour = mix(vec3(_e6494), (_e6496 * mix(0.5f, 1f, _e6499)), vec3(_e6502));
-                                let _e6508 = gloss;
-                                let _e6509 = gloss;
-                                env_gain = mix(0.12f, 1f, (_e6508 * _e6509));
-                                let _e6513 = klass;
-                                if (_e6513 == kInterior) {
+                                let _e6484 = nv;
+                                omv_std = (1f - _e6484);
+                                let _e6487 = omv_std;
+                                let _e6488 = omv_std;
+                                omv_std2_ = (_e6487 * _e6488);
+                                let _e6491 = reflectivity;
+                                let _e6492 = gloss;
+                                let _e6493 = reflectivity;
+                                let _e6495 = reflectivity;
+                                let _e6497 = omv_std2_;
+                                let _e6498 = omv_std2_;
+                                let _e6500 = omv_std;
+                                fresnel = (_e6491 + ((max(_e6492, _e6493) - _e6495) * ((_e6497 * _e6498) * _e6500)));
+                                let _e6505 = fresnel;
+                                let _e6507 = base;
+                                let _e6510 = fresnel;
+                                let _e6513 = metal;
+                                specular_colour = mix(vec3(_e6505), (_e6507 * mix(0.5f, 1f, _e6510)), vec3(_e6513));
+                                let _e6519 = gloss;
+                                let _e6520 = gloss;
+                                env_gain = mix(0.12f, 1f, (_e6519 * _e6520));
+                                let _e6524 = klass;
+                                if (_e6524 == kInterior) {
                                     {
-                                        let _e6515 = submat;
-                                        if (_e6515 == 23u) {
+                                        let _e6526 = submat;
+                                        if (_e6526 == 23u) {
                                             local_175 = 0f;
                                         } else {
-                                            let _e6519 = submat;
-                                            if (_e6519 == 19u) {
+                                            let _e6530 = submat;
+                                            if (_e6530 == 19u) {
                                                 local_174 = 0.18f;
                                             } else {
-                                                let _e6523 = submat;
-                                                if (_e6523 == 5u) {
+                                                let _e6534 = submat;
+                                                if (_e6534 == 5u) {
                                                     local_173 = 0.1f;
                                                 } else {
                                                     local_173 = 0.02f;
                                                 }
-                                                let _e6529 = local_173;
-                                                local_174 = _e6529;
+                                                let _e6540 = local_173;
+                                                local_174 = _e6540;
                                             }
-                                            let _e6531 = local_174;
-                                            local_175 = _e6531;
+                                            let _e6542 = local_174;
+                                            local_175 = _e6542;
                                         }
-                                        let _e6533 = local_175;
-                                        env_gain = _e6533;
+                                        let _e6544 = local_175;
+                                        env_gain = _e6544;
                                     }
                                 } else {
-                                    let _e6534 = klass;
-                                    let _e6536 = submat;
-                                    if ((_e6534 == kChrome) && (_e6536 == 24u)) {
+                                    let _e6545 = klass;
+                                    let _e6547 = submat;
+                                    if ((_e6545 == kChrome) && (_e6547 == 24u)) {
                                         {
                                             env_gain = 0.3f;
                                         }
                                     } else {
-                                        let _e6541 = is_matte_paint;
-                                        let _e6542 = kIsInstPass;
-                                        let _e6545 = flags;
-                                        if ((_e6541 && !(_e6542)) && ((_e6545 & kFlagInstanced) == 0u)) {
+                                        let _e6552 = is_matte_paint;
+                                        let _e6553 = kIsInstPass;
+                                        let _e6556 = flags;
+                                        if ((_e6552 && !(_e6553)) && ((_e6556 & kFlagInstanced) == 0u)) {
                                             {
-                                                let _e6550 = frame;
-                                                env_gain = clamp((_e6550.paint_shader_a.z * 0.35f), 0.04f, 0.35f);
+                                                let _e6561 = frame;
+                                                env_gain = clamp((_e6561.paint_shader_a.z * 0.35f), 0.04f, 0.35f);
                                             }
                                         }
                                     }
                                 }
-                                let _e6558 = env_gain;
-                                if (_e6558 > 0.01f) {
-                                    let _e6561 = r;
-                                    let _e6563 = gloss;
-                                    let _e6567 = env(_e6561, ((1f - _e6563) * 6f));
-                                    let _e6568 = frame;
-                                    let _e6572 = occ_refl;
-                                    let _e6574 = env_gain;
-                                    local_176 = (((_e6567 * _e6568.reflect_tint.xyz) * _e6572) * _e6574);
+                                let _e6569 = env_gain;
+                                if (_e6569 > 0.01f) {
+                                    let _e6572 = r;
+                                    let _e6574 = gloss;
+                                    let _e6578 = env(_e6572, ((1f - _e6574) * 6f));
+                                    let _e6579 = frame;
+                                    let _e6583 = occ_refl;
+                                    let _e6585 = env_gain;
+                                    local_176 = (((_e6578 * _e6579.reflect_tint.xyz) * _e6583) * _e6585);
                                 } else {
                                     local_176 = vec3(0f);
                                 }
-                                let _e6579 = local_176;
-                                reflection_1 = _e6579;
-                                let _e6583 = gloss;
-                                spec_exp = mix(8f, 400f, _e6583);
-                                let _e6586 = gloss;
-                                spec_gain = _e6586;
-                                let _e6588 = klass;
-                                if (_e6588 == kInterior) {
+                                let _e6590 = local_176;
+                                reflection_1 = _e6590;
+                                let _e6594 = gloss;
+                                spec_exp = mix(8f, 400f, _e6594);
+                                let _e6597 = gloss;
+                                spec_gain = _e6597;
+                                let _e6599 = klass;
+                                if (_e6599 == kInterior) {
                                     {
-                                        let _e6590 = submat;
-                                        if (_e6590 == 23u) {
+                                        let _e6601 = submat;
+                                        if (_e6601 == 23u) {
                                             {
                                                 spec_gain = 0f;
                                             }
                                         } else {
-                                            let _e6594 = submat;
-                                            let _e6597 = submat;
-                                            if ((_e6594 == 5u) || (_e6597 == 19u)) {
+                                            let _e6605 = submat;
+                                            let _e6608 = submat;
+                                            if ((_e6605 == 5u) || (_e6608 == 19u)) {
                                                 {
-                                                    let _e6603 = gloss;
-                                                    spec_exp = mix(16f, 120f, _e6603);
+                                                    let _e6614 = gloss;
+                                                    spec_exp = mix(16f, 120f, _e6614);
                                                 }
                                             } else {
                                                 {
@@ -6729,91 +6735,91 @@ fn main_1() {
                                         }
                                     }
                                 } else {
-                                    let _e6607 = is_matte_paint;
-                                    let _e6608 = kIsInstPass;
-                                    let _e6611 = flags;
-                                    if ((_e6607 && !(_e6608)) && ((_e6611 & kFlagInstanced) == 0u)) {
+                                    let _e6618 = is_matte_paint;
+                                    let _e6619 = kIsInstPass;
+                                    let _e6622 = flags;
+                                    if ((_e6618 && !(_e6619)) && ((_e6622 & kFlagInstanced) == 0u)) {
                                         {
-                                            let _e6616 = frame;
-                                            spec_exp = clamp(_e6616.paint_shader_b.y, 4f, 64f);
-                                            let _e6622 = frame;
-                                            spec_gain = clamp((_e6622.paint_shader_b.x * 0.14f), 0.08f, 0.48f);
+                                            let _e6627 = frame;
+                                            spec_exp = clamp(_e6627.paint_shader_b.y, 4f, 64f);
+                                            let _e6633 = frame;
+                                            spec_gain = clamp((_e6633.paint_shader_b.x * 0.14f), 0.08f, 0.48f);
                                         }
                                     }
                                 }
-                                let _e6630 = nh_3;
-                                let _e6631 = spec_exp;
-                                let _e6632 = safe_spec_pow(_e6630, _e6631);
-                                spec_pow_v = f32(_e6632);
-                                let _e6635 = frame;
-                                if (kDriveMode || (_e6635.drive.w > 0.5f)) {
-                                    let _e6641 = direct_col;
-                                    let _e6642 = spec_pow_v;
-                                    let _e6644 = spec_exp;
-                                    let _e6652 = ndl;
-                                    let _e6654 = lit_2;
-                                    let _e6656 = spec_gain;
-                                    let _e6658 = dyn_spec_std;
-                                    let _e6659 = klass;
-                                    if (_e6659 == kInterior) {
-                                        let _e6661 = spec_gain;
-                                        local_177 = _e6661;
+                                let _e6641 = nh_3;
+                                let _e6642 = spec_exp;
+                                let _e6643 = safe_spec_pow(_e6641, _e6642);
+                                spec_pow_v = f32(_e6643);
+                                let _e6646 = frame;
+                                if (kDriveMode || (_e6646.drive.w > 0.5f)) {
+                                    let _e6652 = direct_col;
+                                    let _e6653 = spec_pow_v;
+                                    let _e6655 = spec_exp;
+                                    let _e6663 = ndl;
+                                    let _e6665 = lit_2;
+                                    let _e6667 = spec_gain;
+                                    let _e6669 = dyn_spec_std;
+                                    let _e6670 = klass;
+                                    if (_e6670 == kInterior) {
+                                        let _e6672 = spec_gain;
+                                        local_177 = _e6672;
                                     } else {
                                         local_177 = 1f;
                                     }
-                                    let _e6664 = local_177;
-                                    local_178 = ((((((_e6641 * _e6642) * min(((_e6644 + 8f) * 0.04f), 12f)) * _e6652) * _e6654) * _e6656) + (_e6658 * _e6664));
+                                    let _e6675 = local_177;
+                                    local_178 = ((((((_e6652 * _e6653) * min(((_e6655 + 8f) * 0.04f), 12f)) * _e6663) * _e6665) * _e6667) + (_e6669 * _e6675));
                                 } else {
-                                    let _e6667 = spec_pow_v;
-                                    let _e6668 = direct_col;
-                                    let _e6670 = spec_gain;
-                                    local_178 = ((_e6667 * _e6668) * _e6670);
+                                    let _e6678 = spec_pow_v;
+                                    let _e6679 = direct_col;
+                                    let _e6681 = spec_gain;
+                                    local_178 = ((_e6678 * _e6679) * _e6681);
                                 }
-                                let _e6673 = local_178;
-                                highlight = _e6673;
-                                let _e6675 = base;
-                                let _e6677 = metal;
-                                let _e6680 = diffuse_scale;
-                                let _e6682 = diffuse_light;
-                                let _e6684 = specular_colour;
-                                let _e6685 = reflection_1;
-                                let _e6686 = highlight;
-                                let _e6690 = emissive;
-                                colour_2 = (((((_e6675 * (1f - _e6677)) * _e6680) * _e6682) + (_e6684 * (_e6685 + _e6686))) + _e6690);
-                                let _e6692 = kAllowOpaqueMats;
-                                let _e6693 = kIsInstPass;
-                                let _e6697 = klass;
-                                if ((_e6692 && !((kMobileFast && _e6693))) && (_e6697 == kTyre)) {
+                                let _e6684 = local_178;
+                                highlight = _e6684;
+                                let _e6686 = base;
+                                let _e6688 = metal;
+                                let _e6691 = diffuse_scale;
+                                let _e6693 = diffuse_light;
+                                let _e6695 = specular_colour;
+                                let _e6696 = reflection_1;
+                                let _e6697 = highlight;
+                                let _e6701 = emissive;
+                                colour_2 = (((((_e6686 * (1f - _e6688)) * _e6691) * _e6693) + (_e6695 * (_e6696 + _e6697))) + _e6701);
+                                let _e6703 = kAllowOpaqueMats;
+                                let _e6704 = kIsInstPass;
+                                let _e6708 = klass;
+                                if ((_e6703 && !((kMobileFast && _e6704))) && (_e6708 == kTyre)) {
                                     {
-                                        let _e6700 = nh_3;
-                                        let _e6701 = nh_3;
-                                        nh2_ = (_e6700 * _e6701);
-                                        let _e6704 = nh2_;
-                                        let _e6705 = nh2_;
-                                        let _e6707 = nh_3;
-                                        let _e6711 = ndl;
-                                        let _e6713 = lit_2;
-                                        rubber_spec = (((((_e6704 * _e6705) * _e6707) * 0.16f) * _e6711) * _e6713);
-                                        let _e6716 = omv_std2_;
-                                        let _e6717 = omv_std;
-                                        rubber_rim = ((_e6716 * _e6717) * 0.06f);
+                                        let _e6711 = nh_3;
+                                        let _e6712 = nh_3;
+                                        nh2_ = (_e6711 * _e6712);
+                                        let _e6715 = nh2_;
+                                        let _e6716 = nh2_;
+                                        let _e6718 = nh_3;
+                                        let _e6722 = ndl;
+                                        let _e6724 = lit_2;
+                                        rubber_spec = (((((_e6715 * _e6716) * _e6718) * 0.16f) * _e6722) * _e6724);
+                                        let _e6727 = omv_std2_;
+                                        let _e6728 = omv_std;
+                                        rubber_rim = ((_e6727 * _e6728) * 0.06f);
                                         if kMobileFast {
-                                            let _e6722 = diffuse_light;
-                                            local_179 = _e6722;
+                                            let _e6733 = diffuse_light;
+                                            local_179 = _e6733;
                                         } else {
-                                            let _e6723 = n_6;
-                                            let _e6725 = env(_e6723, 5f);
-                                            local_179 = _e6725;
+                                            let _e6734 = n_6;
+                                            let _e6736 = env(_e6734, 5f);
+                                            local_179 = _e6736;
                                         }
-                                        let _e6727 = local_179;
-                                        tyre_env = _e6727;
-                                        let _e6729 = colour_2;
-                                        let _e6730 = direct_col;
-                                        let _e6731 = rubber_spec;
-                                        let _e6733 = tyre_env;
-                                        let _e6734 = rubber_rim;
-                                        let _e6736 = occlusion;
-                                        colour_2 = (_e6729 + ((_e6730 * _e6731) + ((_e6733 * _e6734) * _e6736)));
+                                        let _e6738 = local_179;
+                                        tyre_env = _e6738;
+                                        let _e6740 = colour_2;
+                                        let _e6741 = direct_col;
+                                        let _e6742 = rubber_spec;
+                                        let _e6744 = tyre_env;
+                                        let _e6745 = rubber_rim;
+                                        let _e6747 = occlusion;
+                                        colour_2 = (_e6740 + ((_e6741 * _e6742) + ((_e6744 * _e6745) * _e6747)));
                                     }
                                 }
                             }
@@ -6821,107 +6827,107 @@ fn main_1() {
                     }
                 }
             }
-            let _e6740 = frame;
-            let _e6748 = flags;
-            if ((kDriveMode || (_e6740.drive.w > 0.5f)) && ((kCarPassMode != 0i) || ((_e6748 & kFlagMirror) == 0u))) {
+            let _e6751 = frame;
+            let _e6759 = flags;
+            if ((kDriveMode || (_e6751.drive.w > 0.5f)) && ((kCarPassMode != 0i) || ((_e6759 & kFlagMirror) == 0u))) {
                 {
-                    let _e6754 = kIsGlassAdd;
-                    let _e6755 = klass;
-                    let _e6757 = flags;
-                    let _e6762 = submat;
-                    is_add_pass = (_e6754 || (((_e6755 == kGlass) && ((_e6757 & kFlagCover) != 0u)) && (_e6762 == 8u)));
-                    let _e6768 = is_add_pass;
-                    let _e6770 = klass;
-                    let _e6772 = is_fading_spoke;
-                    if (!(_e6768) && ((_e6770 == kGlass) || _e6772)) {
-                        let _e6775 = alpha_2;
-                        local_180 = _e6775;
+                    let _e6765 = kIsGlassAdd;
+                    let _e6766 = klass;
+                    let _e6768 = flags;
+                    let _e6773 = submat;
+                    is_add_pass = (_e6765 || (((_e6766 == kGlass) && ((_e6768 & kFlagCover) != 0u)) && (_e6773 == 8u)));
+                    let _e6779 = is_add_pass;
+                    let _e6781 = klass;
+                    let _e6783 = is_fading_spoke;
+                    if (!(_e6779) && ((_e6781 == kGlass) || _e6783)) {
+                        let _e6786 = alpha_2;
+                        local_180 = _e6786;
                     } else {
                         local_180 = 1f;
                     }
-                    let _e6778 = local_180;
-                    haze_alpha = _e6778;
-                    let _e6780 = colour_2;
-                    let _e6781 = eye_dist;
-                    let _e6782 = view;
-                    let _e6784 = up_3;
-                    let _e6785 = key;
-                    let _e6786 = haze_alpha;
-                    let _e6787 = is_add_pass;
-                    let _e6788 = apply_car_haze_dir(_e6780, _e6781, -(_e6782), _e6784, _e6785, _e6786, _e6787);
-                    colour_2 = _e6788;
+                    let _e6789 = local_180;
+                    haze_alpha = _e6789;
+                    let _e6791 = colour_2;
+                    let _e6792 = eye_dist;
+                    let _e6793 = view;
+                    let _e6795 = up_3;
+                    let _e6796 = key;
+                    let _e6797 = haze_alpha;
+                    let _e6798 = is_add_pass;
+                    let _e6799 = apply_car_haze_dir(_e6791, _e6792, -(_e6793), _e6795, _e6796, _e6797, _e6798);
+                    colour_2 = _e6799;
                 }
             }
-            let _e6789 = colour_2;
-            let _e6790 = frame;
-            colour_2 = (_e6789 * _e6790.options.x);
-            let _e6794 = alpha_2;
-            out_a = _e6794;
-            let _e6798 = kIsGlassAdd;
-            let _e6800 = flags;
-            let _e6804 = is_fading_spoke;
-            let _e6806 = klass;
-            let _e6808 = submat;
-            if (!(_e6798) && ((((_e6800 & kFlagBlurRim) != 0u) || _e6804) || ((_e6806 == kGlass) && (_e6808 == 6u)))) {
+            let _e6800 = colour_2;
+            let _e6801 = frame;
+            colour_2 = (_e6800 * _e6801.options.x);
+            let _e6805 = alpha_2;
+            out_a = _e6805;
+            let _e6809 = kIsGlassAdd;
+            let _e6811 = flags;
+            let _e6815 = is_fading_spoke;
+            let _e6817 = klass;
+            let _e6819 = submat;
+            if (!(_e6809) && ((((_e6811 & kFlagBlurRim) != 0u) || _e6815) || ((_e6817 == kGlass) && (_e6819 == 6u)))) {
                 {
                     post_premul = true;
-                    let _e6815 = alpha_2;
-                    out_a = _e6815;
+                    let _e6826 = alpha_2;
+                    out_a = _e6826;
                 }
             } else {
-                let _e6817 = kAllowOpaqueMats;
-                let _e6819 = klass;
-                let _e6822 = flags;
-                let _e6829 = flags;
-                if (((((kLinearOut && kEnableSsr) && _e6817) && (_e6819 != kGlass)) && ((_e6822 & kFlagCutout) == 0u)) && ((kCarPassMode != 0i) || ((_e6829 & kFlagMirror) == 0u))) {
+                let _e6828 = kAllowOpaqueMats;
+                let _e6830 = klass;
+                let _e6833 = flags;
+                let _e6840 = flags;
+                if (((((kLinearOut && kEnableSsr) && _e6828) && (_e6830 != kGlass)) && ((_e6833 & kFlagCutout) == 0u)) && ((kCarPassMode != 0i) || ((_e6840 & kFlagMirror) == 0u))) {
                     {
-                        let _e6835 = is_clearcoat;
-                        if _e6835 {
+                        let _e6846 = is_clearcoat;
+                        if _e6846 {
                             {
-                                let _e6836 = is_factory_matte;
-                                if _e6836 {
+                                let _e6847 = is_factory_matte;
+                                if _e6847 {
                                     local_181 = 0f;
                                 } else {
-                                    let _e6839 = coat_mask;
-                                    local_181 = clamp((0.52f * _e6839), 0f, 0.58f);
+                                    let _e6850 = coat_mask;
+                                    local_181 = clamp((0.52f * _e6850), 0f, 0.58f);
                                 }
-                                let _e6845 = local_181;
-                                out_a = _e6845;
+                                let _e6856 = local_181;
+                                out_a = _e6856;
                             }
                         } else {
-                            let _e6846 = klass;
-                            let _e6848 = submat;
-                            if ((_e6846 == kChrome) && (_e6848 != 24u)) {
+                            let _e6857 = klass;
+                            let _e6859 = submat;
+                            if ((_e6857 == kChrome) && (_e6859 != 24u)) {
                                 {
                                     out_a = 0.95f;
                                 }
                             } else {
-                                let _e6853 = klass;
-                                let _e6855 = submat;
-                                if ((_e6853 == kOpaque) && (_e6855 == 26u)) {
+                                let _e6864 = klass;
+                                let _e6866 = submat;
+                                if ((_e6864 == kOpaque) && (_e6866 == 26u)) {
                                     {
                                         out_a = 0.7f;
                                     }
                                 } else {
-                                    let _e6860 = klass;
-                                    if (_e6860 == kRim) {
+                                    let _e6871 = klass;
+                                    if (_e6871 == kRim) {
                                         {
-                                            let _e6862 = submat;
-                                            if (_e6862 == 1u) {
+                                            let _e6873 = submat;
+                                            if (_e6873 == 1u) {
                                                 local_183 = 0.85f;
                                             } else {
-                                                let _e6866 = submat;
-                                                let _e6869 = submat;
-                                                if ((_e6866 == 2u) || (_e6869 == 14u)) {
+                                                let _e6877 = submat;
+                                                let _e6880 = submat;
+                                                if ((_e6877 == 2u) || (_e6880 == 14u)) {
                                                     local_182 = 0f;
                                                 } else {
                                                     local_182 = 0.45f;
                                                 }
-                                                let _e6876 = local_182;
-                                                local_183 = _e6876;
+                                                let _e6887 = local_182;
+                                                local_183 = _e6887;
                                             }
-                                            let _e6878 = local_183;
-                                            out_a = _e6878;
+                                            let _e6889 = local_183;
+                                            out_a = _e6889;
                                         }
                                     } else {
                                         {
@@ -6934,18 +6940,18 @@ fn main_1() {
                     }
                 }
             }
-            let _e6880 = colour_2;
-            let _e6881 = out_rgb(_e6880);
-            encoded_rgb = _e6881;
-            let _e6883 = post_premul;
-            if _e6883 {
-                let _e6884 = encoded_rgb;
-                let _e6885 = out_a;
-                encoded_rgb = (_e6884 * _e6885);
+            let _e6891 = colour_2;
+            let _e6892 = out_rgb(_e6891);
+            encoded_rgb = _e6892;
+            let _e6894 = post_premul;
+            if _e6894 {
+                let _e6895 = encoded_rgb;
+                let _e6896 = out_a;
+                encoded_rgb = (_e6895 * _e6896);
             }
-            let _e6887 = encoded_rgb;
-            let _e6888 = out_a;
-            out_color = vec4<f32>(_e6887.x, _e6887.y, _e6887.z, _e6888);
+            let _e6898 = encoded_rgb;
+            let _e6899 = out_a;
+            out_color = vec4<f32>(_e6898.x, _e6898.y, _e6898.z, _e6899);
             return;
         }
     }

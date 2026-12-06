@@ -55,6 +55,15 @@ bool write_ui_alpha_mask_gpu(Renderer& renderer, const std::filesystem::path& pa
 // async SFX bank decoding to finish before lockstep frame 0.
 void prepare_fh1test_audio_mix(DriveSession& session, bool script_has_audio_capture);
 
+// Pre-warms offline audio rendering into a discarded scratch buffer for `frames`
+// 60 Hz ticks (default 30 frames = 0.5 s) right before `audiocapture` begins so
+// the granular engine synth and MasterRmsStage RMS follower are settled at t=0.
+void prewarm_fh1test_audio(DriveSession& session, int frames = 30);
+
+// Advances one 120 Hz offline audio capture substep when `audio_capture_remaining_s > 0`.
+void step_fh1test_audio_capture(DriveSession& session, bool script_has_audio_capture,
+                                double& audio_capture_remaining_s);
+
 // Updates free-roam world trigger/marker projection, minimap, pause map overlay,
 // and HUD on `session` before an offscreen capture using deterministic `sim_t_s`,
 // and populates `out_ui` + `out_text_nodes` for `.ui.json` and `.mask.png` export.

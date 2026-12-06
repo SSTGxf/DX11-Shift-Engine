@@ -748,6 +748,7 @@ void DriveSession::run_fh1test_lockstep() {
     }
 
     if (!wait_active && script.has_audio_capture && script_frame == script.audio_capture_frame) {
+      prewarm_fh1test_audio(*this, 30);
       audio_capture_remaining_s = 8.0;
     }
 
@@ -839,21 +840,7 @@ void DriveSession::run_fh1test_lockstep() {
         app.status = 1;
         break;
       }
-      if (audio_capture_remaining_s > 0.0 && app.audio_host.has_audio()) {
-        if (app.audio_mix || script.has_audio_capture) {
-          audio::VehicleAudioState vst{};
-          fill_focus_audio_state(vehicle, sound_inputs(audio_view()), host.collision, app.audio_host, vst);
-          vst.cockpit_view = (audio_view() == audio::View::kCockpit);
-          app.audio_host.update_vehicle(vst, app.race != nullptr, false, false, 0);
-          const drive::Vec3 vp = vehicle.position(), vf = drive::rotate(vehicle.orientation(), {0.0, 0.0, 1.0});
-          app.audio_host.update_world_acoustics(float(vp.x), float(vp.y), float(vp.z), float(std::atan2(vf.x, vf.z)));
-        }
-        const int frames = int(std::lround(kAudioRate * drive::Vehicle::kStep));
-        const size_t at = audio_track.size();
-        audio_track.resize(at + 2 * size_t(frames), 0.0f);
-        app.audio_host.render_offline(sound_inputs(audio_view()), audio_track.data() + at, frames);
-        audio_capture_remaining_s = std::max(0.0, audio_capture_remaining_s - drive::Vehicle::kStep);
-      }
+      step_fh1test_audio_capture(*this, script.has_audio_capture, audio_capture_remaining_s);
     }
     if (app.status != 0) break;
 

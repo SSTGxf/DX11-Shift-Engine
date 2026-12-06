@@ -1,6 +1,4 @@
-// The scene-driven pause map's session glue (docs/UI_SCENE_SCREENS.md, "The
-// map"): the free cursor and zoom, the icon under the cursor and its popup,
-// the help bar, the FILTER popup and fast travel with its dialogs.
+// The scene-driven pause map's session glue (docs/UI_SCENE_SCREENS.md).
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -26,6 +24,25 @@ double now_s() { return double(SDL_GetTicks()) / 1000.0; }
 double g_map_sim_age = 0.0;
 double map_elapsed(double opened) {
   return std::max(g_map_sim_age, std::max(0.0, now_s() - opened));
+}
+
+// Clamps (cx, cz) so the free cursor travel box stays inside colorado.nav's
+// cursor_area bounds (matching retail edge framing) and authored map art.
+void clamp_map_camera(const MapView& mv, int w, int h, double zoom, double& cx, double& cz) {
+  if (w > 64 && h > 64) {
+    double ca_w = -1e9, ca_e = 1e9, ca_s = -1e9, ca_n = 1e9;
+    mv.clamp_camera(w, h, 100.0, ca_w, ca_s);
+    mv.clamp_camera(w, h, 100.0, ca_e, ca_n);
+    const SceneFrame fr = SceneScreen::frame(float(w), float(h));
+    const double px_m = double(fr.s) * mv.map_scale(w, h, zoom);
+    const double min_x = ca_w + double(MapCursor::kCx - MapCursor::kMinX) * px_m;
+    const double max_x = ca_e - double(MapCursor::kMaxX - MapCursor::kCx) * px_m;
+    const double min_z = ca_s + double(MapCursor::kMaxY - MapCursor::kCy) * px_m;
+    const double max_z = ca_n - double(MapCursor::kCy - MapCursor::kMinY) * px_m;
+    cx = (min_x <= max_x) ? std::clamp(cx, min_x, max_x) : 0.5 * (ca_w + ca_e);
+    cz = (min_z <= max_z) ? std::clamp(cz, min_z, max_z) : 0.5 * (ca_s + ca_n);
+  }
+  mv.clamp_camera(w, h, zoom, cx, cz);
 }
 
 const freeroam::FastTravelTunables& tunables(const DriveApp& app) {
@@ -83,11 +100,11 @@ void DriveSession::map_cursor_world() {
 }
 
 void DriveSession::map_screen_open() {
-  // Open at retail Zoom_Default (~1.23x wider than base_zoom=2.0) on normal maps.
+  // Open at retail Zoom_Default (~1.247x wider than base_zoom=2.0) on normal maps.
   const bool ftc_locked = app.campaign.ftc_active() && app.campaign.ftc().map_locked();
   if (!ftc_locked && map_w > 64 && map_h > 64) {
-    map_zoom = std::max(app.map_view.min_zoom(map_w, map_h), map_zoom / 1.23);
-    app.map_view.clamp_camera(map_w, map_h, map_zoom, map_cx, map_cz);
+    map_zoom = std::max(app.map_view.min_zoom(map_w, map_h), map_zoom / 1.247);
+    clamp_map_camera(app.map_view, map_w, map_h, map_zoom, map_cx, map_cz);
     map_cam.reset(map_cx, map_cz, map_zoom);
   }
   map_cursor.reset();
@@ -172,7 +189,7 @@ void DriveSession::map_screen_step(double dt, float sx, float sy, float zoom_axi
       const double mpp = app.map_view.map_scale(map_w, map_h, map_zoom);
       const double px_m = double(f.s) * mpp;
       double ncx = map_cx + scroll[0] * px_m, ncz = map_cz - scroll[1] * px_m;
-      app.map_view.clamp_camera(map_w, map_h, map_zoom, ncx, ncz);
+      clamp_map_camera(app.map_view, map_w, map_h, map_zoom, ncx, ncz);
       // What the view could not take moves the cursor on to the edge.
       map_cursor.absorb(scroll[0] - float((ncx - map_cx) / px_m), scroll[1] + float((ncz - map_cz) / px_m));
       if (ncx != map_cx || ncz != map_cz) {
@@ -191,7 +208,7 @@ void DriveSession::map_screen_step(double dt, float sx, float sy, float zoom_axi
       const double mpp = app.map_view.map_scale(map_w, map_h, map_zoom);
       map_cx = px - (double(f.x(map_cursor.x)) - 0.5 * map_w) * mpp;
       map_cz = pz + (double(f.y(map_cursor.y)) - 0.5 * map_h) * mpp;
-      app.map_view.clamp_camera(map_w, map_h, map_zoom, map_cx, map_cz);
+      clamp_map_camera(app.map_view, map_w, map_h, map_zoom, map_cx, map_cz);
       map_dirty = cam_changed = true;
     }
   }
@@ -272,9 +289,7 @@ bool DriveSession::map_reveal_step(double dt) {
   const mapanim::Animation& a = *map_reveal_anim;
   const double t0 = map_reveal_t;
   map_reveal_t += std::min(dt, double(mapanim::kMaxStep));
-  // The title's blend: the camera from the player's view to the animation's
-  // (posX, posY) by alpha, and the distance from the player's to scaleY's
-  // share of Map_Distance_Min..Max, the zoom following the distance.
+  // Blend camera towards animation target (posX, posY) and scaleY distance.
   const mapanim::CameraMove m = mapanim::camera_at(a, float(map_reveal_t));
   if (m.has_target) {
     map_cx = map_reveal_cx + (m.x - map_reveal_cx) * m.weight;
@@ -285,7 +300,7 @@ bool DriveSession::map_reveal_step(double dt) {
     const double d = d_user + (mapanim::map_distance(m.zoom) - d_user) * m.weight;
     map_zoom = map_base_zoom * kOpeningDistance / std::max(1.0, d);
   }
-  if (map_w > 64 && map_h > 64) app.map_view.clamp_camera(map_w, map_h, map_zoom, map_cx, map_cz);
+  if (map_w > 64 && map_h > 64) clamp_map_camera(app.map_view, map_w, map_h, map_zoom, map_cx, map_cz);
   map_dirty = true;
   for (const mapanim::Trigger* tr : a.crossed(float(t0), float(map_reveal_t))) {
     if (tr->type == "set_cursor") {
@@ -404,9 +419,7 @@ void DriveSession::map_screen_fill() {
         p.title = m.title;
         break;
     }
-    // X on a destination: the fee (FAST TRAVEL (0 Cr) at a festival site,
-    // map_popup_garage_orig.png); on the site the player is at, X enters
-    // it as in the world (Q192).
+    // X enters current festival site or quotes fast travel.
     int64_t cost = 0;
     if (map_marker_is_here(m))
       x_label = carview::text_of(carview::hud_text::kEnterNow);
@@ -468,12 +481,7 @@ void DriveSession::map_screen_fill() {
       }
     }
   }
-  // The career's locked map: A SET ROUTE, LB FILTER, L MOVE, R ZOOM and no
-  // way out, under the Horizon Heats tip (the original's workshop map,
-  // first30a captures; Q275).
-  // A on the heats: PLEASE WAIT in place of the help bar until the map
-  // closes by itself, under the same tip (first30e r7 n0-o05).
-  // After the heats the same map asks for the showcase (first30e r10 h00321).
+  // Career locked map prompts (Heats / Showcase / First Autoshow).
   const FtcMapTarget map_target = ftc_map_target();
   if (app.campaign.ftc_active() && map_heats_close_left >= 0.0) {
     ms.please_wait = true;
@@ -490,13 +498,9 @@ void DriveSession::map_screen_fill() {
     ms.prompts.push_back({"LS", text_of({"HelpButtons", "IDS_Move", 0, "MOVE"})});
     ms.prompts.push_back({"RS", text_of({"HelpButtons", "IDS_ZOOM", 0, "ZOOM"})});
     ms.tip = map_target.event_id ? text_of({"InGame", map_target.tip_id, 0, map_target.tip}) : std::string();
-    // The player bar has the car and the credits only: no wristband row
-    // (lockmap_first30a_orig.png).
     ms.band_texture = std::string(kNoPlayerBarTopRow);
     return;
   }
-  // The help bar (map_popup_outpost_orig.png): A route, B exit, X the
-  // icon's action, LB the filter.
   ms.prompts.push_back({"A", text_of(route ? map_text::kClearRoute : map_text::kSetRoute)});
   ms.prompts.push_back({"B", text_of(map_text::kExitMap)});
   if (x_label.empty() && map_selected_marker < 0 && !app.race && slice12.trainer.effective_fast_travel_anywhere()) {
@@ -785,8 +789,7 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
         }
       }
     }
-    // The ticket: A routes to the event and returns to the map (Q151), B
-    // backs out of the restrictions and then the ticket, Y turns it over.
+    // Ticket controls: A routes, B backs out, Y flips to restrictions.
     if (k == Key::kA) {
       map_details = map_details_restrictions = false;
       if (app.campaign.ftc_active() && app.campaign.ftc().map_locked()) {
@@ -824,8 +827,6 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
       app.audio_host.trigger_ui(audio::UiCue::kMove);
     }
     map_dirty = true;
-    // The ticket takes every key and button; the sticks are held off in
-    // map_screen_step.
     return e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
            e.type == SDL_EVENT_GAMEPAD_BUTTON_UP || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
            e.type == SDL_EVENT_MOUSE_WHEEL;
@@ -892,8 +893,8 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
       ++map_filter_row;
       app.audio_host.trigger_ui(audio::UiCue::kMove);
     }
+    // Filter list scrolls only past its 8-row window ends.
     if (k == Key::kUp || k == Key::kDown) {
-      // Eight rows show; the list scrolls only past its ends.
       constexpr int kShown = 8;
       if (map_filter_row < map_filter_first) map_filter_first = map_filter_row;
       if (map_filter_row >= map_filter_first + kShown) map_filter_first = map_filter_row - (kShown - 1);
@@ -936,9 +937,7 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
       map_dirty = true;
       return true;
     }
-    // DETAILS: an event's ticket over the map
-    // (map_popup_event_details_orig.png). A street-race hub's details have
-    // no capture: the engine's events page at the hub is the interim (Q151).
+    // Event details ticket or street-race hub browser.
     if (map_open_details()) {
       map_dirty = true;
       return true;
@@ -953,8 +952,6 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
     }
     return true;
   }
-  // The mouse wheel and +/- zoom like the right stick (to 2.6 times, never
-  // past the opening scale); the original has no centre-on-car.
   if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0.0f) {
     map_screen_step(0.12, 0.0f, 0.0f, e.wheel.y > 0.0f ? 1.0f : -1.0f);
     return true;

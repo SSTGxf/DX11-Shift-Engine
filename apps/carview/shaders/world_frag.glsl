@@ -882,8 +882,11 @@ void main() {
       bb_raw_sh = mix(0.32, 1.0, bb_sv);
     }
     mediump float bb_shade = mix(1.0, bb_raw_sh, bb_sh_scale);
-    mediump vec3 bb_hemi = mix(bb_gnd_col, bb_sky_col, 0.5 + 0.5 * dot(bb_n, bb_up));
-    mediump vec3 bb_col = bb_albedo * (bb_sun_col * bb_ndl * bb_shade + bb_hemi) * draw.up.w;
+    mediump float bb_day_bounce =
+        smoothstep(-0.02, 0.18, dot(bb_up, bb_sun)) * (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
+    mediump vec3 bb_hemi = mix(bb_gnd_col, bb_sky_col, 0.5 + 0.5 * dot(bb_n, bb_up)) * mix(1.0, 1.38, bb_day_bounce);
+    mediump vec3 bb_col =
+        bb_albedo * (bb_sun_col * mix(1.0, 1.14, bb_day_bounce) * bb_ndl * bb_shade + bb_hemi) * draw.up.w;
     float bb_sss_vis = smoothstep(0.02, 0.22, clamp(dot(bb_up, bb_sun), 0.0, 1.0));
     if (bb_sss_vis > 0.001) {
       mediump float bb_bsd = clamp(dot(bb_view, -bb_sun), 0.0, 1.0);
@@ -925,9 +928,14 @@ void main() {
     }
     mediump float cov_shade = mix(1.0, cov_raw_sh, cov_sh_scale);
     bool cov_is_prop = ((flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u);
-    mediump vec3 cov_hemi = cov_is_prop ? (0.7 * cov_sky_col + 0.3 * cov_gnd_col)
-                                        : mix(cov_gnd_col, cov_sky_col, 0.5 + 0.5 * dot(cov_n, cov_up));
-    mediump vec3 cov_col = cov_t.rgb * ((cov_sun_col * cov_ndl * cov_shade + cov_hemi) * cov_ao) * draw.up.w;
+    mediump float cov_day_bounce =
+        smoothstep(-0.02, 0.18, dot(cov_up, cov_sun)) * (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
+    mediump vec3 cov_hemi = (cov_is_prop ? (0.7 * cov_sky_col + 0.3 * cov_gnd_col)
+                                         : mix(cov_gnd_col, cov_sky_col, 0.5 + 0.5 * dot(cov_n, cov_up))) *
+                            mix(1.0, 1.38, cov_day_bounce);
+    mediump vec3 cov_col =
+        cov_t.rgb * ((cov_sun_col * mix(1.0, 1.14, cov_day_bounce) * cov_ndl * cov_shade + cov_hemi) * cov_ao) *
+        draw.up.w;
     if ((flags & (kFlagAnimFlag | kFlagGrass)) == (kFlagAnimFlag | kFlagGrass)) {
       float cov_sss_vis = smoothstep(0.02, 0.22, clamp(dot(cov_up, cov_sun), 0.0, 1.0));
       if (cov_sss_vis > 0.001) {
@@ -1579,7 +1587,10 @@ void main() {
   // Q110 daylight/night luma parity: pure hemisphere ambient (props use 0.7*sky + 0.3*ground;
   // terrain/roads interpolate ground->sky by normal up-dot) without AmbientColour or shadow dimming.
   bool is_prop_pix = (flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && (flags & kFlagBillboard) == 0u;
-  mediump vec3 hemi_amb = is_prop_pix ? (0.7 * sky_col + 0.3 * gnd_col) : mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up));
+  mediump float day_bounce = (frame.ground_color.w >= -0.5 ? 1.0 : 0.0) * smoothstep(-0.02, 0.18, dot(up, sun)) *
+                             (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
+  mediump vec3 hemi_amb = (is_prop_pix ? (0.7 * sky_col + 0.3 * gnd_col) : mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up))) *
+                          mix(1.0, 1.38, day_bounce);
   // World night Light_Map (slot 7): sums into diffuse irradiance BEFORE multiplying by albedo.
   // c3.w (emissive_force) encoded in fractional part of draw.params.z enables daytime interior/sign glow.
   float emissive_force = clamp((draw.params.z - floor(draw.params.z + 0.01)) / 0.45, 0.0, 1.0);
@@ -1598,7 +1609,7 @@ void main() {
                             ((flags & (kFlagVertexFade | kFlagBillboard | kFlagWater | kFlagVertexLit | kFlagAnimFlag)) == 0u);
   float vcol_a_dark = (is_terrain_or_road && v_colour.a < 0.995) ? (v_colour.a * v_colour.a) : 1.0;
   mediump vec3 albedo_shaded = t.rgb * vcol_a_dark;
-  mediump vec3 light = (sun_col * ndl * shade + hemi_amb) * ao + lm_irrad;
+  mediump vec3 light = (sun_col * mix(1.0, 1.14, day_bounce) * ndl * shade + hemi_amb) * ao + lm_irrad;
   mediump vec3 colour = albedo_shaded * light * draw.up.w;
 
   // Soft view-dependent backlit subsurface translucency on tree billboards and animated 3D tree foliage.

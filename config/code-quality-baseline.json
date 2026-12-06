@@ -96,7 +96,7 @@
       "empty_catches": 1
     },
     "apps/carview/drive_headless_runner.cpp": {
-      "max_loc": 1131,
+      "max_loc": 1118,
       "max_func_loc": 598,
       "max_capture_lambda_loc": 39,
       "max_nesting": 6
@@ -147,8 +147,8 @@
       "max_nesting": 6
     },
     "apps/carview/drive_map_screen.cpp": {
-      "max_loc": 980,
-      "max_func_loc": 251
+      "max_loc": 977,
+      "max_func_loc": 244
     },
     "apps/carview/drive_menus_dispatch.cpp": {
       "max_loc": 1655,
