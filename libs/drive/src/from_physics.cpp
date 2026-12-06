@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
@@ -1061,6 +1063,671 @@ CarParams params_for_car_text(const cars::bake::CarInfo& car, const std::string&
   }
   apply_physics(rows, settings, p, notes);
   return p;
+}
+
+namespace {
+
+bool finite_pos(double v, double lo = 1e-6) {
+  return std::isfinite(v) && v >= lo;
+}
+
+std::string lower_ascii_str(std::string_view sv) {
+  std::string out(sv);
+  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return out;
+}
+
+std::string decode_xml_bytes(std::span<const uint8_t> bytes) {
+  if (bytes.empty()) return {};
+  // UTF-8 BOM
+  if (bytes.size() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
+    return std::string(reinterpret_cast<const char*>(bytes.data() + 3), bytes.size() - 3);
+  }
+  // UTF-16LE BOM
+  if (bytes.size() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+    std::string out;
+    out.reserve((bytes.size() - 2) / 2);
+    for (size_t i = 2; i + 1 < bytes.size(); i += 2) {
+      const uint16_t ch = static_cast<uint16_t>(bytes[i]) | (static_cast<uint16_t>(bytes[i + 1]) << 8);
+      out.push_back(ch < 128 ? static_cast<char>(ch) : ' ');
+    }
+    return out;
+  }
+  // UTF-16BE BOM
+  if (bytes.size() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+    std::string out;
+    out.reserve((bytes.size() - 2) / 2);
+    for (size_t i = 2; i + 1 < bytes.size(); i += 2) {
+      const uint16_t ch = (static_cast<uint16_t>(bytes[i]) << 8) | static_cast<uint16_t>(bytes[i + 1]);
+      out.push_back(ch < 128 ? static_cast<char>(ch) : ' ');
+    }
+    return out;
+  }
+  return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
+// Case-insensitive attribute extractor on a single XML open tag substring ("<Tag ...>").
+bool extract_xml_attr_ci(std::string_view elem, std::string_view elem_lower, std::string_view attr_lower, double& out) {
+  for (size_t pos = elem_lower.find(attr_lower); pos != std::string_view::npos;
+       pos = elem_lower.find(attr_lower, pos + 1)) {
+    if (pos == 0 || !std::isspace(static_cast<unsigned char>(elem_lower[pos - 1]))) continue;
+    size_t q = pos + attr_lower.size();
+    while (q < elem.size() && std::isspace(static_cast<unsigned char>(elem[q]))) ++q;
+    if (q >= elem.size() || elem[q] != '=') continue;
+    ++q;
+    while (q < elem.size() && std::isspace(static_cast<unsigned char>(elem[q]))) ++q;
+    if (q >= elem.size() || (elem[q] != '"' && elem[q] != '\'')) continue;
+    const char quote = elem[q];
+    ++q;
+    const size_t val_end = elem.find(quote, q);
+    if (val_end == std::string_view::npos) return false;
+    const std::string num_str(elem.substr(q, val_end - q));
+    char* end_ptr = nullptr;
+    const double v = std::strtod(num_str.c_str(), &end_ptr);
+    if (end_ptr == num_str.c_str() || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+  }
+  return false;
+}
+
+// Finds the first open tag `<tag_lower ...>` (case-insensitive) and returns the tag substring.
+bool find_xml_open_tag_ci(std::string_view xml, std::string_view xml_lower, std::string_view tag_lower,
+                          size_t start_pos, size_t& tag_start, size_t& tag_end) {
+  const std::string needle = "<" + std::string(tag_lower);
+  for (size_t pos = xml_lower.find(needle, start_pos); pos != std::string_view::npos;
+       pos = xml_lower.find(needle, pos + 1)) {
+    const size_t after = pos + needle.size();
+    if (after >= xml_lower.size()) break;
+    const char c = xml_lower[after];
+    if (c != '>' && c != '/' && !std::isspace(static_cast<unsigned char>(c))) continue;
+    const size_t close = xml.find('>', after);
+    if (close == std::string_view::npos) return false;
+    tag_start = pos;
+    tag_end = close + 1;
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+CarParams build_car_params_from_rows(const PhysicsRowInput& rows, std::string* note) {
+  cars::CarPhysics cp;
+  cp.car_id = rows.car_id;
+  cp.media_name = rows.car_media_name;
+  const cars::PhysicsSettings settings{};  // retail-calibrated defaults used by apply_physics()
+
+  // 1. Wheelbase, tracks & tyre dimensions (Data_CarBody / Data_Car).
+  const double wheelbase = finite_pos(rows.wheelbase_m, 1.4) ? std::clamp(rows.wheelbase_m, 1.5, 4.5) : 2.65;
+  const double front_w_mm =
+      finite_pos(rows.front_tyre_width_mm, 80.0) ? std::clamp(rows.front_tyre_width_mm, 125.0, 425.0) : 225.0;
+  const double front_aspect =
+      finite_pos(rows.front_tyre_aspect, 15.0) ? std::clamp(rows.front_tyre_aspect, 20.0, 85.0) : 45.0;
+  const double front_rim_in =
+      finite_pos(rows.front_rim_diameter_in, 10.0) ? std::clamp(rows.front_rim_diameter_in, 12.0, 26.0) : 17.0;
+  const double rear_w_mm =
+      finite_pos(rows.rear_tyre_width_mm, 80.0) ? std::clamp(rows.rear_tyre_width_mm, 125.0, 455.0) : front_w_mm;
+  const double rear_aspect =
+      finite_pos(rows.rear_tyre_aspect, 15.0) ? std::clamp(rows.rear_tyre_aspect, 20.0, 85.0) : front_aspect;
+  const double rear_rim_in =
+      finite_pos(rows.rear_rim_diameter_in, 10.0) ? std::clamp(rows.rear_rim_diameter_in, 12.0, 26.0) : front_rim_in;
+  const double front_track = finite_pos(rows.front_track_m, 0.9) ? std::clamp(rows.front_track_m, 1.0, 2.3) : 1.56;
+  const double rear_track = finite_pos(rows.rear_track_m, 0.9) ? std::clamp(rows.rear_track_m, 1.0, 2.3) : front_track;
+
+  cp.values["Data_CarBody.ModelWheelbase"] = wheelbase;
+  cp.values["Data_CarBody.ModelFrontTrackOuter"] = front_track + front_w_mm / 1000.0;
+  cp.values["Data_CarBody.ModelRearTrackOuter"] = rear_track + rear_w_mm / 1000.0;
+  cp.values["Data_Car.FrontTireWidthMM"] = front_w_mm;
+  cp.values["Data_Car.FrontTireAspect"] = front_aspect;
+  cp.values["Data_Car.FrontWheelDiameterIN"] = front_rim_in;
+  cp.values["Data_Car.RearTireWidthMM"] = rear_w_mm;
+  cp.values["Data_Car.RearTireAspect"] = rear_aspect;
+  cp.values["Data_Car.RearWheelDiameterIN"] = rear_rim_in;
+
+  // 2. Mass, CoG, body bounding box & inertia box.
+  const double mass = finite_pos(rows.mass_kg, 350.0) ? std::clamp(rows.mass_kg, 400.0, 6000.0) : 1400.0;
+  const double wf =
+      (std::isfinite(rows.weight_dist_front) && rows.weight_dist_front > 0.20 && rows.weight_dist_front < 0.80)
+          ? std::clamp(rows.weight_dist_front, 0.25, 0.75)
+          : 0.52;
+  const double cog_h = finite_pos(rows.cog_height_m, 0.18) ? std::clamp(rows.cog_height_m, 0.22, 1.15) : 0.48;
+  const double cog_lr = (std::isfinite(rows.cog_left_right) && rows.cog_left_right > 0.30 && rows.cog_left_right < 0.70)
+                            ? rows.cog_left_right
+                            : 0.50;
+
+  double size_x = std::max(front_track + front_w_mm / 1000.0, rear_track + rear_w_mm / 1000.0) + 0.08;
+  double size_y = std::clamp(cog_h * 2.55, 1.05, 1.95);
+  double size_z = std::clamp(wheelbase * 1.66, 3.20, 5.80);
+  if (rows.body_half_extents[0] > 0.35f && rows.body_half_extents[1] > 0.25f && rows.body_half_extents[2] > 0.80f &&
+      std::isfinite(rows.body_half_extents[0]) && std::isfinite(rows.body_half_extents[1]) &&
+      std::isfinite(rows.body_half_extents[2])) {
+    size_x = 2.0 * double(rows.body_half_extents[0]);
+    size_y = 2.0 * double(rows.body_half_extents[1]);
+    size_z = 2.0 * double(rows.body_half_extents[2]);
+  }
+  cp.values["List_UpgradeCarBodyWeight.Mass"] = mass;
+  cp.values["List_UpgradeCarBodyWeight.CMBackFront"] = wf;
+  cp.values["List_UpgradeCarBodyWeight.CMHeight"] = cog_h;
+  cp.values["List_UpgradeCarBodyWeight.CMLeftRight"] = cog_lr;
+  cp.values["List_UpgradeCarBodyWeight.BlockDimX"] = size_x * 0.90;
+  cp.values["List_UpgradeCarBodyWeight.BlockDimY"] = size_y * 0.85;
+  cp.values["List_UpgradeCarBodyWeight.BlockDimZ"] = size_z * 0.88;
+  cp.values["MAXData.BoundingBox.MinX"] = -0.5 * size_x;
+  cp.values["MAXData.BoundingBox.MaxX"] = 0.5 * size_x;
+  cp.values["MAXData.BoundingBox.MinY"] = 0.0;
+  cp.values["MAXData.BoundingBox.MaxY"] = size_y;
+  cp.values["MAXData.BoundingBox.MinZ"] = -0.5 * size_z;
+  cp.values["MAXData.BoundingBox.MaxZ"] = 0.5 * size_z;
+  cp.values["MAXData.BottomCenterWheelbasePos.z"] = 0.0;
+
+  // 3. Engine: RPM band, peak torque/power reconciliation, aspiration, inertia & torque curve.
+  const double idle_rpm =
+      (std::isfinite(rows.idle_rpm) && rows.idle_rpm >= 450.0 && rows.idle_rpm <= 2500.0) ? rows.idle_rpm : 850.0;
+  const double redline_rpm =
+      (std::isfinite(rows.redline_rpm) && rows.redline_rpm >= 3800.0 && rows.redline_rpm <= 15000.0)
+          ? std::max(idle_rpm + 2000.0, rows.redline_rpm)
+          : 7000.0;
+  const double rev_limit = (std::isfinite(rows.rev_limit_rpm) && rows.rev_limit_rpm > redline_rpm + 50.0)
+                               ? rows.rev_limit_rpm
+                               : (redline_rpm + 350.0);
+  const double curve_max_rpm =
+      (std::isfinite(rows.torque_curve_max_rpm) && rows.torque_curve_max_rpm > redline_rpm + 50.0)
+          ? rows.torque_curve_max_rpm
+          : (redline_rpm + 2.0 * std::clamp(rev_limit - redline_rpm, 150.0, 1800.0));
+  const double launch_rpm = std::clamp(idle_rpm + 0.45 * (redline_rpm - idle_rpm), 2200.0, 5800.0);
+
+  constexpr double kTwoPiOver60 = 2.0 * kPi / 60.0;
+  double peak_nm = finite_pos(rows.peak_torque_nm, 40.0) ? rows.peak_torque_nm : 0.0;
+  double peak_kw = finite_pos(rows.peak_power_kw, 20.0) ? rows.peak_power_kw : 0.0;
+  if (peak_nm <= 0.0 && peak_kw > 0.0) {
+    const double est_omega = std::max(200.0, redline_rpm * 0.80 * kTwoPiOver60);
+    peak_nm = (peak_kw * 1000.0) / est_omega;
+  }
+  if (peak_kw <= 0.0 && peak_nm > 0.0) {
+    const double est_omega = std::max(200.0, redline_rpm * 0.82 * kTwoPiOver60);
+    peak_kw = (peak_nm * 0.86 * est_omega) / 1000.0;
+  }
+  if (peak_nm <= 0.0) {
+    peak_nm = 280.0;
+    peak_kw = (peak_nm * 0.86 * redline_rpm * 0.82 * kTwoPiOver60) / 1000.0;
+  }
+  peak_nm = std::clamp(peak_nm, 65.0, 2600.0);
+  peak_kw = std::clamp(peak_kw, 25.0, 2000.0);
+
+  double base_torque_scale = peak_nm;
+  if (rows.aspiration == PhysicsRowInput::Aspiration::kTurbo) {
+    const double max_s = (std::isfinite(rows.boost_max_scale) && rows.boost_max_scale > 1.02)
+                             ? std::clamp(rows.boost_max_scale, 1.05, 2.50)
+                             : 1.35;
+    cp.values["List_UpgradeEngineTurboSingle.MinScale"] = 1.0;
+    cp.values["List_UpgradeEngineTurboSingle.MaxScale"] = max_s;
+    cp.values["List_UpgradeEngineTurboSingle.RobScale"] = 1.0;
+    cp.values["List_UpgradeEngineTurboSingle.MomentInertia"] = 16.0;
+    cp.values["List_UpgradeEngineTurboSingle.PowerMinScale"] = 10.0;
+    cp.values["List_UpgradeEngineTurboSingle.PowerMaxScale"] = std::clamp(peak_kw * 0.45, 55.0, 220.0);
+    cp.values["List_UpgradeEngineTurboSingle.TorqueDropOffRPM0"] = 0.0;
+    cp.values["List_UpgradeEngineTurboSingle.TorqueDropOffRPM1"] = 0.0;
+    cp.values["List_UpgradeEngineTurboSingle.TorqueDropOffScale0"] = 1.0;
+    cp.values["List_UpgradeEngineTurboSingle.TorqueDropOffScale1"] = 1.0;
+    base_torque_scale = peak_nm / max_s;
+  } else if (rows.aspiration == PhysicsRowInput::Aspiration::kSupercharged) {
+    const double red_s = (std::isfinite(rows.boost_max_scale) && rows.boost_max_scale > 1.02)
+                             ? std::clamp(rows.boost_max_scale, 1.05, 2.20)
+                             : 1.28;
+    const double zero_s = 1.0 + 0.45 * (red_s - 1.0);
+    cp.values["List_UpgradeEngineDSC.ZeroRPMScale"] = zero_s;
+    cp.values["List_UpgradeEngineDSC.RedlineRPMScale"] = red_s;
+    cp.values["List_UpgradeEngineDSC.RobScale"] = 1.0;
+    cp.values["List_UpgradeEngineDSC.TorqueDropOffRPM0"] = 0.0;
+    cp.values["List_UpgradeEngineDSC.TorqueDropOffRPM1"] = 0.0;
+    cp.values["List_UpgradeEngineDSC.TorqueDropOffScale0"] = 1.0;
+    cp.values["List_UpgradeEngineDSC.TorqueDropOffScale1"] = 1.0;
+    base_torque_scale = peak_nm / red_s;
+  }
+
+  cp.values["List_TorqueCurve.BaseTorqueScale"] = base_torque_scale;
+  cp.values["List_TorqueCurve.TorqueScale"] = base_torque_scale;
+  cp.values["List_TorqueCurve.ZeroThrottleTorqueScale"] = finite_pos(rows.engine_braking, 5.0)
+                                                              ? std::clamp(rows.engine_braking, 10.0, 220.0)
+                                                              : std::clamp(peak_nm * 0.13, 25.0, 140.0);
+  cp.values["List_UpgradeEngineCamshaft.StallRPM"] = idle_rpm;
+  cp.values["List_UpgradeEngineCamshaft.RedlineRPM"] = redline_rpm;
+  cp.values["List_UpgradeEngineCamshaft.StartRPM"] = launch_rpm;
+  cp.values["List_UpgradeEngineCamshaft.TorqueCurveMaxRPM"] = curve_max_rpm;
+  cp.values["Data_Car.GameTorqueScale"] = 1.0;
+
+  const int cyl = std::clamp(rows.cylinders > 0 ? rows.cylinders : 4, 2, 16);
+  const double total_eng_inertia = finite_pos(rows.engine_inertia, 0.03)
+                                       ? std::clamp(rows.engine_inertia, 0.05, 0.80)
+                                       : std::clamp(0.11 + 0.014 * double(std::min(cyl, 8)) + 0.00012 * peak_nm -
+                                                        (redline_rpm > 7800.0 ? 0.03 : 0.0),
+                                                    0.12, 0.42);
+  cp.values["Data_Engine.MomentInertia"] = total_eng_inertia * 0.55;
+  cp.values["List_UpgradeEngineFlywheel.MomentInertia"] = total_eng_inertia * 0.45;
+
+  if (rows.torque_curve.size() >= 3) {
+    cp.curves["torque"] = rows.torque_curve;
+  } else {
+    const double peak_power_omega = std::max(200.0, redline_rpm * 0.86 * kTwoPiOver60);
+    const double high_rpm_norm = std::clamp((peak_kw * 1000.0) / (peak_nm * peak_power_omega), 0.56, 1.0);
+    // Shape peak-torque RPM fraction by aspiration & cylinder character.
+    double mid_frac = 0.50;
+    double low_floor = 0.72;
+    if (rows.aspiration == PhysicsRowInput::Aspiration::kTurbo) {
+      mid_frac = 0.40;
+      low_floor = 0.78;
+    } else if (cyl >= 10 || redline_rpm >= 8000.0) {
+      mid_frac = 0.62;
+      low_floor = 0.66;
+    } else if (cyl >= 8 && redline_rpm <= 6600.0) {
+      mid_frac = 0.44;
+      low_floor = 0.80;
+    }
+    constexpr int kCurveSamples = 17;
+    std::vector<double> tc(static_cast<size_t>(kCurveSamples), 0.60);
+    const double r_mid = idle_rpm + mid_frac * (redline_rpm - idle_rpm);
+    const double r_hi = redline_rpm * 0.86;
+    for (int si = 0; si < kCurveSamples; ++si) {
+      const double r = curve_max_rpm * (double(si) / double(kCurveSamples - 1));
+      double n = 0.60;
+      if (r <= idle_rpm) {
+        const double u = std::clamp(r / std::max(1.0, idle_rpm), 0.0, 1.0);
+        n = 0.52 + (low_floor - 0.52) * u;
+      } else if (r <= r_mid) {
+        const double u = std::clamp((r - idle_rpm) / std::max(1.0, r_mid - idle_rpm), 0.0, 1.0);
+        n = low_floor + (1.0 - low_floor) * (u * (2.0 - u));
+      } else if (r <= r_hi) {
+        const double u = std::clamp((r - r_mid) / std::max(1.0, r_hi - r_mid), 0.0, 1.0);
+        n = 1.0 + (high_rpm_norm - 1.0) * (u * u);
+      } else if (r <= redline_rpm) {
+        const double u = std::clamp((r - r_hi) / std::max(1.0, redline_rpm - r_hi), 0.0, 1.0);
+        n = high_rpm_norm * (1.0 - 0.10 * u);
+      } else {
+        const double u = std::clamp((r - redline_rpm) / std::max(1.0, curve_max_rpm - redline_rpm), 0.0, 1.0);
+        n = high_rpm_norm * (0.90 - 0.32 * u);
+      }
+      tc[static_cast<size_t>(si)] = std::clamp(n, 0.40, 1.0);
+    }
+    cp.curves["torque"] = std::move(tc);
+  }
+
+  // 4. Suspension natural frequency, critical damping & anti-roll bars.
+  const double kw_per_ton = peak_kw / (mass / 1000.0);
+  const double nat_freq_f = std::clamp(1.52 + (kw_per_ton - 80.0) * 0.0032, 1.48, 2.60);
+  const double nat_freq_r = nat_freq_f * 1.06;
+  const double corner_mass_f = 0.5 * wf * mass;
+  const double corner_mass_r = 0.5 * (1.0 - wf) * mass;
+  const double omega_f = 2.0 * kPi * nat_freq_f;
+  const double omega_r = 2.0 * kPi * nat_freq_r;
+
+  const double k_f = finite_pos(rows.front_spring_rate_n_m, 5000.0)
+                         ? std::clamp(rows.front_spring_rate_n_m, 8000.0, 450000.0)
+                         : (corner_mass_f * omega_f * omega_f);
+  const double k_r = finite_pos(rows.rear_spring_rate_n_m, 5000.0)
+                         ? std::clamp(rows.rear_spring_rate_n_m, 8000.0, 450000.0)
+                         : (corner_mass_r * omega_r * omega_r);
+  const double c_crit_f = 2.0 * std::sqrt(k_f * corner_mass_f);
+  const double c_crit_r = 2.0 * std::sqrt(k_r * corner_mass_r);
+  const double bump_f = finite_pos(rows.front_bump_rate_ns_m, 200.0)
+                            ? std::clamp(rows.front_bump_rate_ns_m, 300.0, 40000.0)
+                            : (0.35 * c_crit_f);
+  const double bump_r = finite_pos(rows.rear_bump_rate_ns_m, 200.0)
+                            ? std::clamp(rows.rear_bump_rate_ns_m, 300.0, 40000.0)
+                            : (0.35 * c_crit_r);
+  const double reb_f = finite_pos(rows.front_rebound_rate_ns_m, 300.0)
+                           ? std::clamp(rows.front_rebound_rate_ns_m, 400.0, 60000.0)
+                           : (0.72 * c_crit_f);
+  const double reb_r = finite_pos(rows.rear_rebound_rate_ns_m, 300.0)
+                           ? std::clamp(rows.rear_rebound_rate_ns_m, 400.0, 60000.0)
+                           : (0.72 * c_crit_r);
+  const double arb_f_bias = (rows.drivetrain == PhysicsRowInput::Drivetrain::kFwd) ? 0.24 : 0.30;
+  const double arb_r_bias = (rows.drivetrain == PhysicsRowInput::Drivetrain::kFwd) ? 0.32 : 0.24;
+  const double arb_f = finite_pos(rows.front_arb_rate_n_m, 500.0)
+                           ? std::clamp(rows.front_arb_rate_n_m, 1000.0, 120000.0)
+                           : (k_f * arb_f_bias);
+  const double arb_r = finite_pos(rows.rear_arb_rate_n_m, 500.0) ? std::clamp(rows.rear_arb_rate_n_m, 1000.0, 120000.0)
+                                                                 : (k_r * arb_r_bias);
+  const double rh_f =
+      finite_pos(rows.front_ride_height_m, 0.04) ? std::clamp(rows.front_ride_height_m, 0.06, 0.45) : 0.16;
+  const double rh_r =
+      finite_pos(rows.rear_ride_height_m, 0.04) ? std::clamp(rows.rear_ride_height_m, 0.06, 0.45) : 0.17;
+
+  auto put_axle_susp = [&](const std::string& sd, const std::string& ar, double k_val, double b_val, double r_val,
+                           double arb_val, double rh_val, double camber_deg) {
+    cp.values[sd + "DefSpringRate"] = k_val / mass;
+    cp.values[sd + "DefDampenBumpRate"] = b_val / mass;
+    cp.values[sd + "DefDampenReboundRate"] = r_val / mass;
+    cp.values[sd + "DampenBumpClamp"] = std::max(8.0, 4.0 * b_val / mass);
+    cp.values[sd + "DampenReboundClamp"] = std::max(10.0, 4.0 * r_val / mass);
+    cp.values[sd + "DefRideHeight"] = rh_val;
+    cp.values[sd + "MaxCompressHeight"] = std::max(0.03, rh_val - 0.08);
+    cp.values[sd + "MaxStretchDeltaFromRideHeight"] = 0.35;
+    cp.values[sd + "BumpstopStiffness"] = 200.0;
+    cp.values[sd + "BumpstopDamping"] = 2.0;
+    cp.values[sd + "StaticToe"] = 0.0;
+    cp.values[sd + "StaticCamber"] = camber_deg;
+    cp.values[ar + "DefSwaybarStiffness"] = arb_val / mass;
+    cp.values[ar + "SwaybarDamping"] = 2.0;
+  };
+  put_axle_susp("FrontSpringDamper.", "FrontAntiSway.", k_f, bump_f, reb_f, arb_f, rh_f, -1.0);
+  put_axle_susp("RearSpringDamper.", "RearAntiSway.", k_r, bump_r, reb_r, arb_r, rh_r, -0.8);
+  cp.values["FrontSpringDamper.StaticCaster"] = 5.2;
+
+  // 5. Tyres with realistic load sensitivity, width scaling & compound grip.
+  const auto long0 = synthetic_curve(1.1, 0.15, 0.85);
+  const auto long1 = synthetic_curve(1.1, 0.13, 0.83);
+  const auto lat0 = synthetic_curve(49.5, 7.5, 0.85);
+  const auto lat1 = synthetic_curve(49.5, 6.0, 0.83);
+  cp.curves["long0"] = long0.values;
+  cp.curves["long1"] = long1.values;
+  cp.curves["lat0"] = lat0.values;
+  cp.curves["lat1"] = lat1.values;
+  cp.values["LongMultiCurve.MaxSlip"] = 1.1;
+  cp.values["LongMultiCurve.MinLoadCurve"] = 10.1972;
+  cp.values["LongMultiCurve.MaxLoadCurve"] = 1019.72;
+  cp.values["LongMultiCurve.LoadClamp"] = 5000.0;
+  cp.values["LongMultiCurve.FrictionScale0"] = 1.10;
+  cp.values["LongMultiCurve.FrictionScale1"] = 0.90;
+  cp.values["LatMultiCurve.MaxSlip"] = 49.5;
+  cp.values["LatMultiCurve.MinLoadCurve"] = 10.1972;
+  cp.values["LatMultiCurve.MaxLoadCurve"] = 1019.72;
+  cp.values["LatMultiCurve.LoadClamp"] = 5000.0;
+  cp.values["LatMultiCurve.FrictionScale0"] = 1.12;
+  cp.values["LatMultiCurve.FrictionScale1"] = 0.88;
+
+  const double grip_scale = finite_pos(rows.tyre_grip_scale, 0.25) ? std::clamp(rows.tyre_grip_scale, 0.45, 2.20) : 1.0;
+  const double fg_scale = finite_pos(rows.front_grip_scale, 0.25) ? std::clamp(rows.front_grip_scale, 0.50, 1.80) : 1.0;
+  const double rg_scale = finite_pos(rows.rear_grip_scale, 0.25) ? std::clamp(rows.rear_grip_scale, 0.50, 1.80) : 1.0;
+  const double mean_rim = 0.5 * (front_rim_in + rear_rim_in);
+  const double mean_w = 0.5 * (front_w_mm + rear_w_mm);
+  cp.values["List_TireCompound.TorqueFreeLatFrictionScale"] = 1.0;
+  cp.values["List_TireCompound.TorqueFreeLongFrictionScaleAccel0"] = 1.18;
+  cp.values["List_TireCompound.TorqueFreeLongFrictionScaleAccel1"] = 1.08;
+  cp.values["List_TireCompound.TorqueFreeLongFrictionScaleAccelSpeed0"] = 5.0;
+  cp.values["List_TireCompound.TorqueFreeLongFrictionScaleAccelSpeed1"] = 15.0;
+  cp.values["List_TireCompound.TorqueFreeLongFrictionScaleBrake"] = 1.75;
+  cp.values["List_TireCompound.MomentInertia"] =
+      std::clamp(1.0 + 0.055 * (mean_rim - 14.0) * (mean_w / 225.0), 1.0, 2.8);
+  cp.values["List_TireCompound.TireFricWidth0"] = 165.0;
+  cp.values["List_TireCompound.TireFricWidth1"] = 345.0;
+  cp.values["List_TireCompound.TireFricScale0"] = 0.92;
+  cp.values["List_TireCompound.TireFricScale1"] = 1.14;
+  cp.values["List_TireCompound.TireMod_FrictionScale"] = grip_scale;
+  cp.values["List_UpgradeCarBodyChassisStiffness.FrontLongFrictionScale"] = fg_scale;
+  cp.values["List_UpgradeCarBodyChassisStiffness.FrontLatFrictionScale"] = fg_scale;
+  cp.values["List_UpgradeCarBodyChassisStiffness.RearLongFrictionScale"] = rg_scale;
+  cp.values["List_UpgradeCarBodyChassisStiffness.RearLatFrictionScale"] = rg_scale;
+  cp.values["Data_Car.FixListingRearFricScale"] = 1.0;
+  cp.values["Data_Car.FixListingNormSlip0"] = 0.5;
+  cp.values["Data_Car.FixListingNormSlip1"] = 1.0;
+  cp.values["Data_Car.FixListingSteerAngle0"] = 0.5;
+  cp.values["Data_Car.FixListingSteerAngle1"] = 1.0;
+
+  // 6. Drivetrain, LSDs & 1..8-speed gearbox.
+  int drive_type_id = 2;  // RWD
+  double rear_split = 1.0;
+  if (rows.drivetrain == PhysicsRowInput::Drivetrain::kFwd) {
+    drive_type_id = 1;
+    rear_split = 0.0;
+  } else if (rows.drivetrain == PhysicsRowInput::Drivetrain::kAwd) {
+    drive_type_id = 3;
+    rear_split = std::clamp(std::isfinite(rows.awd_rear_split) ? rows.awd_rear_split : 0.65, 0.05, 0.95);
+  }
+  cp.values["Data_Drivetrain.DrivetypeID"] = double(drive_type_id);
+  cp.values["List_UpgradeDrivetrainDifferential.RearToqueSplit"] = rear_split;
+
+  auto put_lsd = [&](const std::string& prefix, double accel_in, double decel_in, double def_acc, double def_dec) {
+    const std::string base = "List_UpgradeDrivetrainDifferential." + prefix + "LimitedSlip";
+    cp.values[base + "TorqueAccel"] = (accel_in >= 0.0 && std::isfinite(accel_in)) ? accel_in : def_acc;
+    cp.values[base + "TorqueDecel"] = (decel_in >= 0.0 && std::isfinite(decel_in)) ? decel_in : def_dec;
+    cp.values[base + "RelVelClamp"] = 50.0;
+    cp.values[base + "AccelDefInputTorque"] = 50.0;
+  };
+  const double def_f_lsd = (drive_type_id == 1 || drive_type_id == 3) ? 140.0 : 0.0;
+  const double def_r_lsd = (drive_type_id == 2 || drive_type_id == 3) ? 240.0 : 0.0;
+  const double def_c_lsd = (drive_type_id == 3) ? 300.0 : 0.0;
+  put_lsd("Front", rows.front_lsd_accel, rows.front_lsd_decel, def_f_lsd, def_f_lsd * 0.45);
+  put_lsd("Rear", rows.rear_lsd_accel, rows.rear_lsd_decel, def_r_lsd, def_r_lsd * 0.50);
+  put_lsd("Center", rows.center_lsd_accel, rows.center_lsd_decel, def_c_lsd, def_c_lsd * 0.50);
+
+  const int req_gears = std::clamp(rows.num_gears > 0 ? rows.num_gears : 6, 1, 8);
+  std::vector<double> fwd_gears;
+  fwd_gears.reserve(static_cast<size_t>(req_gears));
+  for (int g = 0; g < req_gears; ++g) {
+    const double r = rows.gear_ratios[static_cast<size_t>(g)];
+    if (std::isfinite(r) && r > 0.35 && r < 7.0) {
+      fwd_gears.push_back(r);
+    }
+  }
+  if (static_cast<int>(fwd_gears.size()) < req_gears) {
+    // Fill any missing upper gears smoothly if caller set num_gears > provided non-zero entries.
+    if (fwd_gears.empty()) {
+      const double g1 = 3.40;
+      const double gtop = (req_gears >= 7) ? 0.68 : 0.80;
+      for (int g = 0; g < req_gears; ++g) {
+        const double t = (req_gears > 1) ? double(g) / double(req_gears - 1) : 0.0;
+        fwd_gears.push_back(g1 * std::pow(gtop / g1, t));
+      }
+    } else {
+      while (static_cast<int>(fwd_gears.size()) < req_gears) {
+        fwd_gears.push_back(std::max(0.45, fwd_gears.back() * 0.82));
+      }
+    }
+  }
+  // List_UpgradeDrivetrainTransmission.NumGears counts reverse + forward gears.
+  cp.values["List_UpgradeDrivetrainTransmission.NumGears"] = double(fwd_gears.size() + 1);
+  cp.values["List_UpgradeDrivetrainTransmission.GearRatio0"] =
+      -std::clamp(finite_pos(rows.reverse_gear, 0.5) ? rows.reverse_gear : 3.40, 1.0, 6.0);
+  for (size_t i = 0; i < fwd_gears.size(); ++i) {
+    cp.values["List_UpgradeDrivetrainTransmission.GearRatio" + std::to_string(i + 1)] = fwd_gears[i];
+  }
+  cp.values["List_UpgradeDrivetrainTransmission.FinalDriveRatio"] =
+      finite_pos(rows.final_drive, 1.5) ? std::clamp(rows.final_drive, 1.8, 6.5) : 3.70;
+  cp.values["List_UpgradeDrivetrainTransmission.MomentInertia"] = 0.014;
+  cp.values["List_UpgradeDrivetrainTransmission.GearShiftTime"] = finite_pos(rows.gear_shift_time, 0.01)
+                                                                      ? std::clamp(rows.gear_shift_time, 0.03, 0.50)
+                                                                      : (fwd_gears.size() >= 7 ? 0.08 : 0.16);
+  cp.values["List_UpgradeDrivetrainDriveline.MomentInertia"] = 0.004;
+  cp.values["List_UpgradeDrivetrainClutch.ClutchMaxTorque"] = std::max(900.0, peak_nm * 2.4);
+  cp.values["List_UpgradeDrivetrainClutch.ClutchInTime"] = fwd_gears.size() >= 7 ? 0.06 : 0.14;
+  cp.values["List_UpgradeDrivetrainClutch.ClutchOutTime"] = fwd_gears.size() >= 7 ? 0.12 : 0.26;
+
+  // 7. Brakes (per-car decel table + bias/pressure sliders).
+  const double brake_bias =
+      (std::isfinite(rows.brake_bias_front) && rows.brake_bias_front > 0.1 && rows.brake_bias_front < 0.95)
+          ? std::clamp(rows.brake_bias_front, 0.25, 0.85)
+          : 0.55;
+  double brake_slider = std::clamp(std::isfinite(rows.brake_torque_slider) ? rows.brake_torque_slider : 0.5, 0.0, 1.0);
+  if (finite_pos(rows.brake_torque_nm, 200.0)) {
+    brake_slider = std::clamp(rows.brake_torque_nm / 7200.0, 0.15, 1.0);
+  }
+  cp.values["List_UpgradeBrakes.BrakeTorqueSlider"] = brake_slider;
+  cp.values["List_UpgradeBrakes.BrakeBiasSlider"] = brake_bias;
+  cp.values["List_UpgradeBrakes.BiasHandbrake"] = 1.5;
+  cp.values["List_UpgradeBrakes.GameFrictionScaleBraking"] = 1.0;
+  cp.values["List_UpgradeBrakes.ReleasePointABS"] = 0.71;
+  cp.values["List_UpgradeBrakes.ReleasePointABSFrontNoSteer"] = 3.0;
+  cp.values["List_UpgradeBrakes.ReleasePointABSFrontFullSteer"] = 0.5;
+  cp.values["List_UpgradeBrakes.ReleasePointABSRearNoSteer"] = 2.5;
+  cp.values["List_UpgradeBrakes.ReleasePointABSRearFullSteer"] = 2.0;
+  cp.values["List_UpgradeBrakes.DurationABS"] = 0.05;
+
+  // 8. Steering & assists.
+  const double max_steer = finite_pos(rows.max_steer_deg, 10.0) ? std::clamp(rows.max_steer_deg, 15.0, 55.0) : 35.0;
+  cp.values["Data_Car.SteerMaxAngle"] = max_steer;
+  cp.values["Data_Car.SteerMaxAngleFiltered"] = max_steer;
+  cp.values["Data_Car.SteerMaxAngVelTurning"] = 105.0;
+  cp.values["Data_Car.SteerMaxAngVelStraighten"] = 105.0;
+  cp.values["Data_Car.SteerAngVelCountersteer"] = 105.0;
+  cp.values["Data_Car.SteerAngVelDynFindPeak"] = 105.0;
+  cp.values["Data_Car.SteerAccelTimeToMaxRate"] = 0.08;
+  cp.values["Data_Car.SteerSpeedSensitiveMaxGees"] = 1.0;
+  cp.values["Data_Car.SteerSpeedSensitiveMinMaxAngle"] = 5.0;
+  cp.values["Data_Car.SteerSpeedSensitiveSlowSpeed"] = 30.0;
+  cp.values["Data_Car.SteerSpeedSensitiveFastSpeed"] = 150.0;
+  cp.values["Data_Car.SteerSpeedSensitiveFastRateScale"] = 0.45;
+  cp.values["Data_Car.AssistsTCSSlipDefTakeoff"] = 1.0;
+  cp.values["Data_Car.AssistsTCSSlipDefMoving"] = 0.85;
+  cp.values["AutoSteerOverrides.STMSlipMin"] = 1.2;
+  cp.values["AutoSteerOverrides.STMSlipMax"] = 2.5;
+
+  // 9. Aerodynamics (converted to DB kgf @ 150 mph units so apply_physics computes exact N/(m/s)^2).
+  constexpr double kAero = 9.80665 / (67.056 * 67.056);
+  constexpr double kRefV2 = 55.5556 * 55.5556;  // 200 km/h squared
+  const double cd = (std::isfinite(rows.drag_cd) && rows.drag_cd > 0.12 && rows.drag_cd < 1.5) ? rows.drag_cd : 0.32;
+  const double area = (std::isfinite(rows.frontal_area_m2) && rows.frontal_area_m2 > 0.7 && rows.frontal_area_m2 < 6.0)
+                          ? rows.frontal_area_m2
+                          : std::clamp(size_x * size_y * 0.80, 1.5, 4.5);
+  const double drag_k = std::clamp(0.5 * 1.225 * cd * area, 0.12, 2.00);
+  const double df_front_k =
+      std::clamp(std::isfinite(rows.front_downforce_n) ? rows.front_downforce_n : 0.0, 0.0, 5000.0) / kRefV2;
+  const double df_rear_k =
+      std::clamp(std::isfinite(rows.rear_downforce_n) ? rows.rear_downforce_n : 0.0, 0.0, 6500.0) / kRefV2;
+  cp.values["Data_Car.BodyAeroLongitudinalDrag"] = drag_k / kAero;
+  cp.values["Data_Car.GameDragScale"] = 1.0;
+  cp.values["Data_Car.BodyAeroLateralDragFront"] = (drag_k * 1.35) / kAero;
+  cp.values["Data_Car.BodyAeroLateralDragRear"] = (drag_k * 1.35) / kAero;
+  cp.values["Data_Car.BodyAeroVerticalDrag"] = (drag_k * 1.90) / kAero;
+  cp.values["Data_Car.BodyAeroForwardDownforceFront"] = df_front_k / kAero;
+  cp.values["Data_Car.BodyAeroForwardDownforceRear"] = df_rear_k / kAero;
+  cp.values["Data_Car.BodyAeroAngleZeroDownforce"] = 45.0;
+
+  CarParams p{};
+  geometry_from_physics(cp, p);
+  std::vector<std::string> apply_notes;
+  apply_physics(cp, settings, p, note ? &apply_notes : nullptr);
+
+  if (finite_pos(rows.brake_torque_nm, 200.0)) {
+    const double total_bt = std::clamp(rows.brake_torque_nm * 2.0, 1200.0, 20000.0);
+    p.front_brake_torque = total_bt * brake_bias;
+    p.rear_brake_torque = total_bt * (1.0 - brake_bias);
+  }
+  if (!rows.collision_spheres.empty()) {
+    p.body_collision.spheres = rows.collision_spheres;
+  }
+
+  if (note) {
+    const char* dt_label = (drive_type_id == 1) ? "FWD" : ((drive_type_id == 3) ? "AWD" : "RWD");
+    std::ostringstream oss;
+    oss << (rows.car_media_name.empty() ? "row_car" : rows.car_media_name) << " mass=" << int(std::llround(p.mass))
+        << "kg " << dt_label << " " << int(std::llround(peak_kw)) << "kW/" << int(std::llround(peak_nm))
+        << "Nm gears=" << p.gears.size();
+    if (!apply_notes.empty()) {
+      oss << " (fallbacks=" << apply_notes.size() << ")";
+    }
+    *note = oss.str();
+  }
+  return p;
+}
+
+bool parse_maxdata_collision_spheres(std::span<const uint8_t> xml_bytes, std::vector<CarCollisionSphere>& out_spheres,
+                                     std::array<float, 3>* out_half_extents) {
+  out_spheres.clear();
+  if (xml_bytes.empty()) return false;
+
+  const std::string xml = decode_xml_bytes(xml_bytes);
+  if (xml.empty()) return false;
+  const std::string xml_lower = lower_ascii_str(xml);
+
+  // 1. Optional <BoundingBox MinX=... MaxX=... MinY=... MaxY=... MinZ=... MaxZ=.../>
+  double min_x = 0.0, max_x = 0.0, min_y = 0.0, max_y = 0.0, min_z = 0.0, max_z = 0.0;
+  bool has_bounds = false;
+  size_t bb_start = 0, bb_end = 0;
+  if (find_xml_open_tag_ci(xml, xml_lower, "boundingbox", 0, bb_start, bb_end)) {
+    const std::string_view elem(xml.data() + bb_start, bb_end - bb_start);
+    const std::string_view elem_lo(xml_lower.data() + bb_start, bb_end - bb_start);
+    const bool ok_min_x = extract_xml_attr_ci(elem, elem_lo, "minx", min_x);
+    const bool ok_max_x = extract_xml_attr_ci(elem, elem_lo, "maxx", max_x);
+    const bool ok_min_y = extract_xml_attr_ci(elem, elem_lo, "miny", min_y);
+    const bool ok_max_y = extract_xml_attr_ci(elem, elem_lo, "maxy", max_y);
+    const bool ok_min_z = extract_xml_attr_ci(elem, elem_lo, "minz", min_z);
+    const bool ok_max_z = extract_xml_attr_ci(elem, elem_lo, "maxz", max_z);
+    if (ok_min_x && ok_max_x && ok_min_y && ok_max_y && ok_min_z && ok_max_z && max_x > min_x && max_y > min_y &&
+        max_z > min_z) {
+      has_bounds = true;
+      if (out_half_extents) {
+        *out_half_extents = {static_cast<float>(0.5 * (max_x - min_x)), static_cast<float>(0.5 * (max_y - min_y)),
+                             static_cast<float>(0.5 * (max_z - min_z))};
+      }
+    }
+  }
+
+  // 2. Optional <BottomCenterWheelbasePos z="..."/>
+  double wheelbase_z = 0.0;
+  size_t wb_start = 0, wb_end = 0;
+  if (find_xml_open_tag_ci(xml, xml_lower, "bottomcenterwheelbasepos", 0, wb_start, wb_end)) {
+    const std::string_view elem(xml.data() + wb_start, wb_end - wb_start);
+    const std::string_view elem_lo(xml_lower.data() + wb_start, wb_end - wb_start);
+    extract_xml_attr_ci(elem, elem_lo, "z", wheelbase_z);
+  }
+
+  // 3. <CollSpheres> ... </CollSpheres> (supports <Sphere0>, <Sphere1>, ... and repeated <Sphere>/<CollSphere> tags).
+  size_t cs_start = 0, cs_open_end = 0;
+  if (find_xml_open_tag_ci(xml, xml_lower, "collspheres", 0, cs_start, cs_open_end)) {
+    const size_t cs_close = xml_lower.find("</collspheres>", cs_open_end);
+    const size_t scan_end = (cs_close != std::string::npos) ? cs_close : xml.size();
+    size_t pos = cs_open_end;
+    while (pos < scan_end) {
+      const size_t lt = xml.find('<', pos);
+      if (lt == std::string::npos || lt >= scan_end) break;
+      const size_t gt = xml.find('>', lt + 1);
+      if (gt == std::string::npos || gt > scan_end) break;
+      pos = gt + 1;
+
+      // Skip comments, closing tags, and XML processing instructions.
+      if (lt + 1 >= gt || xml[lt + 1] == '/' || xml[lt + 1] == '!' || xml[lt + 1] == '?') continue;
+
+      size_t name_end = lt + 1;
+      while (name_end < gt && !std::isspace(static_cast<unsigned char>(xml[name_end])) && xml[name_end] != '/') {
+        ++name_end;
+      }
+      const std::string_view tag_lo(xml_lower.data() + lt + 1, name_end - (lt + 1));
+      const bool is_sphere_tag = (tag_lo.rfind("sphere", 0) == 0) || (tag_lo.rfind("collsphere", 0) == 0);
+      if (!is_sphere_tag) continue;
+
+      const std::string_view elem(xml.data() + lt, gt - lt + 1);
+      const std::string_view elem_lo(xml_lower.data() + lt, gt - lt + 1);
+      double px = 0.0, py = 0.0, pz = 0.0, radius = 0.0, flags = 0.0;
+      const bool ok_x = extract_xml_attr_ci(elem, elem_lo, "posx", px) || extract_xml_attr_ci(elem, elem_lo, "x", px);
+      const bool ok_y = extract_xml_attr_ci(elem, elem_lo, "posy", py) || extract_xml_attr_ci(elem, elem_lo, "y", py);
+      const bool ok_z = extract_xml_attr_ci(elem, elem_lo, "posz", pz) || extract_xml_attr_ci(elem, elem_lo, "z", pz);
+      const bool ok_r =
+          extract_xml_attr_ci(elem, elem_lo, "radius", radius) || extract_xml_attr_ci(elem, elem_lo, "r", radius);
+      extract_xml_attr_ci(elem, elem_lo, "flags", flags);
+      if (!ok_x || !ok_y || !ok_z || !ok_r || !(radius > 0.0) || !std::isfinite(radius)) continue;
+
+      CarCollisionSphere sphere{};
+      sphere.centre = {px, py - min_y, pz - wheelbase_z};
+      sphere.radius = radius;
+      sphere.flags = static_cast<int>(std::llround(flags));
+      out_spheres.push_back(sphere);
+    }
+  }
+
+  // If <BoundingBox> was absent, derive OBB half-extents from the sphere envelope.
+  if (!has_bounds && out_half_extents && !out_spheres.empty()) {
+    double lo_x = std::numeric_limits<double>::infinity();
+    double hi_x = -std::numeric_limits<double>::infinity();
+    double lo_y = std::numeric_limits<double>::infinity();
+    double hi_y = -std::numeric_limits<double>::infinity();
+    double lo_z = std::numeric_limits<double>::infinity();
+    double hi_z = -std::numeric_limits<double>::infinity();
+    for (const auto& s : out_spheres) {
+      lo_x = std::min(lo_x, s.centre.x - s.radius);
+      hi_x = std::max(hi_x, s.centre.x + s.radius);
+      lo_y = std::min(lo_y, s.centre.y - s.radius);
+      hi_y = std::max(hi_y, s.centre.y + s.radius);
+      lo_z = std::min(lo_z, s.centre.z - s.radius);
+      hi_z = std::max(hi_z, s.centre.z + s.radius);
+    }
+    if (hi_x > lo_x && hi_y > lo_y && hi_z > lo_z) {
+      *out_half_extents = {static_cast<float>(0.5 * (hi_x - lo_x)), static_cast<float>(0.5 * (hi_y - lo_y)),
+                           static_cast<float>(0.5 * (hi_z - lo_z))};
+    }
+  }
+
+  return !out_spheres.empty() || (out_half_extents != nullptr && has_bounds);
 }
 
 }  // namespace drive

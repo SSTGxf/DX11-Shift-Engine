@@ -2983,41 +2983,37 @@ bool draw_fh2_prerace_assists_scene(const MultiGameShell& shell, const Fh2Retail
     if (sc.ok()) {
       const SceneDraw& sd = sc.scene();
       sc.bindings().fit_text = false;
-      sc.show(sc.node("BG_Fade"), 0.58f);
+      const int bg_fade = sc.node("BG_Fade");
+      const int tt = sc.node("TitleTape");
+      const int pb = sc.node("PlayerBar");
+      const int bb = sc.node("ButtonBar");
+      if (const fh1::UiScene* raw = sd.scene(); raw)
+        for (int i = 0; i < int(raw->nodes.size()); ++i)
+          if (raw->nodes[size_t(i)].parent < 0 && i != bg_fade && i != tt && i != pb && i != bb) sc.hide(i);
+      sc.show(bg_fade, 0.58f);
       sc.hide(sc.node("Timer"));
       sc.hide(sc.node("Multiplayer_Timer"));
-      if (const int tt = sc.node("TitleTape"); tt >= 0) {
+      if (tt >= 0) {
         sc.show(tt, 1.0f);
         const int g = child(sd, tt, "Group");
         sc.text(child(sd, g, "TitleTapeText_Previous"), upper_ascii(ctx.hub_name));
         sc.text(child(sd, g, "TitleTapeText"), loc_upper(ctx.loc, "PreRace", "IDS_PreRace", "PRE-RACE"));
       }
-      bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
-      prepare_inline_button_bar(sc, sc.node("ButtonBar"));
+      bind_anthem_player_bar(sc, pb, ctx);
+      prepare_inline_button_bar(sc, bb);
       drew_scene = sc.draw(out_ui, f) > 0;
     }
   }
-  if (!drew_scene) {
-    out_ui.fullscreen_backdrop(0.0f, 0.0f, fw, fh, ui::rgba(10, 14, 22, 185));
-  }
-
-  // Interactive Pre-Race Assists & Difficulty Card (rows 0..4 driven by shell.prerace_cursor() & shell.assists()).
+  if (!drew_scene) out_ui.fullscreen_backdrop(0.0f, 0.0f, fw, fh, ui::rgba(10, 14, 22, 185));
   const auto& a = shell.assists();
   const size_t cur = std::min<size_t>(4u, shell.prerace_cursor());
   const std::string on_s = loc_upper(ctx.loc, "Options", "IDS_On", "ON");
   const std::string off_s = loc_upper(ctx.loc, "Options", "IDS_Off", "OFF");
-  const std::string line_s =
-      (a.suggested_line == SuggestedLineMode::kOff) ? off_s
-      : (a.suggested_line == SuggestedLineMode::kBrakingOnly)
-          ? loc_upper(ctx.loc, "Options", "IDS_BrakingOnly", "BRAKING")
-          : loc_upper(ctx.loc, "Options", "IDS_Full", "FULL");
-
-  struct AssistRow {
-    std::string label;
-    std::string value;
-    bool is_cta = false;
-  };
-  const std::array<AssistRow, 5> rows = {{
+  const std::string line_s = (a.suggested_line == SuggestedLineMode::kOff) ? off_s
+                             : (a.suggested_line == SuggestedLineMode::kBrakingOnly)
+                                 ? loc_upper(ctx.loc, "Options", "IDS_BrakingOnly", "BRAKING")
+                                 : loc_upper(ctx.loc, "Options", "IDS_Full", "FULL");
+  const std::array<std::tuple<std::string, std::string, bool>, 5> rows = {{
       {loc_upper(ctx.loc, "InGame", "IDS_ABS", "ABS"), a.abs ? on_s : off_s, false},
       {loc_upper(ctx.loc, "InGame", "IDS_TCS", "TCS"), a.tcs ? on_s : off_s, false},
       {loc_upper(ctx.loc, "InGame", "IDS_STM", "STM"), a.stm ? on_s : off_s, false},
@@ -3025,68 +3021,69 @@ bool draw_fh2_prerace_assists_scene(const MultiGameShell& shell, const Fh2Retail
       {loc_upper(ctx.loc, "HelpButtons", "IDS_StartRace", "START RACE"),
        "+" + std::to_string(shell.assist_cr_bonus_pct()) + "% CR", true},
   }};
-
-  const float px0 = f.x(84.0f);
-  const float py0 = f.y(184.0f);
-  const float pw = 540.0f * s;
-  const float ph = 398.0f * s;
-  out_ui.shadow(px0, py0, px0 + pw, py0 + ph, ui::rgba(0, 0, 0, 165), 6.0f * s, 14.0f * s);
-  out_ui.rect(px0, py0, px0 + pw, py0 + ph, ui::rgba(14, 18, 28, 232), 6.0f * s, ui::rgba(20, 26, 38, 238));
-  out_ui.rect(px0, py0, px0 + pw, py0 + 3.5f * s, ui::rgba(246, 134, 18, 255));
-  out_ui.frame(px0, py0, px0 + pw, py0 + ph, ui::rgba(255, 255, 255, 58), 1.2f * s, 6.0f * s);
-
-  ui::TextStyle hst{};
-  hst.font = ui::Font::kE;
-  hst.size = 18.0f * s;
-  hst.color = ui::rgba(255, 255, 255, 255);
-  out_ui.text(px0 + 20.0f * s, py0 + 18.0f * s,
-              loc_upper(ctx.loc, "Options", "IDS_DifficultyAssists", "DIFFICULTY & ASSISTS"), hst);
-
-  ui::TextStyle bst{};
-  bst.font = ui::Font::kD;
-  bst.size = 13.0f * s;
-  bst.align = ui::Align::kRight;
-  bst.color = ui::rgba(255, 206, 68, 255);
-  out_ui.text(px0 + pw - 20.0f * s, py0 + 21.0f * s,
-              loc_upper(ctx.loc, "PreRace", "IDS_AssistBonus", "BONUS") + ": +" +
-                  std::to_string(shell.assist_cr_bonus_pct()) + "% CR",
-              bst);
-
-  const float row_x0 = px0 + 18.0f * s;
-  const float row_w = pw - 36.0f * s;
-  const float row_h = 54.0f * s;
-  const float row_gap = 10.0f * s;
+  const float px0 = f.x(84.0f), py0 = f.y(184.0f), pw = 540.0f * s, ph = 398.0f * s;
+  const float row_h = 54.0f * s, row_gap = 10.0f * s;
+  auto draw_card_frame = [&](float x0, float w, const std::string& title, const std::string& badge) {
+    out_ui.shadow(x0, py0, x0 + w, py0 + ph, ui::rgba(0, 0, 0, 165), 6.0f * s, 14.0f * s);
+    out_ui.rect(x0, py0, x0 + w, py0 + ph, ui::rgba(14, 18, 28, 232), 6.0f * s, ui::rgba(20, 26, 38, 238));
+    out_ui.rect(x0, py0, x0 + w, py0 + 3.5f * s, ui::rgba(246, 134, 18, 255));
+    out_ui.frame(x0, py0, x0 + w, py0 + ph, ui::rgba(255, 255, 255, 58), 1.2f * s, 6.0f * s);
+    ui::TextStyle hst{.size = 18.0f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE};
+    ui::TextStyle bst{
+        .size = 13.0f * s, .color = ui::rgba(255, 206, 68, 255), .align = ui::Align::kRight, .font = ui::Font::kD};
+    out_ui.text(x0 + 20.0f * s, py0 + 18.0f * s, title, hst);
+    out_ui.text(x0 + w - 20.0f * s, py0 + 21.0f * s, badge, bst);
+  };
+  draw_card_frame(px0, pw, loc_upper(ctx.loc, "Options", "IDS_DifficultyAssists", "DIFFICULTY & ASSISTS"),
+                  loc_upper(ctx.loc, "PreRace", "IDS_AssistBonus", "BONUS") + ": +" +
+                      std::to_string(shell.assist_cr_bonus_pct()) + "% CR");
+  const float row_x0 = px0 + 18.0f * s, row_w = pw - 36.0f * s;
   float ry = py0 + 58.0f * s;
-
   for (size_t i = 0; i < rows.size(); ++i) {
+    const auto& [r_lbl, r_val, r_cta] = rows[i];
     const bool sel = (i == cur);
-    const uint32_t bg = rows[i].is_cta ? (sel ? ui::rgba(246, 134, 18, 255) : ui::rgba(196, 98, 14, 232))
-                                       : (sel ? ui::rgba(246, 134, 18, 240) : ui::rgba(26, 32, 46, 224));
+    const uint32_t bg = r_cta ? (sel ? ui::rgba(246, 134, 18, 255) : ui::rgba(196, 98, 14, 232))
+                              : (sel ? ui::rgba(246, 134, 18, 240) : ui::rgba(26, 32, 46, 224));
     out_ui.rect(row_x0, ry, row_x0 + row_w, ry + row_h, bg, 5.0f * s);
     out_ui.frame(row_x0, ry, row_x0 + row_w, ry + row_h,
                  sel ? ui::rgba(255, 244, 210, 245) : ui::rgba(255, 255, 255, 42), sel ? 1.8f * s : 1.0f * s, 5.0f * s);
-
-    ui::TextStyle lst{};
-    lst.font = ui::Font::kE;
-    lst.size = 15.5f * s;
-    lst.color = ui::rgba(255, 255, 255, 255);
-    out_ui.text(row_x0 + 18.0f * s, ry + 18.5f * s, rows[i].label, lst);
-
-    ui::TextStyle vst = lst;
-    vst.align = ui::Align::kRight;
-    vst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(255, 212, 92, 248);
-    out_ui.text(row_x0 + row_w - 42.0f * s, ry + 18.5f * s, rows[i].value, vst);
-
-    out_ui.add_hit(row_x0, ry, row_x0 + row_w, ry + row_h, rows[i].is_cta ? ui::kHitConfirm : ui::kHitRow, int(i));
-    if (!rows[i].is_cta) {
-      const float ax_l = row_x0 + row_w - 156.0f * s;
-      const float ax_r = row_x0 + row_w - 22.0f * s;
+    const uint32_t vc = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(255, 212, 92, 248);
+    out_ui.text(row_x0 + 18.0f * s, ry + 18.5f * s, r_lbl,
+                {.size = 15.5f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE});
+    out_ui.text(row_x0 + row_w - 42.0f * s, ry + 18.5f * s, r_val,
+                {.size = 15.5f * s, .color = vc, .align = ui::Align::kRight, .font = ui::Font::kE});
+    out_ui.add_hit(row_x0, ry, row_x0 + row_w, ry + row_h, r_cta ? ui::kHitConfirm : ui::kHitRow, int(i));
+    if (!r_cta) {
+      const float ax_l = row_x0 + row_w - 156.0f * s, ax_r = row_x0 + row_w - 22.0f * s;
       ui4::opt_arrow(out_ui, ax_l, ry + 0.5f * row_h, 14.0f * s, -1, ui::rgba(255, 255, 255, 230));
       ui4::opt_arrow(out_ui, ax_r, ry + 0.5f * row_h, 14.0f * s, +1, ui::rgba(255, 255, 255, 230));
       out_ui.add_hit(ax_l - 14.0f * s, ry, ax_l + 14.0f * s, ry + row_h, ui::kHitStepLeft, int(i));
       out_ui.add_hit(ax_r - 14.0f * s, ry, ax_r + 14.0f * s, ry + row_h, ui::kHitStepRight, int(i));
     }
     ry += row_h + row_gap;
+  }
+  const float rx0 = px0 + pw + 28.0f * s, rw = 520.0f * s;
+  draw_card_frame(rx0, rw, "DRIVER & SIMULATION",
+                  "TOTAL: +" + std::to_string(shell.difficulty_credit_bonus_pct()) + "% CR");
+  const std::array<std::pair<const char*, std::string>, 5> drows = {{
+      {"DRIVATAR DIFFICULTY", upper_ascii(ai_difficulty_name(a.ai_difficulty))},
+      {"STEERING", upper_ascii(steering_assist_mode_name(a.steering_mode))},
+      {"SHIFTING", upper_ascii(shifting_mode_name(a.effective_shifting_mode()))},
+      {"DAMAGE & TYRE WEAR", upper_ascii(damage_mode_name(a.damage_mode))},
+      {"REWIND", a.rewind_enabled ? on_s : off_s},
+  }};
+  float dry = py0 + 58.0f * s;
+  for (const auto& dr : drows) {
+    out_ui.rect(rx0 + 18.0f * s, dry, rx0 + rw - 18.0f * s, dry + row_h, ui::rgba(26, 32, 46, 224), 5.0f * s);
+    out_ui.frame(rx0 + 18.0f * s, dry, rx0 + rw - 18.0f * s, dry + row_h, ui::rgba(255, 255, 255, 42), 1.0f * s,
+                 5.0f * s);
+    out_ui.text(rx0 + 36.0f * s, dry + 18.5f * s, dr.first,
+                ui::TextStyle{.size = 15.0f * s, .color = ui::rgba(220, 228, 240, 255), .font = ui::Font::kE});
+    out_ui.text(
+        rx0 + rw - 36.0f * s, dry + 18.5f * s, dr.second,
+        ui::TextStyle{
+            .size = 15.0f * s, .color = ui::rgba(255, 212, 92, 248), .align = ui::Align::kRight, .font = ui::Font::kE});
+    dry += row_h + row_gap;
   }
 
   draw_fh2_help_bar(out_ui, fw, fh,

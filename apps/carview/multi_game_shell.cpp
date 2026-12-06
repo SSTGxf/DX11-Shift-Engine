@@ -21,13 +21,29 @@ struct UpgradeCategorySpec {
 constexpr std::array<UpgradeCategorySpec, MultiGameShell::kUpgradeCategoryCount> kUpgradeSpecs = {{
     {"ENGINE", "CAMSHAFT, PISTONS & ECU TUNE", 4500, {14, 26, 40}, {0.95f, 0.05f, 0.90f, 0.55f, 0.00f}},
     {"EXHAUST", "HEADERS & TITANIUM SYSTEM", 2200, {6, 12, 18}, {0.45f, 0.00f, 0.45f, 0.25f, 0.00f}},
-    {"TURBO", "TWIN-SCROLL FORCED INDUCTION", 6000, {18, 34, 52}, {1.25f, 0.00f, 1.15f, 0.70f, 0.00f}},
+    {"TURBO / SC", "TWIN-SCROLL TURBO & SUPERCHARGER", 6000, {18, 34, 52}, {1.25f, 0.00f, 1.15f, 0.70f, 0.00f}},
     {"BRAKES", "CARBON-CERAMIC ROTORS & PADS", 2800, {5, 10, 16}, {0.00f, 0.30f, 0.00f, 0.00f, 1.35f}},
-    {"SUSPENSION", "COILOVERS & ANTI-ROLL BARS", 3200, {8, 16, 24}, {0.00f, 1.10f, 0.15f, 0.35f, 0.45f}},
+    {"SUSPENSION", "RACE COILOVERS & SPRINGS", 3200, {8, 16, 24}, {0.00f, 1.10f, 0.15f, 0.35f, 0.45f}},
     {"TYRES", "SEMI-SLICK & RACE COMPOUND", 4000, {12, 25, 40}, {0.10f, 1.30f, 0.55f, 0.95f, 0.95f}},
     {"WEIGHT", "CHASSIS STRIP & CARBON TUB", 3500, {10, 21, 34}, {0.30f, 0.85f, 0.85f, 0.65f, 0.65f}},
     {"AERO", "FRONT SPLITTER & GT REAR WING", 3000, {7, 14, 22}, {-0.15f, 1.15f, 0.10f, 0.20f, 0.55f}},
+    {"INTAKE", "HIGH-FLOW CARBON AIRBOX", 1800, {5, 10, 15}, {0.35f, 0.00f, 0.35f, 0.20f, 0.00f}},
+    {"ANTI-ROLL BARS", "ADJUSTABLE FRONT & REAR SWAY BARS", 1600, {4, 8, 12}, {0.00f, 0.75f, 0.05f, 0.10f, 0.20f}},
+    {"TRANSMISSION", "CLOSE-RATIO RACE GEARBOX", 3400, {6, 12, 18}, {0.35f, 0.00f, 0.60f, 0.50f, 0.00f}},
+    {"DIFFERENTIAL", "2-WAY ADJUSTABLE LIMITED-SLIP DIFF", 2400, {4, 9, 14}, {0.00f, 0.45f, 0.35f, 0.65f, 0.15f}},
+    {"CLUTCH", "TWIN-PLATE CARBON CLUTCH & FLYWHEEL", 1900, {3, 7, 11}, {0.10f, 0.00f, 0.35f, 0.40f, 0.00f}},
+    {"ENGINE SWAP", "CONVERSION: V8 / V10 / V12 RACE MOTOR", 18000, {35, 65, 95}, {1.80f, 0.00f, 1.70f, 1.10f, 0.00f}},
+    {"DRIVETRAIN SWAP", "CONVERSION: RWD / AWD DRIVETRAIN", 12000, {14, 28, 42}, {0.15f, 0.65f, 0.75f, 1.45f, 0.20f}},
+    {"ASPIRATION SWAP",
+     "CONVERSION: TURBO / TWIN-TURBO / SC",
+     14000,
+     {22, 42, 62},
+     {1.35f, 0.00f, 1.25f, 0.80f, 0.00f}},
 }};
+
+constexpr std::array<const char*, 4> kEngineSwapTierNames = {"STOCK", "V8 SWAP", "V10 SWAP", "V12 RACE"};
+constexpr std::array<const char*, 4> kDrivetrainSwapTierNames = {"STOCK", "RWD SWAP", "AWD SWAP", "RACE AWD"};
+constexpr std::array<const char*, 4> kAspirationSwapTierNames = {"STOCK", "SINGLE TURBO", "TWIN TURBO", "SUPERCHARGER"};
 
 constexpr std::array<const char*, 4> kTierNames = {"STOCK", "STREET", "SPORT", "RACE"};
 constexpr std::array<const char*, 5> kStatNames = {"SPEED", "HANDLING", "ACCEL", "LAUNCH", "BRAKING"};
@@ -1176,10 +1192,14 @@ void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start
   upgrade_tab_ = 0;
   upgrade_cursor_ = 0;
   tuning_cursor_ = 0;
+  prerace_tab_ = 0;
   prerace_cursor_ = 4;
   perk_cursor_ = 12;
   starter_cursor_ = 0;
   livery_idx_ = 0;
+  dirty_physics_rebuild_ = false;
+  default_available_upgrades_.clear();
+  car_available_upgrades_.clear();
   post_race_claimed_ = false;
   status_banner_.clear();
   context_ = ShellContext{};
@@ -1207,7 +1227,7 @@ void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start
 void MultiGameShell::set_catalog_cars(std::vector<ShellCarEntry> cars) {
   cars_ = std::move(cars);
   base_car_stats_.resize(cars_.size());
-  car_upgrades_.assign(cars_.size(), std::array<int, kUpgradeCategoryCount>{0, 0, 0, 0, 0, 0, 0, 0});
+  car_upgrades_.assign(cars_.size(), CarFittedUpgrades{});
 
   size_t first_owned = cars_.size();
   for (size_t i = 0; i < cars_.size(); ++i) {
@@ -1291,8 +1311,64 @@ void MultiGameShell::set_tuning(const drive::MotorsportTuning& tuning) {
   tuning_ = tuning;
 }
 
+void MultiGameShell::apply_tuning(const drive::MotorsportTuning& tuning) {
+  tuning_ = tuning;
+  dirty_physics_rebuild_ = true;
+}
+
 void MultiGameShell::set_assists(const DrivingAssistsConfig& assists) {
   assists_ = assists;
+}
+
+void MultiGameShell::set_available_upgrades(std::vector<ShellUpgradeOption> options) {
+  default_available_upgrades_ = std::move(options);
+}
+
+void MultiGameShell::set_available_upgrades_for_car(const std::string& car_media,
+                                                    std::vector<ShellUpgradeOption> options) {
+  if (car_media.empty()) {
+    default_available_upgrades_ = std::move(options);
+    return;
+  }
+  car_available_upgrades_[car_media] = std::move(options);
+}
+
+const std::vector<ShellUpgradeOption>* MultiGameShell::active_car_upgrade_catalog() const {
+  if (active_car_idx_ < cars_.size()) {
+    const auto it = car_available_upgrades_.find(cars_[active_car_idx_].media_name);
+    if (it != car_available_upgrades_.end() && !it->second.empty()) {
+      return &it->second;
+    }
+  }
+  return default_available_upgrades_.empty() ? nullptr : &default_available_upgrades_;
+}
+
+const std::vector<ShellUpgradeOption>& MultiGameShell::available_upgrades() const {
+  if (const auto* active = active_car_upgrade_catalog()) return *active;
+  return default_available_upgrades_;
+}
+
+std::vector<ShellUpgradeOption> MultiGameShell::available_upgrades_for_category(UpgradeCategory cat) const {
+  std::vector<ShellUpgradeOption> out;
+  if (const auto* catalog = active_car_upgrade_catalog()) {
+    for (const auto& opt : *catalog) {
+      if (opt.category == cat) {
+        out.push_back(opt);
+      }
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const ShellUpgradeOption& a, const ShellUpgradeOption& b) { return a.level < b.level; });
+  }
+  return out;
+}
+
+const char* MultiGameShell::upgrade_category_name(UpgradeCategory cat) {
+  const size_t idx = static_cast<size_t>(cat);
+  return idx < kUpgradeCategoryCount ? kUpgradeSpecs[idx].name : "UPGRADE";
+}
+
+bool MultiGameShell::is_conversion_category(UpgradeCategory cat) {
+  return static_cast<size_t>(cat) >= kConversionCategoryStart && static_cast<size_t>(cat) < kUpgradeCategoryCount;
 }
 
 void MultiGameShell::set_post_race(const PostRaceSummary& summary) {
@@ -1342,6 +1418,7 @@ std::string MultiGameShell::format_fm4_status_line() const {
 void MultiGameShell::open(ShellScreen screen) {
   screen_ = screen;
   if (screen == ShellScreen::kPreRace) {
+    prerace_tab_ = 0;
     prerace_cursor_ = 4;  // focus START RACE by default for fast launch
   } else if (screen == ShellScreen::kStarterCar) {
     starter_cursor_ = 0;
@@ -1536,11 +1613,35 @@ const ShellEventEntry* MultiGameShell::selected_event() const {
 
 int MultiGameShell::upgrade_tier(size_t cat) const {
   if (cat >= kUpgradeCategoryCount || active_car_idx_ >= car_upgrades_.size()) return 0;
-  return car_upgrades_[active_car_idx_][cat];
+  return car_upgrades_[active_car_idx_].levels[cat];
+}
+
+CarFittedUpgrades MultiGameShell::fitted_upgrades() const {
+  return fitted_upgrades_for_car(active_car_idx_);
+}
+
+CarFittedUpgrades MultiGameShell::fitted_upgrades_for_car(size_t car_idx) const {
+  if (car_idx >= car_upgrades_.size()) return CarFittedUpgrades{};
+  return car_upgrades_[car_idx];
+}
+
+bool MultiGameShell::consume_dirty_physics_rebuild() {
+  const bool was = dirty_physics_rebuild_;
+  dirty_physics_rebuild_ = false;
+  return was;
 }
 
 void MultiGameShell::set_upgrade_tab(int tab) {
   upgrade_tab_ = (tab == 1) ? 1 : 0;
+}
+
+void MultiGameShell::set_prerace_tab(int tab) {
+  const int clamped = (tab == 1) ? 1 : 0;
+  if (prerace_tab_ != clamped) {
+    prerace_tab_ = clamped;
+    prerace_cursor_ = (prerace_tab_ == 0) ? 4u : 5u;
+  }
+  clamp_cursors();
 }
 
 void MultiGameShell::set_garage_buy_mode(bool buy_mode) {
@@ -1632,8 +1733,91 @@ void MultiGameShell::rebuild_garage_makes() {
   garage_make_idx_ = 0;
 }
 
+int MultiGameShell::difficulty_credit_bonus_pct() const {
+  return carview::difficulty_credit_bonus_pct(assists_);
+}
+
 int MultiGameShell::assist_cr_bonus_pct() const {
-  return compute_assists_bonus_pct(assists_);
+  return difficulty_credit_bonus_pct();
+}
+
+std::vector<AssistSettingRow> MultiGameShell::difficulty_assist_rows() const {
+  const ShiftingMode sm = assists_.effective_shifting_mode();
+  const int ai_tier = std::clamp(static_cast<int>(assists_.ai_difficulty), 0, 7);
+  std::vector<AssistSettingRow> rows;
+  rows.reserve(10);
+  rows.push_back({"abs", "ABS BRAKING", assists_.abs ? "ON" : "OFF", (!assists_.autobrake && !assists_.abs) ? 10 : 0});
+  rows.push_back({"tcs", "TRACTION CONTROL (TCS)", assists_.tcs ? "ON" : "OFF", assists_.tcs ? 0 : 10});
+  rows.push_back({"stm", "STABILITY (STM)", assists_.stm ? "ON" : "OFF", assists_.stm ? 0 : 10});
+  rows.push_back({"autobrake", "BRAKING ASSIST", assists_.autobrake ? "ASSISTED" : "OFF", assists_.autobrake ? 0 : 10});
+  rows.push_back({"suggested_line", "BRAKING LINE", suggested_line_label(assists_.suggested_line),
+                  assists_.suggested_line == SuggestedLineMode::kOff
+                      ? 10
+                      : (assists_.suggested_line == SuggestedLineMode::kBrakingOnly ? 5 : 0)});
+  rows.push_back({"steering_mode", "STEERING", steering_assist_mode_name(assists_.steering_mode),
+                  assists_.steering_mode == SteeringAssistMode::kSimulation
+                      ? 10
+                      : (assists_.steering_mode == SteeringAssistMode::kNormal ? 5 : 0)});
+  rows.push_back({"shifting_mode", "SHIFTING", shifting_mode_name(sm),
+                  sm == ShiftingMode::kManualWithClutch ? 10 : (sm == ShiftingMode::kManual ? 5 : 0)});
+  rows.push_back(
+      {"damage_mode", "DAMAGE & TIRE WEAR", damage_mode_name(assists_.damage_mode),
+       assists_.damage_mode == DamageMode::kSimulation ? 10 : (assists_.damage_mode == DamageMode::kCosmetic ? 5 : 0)});
+  rows.push_back(
+      {"rewind_enabled", "REWIND", assists_.rewind_enabled ? "ON" : "OFF", assists_.rewind_enabled ? 0 : 15});
+  rows.push_back(
+      {"ai_difficulty", "DRIVATAR DIFFICULTY", ai_difficulty_name(static_cast<uint8_t>(ai_tier)), ai_tier * 5});
+  return rows;
+}
+
+bool MultiGameShell::step_assist_setting(std::string_view key, int delta) {
+  const int step = (delta < 0) ? -1 : 1;
+  if (key == "abs") {
+    assists_.abs = !assists_.abs;
+    return true;
+  }
+  if (key == "tcs") {
+    assists_.tcs = !assists_.tcs;
+    return true;
+  }
+  if (key == "stm") {
+    assists_.stm = !assists_.stm;
+    return true;
+  }
+  if (key == "autobrake") {
+    assists_.autobrake = !assists_.autobrake;
+    return true;
+  }
+  if (key == "suggested_line") {
+    const int cur = static_cast<int>(assists_.suggested_line);
+    assists_.suggested_line = static_cast<SuggestedLineMode>((cur + (step > 0 ? 1 : 2)) % 3);
+    return true;
+  }
+  if (key == "steering_mode") {
+    const int cur = static_cast<int>(assists_.steering_mode);
+    assists_.steering_mode = static_cast<SteeringAssistMode>((cur + (step > 0 ? 1 : 2)) % 3);
+    return true;
+  }
+  if (key == "shifting_mode") {
+    const int cur = static_cast<int>(assists_.effective_shifting_mode());
+    assists_.set_shifting_mode(static_cast<ShiftingMode>((cur + (step > 0 ? 1 : 2)) % 3));
+    return true;
+  }
+  if (key == "damage_mode") {
+    const int cur = static_cast<int>(assists_.damage_mode);
+    assists_.damage_mode = static_cast<DamageMode>((cur + (step > 0 ? 1 : 2)) % 3);
+    return true;
+  }
+  if (key == "rewind_enabled") {
+    assists_.rewind_enabled = !assists_.rewind_enabled;
+    return true;
+  }
+  if (key == "ai_difficulty") {
+    const int cur = std::clamp(static_cast<int>(assists_.ai_difficulty), 0, 7);
+    assists_.ai_difficulty = static_cast<uint8_t>((cur + (step > 0 ? 1 : 7)) % 8);
+    return true;
+  }
+  return false;
 }
 
 std::string MultiGameShell::active_livery() const {
@@ -1641,10 +1825,43 @@ std::string MultiGameShell::active_livery() const {
   return list[livery_idx_ % list.size()];
 }
 
+const ShellUpgradeOption* MultiGameShell::find_catalog_option(size_t cat, int level) const {
+  if (cat >= kUpgradeCategoryCount || level <= 0) return nullptr;
+  const auto* catalog = active_car_upgrade_catalog();
+  if (!catalog) return nullptr;
+  const UpgradeCategory target_cat = static_cast<UpgradeCategory>(cat);
+  for (const auto& opt : *catalog) {
+    if (opt.category == target_cat && opt.level == level) {
+      return &opt;
+    }
+  }
+  return nullptr;
+}
+
+int MultiGameShell::max_upgrade_level(size_t cat) const {
+  if (cat >= kUpgradeCategoryCount) return 0;
+  int max_lv = 0;
+  if (const auto* catalog = active_car_upgrade_catalog()) {
+    const UpgradeCategory target_cat = static_cast<UpgradeCategory>(cat);
+    for (const auto& opt : *catalog) {
+      if (opt.category == target_cat && opt.level > max_lv) {
+        max_lv = opt.level;
+      }
+    }
+  }
+  return max_lv > 0 ? max_lv : kMaxUpgradeTier;
+}
+
 uint64_t MultiGameShell::next_upgrade_cost(size_t cat, int current_tier) const {
-  if (cat >= kUpgradeCategoryCount || current_tier < 0 || current_tier >= kMaxUpgradeTier) return 0;
-  const uint64_t mult = static_cast<uint64_t>(current_tier + 1);
-  const uint64_t base = kUpgradeSpecs[cat].base_cost * mult;
+  const int max_lv = max_upgrade_level(cat);
+  if (cat >= kUpgradeCategoryCount || current_tier < 0 || current_tier >= max_lv) return 0;
+  uint64_t base = 0;
+  if (const ShellUpgradeOption* opt = find_catalog_option(cat, current_tier + 1)) {
+    base = opt->cost_cr;
+  } else {
+    const uint64_t mult = static_cast<uint64_t>(current_tier + 1);
+    base = kUpgradeSpecs[cat].base_cost * mult;
+  }
   if (is_fm4() && context_.fm4_affinity_discount_pct > 0) {
     bool make_matches = context_.fm4_affinity_make.empty();
     if (!make_matches) {
@@ -1662,9 +1879,14 @@ uint64_t MultiGameShell::next_upgrade_cost(size_t cat, int current_tier) const {
 }
 
 int MultiGameShell::next_upgrade_pi_delta(size_t cat, int current_tier) const {
-  if (cat >= kUpgradeCategoryCount || current_tier < 0 || current_tier >= kMaxUpgradeTier) return 0;
-  const int prev_cum = (current_tier > 0) ? kUpgradeSpecs[cat].pi_deltas[static_cast<size_t>(current_tier - 1)] : 0;
-  const int next_cum = kUpgradeSpecs[cat].pi_deltas[static_cast<size_t>(current_tier)];
+  const int max_lv = max_upgrade_level(cat);
+  if (cat >= kUpgradeCategoryCount || current_tier < 0 || current_tier >= max_lv) return 0;
+  if (const ShellUpgradeOption* opt = find_catalog_option(cat, current_tier + 1)) {
+    return opt->pi_delta;
+  }
+  const int prev_cum =
+      (current_tier > 0) ? kUpgradeSpecs[cat].pi_deltas[static_cast<size_t>(std::min(current_tier - 1, 2))] : 0;
+  const int next_cum = kUpgradeSpecs[cat].pi_deltas[static_cast<size_t>(std::min(current_tier, 2))];
   return next_cum - prev_cum;
 }
 
@@ -1673,15 +1895,30 @@ void MultiGameShell::recompute_car_performance(size_t car_idx) {
   auto& car = cars_[car_idx];
   const auto& base_stats =
       (car_idx < base_car_stats_.size()) ? base_car_stats_[car_idx] : car.stats_0_10;
-  const auto& tiers = car_upgrades_[car_idx];
+  const auto& fitted = car_upgrades_[car_idx];
 
   int total_pi_delta = 0;
   std::array<float, 5> stats = base_stats;
   for (size_t c = 0; c < kUpgradeCategoryCount; ++c) {
-    const int t = std::clamp(tiers[c], 0, kMaxUpgradeTier);
+    const int max_lv = max_upgrade_level(c);
+    const int t = std::clamp(fitted.levels[c], 0, std::max(1, max_lv));
     if (t <= 0) continue;
-    total_pi_delta += kUpgradeSpecs[c].pi_deltas[static_cast<size_t>(t - 1)];
-    const float frac = static_cast<float>(t) / static_cast<float>(kMaxUpgradeTier);
+
+    bool used_catalog = false;
+    int cat_pi = 0;
+    for (int lv = 1; lv <= t; ++lv) {
+      if (const ShellUpgradeOption* opt = find_catalog_option(c, lv)) {
+        cat_pi += opt->pi_delta;
+        used_catalog = true;
+      }
+    }
+    if (used_catalog) {
+      total_pi_delta += cat_pi;
+    } else {
+      total_pi_delta += kUpgradeSpecs[c].pi_deltas[static_cast<size_t>(std::min(t - 1, 2))];
+    }
+
+    const float frac = static_cast<float>(std::min(t, kMaxUpgradeTier)) / static_cast<float>(kMaxUpgradeTier);
     for (size_t s = 0; s < 5; ++s) {
       stats[s] += kUpgradeSpecs[c].max_stat_bonus[s] * frac;
     }
@@ -1696,7 +1933,7 @@ void MultiGameShell::recompute_car_performance(size_t car_idx) {
 
 void MultiGameShell::apply_upgrades_to_tuning(size_t car_idx) {
   if (car_idx >= car_upgrades_.size()) return;
-  const auto& tiers = car_upgrades_[car_idx];
+  const auto& tiers = car_upgrades_[car_idx].levels;
   // Brakes (cat 3) -> brake pressure scale
   tuning_.brake_pressure_scale = std::clamp(1.0 + 0.12 * static_cast<double>(tiers[3]), 0.50, 2.00);
   // Suspension (cat 4) -> spring rates & ride height drop
@@ -1712,13 +1949,29 @@ void MultiGameShell::apply_upgrades_to_tuning(size_t car_idx) {
   // Aero (cat 7) -> downforce front/rear
   tuning_.downforce_front_n = std::clamp(450.0 + 220.0 * static_cast<double>(tiers[7]), 100.0, 1800.0);
   tuning_.downforce_rear_n = std::clamp(680.0 + 320.0 * static_cast<double>(tiers[7]), 150.0, 2400.0);
+  // Anti-Roll Bars (cat 9) -> stiffer ARB baseline
+  if (tiers[9] > 0) {
+    tuning_.arb_front = std::clamp(24.0 + 6.0 * static_cast<double>(tiers[9]), 1.0, 65.0);
+    tuning_.arb_rear = std::clamp(18.0 + 5.0 * static_cast<double>(tiers[9]), 1.0, 65.0);
+  }
+  // Differential (cat 11) -> race lock baseline
+  if (tiers[11] > 0) {
+    tuning_.diff_accel_rear = std::clamp(0.45 + 0.10 * static_cast<double>(tiers[11]), 0.0, 1.0);
+    tuning_.diff_decel_rear = std::clamp(0.25 + 0.08 * static_cast<double>(tiers[11]), 0.0, 1.0);
+  }
+  // Drivetrain swap (cat 14) -> AWD center torque split
+  if (car_upgrades_[car_idx].fitted_drivetrain_swap == 2) {
+    tuning_.diff_center_split = 0.65;
+  }
 }
 
 bool MultiGameShell::buy_or_install_upgrade(size_t cat) {
   if (cat >= kUpgradeCategoryCount || active_car_idx_ >= cars_.size()) return false;
-  int& tier = car_upgrades_[active_car_idx_][cat];
-  if (tier >= kMaxUpgradeTier) {
-    status_banner_ = std::string(kUpgradeSpecs[cat].name) + " ALREADY AT RACE TIER";
+  auto& fitted = car_upgrades_[active_car_idx_];
+  int& tier = fitted.levels[cat];
+  const int max_lv = max_upgrade_level(cat);
+  if (tier >= max_lv) {
+    status_banner_ = std::string(kUpgradeSpecs[cat].name) + " ALREADY AT MAX TIER";
     return false;
   }
   const uint64_t cost = next_upgrade_cost(cat, tier);
@@ -1729,14 +1982,86 @@ bool MultiGameShell::buy_or_install_upgrade(size_t cat) {
   const int pi_before = cars_[active_car_idx_].current_pi;
   credits_ -= cost;
   ++tier;
+
+  // Record DB part ID and conversion swap metadata when present (or fallback swap mapping).
+  std::string installed_label;
+  if (const ShellUpgradeOption* opt = find_catalog_option(cat, tier)) {
+    fitted.part_ids[cat] = opt->part_id;
+    installed_label = opt->label;
+    if (cat == static_cast<size_t>(UpgradeCategory::kEngineSwap) && opt->swap_engine_id >= 0) {
+      fitted.fitted_engine_swap_id = opt->swap_engine_id;
+    }
+    if (cat == static_cast<size_t>(UpgradeCategory::kDrivetrainSwap) && opt->swap_drivetrain >= 0) {
+      fitted.fitted_drivetrain_swap = opt->swap_drivetrain;
+    }
+    if (cat == static_cast<size_t>(UpgradeCategory::kAspirationSwap) && opt->swap_aspiration >= 0) {
+      fitted.fitted_aspiration_swap = opt->swap_aspiration;
+    }
+  } else {
+    if (cat == static_cast<size_t>(UpgradeCategory::kEngineSwap)) {
+      fitted.fitted_engine_swap_id = tier;
+      installed_label = kEngineSwapTierNames[static_cast<size_t>(std::clamp(tier, 0, 3))];
+    } else if (cat == static_cast<size_t>(UpgradeCategory::kDrivetrainSwap)) {
+      fitted.fitted_drivetrain_swap = (tier == 1) ? 0 : 2;  // 1=RWD, 2+=AWD
+      installed_label = kDrivetrainSwapTierNames[static_cast<size_t>(std::clamp(tier, 0, 3))];
+    } else if (cat == static_cast<size_t>(UpgradeCategory::kAspirationSwap)) {
+      fitted.fitted_aspiration_swap = (tier == 3) ? 2 : 1;  // 1/2=Turbo, 3=Supercharger
+      installed_label = kAspirationSwapTierNames[static_cast<size_t>(std::clamp(tier, 0, 3))];
+    } else {
+      installed_label = kTierNames[static_cast<size_t>(std::clamp(tier, 0, 3))];
+    }
+  }
+
   recompute_car_performance(active_car_idx_);
   apply_upgrades_to_tuning(active_car_idx_);
+  dirty_physics_rebuild_ = true;
   const int pi_gain = cars_[active_car_idx_].current_pi - pi_before;
 
-  char buf[96];
-  std::snprintf(buf, sizeof(buf), "INSTALLED %s %s (+%d PI)", kTierNames[static_cast<size_t>(tier)],
-                kUpgradeSpecs[cat].name, pi_gain);
+  char buf[128];
+  std::snprintf(buf, sizeof(buf), "INSTALLED %s %s (+%d PI)", installed_label.c_str(), kUpgradeSpecs[cat].name,
+                pi_gain);
   status_banner_ = buf;
+  return true;
+}
+
+bool MultiGameShell::install_conversion_swap(UpgradeCategory swap_cat, int option_level) {
+  const size_t cat = static_cast<size_t>(swap_cat);
+  if (!is_conversion_category(swap_cat) || active_car_idx_ >= cars_.size()) return false;
+  const int max_lv = max_upgrade_level(cat);
+  if (option_level < 0 || option_level > max_lv) return false;
+  auto& fitted = car_upgrades_[active_car_idx_];
+  if (fitted.levels[cat] == option_level) return false;
+
+  uint64_t cost = 0;
+  const ShellUpgradeOption* opt = (option_level > 0) ? find_catalog_option(cat, option_level) : nullptr;
+  if (option_level > 0) {
+    cost = opt ? opt->cost_cr : (kUpgradeSpecs[cat].base_cost * static_cast<uint64_t>(option_level));
+    if (credits_ < cost) {
+      status_banner_ = "INSUFFICIENT CREDITS FOR " + std::string(kUpgradeSpecs[cat].name);
+      return false;
+    }
+    credits_ -= cost;
+  }
+
+  fitted.levels[cat] = option_level;
+  fitted.part_ids[cat] = opt ? opt->part_id : 0;
+  if (swap_cat == UpgradeCategory::kEngineSwap) {
+    fitted.fitted_engine_swap_id =
+        (option_level == 0) ? -1 : (opt && opt->swap_engine_id >= 0 ? opt->swap_engine_id : option_level);
+  } else if (swap_cat == UpgradeCategory::kDrivetrainSwap) {
+    fitted.fitted_drivetrain_swap =
+        (option_level == 0) ? -1
+                            : (opt && opt->swap_drivetrain >= 0 ? opt->swap_drivetrain : (option_level == 1 ? 0 : 2));
+  } else if (swap_cat == UpgradeCategory::kAspirationSwap) {
+    fitted.fitted_aspiration_swap =
+        (option_level == 0) ? -1
+                            : (opt && opt->swap_aspiration >= 0 ? opt->swap_aspiration : (option_level == 3 ? 2 : 1));
+  }
+
+  recompute_car_performance(active_car_idx_);
+  apply_upgrades_to_tuning(active_car_idx_);
+  dirty_physics_rebuild_ = true;
+  status_banner_ = "FITTED " + std::string(opt && !opt->label.empty() ? opt->label : kUpgradeSpecs[cat].name);
   return true;
 }
 
@@ -1801,7 +2126,8 @@ void MultiGameShell::clamp_cursors() {
   }
   upgrade_cursor_ = std::min(upgrade_cursor_, kUpgradeCategoryCount - 1);
   tuning_cursor_ = std::min(tuning_cursor_, kTuningSliderCount - 1);
-  prerace_cursor_ = std::min<size_t>(prerace_cursor_, 4u);
+  prerace_tab_ = (prerace_tab_ == 1) ? 1 : 0;
+  prerace_cursor_ = std::min<size_t>(prerace_cursor_, prerace_tab_ == 0 ? 4u : 5u);
   perk_cursor_ = std::min<size_t>(perk_cursor_, kFh2PerkCount - 1u);
 
   livery_tab_ = std::clamp(livery_tab_, 0, 2);
@@ -2460,6 +2786,7 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
         } else if (nav == ShellNavInput::kConfirm) {
           if (buy_or_install_upgrade(upgrade_cursor_)) {
             res.apply_tuning = true;
+            res.dirty_physics_rebuild = true;
             res.save_requested = true;
           }
         }
@@ -2492,13 +2819,44 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
             case 6:
               tuning_.diff_accel_rear = std::clamp(tuning_.diff_accel_rear + dir * 0.05, 0.00, 1.00);
               break;
+            case 7:
+              tuning_.camber_front_deg = std::clamp(tuning_.camber_front_deg + dir * 0.1, -5.0, 5.0);
+              break;
+            case 8:
+              tuning_.camber_rear_deg = std::clamp(tuning_.camber_rear_deg + dir * 0.1, -5.0, 5.0);
+              break;
+            case 9:
+              tuning_.arb_front = std::clamp(tuning_.arb_front + dir * 1.0, 1.0, 65.0);
+              break;
+            case 10:
+              tuning_.arb_rear = std::clamp(tuning_.arb_rear + dir * 1.0, 1.0, 65.0);
+              break;
+            case 11:
+              tuning_.spring_front_n_per_mm = std::clamp(tuning_.spring_front_n_per_mm + dir * 5.0, 40.0, 260.0);
+              break;
+            case 12:
+              tuning_.spring_rear_n_per_mm = std::clamp(tuning_.spring_rear_n_per_mm + dir * 5.0, 40.0, 260.0);
+              break;
+            case 13:
+              tuning_.ride_height_front_m = std::clamp(tuning_.ride_height_front_m + dir * 0.005, -0.06, 0.06);
+              break;
+            case 14:
+              tuning_.diff_decel_rear = std::clamp(tuning_.diff_decel_rear + dir * 0.05, 0.00, 1.00);
+              break;
+            case 15:
+              tuning_.diff_center_split = std::clamp(tuning_.diff_center_split + dir * 0.05, 0.00, 1.00);
+              break;
             default:
               break;
           }
+          dirty_physics_rebuild_ = true;
           res.apply_tuning = true;
+          res.dirty_physics_rebuild = true;
           status_banner_ = "LIVE TUNING UPDATED";
         } else if (nav == ShellNavInput::kConfirm) {
+          dirty_physics_rebuild_ = true;
           res.apply_tuning = true;
+          res.dirty_physics_rebuild = true;
           res.save_requested = true;
           status_banner_ = "TUNING SETUP SAVED & APPLIED";
         }
@@ -2507,32 +2865,50 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
     }
 
     case ShellScreen::kPreRace: {
-      constexpr size_t kPreRaceRows = 5;  // 0:ABS, 1:TCS, 2:STM, 3:BrakingLine, 4:StartRace
       if (nav == ShellNavInput::kBack) {
         open(ShellScreen::kEventPicker);
         break;
       }
+      if (nav == ShellNavInput::kTabNext || nav == ShellNavInput::kTabPrev) {
+        set_prerace_tab(prerace_tab_ == 0 ? 1 : 0);
+        break;
+      }
+      const size_t kPreRaceRows = (prerace_tab_ == 0) ? 5u : 6u;
+      const size_t kStartRow = kPreRaceRows - 1u;
       if (nav == ShellNavInput::kUp) {
         prerace_cursor_ = (prerace_cursor_ + kPreRaceRows - 1) % kPreRaceRows;
       } else if (nav == ShellNavInput::kDown) {
         prerace_cursor_ = (prerace_cursor_ + 1) % kPreRaceRows;
       } else if (nav == ShellNavInput::kLeft || nav == ShellNavInput::kRight || nav == ShellNavInput::kConfirm) {
-        if (prerace_cursor_ == 0) {
-          assists_.abs = !assists_.abs;
-        } else if (prerace_cursor_ == 1) {
-          assists_.tcs = !assists_.tcs;
-        } else if (prerace_cursor_ == 2) {
-          assists_.stm = !assists_.stm;
-        } else if (prerace_cursor_ == 3) {
-          const int cur = static_cast<int>(assists_.suggested_line);
-          const int delta = (nav == ShellNavInput::kLeft) ? 2 : 1;
-          assists_.suggested_line = static_cast<SuggestedLineMode>((cur + delta) % 3);
-        } else if (prerace_cursor_ == 4 && nav == ShellNavInput::kConfirm) {
+        const int delta = (nav == ShellNavInput::kLeft) ? -1 : 1;
+        if (prerace_cursor_ == kStartRow && nav == ShellNavInput::kConfirm) {
           if (const auto* ev = selected_event(); ev && !ev->world_or_hub.empty()) {
             res.selected_world_or_hub = ev->world_or_hub;
           }
           res.start_race = true;
           close();
+        } else if (prerace_tab_ == 0) {
+          if (prerace_cursor_ == 0) {
+            res.assists_changed = step_assist_setting("abs", delta);
+          } else if (prerace_cursor_ == 1) {
+            res.assists_changed = step_assist_setting("tcs", delta);
+          } else if (prerace_cursor_ == 2) {
+            res.assists_changed = step_assist_setting("stm", delta);
+          } else if (prerace_cursor_ == 3) {
+            res.assists_changed = step_assist_setting("suggested_line", delta);
+          }
+        } else {
+          if (prerace_cursor_ == 0) {
+            res.assists_changed = step_assist_setting("steering_mode", delta);
+          } else if (prerace_cursor_ == 1) {
+            res.assists_changed = step_assist_setting("shifting_mode", delta);
+          } else if (prerace_cursor_ == 2) {
+            res.assists_changed = step_assist_setting("damage_mode", delta);
+          } else if (prerace_cursor_ == 3) {
+            res.assists_changed = step_assist_setting("rewind_enabled", delta);
+          } else if (prerace_cursor_ == 4) {
+            res.assists_changed = step_assist_setting("ai_difficulty", delta);
+          }
         }
       }
       break;
@@ -3005,10 +3381,14 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
 
       const float list_y0 = tab_y0 + tab_h + 18.0f;
       if (upgrade_tab_ == 0) {
+        constexpr size_t kVisibleUpgradeRows = 8;
+        const size_t scroll_offset =
+            (upgrade_cursor_ >= kVisibleUpgradeRows) ? (upgrade_cursor_ - kVisibleUpgradeRows + 1) : 0;
         const float row_step = 65.0f;
         const float row_h = 58.0f;
-        for (size_t c = 0; c < kUpgradeCategoryCount; ++c) {
-          const float y0 = list_y0 + static_cast<float>(c) * row_step;
+        for (size_t v = 0; v < kVisibleUpgradeRows && (scroll_offset + v) < kUpgradeCategoryCount; ++v) {
+          const size_t c = scroll_offset + v;
+          const float y0 = list_y0 + static_cast<float>(v) * row_step;
           const float y1 = y0 + row_h;
           if (y1 > ry1 - 8.0f) break;
           if (point_in_rect(lx, ly, rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1)) {
@@ -3018,12 +3398,16 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
           }
         }
       } else {
+        constexpr size_t kVisibleTuningRows = 7;
+        const size_t scroll_offset =
+            (tuning_cursor_ >= kVisibleTuningRows) ? (tuning_cursor_ - kVisibleTuningRows + 1) : 0;
         const float row_step = 73.0f;
         const float row_h = 65.0f;
         const float sx0 = rx0 + 26.0f;
         const float sx1 = rx0 + rw - 24.0f;
-        for (size_t i = 0; i < kTuningSliderCount; ++i) {
-          const float y0 = list_y0 + static_cast<float>(i) * row_step;
+        for (size_t v = 0; v < kVisibleTuningRows && (scroll_offset + v) < kTuningSliderCount; ++v) {
+          const size_t i = scroll_offset + v;
+          const float y0 = list_y0 + static_cast<float>(v) * row_step;
           const float y1 = y0 + row_h;
           if (y1 > ry1 - 8.0f) break;
           if (point_in_rect(lx, ly, rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1)) {
@@ -3052,10 +3436,39 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
                 case 6:
                   tuning_.diff_accel_rear = quantize_slider(0.00, 1.00, 0.05, t);
                   break;
+                case 7:
+                  tuning_.camber_front_deg = quantize_slider(-5.0, 5.0, 0.1, t);
+                  break;
+                case 8:
+                  tuning_.camber_rear_deg = quantize_slider(-5.0, 5.0, 0.1, t);
+                  break;
+                case 9:
+                  tuning_.arb_front = quantize_slider(1.0, 65.0, 1.0, t);
+                  break;
+                case 10:
+                  tuning_.arb_rear = quantize_slider(1.0, 65.0, 1.0, t);
+                  break;
+                case 11:
+                  tuning_.spring_front_n_per_mm = quantize_slider(40.0, 260.0, 5.0, t);
+                  break;
+                case 12:
+                  tuning_.spring_rear_n_per_mm = quantize_slider(40.0, 260.0, 5.0, t);
+                  break;
+                case 13:
+                  tuning_.ride_height_front_m = quantize_slider(-0.06, 0.06, 0.005, t);
+                  break;
+                case 14:
+                  tuning_.diff_decel_rear = quantize_slider(0.00, 1.00, 0.05, t);
+                  break;
+                case 15:
+                  tuning_.diff_center_split = quantize_slider(0.00, 1.00, 0.05, t);
+                  break;
                 default:
                   break;
               }
+              dirty_physics_rebuild_ = true;
               res.apply_tuning = true;
+              res.dirty_physics_rebuild = true;
               status_banner_ = "LIVE TUNING UPDATED";
             }
             return res;
@@ -3091,22 +3504,45 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
       const float lx0 = mx0 + 22.0f;
       const float rx0 = lx0 + col_w + col_gap;
 
-      const float a_y0 = body_y0 + 26.0f;
-      const float a_step = 56.0f;
-      const float a_h = 48.0f;
-      for (size_t i = 0; i < 4; ++i) {
-        const float y0 = a_y0 + static_cast<float>(i) * a_step;
-        if (point_in_rect(lx, ly, rx0, y0, rx0 + col_w, y0 + a_h)) {
-          prerace_cursor_ = i;
-          if (clicked) return handle_input(ShellNavInput::kConfirm);
+      // Pre-Race right-column tabs: ASSISTS (0) | DIFFICULTY (1) at header line [body_y0 - 2 .. body_y0 + 20].
+      const float ptab_w = 0.5f * (col_w - 6.0f);
+      for (int pt = 0; pt < 2; ++pt) {
+        const float tx0 = rx0 + static_cast<float>(pt) * (ptab_w + 6.0f);
+        if (point_in_rect(lx, ly, tx0, body_y0 - 2.0f, tx0 + ptab_w, body_y0 + 20.0f)) {
+          if (clicked) set_prerace_tab(pt);
           return res;
+        }
+      }
+
+      const float a_y0 = body_y0 + 26.0f;
+      if (prerace_tab_ == 0) {
+        const float a_step = 56.0f;
+        const float a_h = 48.0f;
+        for (size_t i = 0; i < 4; ++i) {
+          const float y0 = a_y0 + static_cast<float>(i) * a_step;
+          if (point_in_rect(lx, ly, rx0, y0, rx0 + col_w, y0 + a_h)) {
+            prerace_cursor_ = i;
+            if (clicked) return handle_input(ShellNavInput::kConfirm);
+            return res;
+          }
+        }
+      } else {
+        const float a_step = 48.0f;
+        const float a_h = 42.0f;
+        for (size_t i = 0; i < 5; ++i) {
+          const float y0 = a_y0 + static_cast<float>(i) * a_step;
+          if (point_in_rect(lx, ly, rx0, y0, rx0 + col_w, y0 + a_h)) {
+            prerace_cursor_ = i;
+            if (clicked) return handle_input(ShellNavInput::kConfirm);
+            return res;
+          }
         }
       }
 
       const float btn_h = 68.0f;
       const float btn_y0 = body_y1 - btn_h;
       if (point_in_rect(lx, ly, rx0, btn_y0, rx0 + col_w, body_y1)) {
-        prerace_cursor_ = 4;
+        prerace_cursor_ = (prerace_tab_ == 0) ? 4u : 5u;
         if (clicked) return handle_input(ShellNavInput::kConfirm);
         return res;
       }
@@ -5059,14 +5495,19 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
   const float list_y0 = tab_y0 + tab_h + 18.0f;
 
   if (upgrade_tab_ == 0) {
+    constexpr size_t kVisibleUpgradeRows = 8;
+    const size_t scroll_offset =
+        (upgrade_cursor_ >= kVisibleUpgradeRows) ? (upgrade_cursor_ - kVisibleUpgradeRows + 1) : 0;
     const float row_step = 65.0f;
     const float row_h = 58.0f;
-    for (size_t c = 0; c < kUpgradeCategoryCount; ++c) {
-      const float y0 = list_y0 + static_cast<float>(c) * row_step;
+    for (size_t v = 0; v < kVisibleUpgradeRows && (scroll_offset + v) < kUpgradeCategoryCount; ++v) {
+      const size_t c = scroll_offset + v;
+      const float y0 = list_y0 + static_cast<float>(v) * row_step;
       const float y1 = y0 + row_h;
       if (y1 > ry1 - 8.0f) break;
       const bool sel = (c == upgrade_cursor_);
       const int tier = upgrade_tier(c);
+      const int max_lv = max_upgrade_level(c);
 
       out_ui.rect(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1,
                   sel ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 5.0f);
@@ -5081,29 +5522,43 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
       cst.font = ui::Font::kE;
       draw_fitted_text(out_ui, rx0 + 26.0f, y0 + 9.0f, kUpgradeSpecs[c].name, cst, rw - 168.0f, 8.5f);
 
-      // 3 tier pips (Street, Sport, Race).
-      for (int p = 0; p < kMaxUpgradeTier; ++p) {
+      // Tier pips (capped visually at 3 pips).
+      const int pip_count = std::clamp(max_lv, 1, kMaxUpgradeTier);
+      for (int p = 0; p < pip_count; ++p) {
         const float px0 = rx0 + 26.0f + static_cast<float>(p) * 28.0f;
         const bool installed = (p < tier);
         out_ui.rect(px0, y0 + 34.0f, px0 + 22.0f, y0 + 42.0f,
                     installed ? ui::rgba(92, 224, 142, 245) : ui::rgba(46, 56, 72, 220), 2.0f);
       }
 
+      std::string tier_lbl;
+      if (const ShellUpgradeOption* fitted_opt = find_catalog_option(c, tier);
+          fitted_opt && !fitted_opt->label.empty()) {
+        tier_lbl = upper_ascii(fitted_opt->label);
+      } else if (c == static_cast<size_t>(UpgradeCategory::kEngineSwap)) {
+        tier_lbl = kEngineSwapTierNames[static_cast<size_t>(std::clamp(tier, 0, 3))];
+      } else if (c == static_cast<size_t>(UpgradeCategory::kDrivetrainSwap)) {
+        tier_lbl = kDrivetrainSwapTierNames[static_cast<size_t>(std::clamp(tier, 0, 3))];
+      } else if (c == static_cast<size_t>(UpgradeCategory::kAspirationSwap)) {
+        tier_lbl = kAspirationSwapTierNames[static_cast<size_t>(std::clamp(tier, 0, 3))];
+      } else {
+        tier_lbl = kTierNames[static_cast<size_t>(std::clamp(tier, 0, kMaxUpgradeTier))];
+      }
+
       ui::TextStyle tr_st{};
       tr_st.size = 9.0f;
-      tr_st.color = (tier >= kMaxUpgradeTier) ? ui::rgba(116, 236, 158, 255) : ui::rgba(176, 194, 214, 235);
+      tr_st.color = (tier >= max_lv) ? ui::rgba(116, 236, 158, 255) : ui::rgba(176, 194, 214, 235);
       tr_st.font = ui::Font::kB;
-      draw_fitted_text(out_ui, rx0 + 116.0f, y0 + 33.5f,
-                       kTierNames[static_cast<size_t>(std::clamp(tier, 0, kMaxUpgradeTier))], tr_st, 90.0f, 7.2f);
+      draw_fitted_text(out_ui, rx0 + 116.0f, y0 + 33.5f, tier_lbl, tr_st, 110.0f, 7.2f);
 
       // Right-aligned next tier cost + PI delta preview.
       ui::TextStyle r1{};
       r1.size = 10.0f;
       r1.align = ui::Align::kRight;
       r1.font = ui::Font::kD;
-      if (tier >= kMaxUpgradeTier) {
+      if (tier >= max_lv) {
         r1.color = ui::rgba(116, 236, 158, 255);
-        draw_fitted_text(out_ui, rx0 + rw - 22.0f, y0 + 12.0f, "MAX RACE", r1, 118.0f, 7.8f);
+        draw_fitted_text(out_ui, rx0 + rw - 22.0f, y0 + 12.0f, "MAX TIER", r1, 118.0f, 7.8f);
       } else {
         const uint64_t cost = next_upgrade_cost(c, tier);
         const int delta = next_upgrade_pi_delta(c, tier);
@@ -5126,7 +5581,7 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
       }
     }
   } else {
-    // Live Tuning Sliders (7 MotorsportTuning parameters).
+    // Live Tuning Sliders (16 MotorsportTuning parameters, 7-row scrollable window).
     struct SliderRow {
       const char* name;
       double val;
@@ -5145,14 +5600,29 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
         {"FINAL DRIVE", tuning_.final_drive, 2.20, 6.10, fmt("%.2f :1", tuning_.final_drive)},
         {"DOWNFORCE FRONT", tuning_.downforce_front_n, 100.0, 1800.0, fmt("%.0f N", tuning_.downforce_front_n)},
         {"DOWNFORCE REAR", tuning_.downforce_rear_n, 150.0, 2400.0, fmt("%.0f N", tuning_.downforce_rear_n)},
-        {"BRAKE BALANCE", tuning_.brake_balance_front, 0.30, 0.75, fmt("%.0f%% F", tuning_.brake_balance_front * 100.0)},
+        {"BRAKE BALANCE", tuning_.brake_balance_front, 0.30, 0.75,
+         fmt("%.0f%% F", tuning_.brake_balance_front * 100.0)},
         {"DIFF ACCEL REAR", tuning_.diff_accel_rear, 0.00, 1.00, fmt("%.0f%%", tuning_.diff_accel_rear * 100.0)},
+        {"CAMBER FRONT", tuning_.camber_front_deg, -5.0, 5.0, fmt("%.1f DEG", tuning_.camber_front_deg)},
+        {"CAMBER REAR", tuning_.camber_rear_deg, -5.0, 5.0, fmt("%.1f DEG", tuning_.camber_rear_deg)},
+        {"ARB FRONT", tuning_.arb_front, 1.0, 65.0, fmt("%.1f", tuning_.arb_front)},
+        {"ARB REAR", tuning_.arb_rear, 1.0, 65.0, fmt("%.1f", tuning_.arb_rear)},
+        {"SPRING FRONT", tuning_.spring_front_n_per_mm, 40.0, 260.0, fmt("%.0f N/MM", tuning_.spring_front_n_per_mm)},
+        {"SPRING REAR", tuning_.spring_rear_n_per_mm, 40.0, 260.0, fmt("%.0f N/MM", tuning_.spring_rear_n_per_mm)},
+        {"RIDE HEIGHT F", tuning_.ride_height_front_m, -0.06, 0.06,
+         fmt("%+.0f MM", tuning_.ride_height_front_m * 1000.0)},
+        {"DIFF DECEL REAR", tuning_.diff_decel_rear, 0.00, 1.00, fmt("%.0f%%", tuning_.diff_decel_rear * 100.0)},
+        {"DIFF CENTER SPLIT", tuning_.diff_center_split, 0.00, 1.00,
+         fmt("%.0f%% R", tuning_.diff_center_split * 100.0)},
     }};
 
+    constexpr size_t kVisibleTuningRows = 7;
+    const size_t scroll_offset = (tuning_cursor_ >= kVisibleTuningRows) ? (tuning_cursor_ - kVisibleTuningRows + 1) : 0;
     const float row_step = 73.0f;
     const float row_h = 65.0f;
-    for (size_t i = 0; i < sliders.size(); ++i) {
-      const float y0 = list_y0 + static_cast<float>(i) * row_step;
+    for (size_t v = 0; v < kVisibleTuningRows && (scroll_offset + v) < sliders.size(); ++v) {
+      const size_t i = scroll_offset + v;
+      const float y0 = list_y0 + static_cast<float>(v) * row_step;
       const float y1 = y0 + row_h;
       if (y1 > ry1 - 8.0f) break;
       const bool sel = (i == tuning_cursor_);
@@ -5232,7 +5702,8 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
 
     if (upgrade_tab_ == 0) {
       const int tier = upgrade_tier(upgrade_cursor_);
-      if (tier < kMaxUpgradeTier) {
+      const int max_lv = max_upgrade_level(upgrade_cursor_);
+      if (tier < max_lv) {
         const int delta = next_upgrade_pi_delta(upgrade_cursor_, tier);
         const int proj_pi = std::clamp(cur_pi + delta, 100, 999);
         const std::string proj_cls = class_letter_for_pi(game_id_, proj_pi);
@@ -5253,7 +5724,7 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
         dst.font = ui::Font::kD;
         draw_fitted_text(out_ui, cx0 + cw - 18.0f, cy0 + 65.0f, dtxt, dst, 64.0f, 8.0f);
 
-        const float step_frac = 1.0f / static_cast<float>(kMaxUpgradeTier);
+        const float step_frac = 1.0f / static_cast<float>(std::max(1, max_lv));
         for (size_t s = 0; s < 5; ++s) {
           next_stats[s] = std::clamp(cur_stats[s] + kUpgradeSpecs[upgrade_cursor_].max_stat_bonus[s] * step_frac,
                                      1.0f, 10.0f);
@@ -5261,12 +5732,15 @@ void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh)
         have_preview = true;
       }
 
+      const ShellUpgradeOption* next_opt = find_catalog_option(upgrade_cursor_, tier + 1);
+      const std::string desc_str = (next_opt && !next_opt->description.empty())
+                                       ? upper_ascii(next_opt->description)
+                                       : std::string(kUpgradeSpecs[upgrade_cursor_].short_desc);
       ui::TextStyle desc_st{};
       desc_st.size = 8.8f;
       desc_st.color = ui::rgba(164, 184, 206, 235);
       desc_st.font = ui::Font::kB;
-      draw_fitted_text(out_ui, cx0 + 18.0f, cy0 + 94.0f, kUpgradeSpecs[upgrade_cursor_].short_desc, desc_st,
-                       cw - 36.0f, 7.2f);
+      draw_fitted_text(out_ui, cx0 + 18.0f, cy0 + 94.0f, desc_str, desc_st, cw - 36.0f, 7.2f);
     }
 
     out_ui.rect(cx0 + 18.0f, cy0 + 114.0f, cx0 + cw - 18.0f, cy0 + 115.0f, ui::rgba(255, 255, 255, 28));
@@ -5444,64 +5918,133 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
   pay_v.font = ui::Font::kD;
   draw_fitted_text(out_ui, lx0 + col_w - 12.0f, body_y1 - 26.0f, format_credits(est_cr), pay_v, col_w * 0.44f, 8.0f);
 
-  // Right Column: Assists & Difficulty Toggles + START RACE button.
-  draw_fitted_text(out_ui, rx0, body_y0, "DRIVING ASSISTS & DIFFICULTY", sec_st, col_w, 8.0f);
+  // Right Column: Assists & Difficulty Tabs + Toggles + START RACE button.
+  const float ptab_w = 0.5f * (col_w - 6.0f);
+  for (int pt = 0; pt < 2; ++pt) {
+    const float tx0 = rx0 + static_cast<float>(pt) * (ptab_w + 6.0f);
+    const bool active = (prerace_tab_ == pt);
+    out_ui.rect(tx0, body_y0 - 2.0f, tx0 + ptab_w, body_y0 + 20.0f, active ? accent : ui::rgba(28, 36, 50, 220), 4.0f);
+    ui::TextStyle ptst{};
+    ptst.size = 9.5f;
+    ptst.color = active ? ui::rgba(255, 255, 255, 255) : ui::rgba(176, 192, 212, 230);
+    ptst.align = ui::Align::kCenter;
+    ptst.font = ui::Font::kE;
+    draw_fitted_text(out_ui, tx0 + 0.5f * ptab_w, body_y0 + 4.0f, pt == 0 ? "ASSISTS (TAB)" : "DIFFICULTY (TAB)", ptst,
+                     ptab_w - 10.0f, 7.2f);
+  }
 
   struct AssistRow {
     const char* name;
-    const char* value;
-    const char* bonus_hint;
+    std::string value;
+    std::string bonus_hint;
     bool active_off_bonus;
   };
-  const std::array<AssistRow, 4> rows = {{
-      {"ABS BRAKING", assists_.abs ? "ON" : "OFF", assists_.abs ? "+0% CR" : "+10% CR", !assists_.abs},
-      {"TRACTION CONTROL (TCS)", assists_.tcs ? "ON" : "OFF", assists_.tcs ? "+0% CR" : "+10% CR", !assists_.tcs},
-      {"STABILITY (STM)", assists_.stm ? "ON" : "OFF", assists_.stm ? "+0% CR" : "+10% CR", !assists_.stm},
-      {"BRAKING LINE", suggested_line_label(assists_.suggested_line),
-       assists_.suggested_line == SuggestedLineMode::kOff
-           ? "+10% CR"
-           : (assists_.suggested_line == SuggestedLineMode::kBrakingOnly ? "+5% CR" : "+0% CR"),
-       assists_.suggested_line != SuggestedLineMode::kFull},
-  }};
-
   const float a_y0 = body_y0 + 26.0f;
-  const float a_step = 56.0f;
-  const float a_h = 48.0f;
-  for (size_t i = 0; i < rows.size(); ++i) {
-    const float y0 = a_y0 + static_cast<float>(i) * a_step;
-    const bool sel = (prerace_cursor_ == i);
-    out_ui.rect(rx0, y0, rx0 + col_w, y0 + a_h,
-                sel ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 5.0f);
-    if (sel) {
-      out_ui.rect(rx0, y0, rx0 + 4.0f, y0 + a_h, accent, 2.0f);
-      out_ui.frame(rx0, y0, rx0 + col_w, y0 + a_h, ui::fade(accent, 0.72), 1.0f, 5.0f);
+  const float btn_h = 68.0f;
+  const float btn_y0 = body_y1 - btn_h;
+  float sum_y0 = a_y0 + 4.0f * 56.0f + 8.0f;
+
+  if (prerace_tab_ == 0) {
+    const std::array<AssistRow, 4> rows = {{
+        {"ABS BRAKING", assists_.abs ? "ON" : "OFF", assists_.abs ? "+0% CR" : "+10% CR", !assists_.abs},
+        {"TRACTION CONTROL (TCS)", assists_.tcs ? "ON" : "OFF", assists_.tcs ? "+0% CR" : "+10% CR", !assists_.tcs},
+        {"STABILITY (STM)", assists_.stm ? "ON" : "OFF", assists_.stm ? "+0% CR" : "+10% CR", !assists_.stm},
+        {"BRAKING LINE", suggested_line_label(assists_.suggested_line),
+         assists_.suggested_line == SuggestedLineMode::kOff
+             ? "+10% CR"
+             : (assists_.suggested_line == SuggestedLineMode::kBrakingOnly ? "+5% CR" : "+0% CR"),
+         assists_.suggested_line != SuggestedLineMode::kFull},
+    }};
+
+    const float a_step = 56.0f;
+    const float a_h = 48.0f;
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const float y0 = a_y0 + static_cast<float>(i) * a_step;
+      const bool sel = (prerace_cursor_ == i);
+      out_ui.rect(rx0, y0, rx0 + col_w, y0 + a_h, sel ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 5.0f);
+      if (sel) {
+        out_ui.rect(rx0, y0, rx0 + 4.0f, y0 + a_h, accent, 2.0f);
+        out_ui.frame(rx0, y0, rx0 + col_w, y0 + a_h, ui::fade(accent, 0.72), 1.0f, 5.0f);
+      }
+
+      ui::TextStyle nst{};
+      nst.size = 10.5f;
+      nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(214, 224, 238, 240);
+      nst.font = ui::Font::kE;
+      draw_fitted_text(out_ui, rx0 + 14.0f, y0 + 10.0f, rows[i].name, nst, col_w - 122.0f, 8.0f);
+
+      ui::TextStyle hst{};
+      hst.size = 8.5f;
+      hst.color = rows[i].active_off_bonus ? ui::rgba(116, 236, 158, 245) : ui::rgba(146, 166, 188, 220);
+      hst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, rx0 + 14.0f, y0 + 29.0f, rows[i].bonus_hint, hst, col_w - 122.0f, 7.2f);
+
+      ui::TextStyle vst{};
+      vst.size = 11.0f;
+      vst.color = sel ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 242, 250, 250);
+      vst.align = ui::Align::kRight;
+      vst.font = ui::Font::kD;
+      const std::string val_disp = sel ? ("< " + rows[i].value + " >") : rows[i].value;
+      draw_fitted_text(out_ui, rx0 + col_w - 14.0f, y0 + 17.5f, val_disp, vst, 102.0f, 8.0f);
     }
+  } else {
+    const ShiftingMode sm = assists_.effective_shifting_mode();
+    const int ai_tier = std::clamp(static_cast<int>(assists_.ai_difficulty), 0, 7);
+    const std::array<AssistRow, 5> rows = {{
+        {"STEERING MODE", steering_assist_mode_name(assists_.steering_mode),
+         assists_.steering_mode == SteeringAssistMode::kSimulation
+             ? "+10% CR"
+             : (assists_.steering_mode == SteeringAssistMode::kNormal ? "+5% CR" : "+0% CR"),
+         assists_.steering_mode != SteeringAssistMode::kAssisted},
+        {"SHIFTING MODE", shifting_mode_name(sm),
+         sm == ShiftingMode::kManualWithClutch ? "+10% CR" : (sm == ShiftingMode::kManual ? "+5% CR" : "+0% CR"),
+         sm != ShiftingMode::kAutomatic},
+        {"DAMAGE & WEAR", damage_mode_name(assists_.damage_mode),
+         assists_.damage_mode == DamageMode::kSimulation
+             ? "+10% CR"
+             : (assists_.damage_mode == DamageMode::kCosmetic ? "+5% CR" : "+0% CR"),
+         assists_.damage_mode != DamageMode::kNone},
+        {"REWIND", assists_.rewind_enabled ? "ON" : "OFF", assists_.rewind_enabled ? "+0% CR" : "+15% CR",
+         !assists_.rewind_enabled},
+        {"DRIVATAR AI", ai_difficulty_name(static_cast<uint8_t>(ai_tier)), "+" + std::to_string(ai_tier * 5) + "% CR",
+         ai_tier > 0},
+    }};
 
-    ui::TextStyle nst{};
-    nst.size = 10.5f;
-    nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(214, 224, 238, 240);
-    nst.font = ui::Font::kE;
-    draw_fitted_text(out_ui, rx0 + 14.0f, y0 + 10.0f, rows[i].name, nst, col_w - 122.0f, 8.0f);
+    const float a_step = 48.0f;
+    const float a_h = 42.0f;
+    sum_y0 = a_y0 + 5.0f * a_step + 6.0f;
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const float y0 = a_y0 + static_cast<float>(i) * a_step;
+      const bool sel = (prerace_cursor_ == i);
+      out_ui.rect(rx0, y0, rx0 + col_w, y0 + a_h, sel ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 5.0f);
+      if (sel) {
+        out_ui.rect(rx0, y0, rx0 + 4.0f, y0 + a_h, accent, 2.0f);
+        out_ui.frame(rx0, y0, rx0 + col_w, y0 + a_h, ui::fade(accent, 0.72), 1.0f, 5.0f);
+      }
 
-    ui::TextStyle hst{};
-    hst.size = 8.5f;
-    hst.color = rows[i].active_off_bonus ? ui::rgba(116, 236, 158, 245) : ui::rgba(146, 166, 188, 220);
-    hst.font = ui::Font::kD;
-    draw_fitted_text(out_ui, rx0 + 14.0f, y0 + 29.0f, rows[i].bonus_hint, hst, col_w - 122.0f, 7.2f);
+      ui::TextStyle nst{};
+      nst.size = 10.0f;
+      nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(214, 224, 238, 240);
+      nst.font = ui::Font::kE;
+      draw_fitted_text(out_ui, rx0 + 14.0f, y0 + 7.0f, rows[i].name, nst, col_w - 148.0f, 7.8f);
 
-    ui::TextStyle vst{};
-    vst.size = 11.0f;
-    vst.color = sel ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 242, 250, 250);
-    vst.align = ui::Align::kRight;
-    vst.font = ui::Font::kD;
-    const std::string val_disp = sel ? (std::string("< ") + rows[i].value + " >") : std::string(rows[i].value);
-    draw_fitted_text(out_ui, rx0 + col_w - 14.0f, y0 + 17.5f, val_disp, vst, 102.0f, 8.0f);
+      ui::TextStyle hst{};
+      hst.size = 8.2f;
+      hst.color = rows[i].active_off_bonus ? ui::rgba(116, 236, 158, 245) : ui::rgba(146, 166, 188, 220);
+      hst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, rx0 + 14.0f, y0 + 24.0f, rows[i].bonus_hint, hst, col_w - 148.0f, 7.0f);
+
+      ui::TextStyle vst{};
+      vst.size = 10.0f;
+      vst.color = sel ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 242, 250, 250);
+      vst.align = ui::Align::kRight;
+      vst.font = ui::Font::kD;
+      const std::string val_disp = sel ? ("< " + rows[i].value + " >") : rows[i].value;
+      draw_fitted_text(out_ui, rx0 + col_w - 14.0f, y0 + 15.0f, val_disp, vst, 134.0f, 7.2f);
+    }
   }
 
   // Summary box above START RACE.
-  const float sum_y0 = a_y0 + 4.0f * a_step + 8.0f;
-  const float btn_h = 68.0f;
-  const float btn_y0 = body_y1 - btn_h;
   if (btn_y0 - sum_y0 >= 44.0f) {
     out_ui.rect(rx0, sum_y0, rx0 + col_w, btn_y0 - 12.0f, ui::rgba(22, 30, 44, 225), 5.0f);
     char sbuf[64];
@@ -5513,15 +6056,18 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
     draw_fitted_text(out_ui, rx0 + 14.0f, sum_y0 + 12.0f, sbuf, sst, col_w - 28.0f, 8.5f);
 
     ui::TextStyle s2{};
-    s2.size = 9.0f;
+    s2.size = 8.8f;
     s2.color = ui::rgba(168, 186, 208, 235);
     s2.font = ui::Font::kB;
-    draw_fitted_text(out_ui, rx0 + 14.0f, sum_y0 + 31.0f,
-                     assists_.auto_shift ? "TRANSMISSION: AUTOMATIC" : "TRANSMISSION: MANUAL", s2, col_w - 28.0f, 7.5f);
+    const std::string detail_line = std::string(steering_assist_mode_name(assists_.steering_mode)) + " - " +
+                                    shifting_mode_name(assists_.effective_shifting_mode()) +
+                                    " - AI: " + ai_difficulty_name(assists_.ai_difficulty);
+    draw_fitted_text(out_ui, rx0 + 14.0f, sum_y0 + 31.0f, detail_line, s2, col_w - 28.0f, 7.2f);
   }
 
-  // Prominent START RACE CTA button (row 4).
-  const bool start_sel = (prerace_cursor_ == 4);
+  // Prominent START RACE CTA button (last row on active tab).
+  const size_t start_row = (prerace_tab_ == 0) ? 4u : 5u;
+  const bool start_sel = (prerace_cursor_ == start_row);
   out_ui.rect(rx0, btn_y0, rx0 + col_w, body_y1, start_sel ? accent : ui::rgba(36, 46, 62, 235), 6.0f);
   if (start_sel) {
     out_ui.frame(rx0, btn_y0, rx0 + col_w, body_y1, ui::rgba(255, 255, 255, 190), 2.0f, 6.0f);

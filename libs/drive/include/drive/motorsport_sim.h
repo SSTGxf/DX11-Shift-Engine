@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "drive/from_physics.h"
 #include "drive/vehicle.h"
 
 namespace drive {
@@ -52,7 +53,7 @@ struct MotorsportTuning {
   double tyre_psi_front = 30.0;        // 15..55 PSI (cold)
   double tyre_psi_rear = 30.0;         // 15..55 PSI (cold)
   double final_drive = 3.70;           // 2.20..6.10
-  std::array<double, 6> gears{3.30, 2.13, 1.55, 1.21, 1.00, 0.82};
+  std::array<double, 8> gears{3.30, 2.13, 1.55, 1.21, 1.00, 0.82, -1.0, -1.0};  // ratios 1..8 (<0 = stock)
   double camber_front_deg = -1.2;      // -5.0..+5.0 deg
   double camber_rear_deg = -0.8;       // -5.0..+5.0 deg
   double toe_front_deg = 0.0;          // -5.0..+5.0 deg
@@ -72,12 +73,23 @@ struct MotorsportTuning {
   double downforce_rear_n = 680.0;     // N at 200 km/h reference
   double brake_balance_front = 0.54;   // 0.30..0.75 (front share)
   double brake_pressure_scale = 1.0;   // 0.50..2.00
+  double diff_accel_front = -1.0;      // <0 = stock, else 0..1 (FWD/AWD)
+  double diff_decel_front = -1.0;      // <0 = stock, else 0..1 (FWD/AWD)
   double diff_accel_rear = 0.45;       // 0..1
   double diff_decel_rear = 0.25;       // 0..1
   double diff_center_split = 0.65;     // 0..1 rear torque share (AWD)
 };
 
-// Applies every tuning slider directly onto `CarParams`, clamped to physically valid bounds.
+// Converts MotorsportTuning into a drive::CarTune anchored to `base_params`,
+// preserving 7-speed and 8-speed gearboxes and stock DB baselines for unmodified sliders.
+CarTune motorsport_tuning_to_car_tune(const MotorsportTuning& tuning, const CarParams& base_params);
+
+// Applies modified MotorsportTuning sliders onto `params`, preserving 7/8-speed
+// gearboxes and stock DB baselines for unmodified sliders.
+void apply_motorsport_tuning_to_params(const MotorsportTuning& tuning, CarParams& params);
+
+// Applies tuning sliders onto `CarParams`, clamped to physically valid bounds
+// (delegates to apply_motorsport_tuning_to_params).
 void apply_tuning_to_car_params(const MotorsportTuning& tuning, CarParams& params);
 
 // Clean key=value persistence for per-title tuning setups (`games/<id>/tunes/`).
@@ -136,11 +148,36 @@ void step_consumables(ConsumablesState& state, const Vehicle& vehicle, const Mot
 void service_pit_stop(ConsumablesState& state, const MotorsportTuning& tuning, bool replace_tyres = true,
                       bool refuel = true, bool repair_damage = true);
 
-// Multi-car soft/rigid body contact resolution + drafting wake (ARCH-15).
+// Multi-car 3D OBB rigid-body contact resolution + drafting wake (ARCH-15).
+enum class ImpactZone : uint8_t {
+  kFront = 0,
+  kRear = 1,
+  kLeft = 2,
+  kRight = 3,
+};
+
+struct CarContactEvent {
+  size_t vehicle_a = 0;
+  size_t vehicle_b = 0;
+  Vec3 world_point{};
+  Vec3 world_normal{};  // unit normal pointing from A -> B
+  double penetration_m = 0.0;
+  double impulse_ns = 0.0;         // normal impulse magnitude (N*s)
+  double relative_speed_ms = 0.0;  // closing speed along normal (m/s, >= 0)
+  ImpactZone zone_a = ImpactZone::kFront;
+  ImpactZone zone_b = ImpactZone::kFront;
+};
+
 struct MultiCarContactStats {
   uint32_t contact_pairs = 0;
   double max_closing_speed_ms = 0.0;
 };
+
+// 3D OBB multi-car collision resolution with momentum-conserving linear + yaw
+// angular impulse and optional Simulation mechanical damage applied onto
+// Vehicle::damage_mods(). Returns the number of resolved contact pairs.
+size_t resolve_multi_car_contacts(std::span<Vehicle*> vehicles, std::span<const std::array<float, 3>> half_extents,
+                                  bool apply_sim_damage, std::vector<CarContactEvent>* out_events = nullptr);
 
 MultiCarContactStats resolve_multi_car_contacts(std::span<Vehicle*> vehicles,
                                                 std::span<ConsumablesState> consumables = {});

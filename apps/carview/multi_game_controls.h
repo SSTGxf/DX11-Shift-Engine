@@ -31,7 +31,11 @@ struct MultiGameControlActions {
   bool toggle_pause = false;
   bool toggle_map_season = false;
   bool cycle_ui_screen = false;
-  bool rewind_hold = false;       // Backspace or Gamepad Back/Y hold
+  bool rewind_hold = false;       // Backspace or Gamepad Back/Y hold (legacy continuous scrub)
+  bool rewind_trigger = false;    // Edge-triggered step-back Rewind: Gamepad Y or Keyboard R / Backspace / Y
+  bool rewind_confirm = false;    // Edge-triggered Rewind resume: Gamepad A or Keyboard Enter
+  bool rewind_cancel = false;     // Edge-triggered Rewind cancel: Gamepad B or Keyboard Esc
+  bool clutch_hold = false;       // Continuous clutch pedal hold: Gamepad LB or Keyboard Left Shift
   bool request_pit = false;       // F5: request pit stop on circuit tracks
   bool toggle_photo_mode = false; // F6: toggle free-cam Photo Mode
   bool toggle_replay = false;     // F7: toggle Replay Director with TV cams
@@ -50,6 +54,12 @@ struct MultiGameControlActions {
 // Pure headless-testable analog steering shaper (no SDL window/device required).
 // Applies inner deadzone, smooth nonlinear center-precision curve, and high-speed attenuation.
 float shape_analog_steer(float raw_axis, double speed_mps, float deadzone = 0.08f);
+
+// Mode-aware analog steering shaper:
+//   steering_mode 0 = Assisted (gentler center precision, stronger high-speed attenuation)
+//   steering_mode 1 = Normal   (balanced cubic-linear center precision + high-speed taper)
+//   steering_mode 2 = Simulation (raw 1:1 linear output past deadzone, zero speed attenuation)
+float shape_analog_steer_for_mode(float raw_axis, double speed_mps, int steering_mode, float deadzone = 0.08f);
 
 class MultiGameInputHost {
  public:
@@ -71,6 +81,11 @@ class MultiGameInputHost {
 
   // Samples continuous keyboard, gamepad, and steering wheel axes/buttons and merges into `actions`.
   void sample_continuous(double vehicle_speed_mps, MultiGameControlActions& actions);
+
+  // Configures the steering assist mode used when shaping analog gamepad steering
+  // (0 = Assisted, 1 = Normal, 2 = Simulation).
+  void set_steering_mode(int mode);
+  int steering_mode() const { return steering_mode_; }
 
   bool has_gamepad() const;
   std::string gamepad_name() const;
@@ -102,6 +117,7 @@ class MultiGameInputHost {
   int8_t stick_nav_x_ = 0;       // -1 left, 0 neutral, +1 right (shell discrete left-stick latch)
   int8_t stick_nav_y_ = 0;       // -1 up, 0 neutral, +1 down (shell discrete left-stick latch)
   uint8_t last_hat_value_ = 0;   // previous joystick hat bitmask for discrete shell nav edges
+  int steering_mode_ = 1;        // 0 = Assisted, 1 = Normal, 2 = Simulation
 };
 
 }  // namespace carview

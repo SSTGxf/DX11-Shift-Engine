@@ -143,74 +143,300 @@ double shape_simulation_steering(double raw_steer, double speed_mps, double yaw_
   return std::clamp(out, -1.0, 1.0);
 }
 
-void apply_tuning_to_car_params(const MotorsportTuning& t, CarParams& p) {
-  p.final_drive = std::clamp(t.final_drive, 2.0, 6.5);
-  p.gears.resize(6);
-  for (size_t i = 0; i < 6; ++i) {
-    p.gears[i] = std::clamp(t.gears[i], 0.45, 5.5);
+CarTune motorsport_tuning_to_car_tune(const MotorsportTuning& t, const CarParams& base_params) {
+  const MotorsportTuning def{};
+  auto changed = [](double v, double d) { return std::isfinite(v) && std::fabs(v - d) > 1e-9; };
+
+  CarTune ct{};
+
+  // 1. Tyre pressures (preserve stock sentinel -1.0 when unmodified).
+  if (changed(t.tyre_psi_front, def.tyre_psi_front)) {
+    ct.front_tire_pressure_psi = std::clamp(t.tyre_psi_front, 15.0, 55.0);
   }
-  p.static_camber_deg[0] = std::clamp(t.camber_front_deg, -5.0, 5.0);
-  p.static_camber_deg[1] = std::clamp(t.camber_rear_deg, -5.0, 5.0);
-  p.static_toe_rad[0] = std::clamp(t.toe_front_deg, -5.0, 5.0) * (kPi / 180.0);
-  p.static_toe_rad[1] = std::clamp(t.toe_rear_deg, -5.0, 5.0) * (kPi / 180.0);
-  p.front_caster_deg = std::clamp(t.caster_deg, 1.0, 7.0);
+  if (changed(t.tyre_psi_rear, def.tyre_psi_rear)) {
+    ct.rear_tire_pressure_psi = std::clamp(t.tyre_psi_rear, 15.0, 55.0);
+  }
 
-  p.antiroll_rate[0] = std::clamp(t.arb_front, 1.0, 65.0) * 600.0;
-  p.antiroll_rate[1] = std::clamp(t.arb_rear, 1.0, 65.0) * 600.0;
+  // 2. Final drive & 1..8-speed gear ratios: preserve all 7/8 stock gears from base_params!
+  if (changed(t.final_drive, def.final_drive)) {
+    ct.final_drive = std::clamp(t.final_drive, 2.0, 6.5);
+  } else if (base_params.final_drive > 0.1) {
+    ct.final_drive = std::clamp(base_params.final_drive, 1.5, 6.5);
+  }
 
-  p.spring_rate[0] = std::clamp(t.spring_front_n_per_mm, 25.0, 350.0) * 1000.0;
-  p.spring_rate[1] = std::clamp(t.spring_rear_n_per_mm, 25.0, 350.0) * 1000.0;
-  p.ride_height_delta[0] = std::clamp(t.ride_height_front_m, -0.06, 0.06);
-  p.ride_height_delta[1] = std::clamp(t.ride_height_rear_m, -0.06, 0.06);
+  const size_t stock_gear_count = std::min<size_t>(base_params.gears.size(), ct.gears.size());
+  for (size_t i = 0; i < ct.gears.size(); ++i) {
+    const bool user_set =
+        (i < t.gears.size()) && std::isfinite(t.gears[i]) && (t.gears[i] > 0.1) && changed(t.gears[i], def.gears[i]);
+    if (user_set) {
+      ct.gears[i] = std::clamp(t.gears[i], 0.40, 6.0);
+    } else if (i < stock_gear_count && base_params.gears[i] > 0.1) {
+      ct.gears[i] = std::clamp(base_params.gears[i], 0.40, 6.0);
+    } else {
+      ct.gears[i] = -1.0;
+    }
+  }
 
-  p.rebound_rate[0] = std::clamp(t.rebound_front, 1.0, 20.0) * 750.0;
-  p.rebound_rate[1] = std::clamp(t.rebound_rear, 1.0, 20.0) * 750.0;
-  p.bump_rate[0] = std::clamp(t.bump_front, 1.0, 20.0) * 650.0;
-  p.bump_rate[1] = std::clamp(t.bump_rear, 1.0, 20.0) * 650.0;
+  // 3. Alignment (preserve stock sentinel -100.0 when unmodified).
+  if (changed(t.camber_front_deg, def.camber_front_deg)) {
+    ct.front_camber_deg = std::clamp(t.camber_front_deg, -5.0, 5.0);
+  }
+  if (changed(t.camber_rear_deg, def.camber_rear_deg)) {
+    ct.rear_camber_deg = std::clamp(t.camber_rear_deg, -5.0, 5.0);
+  }
+  if (changed(t.toe_front_deg, def.toe_front_deg)) {
+    ct.front_toe_deg = std::clamp(t.toe_front_deg, -5.0, 5.0);
+  }
+  if (changed(t.toe_rear_deg, def.toe_rear_deg)) {
+    ct.rear_toe_deg = std::clamp(t.toe_rear_deg, -5.0, 5.0);
+  }
+  if (changed(t.caster_deg, def.caster_deg)) {
+    ct.front_caster_deg = std::clamp(t.caster_deg, 1.0, 7.0);
+  }
 
-  // Convert reference downforce (N at 200 km/h = 55.56 m/s) to N/(m/s)^2 aero coefficients.
+  // 4. Anti-roll bars, springs, ride height & damping (normalized [0..1] when modified).
+  if (changed(t.arb_front, def.arb_front)) {
+    ct.front_arb = std::clamp((t.arb_front - 1.0) / 64.0, 0.0, 1.0);
+  }
+  if (changed(t.arb_rear, def.arb_rear)) {
+    ct.rear_arb = std::clamp((t.arb_rear - 1.0) / 64.0, 0.0, 1.0);
+  }
+  auto spring_to_norm = [](double n_per_mm, double base_n_per_m) {
+    const double target = std::clamp(n_per_mm, 25.0, 350.0) * 1000.0;
+    if (base_n_per_m > 1000.0) {
+      return std::clamp((target / base_n_per_m - 0.5) / 1.5, 0.0, 1.0);
+    }
+    return std::clamp((n_per_mm - 25.0) / 325.0, 0.0, 1.0);
+  };
+  if (changed(t.spring_front_n_per_mm, def.spring_front_n_per_mm)) {
+    ct.front_spring = spring_to_norm(t.spring_front_n_per_mm, base_params.spring_rate[0]);
+  }
+  if (changed(t.spring_rear_n_per_mm, def.spring_rear_n_per_mm)) {
+    ct.rear_spring = spring_to_norm(t.spring_rear_n_per_mm, base_params.spring_rate[1]);
+  }
+  if (changed(t.ride_height_front_m, def.ride_height_front_m)) {
+    ct.front_ride_height = std::clamp((t.ride_height_front_m + 0.06) / 0.12, 0.0, 1.0);
+  }
+  if (changed(t.ride_height_rear_m, def.ride_height_rear_m)) {
+    ct.rear_ride_height = std::clamp((t.ride_height_rear_m + 0.06) / 0.12, 0.0, 1.0);
+  }
+  if (changed(t.rebound_front, def.rebound_front)) {
+    ct.front_rebound = std::clamp((t.rebound_front - 1.0) / 19.0, 0.0, 1.0);
+  }
+  if (changed(t.rebound_rear, def.rebound_rear)) {
+    ct.rear_rebound = std::clamp((t.rebound_rear - 1.0) / 19.0, 0.0, 1.0);
+  }
+  if (changed(t.bump_front, def.bump_front)) {
+    ct.front_bump = std::clamp((t.bump_front - 1.0) / 19.0, 0.0, 1.0);
+  }
+  if (changed(t.bump_rear, def.bump_rear)) {
+    ct.rear_bump = std::clamp((t.bump_rear - 1.0) / 19.0, 0.0, 1.0);
+  }
+
+  // 5. Aerodynamics downforce sliders [0..1].
+  if (changed(t.downforce_front_n, def.downforce_front_n)) {
+    ct.front_downforce = std::clamp(t.downforce_front_n / 2000.0, 0.0, 1.0);
+  }
+  if (changed(t.downforce_rear_n, def.downforce_rear_n)) {
+    ct.rear_downforce = std::clamp(t.downforce_rear_n / 3000.0, 0.0, 1.0);
+  }
+
+  // 6. Brakes.
+  if (changed(t.brake_balance_front, def.brake_balance_front)) {
+    ct.brake_balance = std::clamp(t.brake_balance_front, 0.0, 1.0);
+  }
+  if (changed(t.brake_pressure_scale, def.brake_pressure_scale)) {
+    ct.brake_pressure = std::clamp(t.brake_pressure_scale, 0.0, 2.0);
+  }
+
+  // 7. Front/rear/center differentials (preserve stock on untouched axles & non-AWD center split).
+  if (std::isfinite(t.diff_accel_front) && t.diff_accel_front >= 0.0) {
+    ct.front_diff_accel = std::clamp(t.diff_accel_front, 0.0, 1.0);
+  }
+  if (std::isfinite(t.diff_decel_front) && t.diff_decel_front >= 0.0) {
+    ct.front_diff_decel = std::clamp(t.diff_decel_front, 0.0, 1.0);
+  }
+  if (changed(t.diff_accel_rear, def.diff_accel_rear)) {
+    ct.rear_diff_accel = std::clamp(t.diff_accel_rear, 0.0, 1.0);
+  }
+  if (changed(t.diff_decel_rear, def.diff_decel_rear)) {
+    ct.rear_diff_decel = std::clamp(t.diff_decel_rear, 0.0, 1.0);
+  }
+  if (base_params.layout == CarParams::Layout::kAll && changed(t.diff_center_split, def.diff_center_split)) {
+    ct.center_diff_split = std::clamp(t.diff_center_split, 0.0, 1.0);
+  }
+
+  return ct;
+}
+
+void apply_motorsport_tuning_to_params(const MotorsportTuning& t, CarParams& p) {
+  const MotorsportTuning def{};
+  auto changed = [](double v, double d) { return std::isfinite(v) && std::fabs(v - d) > 1e-9; };
+
+  // 1. Final drive & 1..8-speed gear ratios: NEVER truncate 7/8-speed gearboxes or clobber stock gears.
+  if (changed(t.final_drive, def.final_drive)) {
+    p.final_drive = std::clamp(t.final_drive, 2.0, 6.5);
+  }
+  if (p.gears.empty()) {
+    for (double g : t.gears) {
+      if (std::isfinite(g) && g > 0.1) p.gears.push_back(std::clamp(g, 0.45, 5.5));
+    }
+  } else {
+    const size_t n = std::min(p.gears.size(), t.gears.size());
+    for (size_t i = 0; i < n; ++i) {
+      if (std::isfinite(t.gears[i]) && t.gears[i] > 0.1 && changed(t.gears[i], def.gears[i])) {
+        p.gears[i] = std::clamp(t.gears[i], 0.45, 5.5);
+      }
+    }
+  }
+
+  // 2. Alignment.
+  if (changed(t.camber_front_deg, def.camber_front_deg)) {
+    p.static_camber_deg[0] = std::clamp(t.camber_front_deg, -5.0, 5.0);
+  }
+  if (changed(t.camber_rear_deg, def.camber_rear_deg)) {
+    p.static_camber_deg[1] = std::clamp(t.camber_rear_deg, -5.0, 5.0);
+  }
+  if (changed(t.toe_front_deg, def.toe_front_deg)) {
+    p.static_toe_rad[0] = std::clamp(t.toe_front_deg, -5.0, 5.0) * (kPi / 180.0);
+  }
+  if (changed(t.toe_rear_deg, def.toe_rear_deg)) {
+    p.static_toe_rad[1] = std::clamp(t.toe_rear_deg, -5.0, 5.0) * (kPi / 180.0);
+  }
+  if (changed(t.caster_deg, def.caster_deg)) {
+    p.front_caster_deg = std::clamp(t.caster_deg, 1.0, 7.0);
+  }
+
+  // 3. Anti-roll bars, springs, ride height & damping (only override when explicitly tuned).
+  if (changed(t.arb_front, def.arb_front)) {
+    p.antiroll_rate[0] = std::clamp(t.arb_front, 1.0, 65.0) * 600.0;
+  }
+  if (changed(t.arb_rear, def.arb_rear)) {
+    p.antiroll_rate[1] = std::clamp(t.arb_rear, 1.0, 65.0) * 600.0;
+  }
+  if (changed(t.spring_front_n_per_mm, def.spring_front_n_per_mm)) {
+    p.spring_rate[0] = std::clamp(t.spring_front_n_per_mm, 25.0, 350.0) * 1000.0;
+  }
+  if (changed(t.spring_rear_n_per_mm, def.spring_rear_n_per_mm)) {
+    p.spring_rate[1] = std::clamp(t.spring_rear_n_per_mm, 25.0, 350.0) * 1000.0;
+  }
+  const double old_rh_mean = 0.5 * (p.ride_height_delta[0] + p.ride_height_delta[1]);
+  bool rh_changed = false;
+  if (changed(t.ride_height_front_m, def.ride_height_front_m)) {
+    p.ride_height_delta[0] = std::clamp(t.ride_height_front_m, -0.06, 0.06);
+    rh_changed = true;
+  }
+  if (changed(t.ride_height_rear_m, def.ride_height_rear_m)) {
+    p.ride_height_delta[1] = std::clamp(t.ride_height_rear_m, -0.06, 0.06);
+    rh_changed = true;
+  }
+  if (rh_changed) {
+    const double new_rh_mean = 0.5 * (p.ride_height_delta[0] + p.ride_height_delta[1]);
+    const double dh = new_rh_mean - old_rh_mean;
+    p.centre_of_mass.y = std::max(0.20, p.centre_of_mass.y + dh);
+  }
+  if (changed(t.rebound_front, def.rebound_front)) {
+    p.rebound_rate[0] = std::clamp(t.rebound_front, 1.0, 20.0) * 750.0;
+  }
+  if (changed(t.rebound_rear, def.rebound_rear)) {
+    p.rebound_rate[1] = std::clamp(t.rebound_rear, 1.0, 20.0) * 750.0;
+  }
+  if (changed(t.bump_front, def.bump_front)) {
+    p.bump_rate[0] = std::clamp(t.bump_front, 1.0, 20.0) * 650.0;
+  }
+  if (changed(t.bump_rear, def.bump_rear)) {
+    p.bump_rate[1] = std::clamp(t.bump_rear, 1.0, 20.0) * 650.0;
+  }
+
+  // 4. Aerodynamics downforce (N at 200 km/h = 55.5556 m/s -> N/(m/s)^2).
   constexpr double kRefV2 = 55.5556 * 55.5556;
-  p.aero_part_df_front = std::clamp(t.downforce_front_n, 0.0, 4500.0) / kRefV2;
-  p.aero_part_df_rear = std::clamp(t.downforce_rear_n, 0.0, 6000.0) / kRefV2;
+  if (changed(t.downforce_front_n, def.downforce_front_n)) {
+    p.aero_part_df_front = std::clamp(t.downforce_front_n, 0.0, 4500.0) / kRefV2;
+  }
+  if (changed(t.downforce_rear_n, def.downforce_rear_n)) {
+    p.aero_part_df_rear = std::clamp(t.downforce_rear_n, 0.0, 6000.0) / kRefV2;
+  }
 
-  // Brake balance & pressure scale.
-  const double bias = std::clamp(t.brake_balance_front, 0.30, 0.75);
-  const double scale = std::clamp(t.brake_pressure_scale, 0.50, 2.00);
-  p.brake_bias_slider = bias;
-  p.brake_torque_slider = std::clamp(scale * 0.5, 0.0, 1.0);
-  const double total_torque = 6600.0 * scale;
-  p.front_brake_torque = total_torque * bias;
-  p.rear_brake_torque = total_torque * (1.0 - bias);
+  // 5. Brake balance & pressure scale (preserve DB baseline when untouched).
+  const bool bias_changed = changed(t.brake_balance_front, def.brake_balance_front);
+  const bool press_changed = changed(t.brake_pressure_scale, def.brake_pressure_scale);
+  if (bias_changed || press_changed) {
+    const double bias = bias_changed ? std::clamp(t.brake_balance_front, 0.30, 0.75) : p.brake_bias_slider;
+    const double scale = press_changed ? std::clamp(t.brake_pressure_scale, 0.50, 2.00) : 1.0;
+    if (bias_changed) p.brake_bias_slider = bias;
+    if (press_changed) p.brake_torque_slider = std::clamp(scale * 0.5, 0.0, 1.0);
+    const double base_total = std::max(2000.0, p.front_brake_torque + p.rear_brake_torque);
+    const double total_torque = press_changed ? (base_total * scale) : base_total;
+    p.front_brake_torque = total_torque * bias;
+    p.rear_brake_torque = total_torque * (1.0 - bias);
+  }
 
-  // Differential lock & AWD split.
-  p.rear_lsd.accel = std::clamp(t.diff_accel_rear, 0.0, 1.0) * 420.0;
-  p.rear_lsd.decel = std::clamp(t.diff_decel_rear, 0.0, 1.0) * 280.0;
-  p.rear_split = std::clamp(t.diff_center_split, 0.1, 0.9);
+  // 6. Front/rear/center differentials (preserve FWD/RWD layout splits!).
+  if (std::isfinite(t.diff_accel_front) && t.diff_accel_front >= 0.0) {
+    p.front_lsd.accel = std::clamp(t.diff_accel_front, 0.0, 1.0) * 420.0;
+  }
+  if (std::isfinite(t.diff_decel_front) && t.diff_decel_front >= 0.0) {
+    p.front_lsd.decel = std::clamp(t.diff_decel_front, 0.0, 1.0) * 280.0;
+  }
+  if (changed(t.diff_accel_rear, def.diff_accel_rear)) {
+    p.rear_lsd.accel = std::clamp(t.diff_accel_rear, 0.0, 1.0) * 420.0;
+  }
+  if (changed(t.diff_decel_rear, def.diff_decel_rear)) {
+    p.rear_lsd.decel = std::clamp(t.diff_decel_rear, 0.0, 1.0) * 280.0;
+  }
+  if (p.layout == CarParams::Layout::kAll && changed(t.diff_center_split, def.diff_center_split)) {
+    p.rear_split = std::clamp(t.diff_center_split, 0.05, 0.95);
+  }
 
-  // Tyre cold-PSI sidewall stiffness & subtle contact-patch grip modulation.
-  p.sidewall_stretch[0] = std::clamp(1.35 - (t.tyre_psi_front - 28.0) * 0.015, 0.85, 1.65);
-  p.sidewall_stretch[1] = std::clamp(1.35 - (t.tyre_psi_rear - 28.0) * 0.015, 0.85, 1.65);
+  // 7. Tyre cold-PSI modulation relative to stock baseline (matching from_physics::apply_tune).
+  const double psi_vals[2] = {t.tyre_psi_front, t.tyre_psi_rear};
+  const double psi_defs[2] = {def.tyre_psi_front, def.tyre_psi_rear};
+  for (int a = 0; a < 2; ++a) {
+    if (!changed(psi_vals[a], psi_defs[a])) continue;
+    const double psi = std::clamp(psi_vals[a], 15.0, 55.0);
+    const double delta = (psi - 30.0) / 25.0;
+    const double grip_factor = 1.0 - 0.045 * delta * delta;
+    const double lat_bias = 1.0 + 0.015 * std::clamp(delta, -0.5, 0.5);
+    const double long_bias = 1.0 - 0.02 * std::clamp(delta, -0.5, 0.5);
+    p.lat_scale[size_t(a)] *= grip_factor * lat_bias;
+    p.long_scale[size_t(a)] *= grip_factor * long_bias;
+    p.sidewall_stretch[size_t(a)] = std::clamp(p.sidewall_stretch[size_t(a)] * (1.0 - 0.12 * delta), 0.75, 1.75);
+  }
+}
+
+void apply_tuning_to_car_params(const MotorsportTuning& t, CarParams& p) {
+  apply_motorsport_tuning_to_params(t, p);
 }
 
 std::string serialize_tuning(const MotorsportTuning& t) {
-  char buf[1024];
-  std::snprintf(buf, sizeof(buf),
-                "tyre_psi_front=%.2f\ntyre_psi_rear=%.2f\nfinal_drive=%.3f\n"
-                "gear1=%.3f\ngear2=%.3f\ngear3=%.3f\ngear4=%.3f\ngear5=%.3f\ngear6=%.3f\n"
-                "camber_front_deg=%.2f\ncamber_rear_deg=%.2f\ntoe_front_deg=%.2f\ntoe_rear_deg=%.2f\ncaster_deg=%.2f\n"
-                "arb_front=%.2f\narb_rear=%.2f\nspring_front=%.2f\nspring_rear=%.2f\n"
-                "ride_height_front=%.4f\nride_height_rear=%.4f\n"
-                "rebound_front=%.2f\nrebound_rear=%.2f\nbump_front=%.2f\nbump_rear=%.2f\n"
-                "downforce_front=%.1f\ndownforce_rear=%.1f\n"
-                "brake_balance_front=%.3f\nbrake_pressure_scale=%.3f\n"
-                "diff_accel_rear=%.3f\ndiff_decel_rear=%.3f\ndiff_center_split=%.3f\n",
-                t.tyre_psi_front, t.tyre_psi_rear, t.final_drive, t.gears[0], t.gears[1], t.gears[2], t.gears[3],
-                t.gears[4], t.gears[5], t.camber_front_deg, t.camber_rear_deg, t.toe_front_deg, t.toe_rear_deg,
-                t.caster_deg, t.arb_front, t.arb_rear, t.spring_front_n_per_mm, t.spring_rear_n_per_mm,
-                t.ride_height_front_m, t.ride_height_rear_m, t.rebound_front, t.rebound_rear, t.bump_front, t.bump_rear,
-                t.downforce_front_n, t.downforce_rear_n, t.brake_balance_front, t.brake_pressure_scale,
-                t.diff_accel_rear, t.diff_decel_rear, t.diff_center_split);
-  return std::string(buf);
+  char buf[1536];
+  int n = std::snprintf(
+      buf, sizeof(buf),
+      "tyre_psi_front=%.2f\ntyre_psi_rear=%.2f\nfinal_drive=%.3f\n"
+      "gear1=%.3f\ngear2=%.3f\ngear3=%.3f\ngear4=%.3f\ngear5=%.3f\ngear6=%.3f\n"
+      "camber_front_deg=%.2f\ncamber_rear_deg=%.2f\ntoe_front_deg=%.2f\ntoe_rear_deg=%.2f\ncaster_deg=%.2f\n"
+      "arb_front=%.2f\narb_rear=%.2f\nspring_front=%.2f\nspring_rear=%.2f\n"
+      "ride_height_front=%.4f\nride_height_rear=%.4f\n"
+      "rebound_front=%.2f\nrebound_rear=%.2f\nbump_front=%.2f\nbump_rear=%.2f\n"
+      "downforce_front=%.1f\ndownforce_rear=%.1f\n"
+      "brake_balance_front=%.3f\nbrake_pressure_scale=%.3f\n"
+      "diff_accel_rear=%.3f\ndiff_decel_rear=%.3f\ndiff_center_split=%.3f\n",
+      t.tyre_psi_front, t.tyre_psi_rear, t.final_drive, t.gears[0], t.gears[1], t.gears[2], t.gears[3], t.gears[4],
+      t.gears[5], t.camber_front_deg, t.camber_rear_deg, t.toe_front_deg, t.toe_rear_deg, t.caster_deg, t.arb_front,
+      t.arb_rear, t.spring_front_n_per_mm, t.spring_rear_n_per_mm, t.ride_height_front_m, t.ride_height_rear_m,
+      t.rebound_front, t.rebound_rear, t.bump_front, t.bump_rear, t.downforce_front_n, t.downforce_rear_n,
+      t.brake_balance_front, t.brake_pressure_scale, t.diff_accel_rear, t.diff_decel_rear, t.diff_center_split);
+  std::string out(buf, n > 0 ? static_cast<size_t>(std::min<int>(n, int(sizeof(buf) - 1))) : 0u);
+  auto append_kv = [&](const char* fmt, double v) {
+    char line[64];
+    const int k = std::snprintf(line, sizeof(line), fmt, v);
+    if (k > 0) out.append(line, static_cast<size_t>(std::min<int>(k, int(sizeof(line) - 1))));
+  };
+  if (t.gears[6] > 0.1) append_kv("gear7=%.3f\n", t.gears[6]);
+  if (t.gears[7] > 0.1) append_kv("gear8=%.3f\n", t.gears[7]);
+  if (t.diff_accel_front >= 0.0) append_kv("diff_accel_front=%.3f\n", t.diff_accel_front);
+  if (t.diff_decel_front >= 0.0) append_kv("diff_decel_front=%.3f\n", t.diff_decel_front);
+  return out;
 }
 
 bool parse_tuning(std::string_view text, MotorsportTuning& out) {
@@ -237,6 +463,10 @@ bool parse_tuning(std::string_view text, MotorsportTuning& out) {
     else if (k == "gear4") out.gears[3] = val;
     else if (k == "gear5") out.gears[4] = val;
     else if (k == "gear6") out.gears[5] = val;
+    else if (k == "gear7")
+      out.gears[6] = val;
+    else if (k == "gear8")
+      out.gears[7] = val;
     else if (k == "camber_front_deg") out.camber_front_deg = val;
     else if (k == "camber_rear_deg") out.camber_rear_deg = val;
     else if (k == "toe_front_deg") out.toe_front_deg = val;
@@ -256,6 +486,10 @@ bool parse_tuning(std::string_view text, MotorsportTuning& out) {
     else if (k == "downforce_rear") out.downforce_rear_n = val;
     else if (k == "brake_balance_front") out.brake_balance_front = val;
     else if (k == "brake_pressure_scale") out.brake_pressure_scale = val;
+    else if (k == "diff_accel_front")
+      out.diff_accel_front = val;
+    else if (k == "diff_decel_front")
+      out.diff_decel_front = val;
     else if (k == "diff_accel_rear") out.diff_accel_rear = val;
     else if (k == "diff_decel_rear") out.diff_decel_rear = val;
     else if (k == "diff_center_split") out.diff_center_split = val;
@@ -456,61 +690,334 @@ void service_pit_stop(ConsumablesState& state, const MotorsportTuning& tuning, b
   }
 }
 
-MultiCarContactStats resolve_multi_car_contacts(std::span<Vehicle*> vehicles, std::span<ConsumablesState> consumables) {
-  MultiCarContactStats stats{};
-  const size_t n = vehicles.size();
-  constexpr double kCarRadius = 1.55;  // horizontal bounding capsule/circle radius (m)
-  constexpr double kMinDist = kCarRadius * 2.0;
+namespace {
 
-  for (size_t i = 0; i < n; ++i) {
-    Vehicle* a = vehicles[i];
-    if (!a) continue;
-    for (size_t j = i + 1; j < n; ++j) {
-      Vehicle* b = vehicles[j];
-      if (!b) continue;
-      const Vec3 pa = a->position();
-      const Vec3 pb = b->position();
-      if (std::fabs(pa.y - pb.y) > 2.2) continue;
-      const double dx = pb.x - pa.x;
-      const double dz = pb.z - pa.z;
-      const double dist2 = dx * dx + dz * dz;
-      if (dist2 >= kMinDist * kMinDist) continue;
+struct Obb3D {
+  Vec3 c{};
+  Vec3 u[3]{};
+  double e[3]{};
+  double radius = 0.0;
+  double half_h = 0.0;
+};
 
-      const double dist = std::sqrt(std::max(1e-6, dist2));
-      const Vec3 normal{dx / dist, 0.0, dz / dist};  // A -> B
-      const double overlap = kMinDist - dist;
+bool is_finite_vec(const Vec3& v) {
+  return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
 
-      // Symmetric positional separation prevents tunneling in dense 16-car packs.
-      const Vec3 sep = normal * (0.52 * overlap);
-      a->translate(sep * -1.0);
-      b->translate(sep);
+Obb3D make_vehicle_obb(const Vehicle& v, const std::array<float, 3>* override_half_extents) {
+  const auto& p = v.params();
+  Obb3D box{};
+  if (override_half_extents && (*override_half_extents)[0] > 0.1f && (*override_half_extents)[1] > 0.1f &&
+      (*override_half_extents)[2] > 0.1f && std::isfinite((*override_half_extents)[0]) &&
+      std::isfinite((*override_half_extents)[1]) && std::isfinite((*override_half_extents)[2])) {
+    box.e[0] = double((*override_half_extents)[0]);
+    box.e[1] = double((*override_half_extents)[1]);
+    box.e[2] = double((*override_half_extents)[2]);
+  } else {
+    box.e[0] = std::max(0.35, 0.5 * p.size.x);
+    box.e[1] = std::max(0.25, 0.5 * p.size.y);
+    box.e[2] = std::max(0.80, 0.5 * p.size.z);
+  }
+  const Quat q = v.orientation();
+  box.u[0] = rotate(q, {1.0, 0.0, 0.0});
+  box.u[1] = rotate(q, {0.0, 1.0, 0.0});
+  box.u[2] = rotate(q, {0.0, 0.0, 1.0});
+  const Vec3 local_center{0.0, p.sill_height + box.e[1], p.body_box_z};
+  box.c = v.position() + rotate(q, local_center);
+  box.radius = std::sqrt(box.e[0] * box.e[0] + box.e[1] * box.e[1] + box.e[2] * box.e[2]);
+  box.half_h = std::fabs(box.u[0].y) * box.e[0] + std::fabs(box.u[1].y) * box.e[1] + std::fabs(box.u[2].y) * box.e[2];
+  return box;
+}
 
-      const Vec3 rel_v = b->velocity() - a->velocity();
-      const double vn = dot(rel_v, normal);
-      ++stats.contact_pairs;
-      if (vn < 0.0) {
-        const double closing = -vn;
-        stats.max_closing_speed_ms = std::max(stats.max_closing_speed_ms, closing);
-        const double inv_ma = 1.0 / std::max(400.0, a->params().mass);
-        const double inv_mb = 1.0 / std::max(400.0, b->params().mass);
-        const double restitution = 0.22;
-        const double j_imp = (1.0 + restitution) * closing / (inv_ma + inv_mb);
-        const Vec3 mid = (pa + pb) * 0.5;
-        a->apply_impulse(mid, normal * (-j_imp), 0.35);
-        b->apply_impulse(mid, normal * j_imp, 0.35);
+double obb_proj_radius(const Obb3D& b, const Vec3& axis) {
+  return b.e[0] * std::fabs(dot(b.u[0], axis)) + b.e[1] * std::fabs(dot(b.u[1], axis)) +
+         b.e[2] * std::fabs(dot(b.u[2], axis));
+}
 
-        // Transfer mechanical damage on hard impacts (> 4 m/s closing speed).
-        if (closing > 4.0) {
-          const double dmg = std::clamp((closing - 4.0) * 0.015, 0.0, 0.25);
-          if (i < consumables.size()) {
-            consumables[i].damage.aero = std::clamp(consumables[i].damage.aero + dmg, 0.0, 1.0);
-            consumables[i].damage.suspension = std::clamp(consumables[i].damage.suspension + dmg * 0.5, 0.0, 1.0);
-          }
-          if (j < consumables.size()) {
-            consumables[j].damage.aero = std::clamp(consumables[j].damage.aero + dmg, 0.0, 1.0);
-            consumables[j].damage.suspension = std::clamp(consumables[j].damage.suspension + dmg * 0.5, 0.0, 1.0);
+bool point_in_obb(const Obb3D& b, const Vec3& pt, double tol = 1e-3) {
+  const Vec3 d = pt - b.c;
+  return std::fabs(dot(d, b.u[0])) <= b.e[0] + tol && std::fabs(dot(d, b.u[1])) <= b.e[1] + tol &&
+         std::fabs(dot(d, b.u[2])) <= b.e[2] + tol;
+}
+
+Vec3 closest_point_on_obb(const Obb3D& b, const Vec3& pt) {
+  const Vec3 d = pt - b.c;
+  Vec3 q = b.c;
+  for (int k = 0; k < 3; ++k) {
+    const double proj = std::clamp(dot(d, b.u[k]), -b.e[k], b.e[k]);
+    q = q + b.u[k] * proj;
+  }
+  return q;
+}
+
+bool sat_obb_3d(const Obb3D& a, const Obb3D& b, Vec3& out_normal_ab, double& out_penetration) {
+  const Vec3 d = b.c - a.c;
+  if (std::fabs(d.y) >= a.half_h + b.half_h) return false;
+  const double max_r = a.radius + b.radius;
+  if (dot(d, d) >= max_r * max_r) return false;
+
+  double best_pen = 1e30;
+  double best_score = 1e30;
+  Vec3 best_axis{1.0, 0.0, 0.0};
+
+  auto test_axis = [&](const Vec3& raw_axis, bool is_edge) -> bool {
+    const double len2 = dot(raw_axis, raw_axis);
+    if (len2 < 1e-10) return true;  // degenerate parallel cross-product; not a separating axis
+    const Vec3 ax = raw_axis * (1.0 / std::sqrt(len2));
+    const double reach = obb_proj_radius(a, ax) + obb_proj_radius(b, ax);
+    const double proj = dot(d, ax);
+    const double pen = reach - std::fabs(proj);
+    if (pen <= 0.0) return false;  // separated!
+    // Small tie-break preference for face axes over edge-edge axes for clean normals.
+    const double score = pen + (is_edge ? 1e-3 : 0.0);
+    if (score < best_score) {
+      best_score = score;
+      best_pen = pen;
+      best_axis = (proj < 0.0) ? (ax * -1.0) : ax;  // oriented A -> B
+    }
+    return true;
+  };
+
+  for (int i = 0; i < 3; ++i) {
+    if (!test_axis(a.u[i], false)) return false;
+  }
+  for (int j = 0; j < 3; ++j) {
+    if (!test_axis(b.u[j], false)) return false;
+  }
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      if (!test_axis(cross(a.u[i], b.u[j]), true)) return false;
+    }
+  }
+
+  if (!(best_pen > 0.0) || !std::isfinite(best_pen)) return false;
+  out_normal_ab = best_axis;
+  out_penetration = best_pen;
+  return true;
+}
+
+Vec3 compute_obb_contact_point(const Obb3D& a, const Obb3D& b) {
+  Vec3 sum{};
+  int count = 0;
+  auto collect_corners = [&](const Obb3D& src, const Obb3D& dst) {
+    for (double sx : {-1.0, 1.0}) {
+      for (double sy : {-1.0, 1.0}) {
+        for (double sz : {-1.0, 1.0}) {
+          const Vec3 corner =
+              src.c + src.u[0] * (src.e[0] * sx) + src.u[1] * (src.e[1] * sy) + src.u[2] * (src.e[2] * sz);
+          if (point_in_obb(dst, corner, 1e-3)) {
+            sum = sum + corner;
+            ++count;
           }
         }
+      }
+    }
+  };
+  collect_corners(b, a);
+  collect_corners(a, b);
+  if (count > 0) {
+    return sum * (1.0 / double(count));
+  }
+  return (closest_point_on_obb(a, b.c) + closest_point_on_obb(b, a.c)) * 0.5;
+}
+
+ImpactZone classify_impact_zone(const Obb3D& box, const Vec3& world_point, double& out_local_x) {
+  const Vec3 d = world_point - box.c;
+  const double lx = dot(d, box.u[0]);
+  const double lz = dot(d, box.u[2]);
+  out_local_x = lx;
+  const double nx = lx / std::max(0.2, box.e[0]);
+  const double nz = lz / std::max(0.2, box.e[2]);
+  if (std::fabs(nz) >= std::fabs(nx)) {
+    return (nz >= 0.0) ? ImpactZone::kFront : ImpactZone::kRear;
+  }
+  return (nx >= 0.0) ? ImpactZone::kRight : ImpactZone::kLeft;
+}
+
+void apply_vehicle_sim_damage(Vehicle& v, ImpactZone zone, double local_x, double closing_speed_ms, double impulse_ns,
+                              double other_mass_kg) {
+  if (closing_speed_ms < 2.5 && impulse_ns < 1800.0) return;
+  const double self_mass = std::max(400.0, v.params().mass);
+  const double mass_ratio = std::clamp(other_mass_kg / self_mass, 0.60, 1.60);
+  const double speed_term = std::max(0.0, closing_speed_ms - 2.5) * 0.032;
+  const double impulse_term = std::max(0.0, impulse_ns - 1800.0) / (self_mass * 38.0);
+  const double sev = std::clamp(std::max(speed_term, impulse_term) * mass_ratio, 0.0, 0.45);
+  if (sev <= 1e-5) return;
+
+  Vehicle::DamageMods dm = v.damage_mods();
+  dm.mechanical_damage = true;
+  dm.sputter_full_rate = true;
+  dm.aero_drag = std::min(2.0, dm.aero_drag + sev * 0.50);
+
+  const double side_sign = (local_x >= 0.0) ? 1.0 : -1.0;
+  switch (zone) {
+    case ImpactZone::kFront:
+      dm.engine_damage = std::min(1.0, dm.engine_damage + sev * 0.85);
+      dm.engine_torque = std::clamp(1.0 - 0.55 * dm.engine_damage, 0.35, 1.0);
+      dm.aero_downforce_front = std::clamp(dm.aero_downforce_front - sev * 0.85, 0.25, 1.0);
+      dm.brake_power_axle[0] = std::clamp(dm.brake_power_axle[0] - sev * 0.55, 0.30, 1.0);
+      dm.steer_pull_rad = std::clamp(dm.steer_pull_rad + side_sign * sev * 0.06, -0.07, 0.07);
+      dm.suspension_scale[0] = std::clamp(dm.suspension_scale[0] - sev * 0.55, 0.35, 1.0);
+      dm.suspension_scale[1] = std::clamp(dm.suspension_scale[1] - sev * 0.55, 0.35, 1.0);
+      break;
+    case ImpactZone::kRear:
+      dm.aero_downforce_rear = std::clamp(dm.aero_downforce_rear - sev * 0.85, 0.25, 1.0);
+      dm.shift_time_scale = std::min(3.5, dm.shift_time_scale + sev * 0.90);
+      dm.brake_power_axle[1] = std::clamp(dm.brake_power_axle[1] - sev * 0.50, 0.30, 1.0);
+      dm.suspension_scale[2] = std::clamp(dm.suspension_scale[2] - sev * 0.55, 0.35, 1.0);
+      dm.suspension_scale[3] = std::clamp(dm.suspension_scale[3] - sev * 0.55, 0.35, 1.0);
+      dm.engine_damage = std::min(1.0, dm.engine_damage + sev * 0.20);
+      dm.engine_torque = std::clamp(1.0 - 0.55 * dm.engine_damage, 0.35, 1.0);
+      break;
+    case ImpactZone::kLeft:
+      dm.steer_pull_rad = std::clamp(dm.steer_pull_rad - sev * 0.08, -0.07, 0.07);
+      dm.suspension_scale[0] = std::clamp(dm.suspension_scale[0] - sev * 0.75, 0.35, 1.0);
+      dm.suspension_scale[2] = std::clamp(dm.suspension_scale[2] - sev * 0.75, 0.35, 1.0);
+      dm.brake_power_axle[0] = std::clamp(dm.brake_power_axle[0] - sev * 0.30, 0.30, 1.0);
+      dm.brake_power_axle[1] = std::clamp(dm.brake_power_axle[1] - sev * 0.30, 0.30, 1.0);
+      break;
+    case ImpactZone::kRight:
+      dm.steer_pull_rad = std::clamp(dm.steer_pull_rad + sev * 0.08, -0.07, 0.07);
+      dm.suspension_scale[1] = std::clamp(dm.suspension_scale[1] - sev * 0.75, 0.35, 1.0);
+      dm.suspension_scale[3] = std::clamp(dm.suspension_scale[3] - sev * 0.75, 0.35, 1.0);
+      dm.brake_power_axle[0] = std::clamp(dm.brake_power_axle[0] - sev * 0.30, 0.30, 1.0);
+      dm.brake_power_axle[1] = std::clamp(dm.brake_power_axle[1] - sev * 0.30, 0.30, 1.0);
+      break;
+  }
+
+  dm.aero_downforce = 0.5 * (dm.aero_downforce_front + dm.aero_downforce_rear);
+  dm.brake_power = 0.5 * (dm.brake_power_axle[0] + dm.brake_power_axle[1]);
+  v.set_damage_mods(dm);
+}
+
+}  // namespace
+
+size_t resolve_multi_car_contacts(std::span<Vehicle*> vehicles, std::span<const std::array<float, 3>> half_extents,
+                                  bool apply_sim_damage, std::vector<CarContactEvent>* out_events) {
+  if (out_events) out_events->clear();
+  const size_t n = vehicles.size();
+  if (n < 2) return 0;
+
+  constexpr double kRestitution = 0.22;
+  constexpr double kFriction = 0.30;
+  constexpr double kAngularScale = 0.65;
+
+  size_t resolved_pairs = 0;
+  for (size_t i = 0; i < n; ++i) {
+    Vehicle* a = vehicles[i];
+    if (!a || !is_finite_vec(a->position()) || !is_finite_vec(a->velocity())) continue;
+    const std::array<float, 3>* he_a = (i < half_extents.size()) ? &half_extents[i] : nullptr;
+
+    for (size_t j = i + 1; j < n; ++j) {
+      Vehicle* b = vehicles[j];
+      if (!b || !is_finite_vec(b->position()) || !is_finite_vec(b->velocity())) continue;
+      const std::array<float, 3>* he_b = (j < half_extents.size()) ? &half_extents[j] : nullptr;
+
+      const Obb3D obb_a = make_vehicle_obb(*a, he_a);
+      const Obb3D obb_b = make_vehicle_obb(*b, he_b);
+      Vec3 normal{};
+      double pen = 0.0;
+      if (!sat_obb_3d(obb_a, obb_b, normal, pen)) continue;
+
+      const Vec3 contact_pt = compute_obb_contact_point(obb_a, obb_b);
+      double local_xa = 0.0, local_xb = 0.0;
+      const ImpactZone zone_a = classify_impact_zone(obb_a, contact_pt, local_xa);
+      const ImpactZone zone_b = classify_impact_zone(obb_b, contact_pt, local_xb);
+
+      // Inverse-mass positional separation (never shove a grounded car downward on vertical contacts).
+      const double inv_ma = 1.0 / std::max(300.0, a->params().mass);
+      const double inv_mb = 1.0 / std::max(300.0, b->params().mass);
+      const double push = std::clamp(pen, 0.0, 2.5);
+      if (std::fabs(normal.y) > 0.75) {
+        if (normal.y > 0.0) {
+          b->translate({0.0, push, 0.0});
+        } else {
+          a->translate({0.0, push, 0.0});
+        }
+      } else {
+        a->translate(normal * (-push * inv_ma / (inv_ma + inv_mb)));
+        b->translate(normal * (push * inv_mb / (inv_ma + inv_mb)));
+      }
+
+      // Momentum-conserving normal + tangential Coulomb friction impulse (linear + yaw angular).
+      const Vec3 rel_v = b->point_velocity(contact_pt) - a->point_velocity(contact_pt);
+      const double vn = dot(rel_v, normal);
+      double j_imp = 0.0;
+      double closing = 0.0;
+      if (std::isfinite(vn) && vn < 0.0) {
+        closing = -vn;
+        const double ia = a->inverse_mass_along(contact_pt, normal, kAngularScale);
+        const double ib = b->inverse_mass_along(contact_pt, normal, kAngularScale);
+        if (std::isfinite(ia) && std::isfinite(ib) && ia + ib > 1e-12) {
+          j_imp = (1.0 + kRestitution) * closing / (ia + ib);
+          if (std::isfinite(j_imp) && j_imp > 0.0) {
+            a->apply_impulse(contact_pt, normal * (-j_imp), kAngularScale);
+            b->apply_impulse(contact_pt, normal * j_imp, kAngularScale);
+
+            // Coulomb friction impulse along tangent plane.
+            Vec3 tang = rel_v - normal * vn;
+            if (std::fabs(normal.y) <= 0.75) tang.y = 0.0;
+            const double tl = std::sqrt(dot(tang, tang));
+            if (tl > 1e-6 && std::isfinite(tl)) {
+              tang = tang * (1.0 / tl);
+              const double it = a->inverse_mass_along(contact_pt, tang, kAngularScale) +
+                                b->inverse_mass_along(contact_pt, tang, kAngularScale);
+              if (std::isfinite(it) && it > 1e-12) {
+                const double jt = std::min(kFriction * j_imp, tl / it);
+                if (std::isfinite(jt) && jt > 0.0) {
+                  a->apply_impulse(contact_pt, tang * jt, kAngularScale);
+                  b->apply_impulse(contact_pt, tang * (-jt), kAngularScale);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (apply_sim_damage) {
+        apply_vehicle_sim_damage(*a, zone_a, local_xa, closing, j_imp, b->params().mass);
+        apply_vehicle_sim_damage(*b, zone_b, local_xb, closing, j_imp, a->params().mass);
+      }
+
+      if (out_events) {
+        CarContactEvent ev{};
+        ev.vehicle_a = i;
+        ev.vehicle_b = j;
+        ev.world_point = contact_pt;
+        ev.world_normal = normal;
+        ev.penetration_m = pen;
+        ev.impulse_ns = j_imp;
+        ev.relative_speed_ms = closing;
+        ev.zone_a = zone_a;
+        ev.zone_b = zone_b;
+        out_events->push_back(ev);
+      }
+      ++resolved_pairs;
+    }
+  }
+  return resolved_pairs;
+}
+
+MultiCarContactStats resolve_multi_car_contacts(std::span<Vehicle*> vehicles, std::span<ConsumablesState> consumables) {
+  MultiCarContactStats stats{};
+  std::vector<CarContactEvent> events;
+  const std::span<const std::array<float, 3>> no_extents{};
+  const size_t pairs = resolve_multi_car_contacts(vehicles, no_extents, /*apply_sim_damage=*/false, &events);
+  stats.contact_pairs = static_cast<uint32_t>(pairs);
+  for (const auto& ev : events) {
+    stats.max_closing_speed_ms = std::max(stats.max_closing_speed_ms, ev.relative_speed_ms);
+    // Transfer mechanical damage to optional consumables state on hard impacts (> 4 m/s closing speed).
+    if (ev.relative_speed_ms > 4.0) {
+      const double dmg = std::clamp((ev.relative_speed_ms - 4.0) * 0.015, 0.0, 0.25);
+      if (ev.vehicle_a < consumables.size()) {
+        consumables[ev.vehicle_a].damage.aero = std::clamp(consumables[ev.vehicle_a].damage.aero + dmg, 0.0, 1.0);
+        consumables[ev.vehicle_a].damage.suspension =
+            std::clamp(consumables[ev.vehicle_a].damage.suspension + dmg * 0.5, 0.0, 1.0);
+      }
+      if (ev.vehicle_b < consumables.size()) {
+        consumables[ev.vehicle_b].damage.aero = std::clamp(consumables[ev.vehicle_b].damage.aero + dmg, 0.0, 1.0);
+        consumables[ev.vehicle_b].damage.suspension =
+            std::clamp(consumables[ev.vehicle_b].damage.suspension + dmg * 0.5, 0.0, 1.0);
       }
     }
   }

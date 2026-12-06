@@ -773,3 +773,59 @@ endif()
 add_test(NAME multi_game_localization_tests COMMAND multi_game_localization_tests)
 add_test(NAME multi_game_localization_corpus COMMAND multi_game_localization_tests --corpus)
 set_tests_properties(multi_game_localization_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS corpus)
+
+# Wave D: Real gamedb.slt physics/upgrades/swaps, VFS CarParams & OBB contacts,
+# full RaceDirector/AI tiers/checkpoints, assists & step-back Rewind, and FH2 road gameplay.
+add_executable(catalog_physics_upgrades_test catalog_physics_upgrades_test.cpp)
+target_link_libraries(catalog_physics_upgrades_test PRIVATE shift_catalog shift_sqlite3)
+if(MSVC)
+  target_compile_options(catalog_physics_upgrades_test PRIVATE /W4)
+else()
+  target_compile_options(catalog_physics_upgrades_test PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME catalog_physics_upgrades_test COMMAND catalog_physics_upgrades_test)
+
+add_executable(drive_from_physics_vfs_test drive_from_physics_vfs_test.cpp)
+target_link_libraries(drive_from_physics_vfs_test PRIVATE shift_drive)
+if(MSVC)
+  target_compile_options(drive_from_physics_vfs_test PRIVATE /W4)
+else()
+  target_compile_options(drive_from_physics_vfs_test PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME drive_from_physics_vfs_test COMMAND drive_from_physics_vfs_test)
+
+add_executable(race_director_wave_d_test race_director_wave_d_test.cpp)
+target_link_libraries(race_director_wave_d_test PRIVATE shift_race)
+if(MSVC)
+  target_compile_options(race_director_wave_d_test PRIVATE /W4)
+else()
+  target_compile_options(race_director_wave_d_test PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME race_director_wave_d_test COMMAND race_director_wave_d_test)
+
+if(SHIFT_BUILD_CARVIEW)
+  add_executable(carview_wave_d_assists_rewind_test carview_wave_d_assists_rewind_test.cpp
+    ../apps/carview/multi_game_controls.cpp
+    ../apps/carview/multi_game_replay_rewind.cpp
+    ../apps/carview/multi_game_shell.cpp
+    ../apps/carview/ui.cpp)
+  target_include_directories(carview_wave_d_assists_rewind_test PRIVATE ../apps/carview)
+  target_link_libraries(carview_wave_d_assists_rewind_test PRIVATE shift_drive shift_race shift_cars fh1data SDL3::SDL3)
+  if(MSVC)
+    target_compile_options(carview_wave_d_assists_rewind_test PRIVATE /W4)
+  else()
+    target_compile_options(carview_wave_d_assists_rewind_test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME carview_wave_d_assists_rewind_test COMMAND carview_wave_d_assists_rewind_test)
+
+  add_executable(fh2_road_gameplay_test fh2_road_gameplay_test.cpp
+    ../apps/carview/fh2_road_gameplay.cpp)
+  target_include_directories(fh2_road_gameplay_test PRIVATE ../apps/carview)
+  target_link_libraries(fh2_road_gameplay_test PRIVATE shift_drive shift_race shift_traffic shift_world)
+  if(MSVC)
+    target_compile_options(fh2_road_gameplay_test PRIVATE /W4)
+  else()
+    target_compile_options(fh2_road_gameplay_test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME fh2_road_gameplay_test COMMAND fh2_road_gameplay_test)
+endif()

@@ -1,6 +1,5 @@
 // Pillar 5: Clean-Room Interactive End-to-End Multi-Game Shell (FM3, FM4 & FH2).
-// Provides full career/showroom/garage/upgrade/tuning/pre-race/post-race menus
-// rendered into carview::ui::List with logical 1280x720 -> HiDPI scaling.
+// Career/showroom/garage/upgrade/tuning/pre-race/post-race menus into carview::ui::List.
 // Zero Vulkan/SDL dependencies; zero guest symbols; 100% headless-testable.
 #pragma once
 
@@ -9,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "cars/livery_compositor.h"
@@ -24,12 +24,65 @@ enum class ShellScreen : uint8_t {
   kEventPicker = 2,
   kGarage = 3,
   kUpgradeTuning = 4,
+  kUpgrades = 4,
   kPreRace = 5,
   kPostRace = 6,
   kLiveryEditor = 7,
   kPerks = 8,
   kStarterCar = 9,
   kWheelspin = 10,
+};
+
+enum class UpgradeCategory : uint8_t {
+  kEngine = 0,
+  kExhaust = 1,
+  kTurboSupercharger = 2,
+  kBrakes = 3,
+  kSuspension = 4,
+  kTyres = 5,
+  kWeightReduction = 6,
+  kAero = 7,
+  kIntake = 8,
+  kAntiRollBars = 9,
+  kTransmission = 10,
+  kDifferential = 11,
+  kClutch = 12,
+  kEngineSwap = 13,
+  kDrivetrainSwap = 14,
+  kAspirationSwap = 15,
+  kCount = 16,
+};
+
+struct ShellUpgradeOption {
+  UpgradeCategory category = UpgradeCategory::kEngine;
+  int level = 1;        // 1=Street, 2=Sport, 3=Race (or conversion option 1..N)
+  int32_t part_id = 0;  // optional gamedb.slt part/swap row ID
+  std::string label;    // e.g. "RACE CAMSHAFT", "6.2L V8 SWAP", "AWD DRIVETRAIN"
+  std::string description;
+  uint64_t cost_cr = 4500;
+  int pi_delta = 10;            // incremental PI gain when fitted over previous level
+  double power_scale = 1.0;     // engine torque multiplier (>1.0 adds power)
+  double mass_delta_kg = 0.0;   // negative = lighter
+  double grip_scale = 1.0;      // tyre friction multiplier
+  int swap_drivetrain = -1;     // -1=unchanged, 0=RWD, 1=FWD, 2=AWD
+  int swap_aspiration = -1;     // -1=unchanged, 0=NA, 1=Turbo, 2=Supercharger
+  int32_t swap_engine_id = -1;  // gamedb EngineID for Engine Swap
+  bool is_conversion_swap = false;
+};
+
+struct CarFittedUpgrades {
+  std::array<int, 16> levels{};
+  std::array<int32_t, 16> part_ids{};
+  int32_t fitted_engine_swap_id = -1;
+  int fitted_drivetrain_swap = -1;  // -1=stock, 0=RWD, 1=FWD, 2=AWD
+  int fitted_aspiration_swap = -1;  // -1=stock, 0=NA, 1=Turbo, 2=Supercharger
+};
+
+struct AssistSettingRow {
+  std::string key;
+  std::string label;
+  std::string value_label;
+  int bonus_pct = 0;
 };
 
 struct ShellCarEntry {
@@ -139,6 +192,8 @@ struct ShellStepResult {
   bool swap_car = false;            // live 3D car hot-swap requested
   std::string selected_car_media;
   bool apply_tuning = false;        // live MotorsportTuning updated -> re-apply to physics
+  bool dirty_physics_rebuild = false;  // upgrade/swap or tuning mutated -> rebuild CarParams + MotorsportTuning
+  bool assists_changed = false;        // DrivingAssistsConfig updated -> re-apply VehicleAssists
   bool apply_livery = false;        // cycle livery preset (motorsport, horizon, gulf, none)
   std::string selected_livery;
   bool apply_custom_livery = false; // rebake livery_document() via LiveryCompositor & upload to GPU
@@ -230,9 +285,15 @@ class RaceFlowController {
 
 class MultiGameShell {
  public:
-  static constexpr size_t kUpgradeCategoryCount = 8;  // Engine, Exhaust, Turbo, Brakes, Suspension, Tyres, Weight, Aero
+  // 0..7: Engine, Exhaust, Turbo/Supercharger, Brakes, Suspension, Tyres, Weight, Aero
+  // 8..12: Intake, Anti-Roll Bars, Transmission, Differential, Clutch
+  // 13..15: Conversion Swaps (Engine Swap, Drivetrain Swap, Aspiration Swap)
+  static constexpr size_t kUpgradeCategoryCount = 16;
+  static constexpr size_t kCoreUpgradeCategoryCount = 8;
+  static constexpr size_t kConversionCategoryStart = 13;
   static constexpr int kMaxUpgradeTier = 3;           // 0=Stock, 1=Street, 2=Sport, 3=Race
-  static constexpr size_t kTuningSliderCount = 7;     // TyrePSI F/R, FinalDrive, Aero F/R, BrakeBal, DiffAccel
+  static constexpr size_t kTuningSliderCount =
+      16;  // TyrePSI F/R, FinalDrive, Aero F/R, BrakeBal, DiffAccel + Camber/ARB/Springs/Height/Diff
   static constexpr size_t kPaintFinishCount = 5;      // Manufacturer, Metallic, Matte, Pearl, Two-Tone
   static constexpr size_t kPaintSwatchCount = 10;     // 10 curated paint color swatches
   static constexpr size_t kLiveryPresetCount = 4;     // Motorsport, Horizon, Gulf, Clean Stock
@@ -261,7 +322,14 @@ class MultiGameShell {
   void set_fh2_perks(std::vector<ShellFh2PerkEntry> perks);
   const std::vector<ShellFh2PerkEntry>& fh2_perks() const { return fh2_perks_; }
   void set_tuning(const drive::MotorsportTuning& tuning);
+  void apply_tuning(const drive::MotorsportTuning& tuning);
   void set_assists(const DrivingAssistsConfig& assists);
+  void set_available_upgrades(std::vector<ShellUpgradeOption> options);
+  void set_available_upgrades_for_car(const std::string& car_media, std::vector<ShellUpgradeOption> options);
+  const std::vector<ShellUpgradeOption>& available_upgrades() const;
+  std::vector<ShellUpgradeOption> available_upgrades_for_category(UpgradeCategory cat) const;
+  static const char* upgrade_category_name(UpgradeCategory cat);
+  static bool is_conversion_category(UpgradeCategory cat);
   void set_post_race(const PostRaceSummary& summary);
   const PostRaceSummary& post_race() const { return post_race_; }
   void set_context(const ShellContext& ctx);
@@ -316,13 +384,28 @@ class MultiGameShell {
   int active_car_pi() const;
   std::string active_car_media() const;
   int upgrade_tier(size_t cat) const;
+  int upgrade_tier(UpgradeCategory cat) const { return upgrade_tier(static_cast<size_t>(cat)); }
   bool buy_or_install_upgrade(size_t cat);
+  bool buy_or_install_upgrade(UpgradeCategory cat) { return buy_or_install_upgrade(static_cast<size_t>(cat)); }
+  bool install_conversion_swap(UpgradeCategory swap_cat, int option_level);
+  CarFittedUpgrades fitted_upgrades() const;
+  CarFittedUpgrades fitted_upgrades_for_car(size_t car_idx) const;
+
+  bool dirty_physics_rebuild() const { return dirty_physics_rebuild_; }
+  void clear_dirty_physics_rebuild() { dirty_physics_rebuild_ = false; }
+  bool consume_dirty_physics_rebuild();
+  void mark_dirty_physics_rebuild() { dirty_physics_rebuild_ = true; }
 
   int upgrade_tab() const { return upgrade_tab_; }
   void set_upgrade_tab(int tab);
+  int prerace_tab() const { return prerace_tab_; }
+  void set_prerace_tab(int tab);
   bool garage_buy_mode() const { return garage_tab_ == 0; }
   void set_garage_buy_mode(bool buy_mode);
   int assist_cr_bonus_pct() const;
+  int difficulty_credit_bonus_pct() const;
+  std::vector<AssistSettingRow> difficulty_assist_rows() const;
+  bool step_assist_setting(std::string_view key, int delta = 1);
   std::string active_livery() const;
   std::string status_banner() const { return status_banner_; }
   const ShellEventEntry* selected_event() const;
@@ -376,6 +459,9 @@ class MultiGameShell {
   void apply_upgrades_to_tuning(size_t car_idx);
   uint64_t next_upgrade_cost(size_t cat, int current_tier) const;
   int next_upgrade_pi_delta(size_t cat, int current_tier) const;
+  int max_upgrade_level(size_t cat) const;
+  const ShellUpgradeOption* find_catalog_option(size_t cat, int level) const;
+  const std::vector<ShellUpgradeOption>* active_car_upgrade_catalog() const;
   BenchmarkReadout compute_live_benchmarks(const ShellCarEntry* car) const;
 
   void init_default_livery();
@@ -411,8 +497,11 @@ class MultiGameShell {
 
   std::vector<ShellCarEntry> cars_;
   std::vector<std::array<float, 5>> base_car_stats_;
-  std::vector<std::array<int, kUpgradeCategoryCount>> car_upgrades_;
+  std::vector<CarFittedUpgrades> car_upgrades_;
+  std::vector<ShellUpgradeOption> default_available_upgrades_;
+  std::unordered_map<std::string, std::vector<ShellUpgradeOption>> car_available_upgrades_;
   size_t active_car_idx_ = 0;
+  bool dirty_physics_rebuild_ = false;
 
   std::vector<ShellEventEntry> events_;
   size_t selected_event_idx_ = 0;
@@ -436,6 +525,7 @@ class MultiGameShell {
   int upgrade_tab_ = 0;  // 0 = Upgrades, 1 = Tuning
   size_t upgrade_cursor_ = 0;
   size_t tuning_cursor_ = 0;
+  int prerace_tab_ = 0;        // 0 = Assists (ABS/TCS/STM/Line), 1 = Difficulty (Steer/Shift/Damage/Rewind/AI)
   size_t prerace_cursor_ = 4;  // default focus on START RACE button
   size_t perk_cursor_ = 12;    // center (2,2) root perk tile in 5x5 FH2 grid
   size_t starter_cursor_ = 0;  // highlighted starter car in ShellScreen::kStarterCar

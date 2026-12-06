@@ -276,6 +276,8 @@ set(carview_sources
   display_hdr_win.cpp
   ui4_gpu_bridge.cpp
   fh2_retail_ui.cpp
+  fh2_road_gameplay.cpp
+  wave_d_physics_bridge.cpp
   telemetry_hud.cpp
   minimap_hud.cpp
   multi_game_gpu.cpp

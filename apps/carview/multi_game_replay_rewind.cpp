@@ -305,6 +305,22 @@ drive::ConsumablesState blend_consumables(const drive::ConsumablesState& a,
   return out;
 }
 
+RewindAuxSnapshot blend_aux_snapshot(const RewindAuxSnapshot& a, const RewindAuxSnapshot& b, double alpha) {
+  RewindAuxSnapshot out = (alpha < 0.5) ? a : b;
+  out.race_timer_s = lerp_d(a.race_timer_s, b.race_timer_s, alpha);
+  out.skill_chain_points = lerp_d(a.skill_chain_points, b.skill_chain_points, alpha);
+  out.skill_chain_multiplier = lerp_d(a.skill_chain_multiplier, b.skill_chain_multiplier, alpha);
+  out.skill_chain_timer_s = lerp_d(a.skill_chain_timer_s, b.skill_chain_timer_s, alpha);
+  if (a.h2h_active && b.h2h_active) {
+    out.h2h_elapsed_s = lerp_d(a.h2h_elapsed_s, b.h2h_elapsed_s, alpha);
+    out.h2h_distance_remaining_m = lerp_d(a.h2h_distance_remaining_m, b.h2h_distance_remaining_m, alpha);
+  }
+  if (a.showcase_active && b.showcase_active) {
+    out.showcase_elapsed_s = lerp_d(a.showcase_elapsed_s, b.showcase_elapsed_s, alpha);
+  }
+  return out;
+}
+
 bool parse_float_str(std::string_view s, float& out) {
   size_t i = 0;
   while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
@@ -396,19 +412,40 @@ bool extract_xml_child_text(std::string_view block, std::string_view child_lower
 }  // namespace
 
 // ===========================================================================
-// 1. Multi-Car Rewind Ring Buffer
+// 1. Multi-Car Rewind Ring Buffer & Forza Step-Back Rewind State Machine
 // ===========================================================================
+
+MultiCarRewindBuffer::MultiCarRewindBuffer(size_t max_frames)
+    : max_frames_(std::clamp<size_t>(max_frames, 2u, kMaxHistoryFrames * 2u)) {}
+
+void MultiCarRewindBuffer::set_max_frames(size_t max_frames) {
+  max_frames_ = std::clamp<size_t>(max_frames, 2u, kMaxHistoryFrames * 2u);
+  while (frames_.size() > max_frames_) {
+    frames_.pop_front();
+  }
+}
 
 void MultiCarRewindBuffer::reset() {
   frames_.clear();
   rewinding_ = false;
+  flow_state_ = RewindFlowState::kInactive;
   scrub_time_s_ = 0.0;
+  step_start_time_s_ = 0.0;
+  step_target_time_s_ = 0.0;
+  step_anim_elapsed_s_ = 0.0;
+  step_anim_duration_s_ = kStepAnimDurationS;
+  has_pre_rewind_snapshot_ = false;
+  pre_rewind_snapshot_ = RewindWorldFrame{};
+  preview_vehicles_.clear();
+  preview_consumables_.clear();
+  preview_pits_.clear();
+  preview_aux_ = RewindAuxSnapshot{};
 }
 
 void MultiCarRewindBuffer::record(double sim_time_s, const std::vector<drive::Vehicle>& vehicles,
                                   const std::vector<drive::ConsumablesState>& consumables,
-                                  const std::vector<drive::PitStopController>& pits) {
-  if (rewinding_ || !std::isfinite(sim_time_s)) return;
+                                  const std::vector<drive::PitStopController>& pits, const RewindAuxSnapshot& aux) {
+  if (is_rewinding_or_preview() || !std::isfinite(sim_time_s)) return;
   if (!frames_.empty() && (sim_time_s - frames_.back().sim_time_s) < (kSampleIntervalS - 1e-6)) {
     return;
   }
@@ -418,30 +455,20 @@ void MultiCarRewindBuffer::record(double sim_time_s, const std::vector<drive::Ve
   frame.vehicles = vehicles;
   frame.consumables = consumables;
   frame.pit_controllers = pits;
+  frame.aux = aux;
 
-  if (frames_.size() >= kMaxFrames) {
+  if (frames_.size() >= max_frames_) {
     frames_.pop_front();
   }
   frames_.push_back(std::move(frame));
   scrub_time_s_ = sim_time_s;
 }
 
-bool MultiCarRewindBuffer::begin_rewind() {
-  if (!can_rewind()) return false;
-  rewinding_ = true;
-  scrub_time_s_ = frames_.back().sim_time_s;
-  return true;
-}
+void MultiCarRewindBuffer::evaluate_preview_at(double t_s) {
+  if (frames_.empty()) return;
+  const double clamped_t = std::clamp(t_s, frames_.front().sim_time_s, frames_.back().sim_time_s);
 
-bool MultiCarRewindBuffer::step_rewind(double dt_s, std::vector<drive::Vehicle>& vehicles,
-                                       std::vector<drive::ConsumablesState>& consumables,
-                                       std::vector<drive::PitStopController>& pits) {
-  if (!rewinding_ || frames_.size() < 2) return false;
-
-  const double clamped_dt = (std::isfinite(dt_s) && dt_s > 0.0) ? dt_s : 0.0;
-  scrub_time_s_ = std::max(frames_.front().sim_time_s, scrub_time_s_ - 2.0 * clamped_dt);
-
-  auto it = std::lower_bound(frames_.begin(), frames_.end(), scrub_time_s_,
+  auto it = std::lower_bound(frames_.begin(), frames_.end(), clamped_t,
                              [](const RewindWorldFrame& f, double t) { return f.sim_time_s < t; });
 
   size_t idx_b = static_cast<size_t>(it - frames_.begin());
@@ -451,34 +478,116 @@ bool MultiCarRewindBuffer::step_rewind(double dt_s, std::vector<drive::Vehicle>&
   const RewindWorldFrame& fa = frames_[idx_a];
   const RewindWorldFrame& fb = frames_[idx_b];
   const double seg_dt = fb.sim_time_s - fa.sim_time_s;
-  const double alpha = (seg_dt > 1e-9) ? std::clamp((scrub_time_s_ - fa.sim_time_s) / seg_dt, 0.0, 1.0) : 0.0;
+  const double alpha = (seg_dt > 1e-9) ? std::clamp((clamped_t - fa.sim_time_s) / seg_dt, 0.0, 1.0) : 0.0;
 
-  // Restore full vehicle state from nearest frame and blend kinematic pose + wheels smoothly.
-  vehicles = (alpha < 0.5) ? fa.vehicles : fb.vehicles;
-  const size_t shared_cars = std::min({vehicles.size(), fa.vehicles.size(), fb.vehicles.size()});
+  preview_vehicles_ = (alpha < 0.5) ? fa.vehicles : fb.vehicles;
+  const size_t shared_cars = std::min({preview_vehicles_.size(), fa.vehicles.size(), fb.vehicles.size()});
   for (size_t i = 0; i < shared_cars; ++i) {
     const drive::Vehicle::Pose blended = drive::Vehicle::blend(fa.vehicles[i].pose(), fb.vehicles[i].pose(), alpha);
-    vehicles[i].set_pose(blended);
+    preview_vehicles_[i].set_pose(blended);
   }
 
-  // Blend continuous consumables smoothly when counts match.
-  consumables = (alpha < 0.5) ? fa.consumables : fb.consumables;
-  const size_t shared_cons = std::min({consumables.size(), fa.consumables.size(), fb.consumables.size()});
+  preview_consumables_ = (alpha < 0.5) ? fa.consumables : fb.consumables;
+  const size_t shared_cons = std::min({preview_consumables_.size(), fa.consumables.size(), fb.consumables.size()});
   for (size_t i = 0; i < shared_cons; ++i) {
-    consumables[i] = blend_consumables(fa.consumables[i], fb.consumables[i], alpha);
+    preview_consumables_[i] = blend_consumables(fa.consumables[i], fb.consumables[i], alpha);
   }
 
-  // Restore nearest pit-controller discrete state.
-  pits = (alpha < 0.5) ? fa.pit_controllers : fb.pit_controllers;
+  preview_pits_ = (alpha < 0.5) ? fa.pit_controllers : fb.pit_controllers;
+  preview_aux_ = blend_aux_snapshot(fa.aux, fb.aux, alpha);
+}
 
+bool MultiCarRewindBuffer::begin_rewind() {
+  if (!can_rewind()) return false;
+  rewinding_ = true;
+  flow_state_ = RewindFlowState::kInactive;
+  scrub_time_s_ = frames_.back().sim_time_s;
+  pre_rewind_snapshot_ = frames_.back();
+  has_pre_rewind_snapshot_ = true;
+  evaluate_preview_at(scrub_time_s_);
+  return true;
+}
+
+bool MultiCarRewindBuffer::begin_rewind_step(double step_s, double anim_duration_s) {
+  if (!can_rewind()) return false;
+  const double step_len = (std::isfinite(step_s) && step_s > 0.05) ? step_s : kDefaultStepBackS;
+  const double anim_dur =
+      (std::isfinite(anim_duration_s) && anim_duration_s > 0.01) ? anim_duration_s : kStepAnimDurationS;
+
+  if (flow_state_ == RewindFlowState::kRewindingStep) {
+    return false;
+  }
+
+  if (flow_state_ == RewindFlowState::kInactive) {
+    pre_rewind_snapshot_ = frames_.back();
+    has_pre_rewind_snapshot_ = true;
+    scrub_time_s_ = frames_.back().sim_time_s;
+  } else if (scrub_time_s_ <= frames_.front().sim_time_s + 1e-6) {
+    // Already rewound to the oldest frame in history.
+    return false;
+  }
+
+  step_start_time_s_ = scrub_time_s_;
+  step_target_time_s_ = std::max(frames_.front().sim_time_s, scrub_time_s_ - step_len);
+  step_anim_elapsed_s_ = 0.0;
+  step_anim_duration_s_ = anim_dur;
+  rewinding_ = true;
+  flow_state_ = RewindFlowState::kRewindingStep;
+  evaluate_preview_at(scrub_time_s_);
+  return true;
+}
+
+bool MultiCarRewindBuffer::step_rewind_flow(double dt_s, std::vector<drive::Vehicle>* out_vehicles,
+                                            std::vector<drive::ConsumablesState>* out_consumables,
+                                            std::vector<drive::PitStopController>* out_pits,
+                                            RewindAuxSnapshot* out_aux) {
+  if (flow_state_ == RewindFlowState::kInactive || frames_.size() < 2) return false;
+
+  const double clamped_dt = (std::isfinite(dt_s) && dt_s > 0.0) ? dt_s : 0.0;
+  if (flow_state_ == RewindFlowState::kRewindingStep) {
+    step_anim_elapsed_s_ += clamped_dt;
+    const double raw_u = std::clamp(step_anim_elapsed_s_ / std::max(1e-4, step_anim_duration_s_), 0.0, 1.0);
+    const double eased_u = raw_u * raw_u * (3.0 - 2.0 * raw_u);
+    scrub_time_s_ = lerp_d(step_start_time_s_, step_target_time_s_, eased_u);
+    if (step_anim_elapsed_s_ >= step_anim_duration_s_ - 1e-9) {
+      scrub_time_s_ = step_target_time_s_;
+      flow_state_ = RewindFlowState::kPausedPreview;
+    }
+    evaluate_preview_at(scrub_time_s_);
+  }
+
+  if (out_vehicles != nullptr) *out_vehicles = preview_vehicles_;
+  if (out_consumables != nullptr) *out_consumables = preview_consumables_;
+  if (out_pits != nullptr) *out_pits = preview_pits_;
+  if (out_aux != nullptr) *out_aux = preview_aux_;
+  return true;
+}
+
+bool MultiCarRewindBuffer::step_rewind(double dt_s, std::vector<drive::Vehicle>& vehicles,
+                                       std::vector<drive::ConsumablesState>& consumables,
+                                       std::vector<drive::PitStopController>& pits) {
+  if (flow_state_ != RewindFlowState::kInactive) {
+    return step_rewind_flow(dt_s, &vehicles, &consumables, &pits, nullptr);
+  }
+  if (!rewinding_ || frames_.size() < 2) return false;
+
+  const double clamped_dt = (std::isfinite(dt_s) && dt_s > 0.0) ? dt_s : 0.0;
+  scrub_time_s_ = std::max(frames_.front().sim_time_s, scrub_time_s_ - 2.0 * clamped_dt);
+  evaluate_preview_at(scrub_time_s_);
+
+  vehicles = preview_vehicles_;
+  consumables = preview_consumables_;
+  pits = preview_pits_;
   return rewinding_;
 }
 
 void MultiCarRewindBuffer::resume_from_rewind(std::vector<drive::Vehicle>& vehicles,
                                               std::vector<drive::ConsumablesState>& consumables,
-                                              std::vector<drive::PitStopController>& pits,
-                                              double& out_sim_time_s) {
+                                              std::vector<drive::PitStopController>& pits, double& out_sim_time_s,
+                                              RewindAuxSnapshot* out_aux) {
   rewinding_ = false;
+  flow_state_ = RewindFlowState::kInactive;
+  has_pre_rewind_snapshot_ = false;
   if (frames_.empty()) return;
 
   // Pick exact snapshot at or immediately before scrub_time_s_.
@@ -497,6 +606,12 @@ void MultiCarRewindBuffer::resume_from_rewind(std::vector<drive::Vehicle>& vehic
   pits = snap.pit_controllers;
   out_sim_time_s = snap.sim_time_s;
   scrub_time_s_ = snap.sim_time_s;
+  if (out_aux != nullptr) *out_aux = snap.aux;
+
+  preview_vehicles_ = snap.vehicles;
+  preview_consumables_ = snap.consumables;
+  preview_pits_ = snap.pit_controllers;
+  preview_aux_ = snap.aux;
 
   // Truncate future frames after the resume point.
   if (idx + 1 < frames_.size()) {
@@ -504,19 +619,58 @@ void MultiCarRewindBuffer::resume_from_rewind(std::vector<drive::Vehicle>& vehic
   }
 }
 
+bool MultiCarRewindBuffer::confirm_resume(std::vector<drive::Vehicle>& vehicles,
+                                          std::vector<drive::ConsumablesState>& consumables,
+                                          std::vector<drive::PitStopController>& pits, double& out_sim_time_s,
+                                          RewindAuxSnapshot* out_aux) {
+  if (!is_rewinding_or_preview() || frames_.empty()) return false;
+  resume_from_rewind(vehicles, consumables, pits, out_sim_time_s, out_aux);
+  return true;
+}
+
+bool MultiCarRewindBuffer::confirm_resume() {
+  if (!is_rewinding_or_preview() || frames_.empty()) return false;
+  std::vector<drive::Vehicle> v;
+  std::vector<drive::ConsumablesState> c;
+  std::vector<drive::PitStopController> p;
+  double t = 0.0;
+  RewindAuxSnapshot aux{};
+  resume_from_rewind(v, c, p, t, &aux);
+  return true;
+}
+
 void MultiCarRewindBuffer::cancel_rewind(std::vector<drive::Vehicle>& vehicles,
                                          std::vector<drive::ConsumablesState>& consumables,
-                                         std::vector<drive::PitStopController>& pits,
-                                         double& out_sim_time_s) {
+                                         std::vector<drive::PitStopController>& pits, double& out_sim_time_s,
+                                         RewindAuxSnapshot* out_aux) {
   rewinding_ = false;
-  if (frames_.empty()) return;
+  flow_state_ = RewindFlowState::kInactive;
+  if (frames_.empty() && !has_pre_rewind_snapshot_) return;
 
-  const RewindWorldFrame& latest = frames_.back();
+  const RewindWorldFrame& latest = has_pre_rewind_snapshot_ ? pre_rewind_snapshot_ : frames_.back();
   vehicles = latest.vehicles;
   consumables = latest.consumables;
   pits = latest.pit_controllers;
   out_sim_time_s = latest.sim_time_s;
   scrub_time_s_ = latest.sim_time_s;
+  if (out_aux != nullptr) *out_aux = latest.aux;
+
+  preview_vehicles_ = latest.vehicles;
+  preview_consumables_ = latest.consumables;
+  preview_pits_ = latest.pit_controllers;
+  preview_aux_ = latest.aux;
+  has_pre_rewind_snapshot_ = false;
+}
+
+bool MultiCarRewindBuffer::cancel_rewind() {
+  if (!is_rewinding_or_preview() || (frames_.empty() && !has_pre_rewind_snapshot_)) return false;
+  std::vector<drive::Vehicle> v;
+  std::vector<drive::ConsumablesState> c;
+  std::vector<drive::PitStopController> p;
+  double t = 0.0;
+  RewindAuxSnapshot aux{};
+  cancel_rewind(v, c, p, t, &aux);
+  return true;
 }
 
 float MultiCarRewindBuffer::scrub_progress_01() const {
@@ -524,6 +678,12 @@ float MultiCarRewindBuffer::scrub_progress_01() const {
   const double span = frames_.back().sim_time_s - frames_.front().sim_time_s;
   if (span <= 1e-6) return 1.0f;
   return static_cast<float>(std::clamp((scrub_time_s_ - frames_.front().sim_time_s) / span, 0.0, 1.0));
+}
+
+float MultiCarRewindBuffer::step_anim_progress_01() const {
+  if (flow_state_ == RewindFlowState::kInactive) return 0.0f;
+  if (flow_state_ == RewindFlowState::kPausedPreview) return 1.0f;
+  return static_cast<float>(std::clamp(step_anim_elapsed_s_ / std::max(1e-4, step_anim_duration_s_), 0.0, 1.0));
 }
 
 // ===========================================================================
@@ -1069,8 +1229,12 @@ DrivingAssistsConfig DrivingAssistsConfig::assists_preset(std::string_view name)
     cfg.tcs = false;
     cfg.stm = false;
     cfg.autobrake = false;
-    cfg.auto_shift = false;
+    cfg.set_shifting_mode(ShiftingMode::kManualWithClutch);
     cfg.suggested_line = SuggestedLineMode::kOff;
+    cfg.steering_mode = SteeringAssistMode::kSimulation;
+    cfg.damage_mode = DamageMode::kSimulation;
+    cfg.rewind_enabled = false;
+    cfg.ai_difficulty = 6;  // Pro
     return cfg;
   }
   if (key == "easy" || key == "beginner" || key == "novice") {
@@ -1078,17 +1242,25 @@ DrivingAssistsConfig DrivingAssistsConfig::assists_preset(std::string_view name)
     cfg.tcs = true;
     cfg.stm = true;
     cfg.autobrake = true;
-    cfg.auto_shift = true;
+    cfg.set_shifting_mode(ShiftingMode::kAutomatic);
     cfg.suggested_line = SuggestedLineMode::kFull;
+    cfg.steering_mode = SteeringAssistMode::kAssisted;
+    cfg.damage_mode = DamageMode::kNone;
+    cfg.rewind_enabled = true;
+    cfg.ai_difficulty = 0;  // New Racer
     return cfg;
   }
-  // "normal" / default preset: ABS + TCS + Full suggested line.
+  // "normal" / default preset: ABS + TCS + Normal steering + Full suggested line.
   cfg.abs = true;
   cfg.tcs = true;
   cfg.stm = false;
   cfg.autobrake = false;
-  cfg.auto_shift = true;
+  cfg.set_shifting_mode(ShiftingMode::kAutomatic);
   cfg.suggested_line = SuggestedLineMode::kFull;
+  cfg.steering_mode = SteeringAssistMode::kNormal;
+  cfg.damage_mode = DamageMode::kCosmetic;
+  cfg.rewind_enabled = true;
+  cfg.ai_difficulty = 3;  // Above Average
   return cfg;
 }
 
@@ -1118,7 +1290,35 @@ AssistTelemetry apply_driving_assists(const DrivingAssistsConfig& cfg,
   const double speed = vehicle.speed();
   const double abs_speed = std::fabs(speed);
 
-  // 1. Corner lookahead & Autobrake assist.
+  // 1. Input-level steering conditioning:
+  //    - Simulation: raw 1:1 unattenuated steering.
+  //    - Normal: smooth high-speed sensitivity taper (when not a linear racing wheel).
+  //    - Assisted: stronger speed-sensitivity taper + optional racing-line lane guidance.
+  if (!io_input.linear_steer && std::fabs(io_input.steer) > 1e-6) {
+    if (cfg.steering_mode == SteeringAssistMode::kNormal) {
+      const double t = std::clamp((abs_speed - 18.0) / 67.0, 0.0, 1.0);
+      const double smooth = t * t * (3.0 - 2.0 * t);
+      io_input.steer *= (1.0 - 0.25 * smooth);
+    } else if (cfg.steering_mode == SteeringAssistMode::kAssisted) {
+      const double t = std::clamp((abs_speed - 12.0) / 63.0, 0.0, 1.0);
+      const double smooth = t * t * (3.0 - 2.0 * t);
+      io_input.steer *= (1.0 - 0.42 * smooth);
+    }
+  }
+
+  // 2. Clutch pedal gating for Manual + Clutch (and clearing spurious clutch in Auto/Manual).
+  const ShiftingMode shift_mode = cfg.effective_shifting_mode();
+  io_input.clutch = std::clamp(io_input.clutch, 0.0, 1.0);
+  if (shift_mode == ShiftingMode::kManualWithClutch) {
+    if (io_input.shift != 0 && io_input.clutch < 0.25) {
+      io_input.shift = 0;
+      tel.clutch_gated = true;
+    }
+  } else {
+    io_input.clutch = 0.0;
+  }
+
+  // 3. Corner lookahead, Assisted steering lane guidance & Autobrake trigger modulation.
   if (line != nullptr) {
     const SampledPolyline poly = SampledPolyline::build(*line);
     if (!poly.empty()) {
@@ -1148,94 +1348,121 @@ AssistTelemetry apply_driving_assists(const DrivingAssistsConfig& cfg,
         io_input.auto_brake_target_speed = tel.target_corner_speed_mps;
         tel.autobrake_active = true;
       }
+
+      if (cfg.steering_mode == SteeringAssistMode::kAssisted) {
+        const auto ev = poly.evaluate(s0);
+        const drive::Vec3 fwd = drive::rotate(vehicle.orientation(), {0.0, 0.0, 1.0});
+        const double car_yaw = std::atan2(fwd.x, fwd.z);
+        const double road_yaw = std::atan2(ev.tx, ev.tz);
+        double heading_err = road_yaw - car_yaw;
+        while (heading_err > kPi) heading_err -= kTwoPi;
+        while (heading_err < -kPi) heading_err += kTwoPi;
+        const double rx = ev.tz;
+        const double rz = -ev.tx;
+        const double lat_off = (pos.x - ev.x) * rx + (pos.z - ev.z) * rz;
+        io_input.has_assist_lane = true;
+        io_input.assist_heading_error_rad = heading_err;
+        io_input.assist_lateral_offset_m = lat_off;
+      }
     }
   }
 
-  const auto& wheels = vehicle.wheels();
-  const auto& params = vehicle.params();
+  // 4. Wheel-level ABS / TCS / STM belong exclusively to drive::Vehicle::set_assists(...).
+  //    When the vehicle has been configured with cfg.to_vehicle_assists(), report real
+  //    physics telemetry without applying duplicate fake brake/throttle/steer cuts.
+  const drive::VehicleAssists expected_va = cfg.to_vehicle_assists();
+  const drive::VehicleAssists& actual_va = vehicle.assists();
+  const bool native_vehicle_assists_wired =
+      (actual_va.braking == expected_va.braking && actual_va.traction_control == expected_va.traction_control &&
+       actual_va.stability_control == expected_va.stability_control && actual_va.steering == expected_va.steering &&
+       actual_va.shifting == expected_va.shifting);
 
-  // 2. ABS: modulate brake under wheel lockup / high negative longitudinal slip.
-  if (cfg.abs && io_input.brake > 0.05 && abs_speed > 2.5) {
-    double max_lock_excess = 0.0;
-    for (int i = 0; i < drive::kWheels; ++i) {
-      const auto& w = wheels[size_t(i)];
-      if (w.slip_ratio < -0.85) {
-        max_lock_excess = std::max(max_lock_excess, (-w.slip_ratio) - 0.85);
-      }
-      const double radius = std::max(0.20, params.tyre_radius[size_t(i)]);
-      if (w.contact && speed > 4.0) {
-        const double wheel_v = w.omega * radius;
-        const double lock_ratio = 1.0 - (wheel_v / std::max(1.0, speed));
-        if (lock_ratio > 0.25) {
-          max_lock_excess = std::max(max_lock_excess, (lock_ratio - 0.25) * 1.5);
+  if (native_vehicle_assists_wired) {
+    tel.abs_active = (cfg.abs || cfg.autobrake) && vehicle.abs_active();
+    tel.tcs_active = cfg.tcs && vehicle.tcs_active();
+    tel.stm_active = cfg.stm && vehicle.stm_active();
+  } else {
+    // Legacy compatibility fallback ONLY for callers that have not wired vehicle.set_assists(...).
+    const auto& wheels = vehicle.wheels();
+    const auto& params = vehicle.params();
+
+    if (cfg.abs && io_input.brake > 0.05 && abs_speed > 2.5) {
+      double max_lock_excess = 0.0;
+      for (int i = 0; i < drive::kWheels; ++i) {
+        const auto& w = wheels[size_t(i)];
+        if (w.slip_ratio < -0.85) {
+          max_lock_excess = std::max(max_lock_excess, (-w.slip_ratio) - 0.85);
+        }
+        const double radius = std::max(0.20, params.tyre_radius[size_t(i)]);
+        if (w.contact && speed > 4.0) {
+          const double wheel_v = w.omega * radius;
+          const double lock_ratio = 1.0 - (wheel_v / std::max(1.0, speed));
+          if (lock_ratio > 0.25) {
+            max_lock_excess = std::max(max_lock_excess, (lock_ratio - 0.25) * 1.5);
+          }
         }
       }
-    }
-    if (vehicle.abs_active()) {
-      max_lock_excess = std::max(max_lock_excess, 0.35);
-    }
-    if (max_lock_excess > 0.0) {
-      const double scale = std::clamp(1.0 - 0.55 * max_lock_excess, 0.35, 0.92);
-      io_input.brake *= scale;
-      tel.abs_active = true;
-    }
-  }
-
-  // 3. TCS: modulate throttle under excessive driven-wheel spin.
-  if (cfg.tcs && io_input.throttle > 0.05) {
-    double max_spin_excess = 0.0;
-    for (int i = 0; i < drive::kWheels; ++i) {
-      const bool is_driven = (params.layout == drive::CarParams::Layout::kAll) ||
-                             (params.layout == drive::CarParams::Layout::kFront && i < 2) ||
-                             (params.layout == drive::CarParams::Layout::kRear && i >= 2);
-      if (!is_driven) continue;
-      const auto& w = wheels[size_t(i)];
-      if (w.slip_ratio > 0.85) {
-        max_spin_excess = std::max(max_spin_excess, w.slip_ratio - 0.85);
+      if (vehicle.abs_active()) {
+        max_lock_excess = std::max(max_lock_excess, 0.35);
       }
-      const double radius = std::max(0.20, params.tyre_radius[size_t(i)]);
-      if (w.contact) {
-        const double wheel_v = w.omega * radius;
-        const double ref_v = std::max(2.5, abs_speed);
-        if (wheel_v > ref_v * 1.20) {
-          max_spin_excess = std::max(max_spin_excess, (wheel_v / ref_v) - 1.20);
+      if (max_lock_excess > 0.0) {
+        const double scale = std::clamp(1.0 - 0.55 * max_lock_excess, 0.35, 0.92);
+        io_input.brake *= scale;
+        tel.abs_active = true;
+      }
+    }
+
+    if (cfg.tcs && io_input.throttle > 0.05) {
+      double max_spin_excess = 0.0;
+      for (int i = 0; i < drive::kWheels; ++i) {
+        const bool is_driven = (params.layout == drive::CarParams::Layout::kAll) ||
+                               (params.layout == drive::CarParams::Layout::kFront && i < 2) ||
+                               (params.layout == drive::CarParams::Layout::kRear && i >= 2);
+        if (!is_driven) continue;
+        const auto& w = wheels[size_t(i)];
+        if (w.slip_ratio > 0.85) {
+          max_spin_excess = std::max(max_spin_excess, w.slip_ratio - 0.85);
+        }
+        const double radius = std::max(0.20, params.tyre_radius[size_t(i)]);
+        if (w.contact) {
+          const double wheel_v = w.omega * radius;
+          const double ref_v = std::max(2.5, abs_speed);
+          if (wheel_v > ref_v * 1.20) {
+            max_spin_excess = std::max(max_spin_excess, (wheel_v / ref_v) - 1.20);
+          }
         }
       }
-    }
-    if (vehicle.tcs_active()) {
-      max_spin_excess = std::max(max_spin_excess, 0.35);
-    }
-    if (max_spin_excess > 0.0) {
-      const double scale = std::clamp(1.0 - 0.65 * max_spin_excess, 0.15, 0.90);
-      io_input.throttle *= scale;
-      tel.tcs_active = true;
-    }
-  }
-
-  // 4. STM: dampen excessive yaw rate / oversteer slip angle.
-  if (cfg.stm && abs_speed > 5.0) {
-    const drive::Vec3 v_local = drive::rotate_inverse(vehicle.orientation(), vehicle.velocity());
-    const drive::Vec3 ang_local = drive::rotate_inverse(vehicle.orientation(), vehicle.angular_velocity());
-    const double yaw_rate = ang_local.y;
-    const double beta = std::atan2(v_local.x, std::max(1.5, std::fabs(v_local.z)));
-
-    const double wheelbase =
-        std::clamp(std::fabs(params.wheel_centres[0].z - params.wheel_centres[2].z), 1.8, 4.0);
-    const double expected_yaw = (v_local.z / wheelbase) * std::tan(std::clamp(vehicle.steer_angle(), -0.7, 0.7));
-    const double yaw_excess = std::fabs(yaw_rate - expected_yaw);
-    const double abs_beta = std::fabs(beta);
-
-    if (abs_beta > 0.14 || yaw_excess > 0.55 || vehicle.stm_active()) {
-      const double severity =
-          std::clamp(std::max((abs_beta - 0.14) / 0.35, (yaw_excess - 0.55) / 1.20), 0.15, 1.0);
-      // Counter-steer nudge opposing excessive yaw rate and velocity slip angle.
-      const double steer_nudge = std::clamp(-yaw_rate * 0.25 + beta * 0.65, -0.45, 0.45);
-      io_input.steer = std::clamp(io_input.steer + steer_nudge, -1.0, 1.0);
-      io_input.throttle *= std::clamp(1.0 - 0.55 * severity, 0.25, 1.0);
-      if (abs_beta > 0.22 || yaw_excess > 1.10) {
-        io_input.brake = std::max(io_input.brake, 0.25 * severity);
+      if (vehicle.tcs_active()) {
+        max_spin_excess = std::max(max_spin_excess, 0.35);
       }
-      tel.stm_active = true;
+      if (max_spin_excess > 0.0) {
+        const double scale = std::clamp(1.0 - 0.65 * max_spin_excess, 0.15, 0.90);
+        io_input.throttle *= scale;
+        tel.tcs_active = true;
+      }
+    }
+
+    if (cfg.stm && abs_speed > 5.0) {
+      const drive::Vec3 v_local = drive::rotate_inverse(vehicle.orientation(), vehicle.velocity());
+      const drive::Vec3 ang_local = drive::rotate_inverse(vehicle.orientation(), vehicle.angular_velocity());
+      const double yaw_rate = ang_local.y;
+      const double beta = std::atan2(v_local.x, std::max(1.5, std::fabs(v_local.z)));
+
+      const double wheelbase = std::clamp(std::fabs(params.wheel_centres[0].z - params.wheel_centres[2].z), 1.8, 4.0);
+      const double expected_yaw = (v_local.z / wheelbase) * std::tan(std::clamp(vehicle.steer_angle(), -0.7, 0.7));
+      const double yaw_excess = std::fabs(yaw_rate - expected_yaw);
+      const double abs_beta = std::fabs(beta);
+
+      if (abs_beta > 0.14 || yaw_excess > 0.55 || vehicle.stm_active()) {
+        const double severity = std::clamp(std::max((abs_beta - 0.14) / 0.35, (yaw_excess - 0.55) / 1.20), 0.15, 1.0);
+        const double steer_nudge = std::clamp(-yaw_rate * 0.25 + beta * 0.65, -0.45, 0.45);
+        io_input.steer = std::clamp(io_input.steer + steer_nudge, -1.0, 1.0);
+        io_input.throttle *= std::clamp(1.0 - 0.55 * severity, 0.25, 1.0);
+        if (abs_beta > 0.22 || yaw_excess > 1.10) {
+          io_input.brake = std::max(io_input.brake, 0.25 * severity);
+        }
+        tel.stm_active = true;
+      }
     }
   }
 

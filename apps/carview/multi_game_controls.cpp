@@ -54,6 +54,10 @@ float apply_symmetric_deadzone(float raw, float deadzone) {
 }  // namespace
 
 float shape_analog_steer(float raw_axis, double speed_mps, float deadzone) {
+  return shape_analog_steer_for_mode(raw_axis, speed_mps, /*steering_mode=*/1, deadzone);
+}
+
+float shape_analog_steer_for_mode(float raw_axis, double speed_mps, int steering_mode, float deadzone) {
   if (!std::isfinite(raw_axis)) return 0.0f;
   const float dz = std::clamp(deadzone, 0.0f, 0.95f);
   const float clamped = std::clamp(raw_axis, -1.0f, 1.0f);
@@ -61,17 +65,35 @@ float shape_analog_steer(float raw_axis, double speed_mps, float deadzone) {
   if (abs_raw <= dz) return 0.0f;
 
   const float mag = std::clamp((abs_raw - dz) / (1.0f - dz), 0.0f, 1.0f);
-  // Smooth cubic-linear blend: fine center precision, progressive ramp to full lock.
-  const float curved = 0.35f * mag + 0.65f * mag * mag * mag;
+  const float sign = clamped < 0.0f ? -1.0f : 1.0f;
 
-  // Speed-sensitive steering authority: 1.0 below 12 m/s, tapering smoothly to 0.45 at 85+ m/s.
+  // Mode 2 (Simulation): raw 1:1 linear mapping past deadzone with zero speed attenuation.
+  if (steering_mode >= 2) {
+    return std::clamp(sign * mag, -1.0f, 1.0f);
+  }
+
   const float spd = std::isfinite(speed_mps) ? static_cast<float>(std::fabs(speed_mps)) : 0.0f;
+
+  if (steering_mode <= 0) {
+    // Mode 0 (Assisted): softer center curve + stronger high-speed stability taper.
+    const float curved = 0.25f * mag + 0.75f * mag * mag * mag;
+    const float speed_t = std::clamp((spd - 10.0f) / (75.0f - 10.0f), 0.0f, 1.0f);
+    const float smooth_t = speed_t * speed_t * (3.0f - 2.0f * speed_t);
+    const float speed_scale = 1.0f - 0.65f * smooth_t;
+    return std::clamp(sign * curved * speed_scale, -1.0f, 1.0f);
+  }
+
+  // Mode 1 (Normal): smooth cubic-linear blend + speed-sensitive steering authority
+  // (1.0 below 12 m/s, tapering smoothly to 0.45 at 85+ m/s).
+  const float curved = 0.35f * mag + 0.65f * mag * mag * mag;
   const float speed_t = std::clamp((spd - 12.0f) / (85.0f - 12.0f), 0.0f, 1.0f);
   const float smooth_t = speed_t * speed_t * (3.0f - 2.0f * speed_t);
   const float speed_scale = 1.0f - 0.55f * smooth_t;
-
-  const float sign = clamped < 0.0f ? -1.0f : 1.0f;
   return std::clamp(sign * curved * speed_scale, -1.0f, 1.0f);
+}
+
+void MultiGameInputHost::set_steering_mode(int mode) {
+  steering_mode_ = std::clamp(mode, 0, 2);
 }
 
 MultiGameInputHost::~MultiGameInputHost() {
@@ -281,6 +303,15 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
           case SDL_GAMEPAD_BUTTON_WEST:  // X tap: Head-to-Head challenge / Event Activate
             actions.activate_or_h2h = true;
             break;
+          case SDL_GAMEPAD_BUTTON_NORTH:  // Y tap: Forza step-back Rewind trigger
+            actions.rewind_trigger = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_SOUTH:  // A tap: Rewind confirm/resume (while in Rewind preview)
+            actions.rewind_confirm = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_EAST:  // B tap: Rewind cancel (while in Rewind preview)
+            actions.rewind_cancel = true;
+            break;
           case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
             actions.next_radio = true;
             break;
@@ -359,6 +390,7 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
       switch (ev.key.scancode) {
         case SDL_SCANCODE_ESCAPE:
           actions.toggle_pause = true;
+          if (!menu_or_overlay_open) actions.rewind_cancel = true;
           break;
         case SDL_SCANCODE_F2:
           actions.cycle_ui_screen = true;
@@ -380,6 +412,7 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
           break;
         case SDL_SCANCODE_BACKSPACE:
           actions.shell_nav = 6;
+          if (!menu_or_overlay_open) actions.rewind_trigger = true;
           break;
         case SDL_SCANCODE_TAB:
           actions.shell_nav = ((ev.key.mod & SDL_KMOD_SHIFT) != 0) ? 8 : 7;
@@ -394,6 +427,8 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
         case SDL_SCANCODE_Y:
           if (menu_or_overlay_open) {
             actions.shell_nav = 10;  // kFilter
+          } else {
+            actions.rewind_trigger = true;
           }
           break;
         case SDL_SCANCODE_F9:
@@ -415,7 +450,11 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
           if (!menu_or_overlay_open) actions.photo_cycle_preset = true;
           break;
         case SDL_SCANCODE_RETURN:
-          if (!menu_or_overlay_open) actions.photo_capture = true;
+        case SDL_SCANCODE_KP_ENTER:
+          if (!menu_or_overlay_open) {
+            actions.photo_capture = true;
+            actions.rewind_confirm = true;
+          }
           actions.shell_nav = 5;
           break;
         case SDL_SCANCODE_C:
@@ -443,7 +482,10 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
           if (!menu_or_overlay_open) actions.cycle_telemetry = true;
           break;
         case SDL_SCANCODE_R:
-          if (!menu_or_overlay_open) actions.next_radio = true;
+          if (!menu_or_overlay_open) {
+            actions.next_radio = true;
+            actions.rewind_trigger = true;
+          }
           break;
         case SDL_SCANCODE_COMMA:
           if (!menu_or_overlay_open) actions.prev_radio = true;
@@ -549,7 +591,8 @@ void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameCo
   if (key_down(SDL_SCANCODE_A) || key_down(SDL_SCANCODE_LEFT)) kb_steer -= 1.0;
   if (key_down(SDL_SCANCODE_D) || key_down(SDL_SCANCODE_RIGHT)) kb_steer += 1.0;
   if (key_down(SDL_SCANCODE_SPACE)) kb_handbrake = true;
-  if (key_down(SDL_SCANCODE_LSHIFT) || key_down(SDL_SCANCODE_RSHIFT)) kb_clutch = 1.0;
+  const bool kb_clutch_hold = key_down(SDL_SCANCODE_LSHIFT) || key_down(SDL_SCANCODE_RSHIFT);
+  if (kb_clutch_hold) kb_clutch = 1.0;
   if (key_down(SDL_SCANCODE_V)) actions.look_back = true;
   if (key_down(SDL_SCANCODE_BACKSPACE) || key_down(SDL_SCANCODE_Y)) actions.rewind_hold = true;
 
@@ -558,6 +601,7 @@ void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameCo
   double pad_steer = 0.0;
   double pad_clutch = 0.0;
   bool pad_handbrake = false;
+  bool pad_clutch_hold = false;
   bool pad_linear_steer = false;
 
   if (const PadEntry* entry = primary_pad(); entry && entry->pad) {
@@ -570,7 +614,8 @@ void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameCo
       pad_steer = static_cast<double>(apply_symmetric_deadzone(raw_lx, 0.01f));
       pad_linear_steer = true;
     } else {
-      pad_steer = static_cast<double>(shape_analog_steer(raw_lx, vehicle_speed_mps, 0.08f));
+      pad_steer = static_cast<double>(shape_analog_steer_for_mode(raw_lx, vehicle_speed_mps, steering_mode_, 0.08f));
+      pad_linear_steer = (steering_mode_ >= 2);
     }
 
     const float rx = apply_symmetric_deadzone(normalize_signed_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX)), 0.14f);
@@ -581,8 +626,10 @@ void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameCo
     if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH) || SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST)) {
       pad_handbrake = true;
     }
-    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST)) {
+    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) ||
+        SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST)) {
       pad_clutch = 1.0;
+      pad_clutch_hold = true;
     }
     if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_NORTH)) {
       actions.rewind_hold = true;
@@ -621,6 +668,7 @@ void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameCo
   actions.drive_input.brake = std::clamp(std::max(kb_brake, pad_brake), 0.0, 1.0);
   actions.drive_input.handbrake = kb_handbrake || pad_handbrake;
   actions.drive_input.clutch = std::clamp(std::max(kb_clutch, pad_clutch), 0.0, 1.0);
+  actions.clutch_hold = kb_clutch_hold || pad_clutch_hold || (actions.drive_input.clutch >= 0.5);
 
   if (std::fabs(pad_steer) > 1e-4) {
     actions.drive_input.steer = std::clamp(pad_steer, -1.0, 1.0);
