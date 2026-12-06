@@ -16,6 +16,9 @@ struct ResolvedGameSource {
   std::filesystem::path auto_companion;  // auto-detected sibling TU (FH2) or Disc 2 (FM3/FM4)
 };
 
+// Returns true when `p` is a supported Title Update source (directory, .zip, or STFS container).
+bool is_supported_title_update_path(const std::filesystem::path& p);
+
 // Resolves direct or nested extracted disc directories (e.g. `<root>/media`,
 // `<root>/disc/media`, `<root>/Disc1/media`) and auto-detects sibling `update/`
 // (FH2) or `disc2/` (FM3/FM4) folders when present.

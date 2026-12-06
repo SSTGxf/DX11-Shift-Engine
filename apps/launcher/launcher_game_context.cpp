@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <fstream>
 #include <system_error>
 #include <vector>
 
@@ -69,20 +70,45 @@ bool dir_has_any_files(const fs::path& dir) {
   return !ec && it != fs::directory_iterator{};
 }
 
+bool has_stfs_magic(const fs::path& p) {
+  std::ifstream f(p, std::ios::binary);
+  if (!f) return false;
+  char magic[4]{};
+  f.read(magic, 4);
+  if (f.gcount() != 4) return false;
+  return (magic[0] == 'C' && magic[1] == 'O' && magic[2] == 'N' && magic[3] == ' ') ||
+         (magic[0] == 'P' && magic[1] == 'I' && magic[2] == 'R' && magic[3] == 'S') ||
+         (magic[0] == 'L' && magic[1] == 'I' && magic[2] == 'V' && magic[3] == 'E');
+}
+
+bool is_other_forza_title_name(std::string_view lo) {
+  return lo.find("fh1") != std::string_view::npos || lo.find("horizon 1") != std::string_view::npos ||
+         lo.find("horizon_1") != std::string_view::npos || lo.find("4000d145") != std::string_view::npos ||
+         lo.find("fm3") != std::string_view::npos || lo.find("fm4") != std::string_view::npos ||
+         lo.find("motorsport") != std::string_view::npos || lo.find("fast & furious") != std::string_view::npos ||
+         lo.find("fast and furious") != std::string_view::npos || lo.find("11bc0a01") != std::string_view::npos;
+}
+
 fs::path detect_sibling_companion(std::string_view gid, const fs::path& base_dir) {
   std::error_code ec;
   if (base_dir.empty() || !fs::is_directory(base_dir, ec)) return {};
   if (gid == "fh2") {
     for (const char* name : {"update", "tu2", "tu", "title_update", "titleupdate"}) {
-      if (auto p = find_child_ci(base_dir, name); !p.empty()) return p;
+      if (auto p = find_child_ci(base_dir, name); !p.empty() && is_supported_title_update_path(p)) return p;
     }
+    fs::path best_fh2_match;
     for (const auto& de : fs::directory_iterator(base_dir, ec)) {
-      const std::string lo = shift::core::lower_ascii(de.path().filename().string());
-      if (lo.find("title update") != std::string::npos || lo.find("tu2") != std::string::npos ||
-          lo.find("54fd9324") != std::string::npos) {
-        return de.path();
-      }
+      const fs::path cand = de.path();
+      if (!is_supported_title_update_path(cand)) continue;
+      const std::string lo = shift::core::lower_ascii(cand.filename().string());
+      if (is_other_forza_title_name(lo)) continue;
+      if (lo.find("54fd9324") != std::string::npos) return cand;
+      const bool mentions_fh2 = lo.find("horizon 2") != std::string::npos || lo.find("horizon2") != std::string::npos ||
+                                lo.find("fh2") != std::string::npos || lo.find("4d530aa4") != std::string::npos;
+      const bool mentions_tu = lo.find("title update") != std::string::npos || lo.find("tu2") != std::string::npos;
+      if (mentions_fh2 && mentions_tu && best_fh2_match.empty()) best_fh2_match = cand;
     }
+    return best_fh2_match;
   } else if (gid == "fm3" || gid == "fm4") {
     for (const char* name : {"disc2", "disc 2", "disc_2", "install_disc", "content"}) {
       if (auto p = find_child_ci(base_dir, name); !p.empty()) return p;
@@ -177,6 +203,17 @@ ResolvedGameSource resolve_nested_game_source(std::string_view game_id, const fs
   out.disc_root = input_path;
   out.auto_companion = detect_sibling_companion(gid, input_path);
   return out;
+}
+
+bool is_supported_title_update_path(const fs::path& p) {
+  std::error_code ec;
+  if (p.empty() || !fs::exists(p, ec)) return false;
+  if (fs::is_directory(p, ec)) return true;
+  if (!fs::is_regular_file(p, ec)) return false;
+  const std::string ext = shift::core::lower_ascii(p.extension().string());
+  if (ext == ".zip") return true;
+  if (ext == ".7z" || ext == ".rar" || ext == ".iso" || ext == ".xex" || ext == ".txt") return false;
+  return has_stfs_magic(p);
 }
 
 DiscVerification verify_game_disc_source(std::string_view game_id, const fs::path& selected_path,

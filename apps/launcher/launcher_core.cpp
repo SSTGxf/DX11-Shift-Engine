@@ -657,7 +657,7 @@ std::vector<std::string> build_game_launch_args(const LauncherPaths& paths, cons
     args.push_back("--disc2");
     args.push_back(entry.disc2_path.string());
   }
-  if (!entry.tu_path.empty()) {
+  if (!entry.tu_path.empty() && entry.tu_path.extension() != ".7z" && entry.tu_path.extension() != ".7Z") {
     args.push_back("--tu");
     args.push_back(entry.tu_path.string());
   }

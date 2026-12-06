@@ -82,6 +82,15 @@ void sync_ui_state_for_active_game(LauncherUiState& st) {
     st.state_path_input = st.paths.state_dir.string();
     st.companion_path_input.clear();
   } else {
+    if (gid == "fh2") {
+      if (auto* mut_ge = st.game_library.find("fh2");
+          mut_ge && !mut_ge->tu_path.empty() && !is_supported_title_update_path(mut_ge->tu_path)) {
+        const auto res = resolve_nested_game_source("fh2", mut_ge->disc1_path);
+        mut_ge->tu_path = is_supported_title_update_path(res.auto_companion) ? res.auto_companion : fs::path{};
+        save_library_if_possible(st);
+        ge = mut_ge;
+      }
+    }
     st.disc_path_input = ge ? ge->disc1_path.string() : std::string{};
     st.state_path_input = eff_state.string();
     if (ge) {

@@ -207,6 +207,21 @@ void test_per_game_labels() {
   EXPECT(launcher::game_setup_mode_summary("fh2", dummy).find("Direct-from-disc") != std::string::npos);
 }
 
+void test_shared_roms_folder_tu_filtering() {
+  TempDir td("shared_roms_tu");
+  const fs::path& tmp = td.path;
+  touch_file(tmp / "FH1 title update 12.0.4.7z", "7z-archive");
+  touch_file(tmp / "Forza Horizon (World) (v4) (4000D145) (Title Update).zip", "PK\x03\x04");
+  touch_file(tmp / "Forza Horizon 2 (World) (v2) (54FD9324) (Title Update).zip", "PK\x03\x04");
+  touch_file(tmp / "Forza Horizon 2 (USA).iso", "iso");
+
+  EXPECT(!launcher::is_supported_title_update_path(tmp / "FH1 title update 12.0.4.7z"));
+  EXPECT(launcher::is_supported_title_update_path(tmp / "Forza Horizon 2 (World) (v2) (54FD9324) (Title Update).zip"));
+
+  const auto res = launcher::resolve_nested_game_source("fh2", tmp / "Forza Horizon 2 (USA).iso");
+  EXPECT(res.auto_companion == tmp / "Forza Horizon 2 (World) (v2) (54FD9324) (Title Update).zip");
+}
+
 }  // namespace
 
 int main() {
@@ -214,6 +229,7 @@ int main() {
   test_wrong_title_guard_and_fm4();
   test_fh2_setup_persistence_and_ui_sync();
   test_per_game_labels();
+  test_shared_roms_folder_tu_filtering();
   if (g_failures > 0) {
     std::cerr << g_failures << " test assertion(s) failed.\n";
     return 1;
