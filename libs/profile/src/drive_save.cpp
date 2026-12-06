@@ -77,12 +77,13 @@ void patch_speed_payload(std::vector<uint8_t>& p, double mph) {
 
 bool barn_discovered(int status) { return status == 0 || status == 1 || status == 2; }
 
-std::vector<uint8_t> make_barn_payload(const drive::SavedBarn& b) {
+std::vector<uint8_t> make_barn_payload(const drive::SavedBarn& b, const std::vector<uint8_t>* prev = nullptr) {
   std::vector<uint8_t> p;
   p.reserve(15);
   const bool collected = (b.status == 2);
   const bool discovered = barn_discovered(b.status);
-  const bool revealed = (b.status != 3 && b.status != 4);
+  // Preserve `revealed` byte from template on untouched unfound barns (never flip 0 -> 1).
+  const bool revealed = discovered || (prev && !prev->empty() && (*prev)[0] != 0u);
   p.push_back(revealed ? 1u : 0u);
   p.push_back(discovered ? 1u : 0u);
   p.push_back(collected ? 1u : 0u);
@@ -515,7 +516,7 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
   // Barn finds (CBarnFindState v3, 15 bytes).
   for (const auto& b : save.barns) {
     if (Record* existing = find_child(*colorado, b.name, "CBarnFindState")) {
-      existing->payload = make_barn_payload(b);
+      existing->payload = make_barn_payload(b, &existing->payload);
     } else {
       Record c;
       c.name = b.name;
@@ -567,7 +568,8 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
   for (const auto& name : save.completed_pr_stunts) {
     if (Record* existing = find_child(*colorado, name, "CMissionState")) {
       if (existing->payload.size() < 2) existing->payload.resize(2, 1u);
-      else existing->payload[0] = 1u, existing->payload[1] = 1u;
+      else if (existing->payload[0] == 0u && existing->payload[1] == 0u)
+        existing->payload[0] = 1u, existing->payload[1] = 1u;
     } else {
       Record c;
       c.name = name;
@@ -788,17 +790,12 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
     if (c.cached_stats.peak_power_kw > 0.0) g.reals["SimPeakPower"] = c.cached_stats.peak_power_kw * 10.0;
     // Copy every fitted slot, including explicit -1 sentinels.
     for (const auto& [col, val] : c.slots) g.columns[col] = val;
-    if (!c.livery_file.empty()) g.texts["LiveryFileName"] = c.livery_file;
-    else g.texts.erase("LiveryFileName");
-    // Clear any stale Tuning_* sliders copied from template before serializing current state.
-    for (auto it = g.reals.begin(); it != g.reals.end();) {
-      if (it->first.rfind("Tuning_", 0) == 0) it = g.reals.erase(it);
-      else ++it;
-    }
-    for (auto it = g.columns.begin(); it != g.columns.end();) {
-      if (it->first.rfind("Tuning_", 0) == 0) it = g.columns.erase(it);
-      else ++it;
-    }
+    // Preserve empty LiveryFileName ("") and reset Tuning_* to retail unset sentinel (-1.0/-1).
+    g.texts["LiveryFileName"] = c.livery_file;
+    for (auto& [k, v] : g.reals)
+      if (k.rfind("Tuning_", 0) == 0) v = -1.0;
+    for (auto& [k, v] : g.columns)
+      if (k.rfind("Tuning_", 0) == 0) v = -1;
     // Serialize non-default Tuning_* sliders into g.reals.
     const std::string tune_tokens = garage::tune_to_tokens(c.tune);
     if (!tune_tokens.empty()) {
@@ -898,8 +895,10 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
   for (const auto& s : save.signs_found) out.signs.push_back({s, true, true});
   out.barns.clear();
   for (const auto& b : save.barns) {
-    out.barns.push_back({b.name, b.status != 3 && b.status != 4, barn_discovered(b.status), b.status == 2,
-                         float(b.rumour_at), float(b.found_at), uint32_t(b.status)});
+    const Record* rec = find_child(*colorado, b.name, "CBarnFindState");
+    const bool rev = (rec && !rec->payload.empty()) ? (rec->payload[0] != 0u) : barn_discovered(b.status);
+    out.barns.push_back({b.name, rev, barn_discovered(b.status), b.status == 2, float(b.rumour_at), float(b.found_at),
+                         uint32_t(b.status)});
   }
   out.club.clear();
   for (const auto& c : save.club) {

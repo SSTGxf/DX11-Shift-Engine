@@ -7,8 +7,10 @@
 #include <cstdlib>
 #include <string_view>
 
+#include "fh1data/db_parity_tables.h"
 #include "fh1data/stringtables.h"
 #include "game_hud.h"
+#include "scene_screen.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -157,13 +159,13 @@ void draw_club_screen(ui::List& out, int w, int h, const ClubScreenState& st) {
   spec.max_visible = 7;
 
   if (!st.gate_reason.empty()) {
+    const std::string prog_hint = fh1::resolve_yellow_wristband_progress_label(fh1_string_tables());
     spec.empty_message = st.gate_reason;
     spec.detail_header = std::string("1000 CLUB LOCKED");
     spec.detail_title = "GREEN WRISTBAND REQUIRED";
     spec.detail_title_color = ui4::kAmber;
     spec.detail_icon_kind = int(ui4::BadgeIconKind::kLocked);
-    spec.detail_paragraphs = {st.gate_reason,
-                              "Earn the Horizon Green Wristband and drive one of your own Colorado garage cars to enter."};
+    spec.detail_paragraphs = {st.gate_reason, prog_hint};
     spec.prompts = {{"B", loc_str("HelpButtons", "IDS_Back", "BACK")}};
     ui4::tilted_blade_screen(out, W, H, spec);
     return;

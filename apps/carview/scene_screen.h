@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -200,5 +201,21 @@ std::string menu_size_event_name(int data_count, int max_visible_slots, bool fir
 // Returns false when the node is missing or has degenerate bounds.
 bool scene_node_cropped_rect(const SceneDraw& sd, int node, std::array<float, 4>& out_rect,
                              bool* crop_applied = nullptr);
+
+}  // namespace carview
+
+namespace fh1 {
+class StringTables;
+struct DbParityTables;
+}  // namespace fh1
+
+namespace carview {
+
+// Active FH1 string tables and merged DB parity tables for live runtime UI/metadata.
+void set_fh1_string_tables(const fh1::StringTables* tables);
+const fh1::StringTables& fh1_string_tables();
+const fh1::DbParityTables& fh1_db_parity_tables();
+bool ensure_fh1_db_parity_tables_loaded(const std::filesystem::path& game_root,
+                                        const std::filesystem::path& state_root = {});
 
 }  // namespace carview

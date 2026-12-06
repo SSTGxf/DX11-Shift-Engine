@@ -606,6 +606,107 @@ void test_radio_and_garage_stats_round_trip() {
   CHECK(back2.has_radio && back2.radio_station == 3 && back2.radio_dj && std::fabs(back2.radio_volume - 0.25) < 1e-4);
 }
 
+// ---- 12. Round-trip fidelity: Tuning_* = -1.0, LiveryFileName = "", BarnFind & CMissionState bytes.
+void test_round_trip_fidelity_bugs() {
+  const fs::path src_dir = scratch("fidelity_src");
+  const fs::path dst_dir = scratch("fidelity_dst");
+
+  // Build ForzaProfile.body with untouched unfound barn (revealed=0, status=5),
+  // revealed rumoured barn (revealed=1, status=5), untouched CMissionState {1,0}
+  // (photoshoot_09, speedstunt_09), and uncompleted CMissionState {0,0} (speedstunt_02).
+  Bytes b;
+  b.u32(2);
+  b.field("VersionFlags", 0x03), b.u32(0);
+  b.field("Main", 0x0F), b.u32(2);
+  b.field("Credits", 0x03), b.u32(100000);
+  b.field("CareerCar", 0x07), b.u32(1);
+  b.u32(2), b.u32(1);  // Block 1: Colorado
+  Bytes col;
+  col.u32(5);
+  Bytes barn_unrev;
+  barn_unrev.u8(0), barn_unrev.u8(0), barn_unrev.u8(0), barn_unrev.u32(0), barn_unrev.u32(0), barn_unrev.u32(5);
+  col.record("barnfind_03", "CBarnFindState", 3, barn_unrev.b);
+  Bytes barn_rev;
+  barn_rev.u8(1), barn_rev.u8(0), barn_rev.u8(0), barn_rev.u32(0), barn_rev.u32(0), barn_rev.u32(5);
+  col.record("barnfind_04", "CBarnFindState", 3, barn_rev.b);
+  col.record("photoshoot_09", "CMissionState", 1, {1u, 0u});
+  col.record("speedstunt_09", "CMissionState", 1, {1u, 0u});
+  col.record("speedstunt_02", "CMissionState", 1, {0u, 0u});
+  b.record("Colorado", "CHorizonLocationState", 2, col.b);
+
+  std::ofstream(src_dir / "ForzaProfile.body", std::ios::binary)
+      .write(reinterpret_cast<const char*>(b.b.data()), std::streamsize(b.b.size()));
+
+  // Build PlayerDatabase.sqlite with retail unset Tuning_* = -1.0 and empty LiveryFileName = "".
+  sqlite3* db = nullptr;
+  CHECK(sqlite3_open((src_dir / "PlayerDatabase.sqlite").string().c_str(), &db) == SQLITE_OK);
+  const char* sql =
+      "CREATE TABLE Career_Garage (Id INTEGER PRIMARY KEY, CarId INTEGER, PerformanceIndex REAL, ClassID INTEGER, "
+      "DefaultManufacturerColorIndex INTEGER, LiveryFileName TEXT, Tuning_TirePressureFront REAL, "
+      "Tuning_TirePressureRear REAL);"
+      "INSERT INTO Career_Garage VALUES (1, 445, 0.461, 3, 0, '', -1.0, -1.0);"
+      "CREATE TABLE Career_PurchasedParts (GarageId INTEGER, PartEnum INTEGER, PartId INTEGER, ManufacturerId INTEGER, "
+      "PricePaid INTEGER);"
+      "CREATE TABLE Career_EventResults (EventId INTEGER, Place INTEGER);"
+      "CREATE TABLE Career_RaceResults (RaceId INTEGER, Place INTEGER);"
+      "CREATE TABLE CareerEventUnlocks (EventId INTEGER);"
+      "CREATE TABLE CareerHubUnlocks (HubId INTEGER);"
+      "CREATE TABLE LastUsedGarageId (Id INTEGER);"
+      "INSERT INTO LastUsedGarageId VALUES (1);";
+  CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_close(db);
+
+  profile::Imported imp;
+  std::string err;
+  CHECK(profile::import_profile(src_dir, imp, &err));
+  drive::DriveSave ds;
+  profile::to_drive_save(imp, no_media, ds, nullptr);
+  const garage::Garage g = profile::to_garage(imp);
+  // Complete speedstunt_02 in engine while leaving photoshoot_09 / speedstunt_09 untouched.
+  ds.completed_pr_stunts.push_back("speedstunt_02");
+
+  CHECK(profile::export_forza_profile(ds, g, dst_dir, &err, {src_dir, &imp, -1}));
+
+  // Verify SQLite types/values directly: LiveryFileName == "" (TEXT, not NULL), Tuning_* == -1.0 (FLOAT, not NULL).
+  sqlite3* out_db = nullptr;
+  CHECK(sqlite3_open((dst_dir / "PlayerDatabase.sqlite").string().c_str(), &out_db) == SQLITE_OK);
+  sqlite3_stmt* st = nullptr;
+  CHECK(sqlite3_prepare_v2(out_db,
+                           "SELECT LiveryFileName, Tuning_TirePressureFront, Tuning_TirePressureRear "
+                           "FROM Career_Garage WHERE Id = 1;",
+                           -1, &st, nullptr) == SQLITE_OK);
+  CHECK(sqlite3_step(st) == SQLITE_ROW);
+  CHECK(sqlite3_column_type(st, 0) == SQLITE_TEXT);
+  CHECK(std::string(reinterpret_cast<const char*>(sqlite3_column_text(st, 0))).empty());
+  CHECK(sqlite3_column_type(st, 1) == SQLITE_FLOAT && std::fabs(sqlite3_column_double(st, 1) - (-1.0)) < 1e-6);
+  CHECK(sqlite3_column_type(st, 2) == SQLITE_FLOAT && std::fabs(sqlite3_column_double(st, 2) - (-1.0)) < 1e-6);
+  sqlite3_finalize(st);
+  sqlite3_close(out_db);
+
+  // Verify CBarnFindState and CMissionState bytes bit-identically.
+  profile::Imported back;
+  CHECK(profile::import_profile(dst_dir, back, &err));
+  const profile::Record* colorado = find_record(back, "Colorado");
+  CHECK(colorado != nullptr);
+  if (colorado) {
+    auto find_kid = [&](const char* nm, const char* cls) -> const profile::Record* {
+      for (const auto& c : colorado->children)
+        if (c.name == nm && c.class_name == cls) return &c;
+      return nullptr;
+    };
+    const auto* b3 = find_kid("barnfind_03", "CBarnFindState");
+    const auto* b4 = find_kid("barnfind_04", "CBarnFindState");
+    CHECK(b3 && b3->payload.size() == 15 && b3->payload[0] == 0u && b3->payload[14] == 5u);
+    CHECK(b4 && b4->payload.size() == 15 && b4->payload[0] == 1u && b4->payload[14] == 5u);
+    const auto* m1 = find_kid("photoshoot_09", "CMissionState");
+    const auto* m2 = find_kid("speedstunt_09", "CMissionState");
+    const auto* m3 = find_kid("speedstunt_02", "CMissionState");
+    CHECK(m1 && m1->payload == std::vector<uint8_t>({1u, 0u}));
+    CHECK(m2 && m2->payload == std::vector<uint8_t>({1u, 0u}));
+    CHECK(m3 && m3->payload == std::vector<uint8_t>({1u, 1u}));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -620,6 +721,7 @@ int main() {
   test_engine_career_not_seeded();
   test_video_settings_round_trip();
   test_radio_and_garage_stats_round_trip();
+  test_round_trip_fidelity_bugs();
   if (g_failures) {
     std::printf("save_import_tests: %d failure(s)\n", g_failures);
     return 1;

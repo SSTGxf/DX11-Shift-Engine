@@ -237,6 +237,18 @@ namespace {
 // FOCUSBELOW and the old one BLURBELOW or BLURABOVE (150 ms), scrubbed by
 // the measured cross-fade (`fade`, over kPauseFadeSeconds). False without
 // the scene's timeline; the measured looks are drawn then.
+void scrub_option_list_size(SceneTimeline& tl, const fh1::UiScene* scene, int opt_comp, std::string_view size_ev) {
+  if (opt_comp < 0 || !scene) return;
+  const uint32_t ev_hash = fh1::ui_name_hash(size_ev) & 0x07FFFFFFu;
+  for (const auto& a : scene->bgf.actions) {
+    if (a.handler == fh1::ui_handler::kGotoTime && (a.event & 0x07FFFFFFu) == ev_hash &&
+        (a.source == uint32_t(opt_comp) || a.target == uint32_t(opt_comp))) {
+      tl.set_time(uint32_t(opt_comp), float(a.arg_tag));
+      return;
+    }
+  }
+}
+
 bool pause_rows_anim(SceneScreen& sc, const PauseScreenHud& ps, int first, int slots, bool& size_slide_fired) {
   static SceneTimeline tl;
   tl.bind(sc.scene().scene());
@@ -250,6 +262,7 @@ bool pause_rows_anim(SceneScreen& sc, const PauseScreenHud& ps, int first, int s
     const std::string size_ev = "SIZE" + std::to_string(visible_rows);
     const int opt_comp = tl.item_of_node(opt_list);
     if (tl.fire(size_ev) > 0) {
+      scrub_option_list_size(tl, sc.scene().scene(), opt_comp, size_ev);
       size_slide_fired = true;
     } else if (opt_comp >= 0 && tl.go_to(uint32_t(opt_comp), size_ev)) {
       size_slide_fired = true;
@@ -298,10 +311,24 @@ void draw_list(ui::List& l, const DriveHud& st, const PauseScreenHud& ps, float 
   const int first = window_first(ps.selected, n, slots);
   bool size_slide_fired = false;
   const bool timeline = pause_rows_anim(sc, ps, first, slots, size_slide_fired);
-  // The list group, placed where the original draws it.
-  const float list_dy = kListDy + ((timeline && !size_slide_fired) ? kListTimelineDy : 0.0f);
+  // When Option_List's SIZE<N> BGF timeline runs, Slide1 already translates
+  // Option_List/Option_List to its retail position (e.g. SIZE7 -> dx -47, dy -72).
+  // Only apply the legacy pre-BGF measured offset when the SIZE<N> timeline did not run.
   const int list = sc.node("Option_List/Option_List");
-  if (list >= 0) sc.at(list).dx = kListDx, sc.at(list).dy = list_dy;
+  float list_dx = 0.0f;
+  float list_dy = 0.0f;
+  if (size_slide_fired) {
+    if (list >= 0) {
+      if (const auto it = sc.bindings().anim.find(list); it != sc.bindings().anim.end()) {
+        list_dx = it->second.dx;
+        list_dy = it->second.dy;
+      }
+    }
+  } else {
+    list_dx = kListDx;
+    list_dy = kListDy + (timeline ? kListTimelineDy : 0.0f);
+    if (list >= 0) sc.at(list).dx = list_dx, sc.at(list).dy = list_dy;
+  }
   for (int slot = 0; slot < slots; ++slot) {
     const int btn = sc.node("Button" + std::to_string(slot));
     const int i = first + slot;
@@ -338,7 +365,7 @@ void draw_list(ui::List& l, const DriveHud& st, const PauseScreenHud& ps, float 
     const float k = i == ps.selected ? (timeline ? 1.2f : kPauseFocusScale) : 1.0f;
     // Mouse: the row's tapes.
     const auto c = sd.at(text);
-    const float x0 = c[0] + kListDx - 30.0f, x1 = c[0] + kListDx + k * tw + 30.0f;
+    const float x0 = c[0] + list_dx - 30.0f, x1 = c[0] + list_dx + k * tw + 30.0f;
     const float y0 = c[1] + list_dy + row_dy - 24.0f * k, y1 = c[1] + list_dy + row_dy + 24.0f * k;
     l.add_hit(f.x(x0), f.y(y0), f.x(x1), f.y(y1), ui::kHitRow, i);
   }

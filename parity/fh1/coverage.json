@@ -2,9 +2,17 @@
   "game": "fh1",
   "pillar": "p1_coverage",
   "status": "measured",
-  "method": "comment_stripped_literals_and_sql_ast",
-  "generated_at": "2026-12-06T02:43:26.601392+00:00",
-  "score_pct": 64.65,
+  "method": "reachable_runtime_literals_and_table_scoped_sql_ast",
+  "generated_at": "2026-12-06T04:10:03.674460+00:00",
+  "score_pct": 67.23,
+  "staged_unwired_count": 5,
+  "staged_unwired_files": [
+    "libs/drive/src/profile_ground.cpp",
+    "libs/fh1data/src/car_recording.cpp",
+    "libs/ui/src/backdrop_calibration.cpp",
+    "libs/ui/src/text_markup.cpp",
+    "libs/vfs/src/codecs.cpp"
+  ],
   "subscores": {
     "ui4_scenes": {
       "covered": 62,
@@ -34,9 +42,9 @@
       "pct": 100.0
     },
     "db_key_columns": {
-      "covered": 275,
+      "covered": 214,
       "total": 464,
-      "pct": 59.27
+      "pct": 46.12
     },
     "db_all_tables": {
       "covered": 90,
@@ -45,15 +53,18 @@
     },
     "string_tables": {
       "covered": 32,
-      "total": 35,
+      "total": 32,
+      "unused_verified": 3,
       "locales": 20,
-      "pct": 91.43
+      "pct": 100.0
     },
     "audio_fev_banks": {
       "covered": 30,
-      "total": 74,
+      "total": 40,
+      "unused_verified": 0,
+      "locale_collapsed": 34,
       "fev_events_total": 2716,
-      "pct": 40.54
+      "pct": 75.0
     }
   },
   "invalid_parser_bindings": [],
@@ -722,6 +733,7 @@
     "db_key_tables_missing": [],
     "db_key_tables_not_in_manifest": [],
     "db_key_columns_missing_sample": [
+      "AIPlayers.CountryId",
       "AIPlayers.UISkill",
       "AIPlayers.Fee",
       "AIPlayers.HiredSkill",
@@ -729,21 +741,31 @@
       "AIPlayers.DriverTypeID",
       "AIPlayers.Bio",
       "AIPlayers.Rank",
+      "AIPlayers.WristbandLevel",
       "AIPlayers.IsFreeRoam",
       "AIPlayers.DriverModelStreet",
       "AIPlayers.DriverModelRace",
       "AIPlayers.ShortCutChance",
+      "CarChallengeTitles.CarId",
       "CarChallengeTitles.ChallengeIndex",
       "CarChallengeTitles.LocHash",
+      "CarChallenges.CarId",
       "CarChallenges.Total",
+      "CarClasses.DisplayName",
+      "CarClasses.Description",
       "CarClasses.CarImagePath",
       "CarClasses.ClassColor",
       "CarClasses.SecondaryColor",
       "CarClasses.BadgeTexturePathPrefix",
       "CarClasses.CareerMinEligiblePI",
+      "Combo_Colors.ColorClassId",
+      "ContentOffers.ID",
+      "ContentOffers.DisplayName",
+      "ContentOffers.Description",
       "ContentOffers.LicenseLevel",
       "ContentOffers.LicenseMask",
       "ContentOffers.IsDLC",
+      "ContentOffers.ImagePath",
       "ContentOffers.ThumbPath",
       "ContentOffers.IsInstalled",
       "ContentOffers.IsPurchased",
@@ -751,11 +773,15 @@
       "ContentOffers.Hidden",
       "ContentOffers.IsALaCarte",
       "ContentOffers.SeasonPassOffer",
+      "ContentOffersMapping.Id",
       "Data_Car.CarTypeID",
       "Data_Car.CarClassModifier",
+      "Data_Car.FamilyModelID",
+      "Data_Car.FamilyBodyID",
       "Data_Car.MaterialTypeID",
       "Data_Car.PowertrainID",
       "Data_Car.WeightDistribution",
+      "Data_Car.NumGears",
       "Data_Car.TireBrandID",
       "Data_Car.BaseRarity",
       "Data_Car.Time:0-60-sec",
@@ -786,22 +812,7 @@
       "Data_Car.BodyAeroLongitudinalDrag",
       "Data_Car.BodyAeroVerticalDrag",
       "Data_Car.BodyAeroLateralDragFront",
-      "Data_Car.BodyAeroLateralDragRear",
-      "Data_Car.BodyAeroForwardDownforceFront",
-      "Data_Car.BodyAeroForwardDownforceRear",
-      "Data_Car.BodyAeroAngleZeroDownforce",
-      "Data_Car.BodyAeroWIForceScale",
-      "Data_Car.TireAeroHackShouldApply",
-      "Data_Car.TireAeroHackMinSpringLoad",
-      "Data_Car.TireAeroHackMaxSpringLoad",
-      "Data_Car.SimPeakAngVel",
-      "Data_Car.SimPeakTorqueAngVel",
-      "Data_Car.SimRedlineAngVel",
-      "Data_Car.SimTimeTo60MPH",
-      "Data_Car.SimTimeTo100MPH",
-      "Data_Car.SimTimeQuarterMile",
-      "Data_Car.SimTopSpeed",
-      "Data_Car.SimBrakeDistance100MPH"
+      "Data_Car.BodyAeroLateralDragRear"
     ],
     "db_all_tables_unreferenced_top": [
       {
@@ -1005,21 +1016,19 @@
         "source": "disc"
       }
     ],
-    "string_tables_missing": [
+    "string_tables_missing": [],
+    "string_tables_verified_unused": [
       {
         "table": "ingamemarketplace",
-        "count": 57,
-        "source": "tu"
+        "reason": "Xbox Live In-Game Marketplace string table (requires Xbox Live billing; unreachable offline)"
       },
       {
         "table": "storefront",
-        "count": 258,
-        "source": "tu"
+        "reason": "Xbox Live Storefront community browser string table (requires Xbox Live LSP; unreachable offline)"
       },
       {
         "table": "wmv_export",
-        "count": 14,
-        "source": "tu"
+        "reason": "Xbox 360 WMV replay video exporter string table for Forzamotorsport.net upload (unreachable offline)"
       }
     ],
     "audio_fev_missing": [
@@ -1031,42 +1040,215 @@
       "AMB_Red_Rock.fev",
       "AMB_Redstone.fev",
       "AMB_Reservoir.fev",
-      "CoDriver_BR.fev",
-      "CoDriver_CHT.fev",
-      "CoDriver_DE.fev",
-      "CoDriver_ES.fev",
-      "CoDriver_FR.fev",
-      "CoDriver_IT.fev",
-      "CoDriver_JP.fev",
-      "CoDriver_KO.fev",
-      "CoDriver_MX.fev",
-      "CoDriver_NB.fev",
-      "CoDriver_NL.fev",
-      "CoDriver_PL.fev",
-      "CoDriver_RU.fev",
-      "CoDriver_SV.fev",
       "Horns.fev",
-      "Rally_VO_BR.fev",
-      "Rally_VO_CHT.fev",
-      "Rally_VO_DE.fev",
-      "Rally_VO_ES.fev",
-      "Rally_VO_FR.fev",
-      "Rally_VO_IT.fev",
-      "Rally_VO_JP.fev",
-      "Rally_VO_KO.fev",
-      "Rally_VO_MX.fev",
-      "Rally_VO_NB.fev",
-      "Rally_VO_NL.fev",
-      "Rally_VO_PL.fev",
-      "Rally_VO_RU.fev",
-      "Rally_VO_SV.fev",
-      "SatNav_BR.fev",
-      "SatNav_FR.fev",
-      "SatNav_MX.fev",
-      "VO_BR.fev",
-      "VO_EN.fev",
-      "VO_FR.fev",
-      "VO_MX.fev"
+      "VO_EN.fev"
+    ],
+    "audio_fev_verified_unused": [],
+    "audio_fev_locale_collapsed": [
+      {
+        "fev": "CoDriver_BR.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_CHT.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_DE.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_ES.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_FR.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_IT.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_JP.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_KO.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_MX.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_NB.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_NL.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_PL.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_RU.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "CoDriver_SV.fev",
+        "family": "codriver",
+        "file": "libs/audio/src/codriver_vo.cpp",
+        "reason": "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_BR.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_CHT.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_DE.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_ES.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_FR.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_IT.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_JP.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_KO.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_MX.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_NB.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_NL.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_PL.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_RU.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "Rally_VO_SV.fev",
+        "family": "rally_vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "SatNav_BR.fev",
+        "family": "satnav",
+        "file": "libs/audio/src/satnav_vo.cpp",
+        "reason": "Dynamic locale loader in SatNavVoPlayer loads SatNav_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "SatNav_FR.fev",
+        "family": "satnav",
+        "file": "libs/audio/src/satnav_vo.cpp",
+        "reason": "Dynamic locale loader in SatNavVoPlayer loads SatNav_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "SatNav_MX.fev",
+        "family": "satnav",
+        "file": "libs/audio/src/satnav_vo.cpp",
+        "reason": "Dynamic locale loader in SatNavVoPlayer loads SatNav_<LANG>.fev across all locales"
+      },
+      {
+        "fev": "VO_BR.fev",
+        "family": "vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer resolves VO_<LANG> banks by language code"
+      },
+      {
+        "fev": "VO_FR.fev",
+        "family": "vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer resolves VO_<LANG> banks by language code"
+      },
+      {
+        "fev": "VO_MX.fev",
+        "family": "vo",
+        "file": "libs/audio/src/vo_player.cpp",
+        "reason": "Dynamic locale loader in VoPlayer resolves VO_<LANG> banks by language code"
+      }
     ],
     "xml_by_category": {
       "club_challenges": {
@@ -1191,7 +1373,7 @@
       },
       "gamemodes": {
         "files": 32,
-        "scoped_parser_files": 12,
+        "scoped_parser_files": 11,
         "checked": 279,
         "covered": 128,
         "pct": 45.88,

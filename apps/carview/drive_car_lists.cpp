@@ -12,6 +12,7 @@
 
 #include <sqlite3.h>
 
+#include "fh1data/db_parity_tables.h"
 #include "garage/garage.h"
 
 namespace carview {
@@ -142,11 +143,30 @@ void stamp_club_medals(const DriveApp& app, carview::CarTile& tile, int64_t car_
   tile.club_medals_total = cm.available;
 }
 
+void append_paint_parity_tag(std::string& year_make, int colour_seq) {
+  const auto& parity = carview::fh1_db_parity_tables();
+  const auto* cc = fh1::find_color_class_by_id(parity, int32_t(colour_seq));
+  if (!cc || cc->color_class.empty() || year_make.find('(') != std::string::npos) return;
+  const auto* cf = fh1::find_color_finish_by_id(parity, 0);
+  const std::string fin = (cf && !cf->color_finish.empty()) ? (" " + cf->color_finish) : std::string{};
+  year_make += " (" + cc->color_class + fin + ")";
+}
+
+void maybe_warn_missing_dlc(const DriveApp& app, int64_t car_id, carview::CarListHud& out) {
+  if (app.baked_ids.count(car_id)) return;
+  out.popup = {true,
+               carview::text_of(carview::car_list_text::kCarSelect),
+               fh1::resolve_missing_dlc_garage_warning(carview::fh1_string_tables()),
+               {{"A", carview::text_of(carview::car_list_text::kOk)}}};
+}
+
 }  // namespace
 
 void DriveSession::fill_autoshow_list(carview::CarListHud& out) {
   namespace t = carview::car_list_text;
   out = {};
+  carview::ensure_fh1_db_parity_tables_loaded(app.game_root_of(), app.state_root);
+  if (app.car_names && app.car_names->strings()) carview::set_fh1_string_tables(app.car_names->strings());
   // The first car's list and event-purchase list use HORIZON RECOMMENDS; a make's list uses CAR SELECT.
   out.title = carview::text_of((autoshow.tutorial_mode() || autoshow.event_purchase_mode()) ? t::kHorizonRecommends
                                                                                             : t::kCarSelect);
@@ -235,6 +255,8 @@ const DriveSession::MakeInfo* DriveSession::make_info(int64_t make_id) {
 void DriveSession::fill_make_list(carview::MakeListHud& out) {
   namespace t = carview::car_list_text;
   out = {};
+  carview::ensure_fh1_db_parity_tables_loaded(app.game_root_of(), app.state_root);
+  if (app.car_names && app.car_names->strings()) carview::set_fh1_string_tables(app.car_names->strings());
   out.title = carview::text_of(t::kManufacturerSelect);
   // The strip holds the makes; after Y (All Affordable) the cursor returns
   // to the make it left.
@@ -295,6 +317,8 @@ bool DriveSession::is_barn_car(int64_t car_id) const {
 void DriveSession::fill_garage_list(carview::CarListHud& out) {
   namespace t = carview::car_list_text;
   out = {};
+  carview::ensure_fh1_db_parity_tables_loaded(app.game_root_of(), app.state_root);
+  if (app.car_names && app.car_names->strings()) carview::set_fh1_string_tables(app.car_names->strings());
   if (garage_barn_finds) {
     // Every barn, its state on the tile and the cursor (Barnfind.str's
     // IDS_CarState_*); an undiscovered barn shows no car.
@@ -352,7 +376,9 @@ void DriveSession::fill_garage_list(carview::CarListHud& out) {
                              e->braking_rating};
         if (out.details.model.empty())
           out.details.model = model_of(carview::car_name(e->media_name), e->make_name);
+        append_paint_parity_tag(out.details.year_make, e->colour_seq);
       }
+      if (garage_popup == GaragePopup::kNone) maybe_warn_missing_dlc(app, e->car_id, out);
     }
     // outpost-a1.png / 11_car_select_orig.png bar on 108_C_BUY_CARSELECT:
     // A SELECT, B BACK, X CAR LIST, Y TOGGLE, BACK SEARCH.

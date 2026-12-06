@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <system_error>
 
+#include "fh1data/db_parity_tables.h"
 #include "fh1data/stringtables.h"
 #include "game_hud.h"
 #include "scene_timeline.h"
@@ -409,6 +412,72 @@ bool scene_node_cropped_rect(const SceneDraw& sd, int node, std::array<float, 4>
   }
   out_rect = r;
   return true;
+}
+
+namespace {
+
+std::mutex g_fh1_parity_mu;
+const fh1::StringTables* g_fh1_strings = nullptr;
+fh1::DbParityTables g_fh1_db_parity;
+std::filesystem::path g_fh1_db_parity_root;
+std::filesystem::path g_fh1_db_parity_state;
+bool g_fh1_db_parity_loaded = false;
+
+bool has_slt_extension(const std::filesystem::path& p) {
+  std::string ext = p.extension().string();
+  for (char& ch : ext) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+  return ext == ".slt";
+}
+
+}  // namespace
+
+void set_fh1_string_tables(const fh1::StringTables* tables) {
+  std::lock_guard<std::mutex> lock(g_fh1_parity_mu);
+  g_fh1_strings = tables;
+}
+
+const fh1::StringTables& fh1_string_tables() {
+  static const fh1::StringTables kEmpty;
+  std::lock_guard<std::mutex> lock(g_fh1_parity_mu);
+  return g_fh1_strings ? *g_fh1_strings : kEmpty;
+}
+
+const fh1::DbParityTables& fh1_db_parity_tables() {
+  return g_fh1_db_parity;
+}
+
+bool ensure_fh1_db_parity_tables_loaded(const std::filesystem::path& game_root,
+                                        const std::filesystem::path& state_root) {
+  std::lock_guard<std::mutex> lock(g_fh1_parity_mu);
+  if (g_fh1_db_parity_loaded && g_fh1_db_parity_root == game_root && g_fh1_db_parity_state == state_root) {
+    return !g_fh1_db_parity.environments.empty() || !g_fh1_db_parity.color_classes.empty();
+  }
+  std::vector<std::filesystem::path> db_paths;
+  std::error_code ec;
+  if (!game_root.empty()) {
+    const auto p1 = game_root / "media" / "db" / "gamedb.slt";
+    const auto p2 = game_root / "db" / "gamedb.slt";
+    if (std::filesystem::is_regular_file(p1, ec))
+      db_paths.push_back(p1);
+    else if (std::filesystem::is_regular_file(p2, ec))
+      db_paths.push_back(p2);
+  }
+  if (!state_root.empty()) {
+    std::vector<std::filesystem::path> merges;
+    const auto dlc_root = state_root / "user" / "0000000000000000" / "4D5309C9" / "00000002";
+    if (std::filesystem::is_directory(dlc_root, ec)) {
+      for (const auto& entry : std::filesystem::recursive_directory_iterator(dlc_root, ec)) {
+        if (entry.is_regular_file(ec) && has_slt_extension(entry.path())) merges.push_back(entry.path());
+      }
+    }
+    std::sort(merges.begin(), merges.end());
+    db_paths.insert(db_paths.end(), merges.begin(), merges.end());
+  }
+  g_fh1_db_parity_root = game_root;
+  g_fh1_db_parity_state = state_root;
+  g_fh1_db_parity_loaded = true;
+  if (db_paths.empty()) return false;
+  return fh1::load_db_parity_tables_merged(db_paths, g_fh1_db_parity, nullptr);
 }
 
 }  // namespace carview

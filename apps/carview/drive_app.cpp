@@ -727,15 +727,15 @@ bool DriveApp::init(int& exit_code) {
     carview::ui::set_gpu_atlas_mode(true);
   }
   if (!world_dir.empty() || !game_root_given.empty()) load_ui_fonts(game_root_of(), font_cache, state_root);
+  carview::ensure_fh1_db_parity_tables_loaded(game_root_of(), state_root);
   // The screen's car names (FORMAT-STRINGTABLES), loaded on first use.
-  
-  
   carview::set_car_names([this](const std::string& media) {
     if (!*car_names_loaded) {
       *car_names_loaded = true;
       const cars::PartsDb* db = parts_db.valid() ? parts_db.get().get() : nullptr;
       std::string e;
       car_names->load(game_root_of(), state_root, &e, language, db);
+      carview::set_fh1_string_tables(car_names->strings());
     }
     return car_names->short_name(media);
   });
@@ -748,9 +748,7 @@ bool DriveApp::init(int& exit_code) {
   carview::ui::set_text_lookup([](const std::string& ref) { return carview::game_text(ref); });
   // The career garage (SPEC-GARAGE-UPGRADES): garage.txt beside the save,
   // made by the profile import; the cars the bake has, by Data_Car id.
-  
   have_garage = false;
-  
   if (!save_path.empty()) garage_path = save_path.parent_path() / "garage.txt";
   baked_ids = bake_dir.empty() ? std::map<int64_t, std::string>{} : baked_car_ids(bake_dir);
   std::vector<std::string> disc_cars;
@@ -1687,6 +1685,7 @@ void DriveApp::shutdown() {
   flush_global_async_saves();
   carview::set_car_names({});
   carview::set_game_text({});
+  carview::set_fh1_string_tables(nullptr);
   carview::ui::set_text_lookup({});
   carview::set_world_texture_session(nullptr);
   mods_session.shutdown();

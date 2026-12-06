@@ -9,6 +9,7 @@
 #include <cstdlib>
 
 #include "drive_session.h"
+#include "fh1data/db_parity_tables.h"
 #include "race/rally_dialogue.h"
 #include "world/collision.h"
 
@@ -257,6 +258,14 @@ void DriveSession::rally_pep_talk_tick() {
   }
   const int stage = app.rally_session.current_stage_index() + 1;
   const auto* ch = app.rally_catalog.find_championship(app.rally_session.event_id());
+  const auto& parity = carview::fh1_db_parity_tables();
+  const auto* rally_env = fh1::find_environment_by_id(parity, 35);
+  const auto parity_stages = ch ? fh1::stages_for_series_event(parity, int32_t(ch->series_id))
+                                : std::vector<const fh1::MultiStageSeriesRaceRow*>{};
+  if (rally_env && !parity_stages.empty()) {
+    std::fprintf(stderr, "carview: rally env %s stage %d/%zu\n", rally_env->media_name.c_str(), stage,
+                 parity_stages.size());
+  }
   const auto& field = app.rally_session.overall_standings();
   // The leader so far (no standings before the first stage).
   const bool leads = !field.empty() && app.rally_session.player_overall_place() == 1;

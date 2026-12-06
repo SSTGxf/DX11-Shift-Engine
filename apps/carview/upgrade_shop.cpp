@@ -10,7 +10,9 @@
 #include <sqlite3.h>
 
 #include "drive/trainer.h"
+#include "fh1data/db_parity_tables.h"
 #include "game_hud.h"
+#include "scene_screen.h"
 
 namespace carview {
 namespace {
@@ -717,8 +719,8 @@ bool UpgradeShop::can_fit_selected() const {
 }
 
 std::string UpgradeShop::confirm_title() const {
-  if (category_ == ShopCategory::kAutoUpgrade) return "INSTALL AUTO UPGRADE";
-  return "BUY & INSTALL PART";
+  const auto labels = fh1::resolve_upgrade_car_labels(fh1_string_tables());
+  return category_ == ShopCategory::kAutoUpgrade ? labels.install_title : labels.buy_and_install_title;
 }
 
 std::string UpgradeShop::confirm_body(int discount_percent, int64_t credits) const {
@@ -988,14 +990,12 @@ std::string UpgradeShop::rally_kit_confirm_body(int discount_percent, int64_t cr
     return plan.message.empty() ? "Full Horizon Rally Kit is not available for this car." : plan.message;
   }
   if (plan.already_complete) return "Horizon Rally Kit is already fitted on this car.";
-
-  std::string body = "Fit Horizon Rally Tires, Rally Suspension, and Rally Transmission";
+  const auto upg = fh1::resolve_upgrade_car_labels(fh1_string_tables());
+  std::string body = upg.rally_tires_desc + " / " + upg.rally_shocks_desc + " / " + upg.rally_gears_desc;
   if (plan.optional_aero_count > 0) {
-    body += rally_kit_include_aero_
-                ? (" + " + std::to_string(plan.optional_aero_count) + " Optional Rally Aero parts")
-                : " (Optional Rally Aero: OFF)";
+    body += rally_kit_include_aero_ ? (" + " + std::to_string(plan.optional_aero_count) + " Optional Rally Aero")
+                                    : " (Optional Rally Aero: OFF)";
   }
-  body += ".";
 
   auto cls_name = [&](int cid) -> std::string {
     if (bands_ && cid >= 0 && size_t(cid) < bands_->size()) return (*bands_)[size_t(cid)].name;

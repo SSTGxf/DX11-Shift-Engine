@@ -5,8 +5,10 @@
 #include <cstdio>
 #include <string_view>
 
+#include "fh1data/db_parity_tables.h"
 #include "fh1data/stringtables.h"
 #include "game_hud.h"
+#include "scene_screen.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -48,6 +50,23 @@ std::string format_career_speed(double kmh, bool metric_units) {
     std::snprintf(buf, sizeof buf, "%.0f MPH", std::max(0.0, kmh) * 0.621371);
   }
   return buf;
+}
+
+std::string career_env_eyebrow() {
+  const auto* env = fh1::find_environment_by_id(fh1_db_parity_tables(), 34);
+  const std::string name = (env && !env->media_name.empty()) ? font_text(env->media_name) : std::string("COLORADO");
+  return "HORIZON FESTIVAL  •  " + name;
+}
+
+std::string career_wb_subtitle(int level, const std::string& wb_lbl) {
+  return level <= 0 ? fh1::resolve_yellow_wristband_progress_label(fh1_string_tables()) : wb_lbl;
+}
+
+std::string career_packs_note(const CareerPage& page) {
+  if (page.packs_owned() < page.packs_total()) {
+    return fh1::resolve_missing_dlc_garage_warning(fh1_string_tables());
+  }
+  return "Installed Forza Horizon expansion and car packs detected in your state root appear here.";
 }
 
 }  // namespace
@@ -225,7 +244,7 @@ void draw_career_page_ui4(ui::List& l, float w, float h, const CareerPage& page,
 
   ui4::TiltedBladeSpec spec;
   spec.title = loc_str("PauseMenu", "IDS_MyProfile", "MY PROFILE");
-  spec.eyebrow = std::string("HORIZON FESTIVAL  •  COLORADO");
+  spec.eyebrow = career_env_eyebrow();
   spec.scene_hint = "H_STATISTICS";
   spec.tabs = page.tab_labels();
   spec.active_tab = int(tab);
@@ -257,8 +276,9 @@ void draw_career_page_ui4(ui::List& l, float w, float h, const CareerPage& page,
     };
 
     const std::string wb_lbl = !s.level_name.empty() ? font_text(s.level_name) : "ENTRY WRISTBAND";
-    add_prog_row(loc_str("Scoreboard", "IDS_Wristband", "WRISTBAND"), wb_lbl, std::max(0, s.level + 1), 7,
-                 ui4::wristband_colour(wb_lbl), format_pts_num(s.wristband_points) + " PTS");
+    add_prog_row(loc_str("Scoreboard", "IDS_Wristband", "WRISTBAND"), career_wb_subtitle(s.level, wb_lbl),
+                 std::max(0, s.level + 1), 7, ui4::wristband_colour(wb_lbl),
+                 format_pts_num(s.wristband_points) + " PTS");
     const int rank_climbed = std::clamp(250 - std::clamp(s.popularity_rank, 1, 250), 0, 249);
     add_prog_row(std::string("POPULARITY RANK"), "CLIMB TO FESTIVAL #1", rank_climbed, 249,
                  ui4::kYellow, "#" + std::to_string(std::clamp(s.popularity_rank, 1, 250)));
@@ -404,9 +424,7 @@ void draw_career_page_ui4(ui::List& l, float w, float h, const CareerPage& page,
     spec.detail_header = "INSTALLED PACKAGES";
     spec.detail_title = std::to_string(page.packs_owned()) + " / " + std::to_string(page.packs_total()) + " ACTIVE";
     spec.detail_title_color = page.packs_owned() > 0 ? ui4::kGreen : ui4::kAmber;
-    spec.detail_paragraphs = {
-        "Installed Forza Horizon expansion and car packs detected in your state root appear here.",
-    };
+    spec.detail_paragraphs = {career_packs_note(page)};
     spec.detail_kvs = {
         {"HORIZON RALLY", s.rally_owned ? "OWNED" : "NOT OWNED", s.rally_owned ? ui4::kGreen : ui4::kDim},
         {"1000 CLUB", s.club_total > 0 ? "ACTIVE" : "READY", ui4::kAmber},

@@ -51,8 +51,8 @@
       "max_func_loc": 326
     },
     "apps/carview/drive_app.cpp": {
-      "max_loc": 1704,
-      "max_func_loc": 962,
+      "max_loc": 1703,
+      "max_func_loc": 960,
       "max_nesting": 6
     },
     "apps/carview/drive_app.h": {
@@ -67,7 +67,7 @@
       "empty_catches": 1
     },
     "apps/carview/drive_camera_input.cpp": {
-      "max_loc": 778,
+      "max_loc": 771,
       "max_func_loc": 230,
       "duplicate_helpers": 1
     },
@@ -96,7 +96,7 @@
       "empty_catches": 1
     },
     "apps/carview/drive_headless_runner.cpp": {
-      "max_loc": 1132,
+      "max_loc": 1131,
       "max_func_loc": 598,
       "max_capture_lambda_loc": 39,
       "max_nesting": 6
@@ -689,7 +689,7 @@
       "duplicate_helpers": 1
     },
     "games/fh1/gameplay/career_page.cpp": {
-      "max_func_loc": 205
+      "max_func_loc": 204
     },
     "games/fh1/gameplay/club_menu.cpp": {
       "max_func_loc": 269
@@ -706,7 +706,7 @@
       "max_func_loc": 221
     },
     "games/fh1/gameplay/events_page.cpp": {
-      "max_func_loc": 191,
+      "max_func_loc": 190,
       "max_nesting": 6
     },
     "games/fh1/src/fh1_module.cpp": {
@@ -1111,8 +1111,8 @@
       "max_func_loc": 217
     },
     "libs/profile/src/drive_save.cpp": {
-      "max_loc": 939,
-      "max_func_loc": 577
+      "max_loc": 938,
+      "max_func_loc": 575
     },
     "libs/profile/src/profile.cpp": {
       "max_loc": 1219,

@@ -5,20 +5,26 @@
 #include <cmath>
 #include <cstdio>
 
+#include "fh1data/db_parity_tables.h"
 #include "game_hud.h"
 #include "race/rally_championship.h"
+#include "scene_screen.h"
 #include "ui4_chrome.h"
 
 namespace carview {
 namespace {
 
-const char* tab_name(EventsPage::Tab t) {
+std::string tab_name(EventsPage::Tab t) {
+  const auto presets = fh1::resolve_game_option_preset_labels(fh1_string_tables());
   switch (t) {
     case EventsPage::kAll: return "ALL EVENTS";
-    case EventsPage::kFestival: return "FESTIVAL";
-    case EventsPage::kStreet: return "STREET RACES";
+    case EventsPage::kFestival:
+      return presets.festival_race;
+    case EventsPage::kStreet:
+      return presets.street_race;
     case EventsPage::kShowcase: return "SHOWCASES";
-    case EventsPage::kShowdown: return "SHOWDOWNS";
+    case EventsPage::kShowdown:
+      return (presets.star_showdown == "STAR SHOWDOWN") ? "STAR SHOWDOWNS" : presets.star_showdown;
     case EventsPage::kRivals: return "RIVALS / TIME TRIALS";
     default: return "EVENTS";
   }
@@ -48,6 +54,11 @@ std::string resolve_event_name(const race::CareerEvent& ev) {
     if (!t.empty() && t.rfind("_&", 0) != 0) return t;
   }
   return ev.horizon_id;
+}
+
+std::string format_event_mode_prefix(int laps) {
+  const auto presets = fh1::resolve_game_option_preset_labels(fh1_string_tables());
+  return (laps > 1) ? (presets.circuit_race + "  •  " + ui4::plural(laps, "LAP", "LAPS")) : presets.point_to_point;
 }
 
 }  // namespace
@@ -340,8 +351,7 @@ void EventsPage::fill(std::string& title, std::vector<std::string>& lines, int& 
       cls = "CLASS " + class_names_[size_t(ev.target_class)] + " OR LOWER";
 
     // Line 1: Event format, laps/sprint, opponents & wristband tier.
-    std::string fmt =
-        (ev.laps > 1) ? ("CIRCUIT  •  " + ui4::plural(ev.laps, "LAP", "LAPS")) : "POINT-TO-POINT SPRINT";
+    std::string fmt = format_event_mode_prefix(ev.laps);
     if (ev.opponents > 0) fmt += "  •  " + ui4::plural(ev.opponents, "OPPONENT", "OPPONENTS");
     if (catalog_ && ev.level >= 0 && size_t(ev.level) < catalog_->wristbands.size()) {
       std::string wb = catalog_->wristbands[size_t(ev.level)].colour_key;

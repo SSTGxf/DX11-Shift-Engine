@@ -58,21 +58,10 @@ ShowroomFrame look_frame(V3 eye, V3 target, V3 up, float aspect, bool livery, bo
   return frame;
 }
 
-// Our chase camera (placeholder values until a camera spec): behind and
-// above the car, following its heading but not its pitch and roll, so the
-// body's motion on its springs shows. Built in the world and taken into the
-// model frame, where the showroom draws.
-// --view front: a fixed front three-quarter view from the car's left, low,
-// for checking the wheels' steer and spin.
-// The chase camera's pull-in (ours, until the camera spec): a ray from the
-// look-at point to the eye against the ground's collision; when it meets a
-// surface the eye moves in to 0.2 m short of it (at once), and eases back
-// out over about a third of a second once clear. `pull` keeps the fraction
-// of the full distance between frames (1 = full); `dt` is the time since
-// the last frame.
-// The chase camera's state between frames (ours): how far it is pulled in
-// by the collision, its heading, which trails the car's, and a look-around
-// angle from the right stick.
+// Fallback chase camera matching retail FH1 FollowLowCam (CameraSettings.ini):
+// 48.5 deg vFOV, 0.30 m near clip, 1.80 m eye height, look-at 1.35 m over CoM,
+// and ground-ray collision pull-in (instant in, ~0.33 s ease out).
+// --view front keeps a fixed front three-quarter wheel-inspection view.
 
 std::string lower_ascii(std::string v) {
   for (char& c : v) c = char(std::tolower(static_cast<unsigned char>(c)));
@@ -124,14 +113,17 @@ ShowroomFrame chase_frame(const cars::bake::CarInfo& car, const drive::Vehicle& 
   const V3 dir{std::sin(yaw), 0, std::cos(yaw)};
   const V3 base{float(p.x), float(p.y), float(p.z)};
   const V3 left{-dir.z, 0, dir.x};
-  // Distance and height from the car's size (ours): 4.5 m back and 1.6 m
-  // up for a 4.3 m, 1.3 m car.
-  const auto& size = v.params().size;
-  const float back = float(1.9 + 0.6 * size.z), up = float(0.6 + 0.77 * size.y);
+  // Retail FH1 FollowLowCam geometry (CameraSettings.ini / SPEC-CAMERAS):
+  // d_base 2.95 m + RadiusOffsetGlobal (-0.15 m), HeightMin/MaxAboveGround 1.80 m,
+  // TargetYOffsetGlobal 0.80 m vs HeightOffsetGlobal 0.90 m + kEyeLift 0.35 m -> 1.35 m.
+  const auto& vp = v.params();
+  const drive::Vec3 com = v.centre_of_mass();
+  const double rear = std::max(0.5 * vp.size.z, vp.centre_of_mass.z - (vp.body_box_z - 0.5 * vp.size.z));
+  const float back = float(rear + drive::DriveCamera::kBaseDistance[0] - 0.15);
+  const V3 com_base{float(com.x), base.y, float(com.z)};
   const V3 eye = front ? add(add(add(base, mul(dir, 4.0f)), mul(left, 3.0f)), V3{0, 0.9f, 0})
-                       : add(add(base, mul(dir, -back)), V3{0, up, 0});
-  const V3 target = front ? add(base, V3{0, 0.5f, 0})
-                          : add(add(base, mul(dir, float(0.35 * size.z))), V3{0, 0.7f, 0});
+                       : add(add(com_base, mul(dir, -back)), V3{0, 1.80f, 0});
+  const V3 target = front ? add(base, V3{0, 0.5f, 0}) : add(com_base, V3{0, 1.35f, 0});
   V3 eye_used = eye;
   if (ground && pull) {
     if (dt > 0 || first_pull) {
@@ -149,7 +141,8 @@ ShowroomFrame chase_frame(const cars::bake::CarInfo& car, const drive::Vehicle& 
     eye_used = add(target, mul(V3{eye.x - target.x, eye.y - target.y, eye.z - target.z}, f));
   }
   return look_frame(transform_v3(world_to_model, eye_used, 1), transform_v3(world_to_model, target, 1),
-                    norm(transform_v3(world_to_model, {0, 1, 0}, 0)), aspect, false, reverse_z, 55.0f, 0.25f, cam_out);
+                    norm(transform_v3(world_to_model, {0, 1, 0}, 0)), aspect, false, reverse_z, front ? 55.0f : 48.5f,
+                    front ? 0.25f : 0.30f, cam_out);
 }
 
 // Scenic orbiting camera around the car (Title Screen backdrop & Pre-Race Grid showcase).
