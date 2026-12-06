@@ -761,21 +761,21 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             race_hud.title = race::resolve_event_display_title(cev);
             race_hud.event_type = carview::event_type_text(cev->style);
           }
-          // Wristband progress after award: keep `band_name` as the current wristband
-          // during the fill animation and pass the newly unlocked wristband in `band_unlocked_name`.
-          if (race_hud.phase == carview::RaceHud::kFinished && race_hud.wristband > 0 && !app.wristbands.levels.empty()) {
-            const int after = app.career.wristband_points, before = after - race_hud.wristband;
+          if (race_hud.phase == carview::RaceHud::kFinished && !app.wristbands.levels.empty()) {
+            const int after = app.career.wristband_points, before = after - std::max(0, race_hud.wristband);
             const int pending = app.have_career_catalog ? app.career_catalog.pending_wristband(after, app.collected_wristband) : -1;
-            const int cur_i = std::clamp(app.collected_wristband, 0, int(app.wristbands.levels.size()) - 1);
-            const int la = pending >= 0 ? pending : cur_i;
-            race_hud.band_before = before, race_hud.band_after = after;
+            const int cur_i = std::clamp(app.collected_wristband, 0, int(app.wristbands.levels.size()) - 1),
+                      la = pending >= 0 ? pending : cur_i;
+            const bool has_nxt = size_t(cur_i + 1) < app.wristbands.levels.size();
+            const bool gold_finale = !has_nxt && !app.campaign.flow().finale_complete() && before < 10000;
+            race_hud.band_before = before, race_hud.band_after = after, race_hud.band_up = pending >= 0;
             race_hud.band_lo = app.wristbands.levels[size_t(cur_i)].first;
-            race_hud.band_hi = size_t(cur_i + 1) < app.wristbands.levels.size() ? app.wristbands.levels[size_t(cur_i + 1)].first : -1;
+            race_hud.band_hi = has_nxt ? app.wristbands.levels[size_t(cur_i + 1)].first : (gold_finale ? 10000 : -1);
             race_hud.band_name = carview::game_text(app.wristbands.levels[size_t(cur_i)].second);
             if (la >= 0 && size_t(la) < app.wristbands.levels.size())
               race_hud.band_unlocked_name = carview::game_text(app.wristbands.levels[size_t(la)].second);
-            if (race_hud.band_hi > 0) race_hud.band_next = carview::game_text(app.wristbands.levels[size_t(cur_i + 1)].second);
-            race_hud.band_up = pending >= 0;
+            race_hud.band_next = has_nxt ? carview::game_text(app.wristbands.levels[size_t(cur_i + 1)].second)
+                                         : (gold_finale ? "FINALE" : "");
           }
         }
         // A head-to-head's screens over free roam (race_encounters.xml).
@@ -926,20 +926,20 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
                                       autoshow.is_open() || garage_open || club_open || car_club_open ||
                                       shop.is_open() || paint_open || outpost_hub_open || events_page.is_open();
         if (need_menu_header) {
-          // No wristband row in the career's opening: the yellow band comes with
-          // its rewards (the original's locked map, first30a captures).
           if (!app.wristbands.levels.empty() && !app.campaign.ftc_active()) {
-            const int cur_i = std::clamp(app.collected_wristband, 0, int(app.wristbands.levels.size()) - 1);
+            const auto& lvls = app.wristbands.levels;
+            const int cur_i = std::clamp(app.collected_wristband, 0, int(lvls.size()) - 1);
             const int pending = app.have_career_catalog ? app.career_catalog.pending_wristband(app.career.wristband_points, app.collected_wristband) : -1;
-            d.band_points = app.career.wristband_points;
-            d.band_lo = app.wristbands.levels[size_t(cur_i)].first;
-            d.band_hi = size_t(cur_i + 1) < app.wristbands.levels.size() ? app.wristbands.levels[size_t(cur_i + 1)].first : -1;
-            d.band_name = carview::game_text(app.wristbands.levels[size_t(cur_i)].second) + " WRISTBAND";
-            d.band_level = cur_i + 1;
-            d.band_collect_ready = pending >= 0;
-            const int next_i = pending >= 0 ? pending : (cur_i + 1);
-            if (next_i >= 0 && size_t(next_i) < app.wristbands.levels.size())
-              d.band_next = carview::game_text(app.wristbands.levels[size_t(next_i)].second);
+            const bool has_nxt = size_t(cur_i + 1) < lvls.size();
+            const bool gold_fin =
+                !has_nxt && !app.campaign.flow().finale_complete() && app.career.wristband_points < 10000;
+            d.band_points = app.career.wristband_points, d.band_lo = lvls[size_t(cur_i)].first;
+            d.band_level = cur_i + 1, d.band_collect_ready = pending >= 0;
+            d.band_hi = has_nxt ? lvls[size_t(cur_i + 1)].first : (gold_fin ? 10000 : -1);
+            d.band_name = carview::game_text(lvls[size_t(cur_i)].second) + " WRISTBAND";
+            const int ni = pending >= 0 ? pending : (cur_i + 1);
+            d.band_next = (ni >= 0 && size_t(ni) < lvls.size()) ? carview::game_text(lvls[size_t(ni)].second)
+                                                                : (gold_fin ? "FINALE" : "");
           }
           d.car_name = carview::car_name(app.car);
           const garage::Car* active_gc = nullptr;

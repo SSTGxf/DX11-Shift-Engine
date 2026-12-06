@@ -93,10 +93,12 @@ void DriveSession::map_cursor_world() {
     map_px = map_cx, map_pz = map_cz;
     return;
   }
+  double cx = map_cx, cz = map_cz;
+  app.map_view.clamp_camera(map_w, map_h, map_zoom, cx, cz);
   const SceneFrame f = SceneScreen::frame(float(map_w), float(map_h));
   const double mpp = app.map_view.map_scale(map_w, map_h, map_zoom);
-  map_px = map_cx + (double(f.x(map_cursor.x)) - 0.5 * map_w) * mpp;
-  map_pz = map_cz - (double(f.y(map_cursor.y)) - 0.5 * map_h) * mpp;
+  map_px = cx + (double(f.x(map_cursor.x)) - 0.5 * map_w) * mpp;
+  map_pz = cz - (double(f.y(map_cursor.y)) - 0.5 * map_h) * mpp;
 }
 
 void DriveSession::map_screen_open() {
@@ -623,47 +625,43 @@ void DriveSession::map_fast_travel_request() {
   int64_t cost = 0;
   double dest_x = map_px, dest_z = map_pz;
   if (map_selected_marker < 0 || size_t(map_selected_marker) >= cached_map_markers.size()) {
-    // The trainer also travels to the bare cursor, snapped onto a valid road.
     if (app.race || !slice12.trainer.effective_fast_travel_anywhere()) return;
-    double heading = 0.0;
-    double known_y = std::numeric_limits<double>::quiet_NaN();
-    if (!snap_fast_travel_target(dest_x, dest_z, heading, known_y, 120.0)) {
-      notice = "MOVE CURSOR NEAR A ROAD TO FAST TRAVEL";
-      notice_until = vehicle.time() + 3.0;
+    double rx = dest_x, rz = dest_z, heading = 0.0, known_y = std::numeric_limits<double>::quiet_NaN();
+    if (!snap_fast_travel_target(rx, rz, heading, known_y, 120.0)) {
+      notice = "MOVE CURSOR NEAR A ROAD TO FAST TRAVEL", notice_until = vehicle.time() + 3.0;
       app.audio_host.trigger_ui(audio::UiCue::kError);
       return;
     }
-  } else if (!map_travel_quote(cached_map_markers[size_t(map_selected_marker)], cost)) {
+    if (std::hypot(rx - dest_x, rz - dest_z) <= 35.0) dest_x = rx, dest_z = rz;
+  } else if (!map_travel_quote(cached_map_markers[size_t(map_selected_marker)], cost))
     return;
-  }
   const bool affordable = cost <= 0 || app.career.credits >= cost;
-  map_dialog_marker = map_selected_marker;
-  map_dialog_px = dest_x, map_dialog_pz = dest_z;
-  map_dialog_cost = cost;
+  map_dialog_marker = map_selected_marker, map_dialog_px = dest_x, map_dialog_pz = dest_z, map_dialog_cost = cost;
   map_dialog = affordable ? MapDialog::kConfirm : MapDialog::kNoCredits;
   app.audio_host.trigger_ui(affordable ? audio::UiCue::kAccept : audio::UiCue::kError);
 }
 
 void DriveSession::map_fast_travel_confirm() {
   map_dialog = MapDialog::kNone;
-  auto travel_snapped = [&](double x, double z, double fallback_y = std::numeric_limits<double>::quiet_NaN()) {
-    double heading = 0.0;
-    double known_y = fallback_y;
-    snap_fast_travel_target(x, z, heading, known_y, 500.0);
-    map_travel_to(x, z, heading, known_y);
+  auto travel_snapped = [&](double x, double z, double fy = std::numeric_limits<double>::quiet_NaN()) {
+    double rx = x, rz = z, heading = 0.0, ry = fy;
+    if (snap_fast_travel_target(rx, rz, heading, ry, 500.0) && std::hypot(rx - x, rz - z) <= 25.0)
+      x = rx, z = rz, fy = ry;
+    map_travel_to(x, z, heading, fy);
   };
   if (map_dialog_marker < 0) {
     if (!slice12.trainer.effective_fast_travel_anywhere()) return;
-    double tx = map_dialog_px, tz = map_dialog_pz, heading = 0.0;
+    double tx = map_dialog_px, tz = map_dialog_pz, rx = tx, rz = tz, heading = 0.0;
     double known_y = std::numeric_limits<double>::quiet_NaN();
-    if (!snap_fast_travel_target(tx, tz, heading, known_y, 500.0)) {
-      notice = "MOVE CURSOR NEAR A ROAD TO FAST TRAVEL";
-      notice_until = vehicle.time() + 3.0;
+    if (!snap_fast_travel_target(rx, rz, heading, known_y, 500.0)) {
+      notice = "MOVE CURSOR NEAR A ROAD TO FAST TRAVEL", notice_until = vehicle.time() + 3.0;
       app.audio_host.trigger_ui(audio::UiCue::kError);
       return;
     }
+    const bool near_rd = std::hypot(rx - tx, rz - tz) <= 35.0;
+    if (near_rd) tx = rx, tz = rz;
     app.audio_host.trigger_ui(audio::UiCue::kAccept);
-    map_travel_to(tx, tz, heading, known_y);
+    map_travel_to(tx, tz, heading, near_rd ? known_y : std::numeric_limits<double>::quiet_NaN());
     return;
   }
   if (size_t(map_dialog_marker) >= cached_map_markers.size()) return;
@@ -672,7 +670,6 @@ void DriveSession::map_fast_travel_confirm() {
     if (app.career.credits < map_dialog_cost) return;
     app.career.credits -= map_dialog_cost;
   }
-  // The original saves the profile before it travels.
   save_now("fast travel");
   app.audio_host.trigger_ui(audio::UiCue::kAccept);
   if (m.kind == MapMarker::kOutpost && app.have_outposts) {

@@ -157,7 +157,7 @@ bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, do
   const drive::Ground& query_ground =
       (fbg && fbg->primary()) ? static_cast<const drive::Ground&>(*fbg->primary()) : ground;
   auto is_valid_surface = [&](const drive::Hit& h, double hy) -> bool {
-    return h.normal.y >= 0.90 && hy > -45.5 && !is_unsafe_spawn_surface(fbg, h);
+    return h.normal.y >= 0.80 && hy > -45.5 && !is_unsafe_spawn_surface(fbg, h);
   };
   auto find_ground_y = [&](double px, double pz, bool& open_sky, double& out_y) -> bool {
     open_sky = false;
@@ -212,13 +212,13 @@ bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, do
     // Reject low ceilings / arch bases (< 2.8 m vertical headroom).
     drive::Hit up;
     if (query_ground.raycast({px, py + 0.35, pz}, {0, 1, 0}, 2.8, up)) return false;
-    // Reject enclosing walls/pillars/barriers within 3.0 m horizontally at bumper & cabin heights.
+    // Reject enclosing walls/pillars within 1.65 m horizontally (keeps 2-lane guardrails from displacing road spawns).
     constexpr double kPi = 3.14159265358979323846;
     for (double hy : {0.65, 1.35}) {
       for (int i = 0; i < 8; ++i) {
         const double a = i * (kPi * 0.25);
         drive::Hit side;
-        if (query_ground.raycast({px, py + hy, pz}, {std::sin(a), 0, std::cos(a)}, 3.0, side) &&
+        if (query_ground.raycast({px, py + hy, pz}, {std::sin(a), 0, std::cos(a)}, 1.65, side) &&
             std::fabs(side.normal.y) < 0.70) {
           return false;
         }
@@ -242,7 +242,7 @@ bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, do
   bool found = false;
   double best_score = 1e30;
   double best_x = x, best_y = y, best_z = z;
-  for (double r : {4.0, 7.0, 10.0, 13.0, 16.0, 20.0, 25.0}) {
+  for (double r : {1.5, 3.0, 5.0, 8.0, 12.0, 18.0, 25.0}) {
     for (int i = 0; i < 16; ++i) {
       const double a = i * (2.0 * kPi / 16.0);
       const double px = x + r * std::sin(a);

@@ -147,7 +147,7 @@
       "max_nesting": 6
     },
     "apps/carview/drive_map_screen.cpp": {
-      "max_loc": 977,
+      "max_loc": 974,
       "max_func_loc": 244
     },
     "apps/carview/drive_menus_dispatch.cpp": {
@@ -513,9 +513,9 @@
       "max_capture_lambda_loc": 111
     },
     "apps/carview/showroom_shadows.cpp": {
-      "max_loc": 1265,
-      "max_func_loc": 761,
-      "max_capture_lambda_loc": 404,
+      "max_loc": 1260,
+      "max_func_loc": 760,
+      "max_capture_lambda_loc": 403,
       "max_nesting": 7
     },
     "apps/carview/showroom_sky.cpp": {

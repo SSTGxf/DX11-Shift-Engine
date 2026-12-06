@@ -885,11 +885,11 @@ bool draw_points(ui::List& l, const RaceHud& r, float w, float h, std::string_vi
   const double anim_pts =
       r.band_before >= 0 ? (double(r.band_before) + double(target_pts - r.band_before) * double(fill_u))
                          : double(target_pts);
-  const bool is_headline_goal = (!to_next && r.band_hi < 0 && r.band_next.empty());
-  std::string rem_str;
-  if (to_next) {
-    rem_str = *to_next;
-  } else if (r.band_hi > 0) {
+  const bool is_headline_goal = (!to_next && ((r.band_hi < 0 && r.band_next.empty()) || r.band_next == "FINALE"));
+  std::string rem_str =
+      to_next ? *to_next
+              : (r.band_hi < 0 && r.band_after >= 0 ? thousands(int64_t(std::llround(anim_pts))) + " PTS" : "");
+  if (!to_next && r.band_hi > 0) {
     const int left = std::max(0, r.band_hi - int(std::lround(anim_pts)));
     rem_str = format1(text_of(left == 1 ? race_text::kPointToNext : race_text::kPointsToNext), std::to_string(left));
   }

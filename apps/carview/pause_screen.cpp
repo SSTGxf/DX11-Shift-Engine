@@ -140,19 +140,18 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
   const bool no_top = band_texture == kNoPlayerBarTopRow;
   if (no_top) {
     sc.hide(sc.node("TopRow", bar));
-  } else if (!st.band_next.empty()) {
+  } else if (!st.band_next.empty() || (!st.band_name.empty() && st.band_points > 0)) {
     const std::string colour = upper(st.band_next);
     if (collect) {
       const std::string objective = format1(text_of(pause_text::kCollectWristband), colour);
       sc.text(next, objective);
       if (next >= 0) {
         sc.at(next).tint = ui4::wristband_colour(st.band_next);
-        if (!left_bar) {
+        if (!left_bar)
           sc.at(next).dx = kObjectiveRight - sd.measure(next, objective) - sd.at(next)[0];
-        } else {
+        else
           fit_left_pill(sc, top_pill, sd.at(next)[0] + sd.measure(next, objective) + kPillPad, 120.0f,
                         ui::rgba(14, 14, 16, 240));
-        }
       }
       sc.hide(points);
       if (!left_bar) {
@@ -160,13 +159,15 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
         for (const char* tape : {"Smudge_Tape", "Crisp_Tape", "Dirt_Tile", "top_pill"}) sc.hide(child(sd, sp, tape));
       }
     } else {
-      sc.text(next, "Nxt Lvl");
-      const std::string pts_str =
-          st.band_hi > 0 ? (thousands(std::max(0, st.band_hi - st.band_points)) + " PTS") : std::string{};
+      const std::string lbl = st.band_next.empty() ? "GOLD" : "Nxt Lvl";
+      const std::string pts_str = st.band_next.empty() ? (thousands(st.band_points) + " PTS")
+                                  : st.band_hi > 0     ? (thousands(std::max(0, st.band_hi - st.band_points)) + " PTS")
+                                                       : std::string{};
+      sc.text(next, lbl);
       if (!pts_str.empty()) sc.text(points, pts_str);
       if (left_bar && top_pill >= 0) {
         float right = sd.rect(top_pill)[0] + 180.0f;
-        if (next >= 0) right = std::max(right, sd.at(next)[0] + sd.measure(next, "Nxt Lvl") + kPillPad);
+        if (next >= 0) right = std::max(right, sd.at(next)[0] + sd.measure(next, lbl) + kPillPad);
         if (points >= 0 && !pts_str.empty())
           right = std::max(right, sd.at(points)[0] + sd.measure(points, pts_str) + kPillPad);
         fit_left_pill(sc, top_pill, right, 140.0f, ui::rgba(14, 14, 16, 240));
@@ -175,8 +176,7 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
       }
     }
   } else {
-    sc.hide(next);
-    sc.hide(points);
+    sc.hide(next), sc.hide(points);
     if (left_bar && top_pill >= 0) sc.hide(top_pill);
   }
   const std::string shown_band = collect ? st.band_next : st.band_name;
