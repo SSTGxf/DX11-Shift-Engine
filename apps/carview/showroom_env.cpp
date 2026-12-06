@@ -1318,20 +1318,18 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
         clip_c[2][c] = wv + y;
         clip_c[3][c] = wv - y;
       }
-      struct CarCand {
-        float d2;
-        size_t idx;
-      };
-      std::vector<CarCand> nearby;
+      std::vector<std::pair<float, size_t>> nearby;
       nearby.reserve(instances_.size());
+#ifdef __APPLE__
+      const float max_car_d2 = 35.0f * 35.0f;
+#else
       const float max_car_d2 = low_memory_mode_ ? (45.0f * 45.0f) : (65.0f * 65.0f);
+#endif
       for (size_t i = 0; i < instances_.size(); ++i) {
         const auto& in = instances_[i];
         if (!in.car || in.fade_alpha < 0.25f) continue;
         const float px = in.model[12], py = in.model[13], pz = in.model[14];
-        const float dx = px - view_frame.eye[0];
-        const float dy = py - view_frame.eye[1];
-        const float dz = pz - view_frame.eye[2];
+        const float dx = px - view_frame.eye[0], dy = py - view_frame.eye[1], dz = pz - view_frame.eye[2];
         const float d2 = dx * dx + dy * dy + dz * dz;
         if (d2 < 2.25f || d2 > max_car_d2) continue;
         bool vis = true;
@@ -1344,15 +1342,17 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
         }
         if (vis) nearby.push_back({d2, i});
       }
-      std::sort(nearby.begin(), nearby.end(), [](const CarCand& a, const CarCand& b) { return a.d2 < b.d2; });
+      std::sort(nearby.begin(), nearby.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
       const size_t max_cars =
 #ifdef __ANDROID__
           (low_memory_mode_ || is_cubemap) ? 0u : 1u;
+#elif defined(__APPLE__)
+          is_cubemap ? 1u : 2u;
 #else
           low_memory_mode_ ? 2u : 4u;
 #endif
       for (size_t k = 0; k < nearby.size() && k < max_cars; ++k) {
-        const auto& in = instances_[nearby[k].idx];
+        const auto& in = instances_[nearby[k].second];
         in.car->record_instance_offscreen(cmd, env_car_opaque_, env_frame_set_, in.model,
                                           in.has_lamps ? &in.lamps : nullptr);
         if (draw_counter)
@@ -1400,7 +1400,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
         if (vis) mvis.push_back({d2, i});
       }
       std::sort(mvis.begin(), mvis.end(), [](const MirrorCand& a, const MirrorCand& b) { return a.d2 < b.d2; });
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
       const size_t max_mirror_cars = 3u;
 #else
       const size_t max_mirror_cars = low_memory_mode_ ? 3u : 6u;

@@ -909,10 +909,7 @@ void DriveSession::poll_sdl_events() {
               } else if (!in_post_race && act == "Map") {
                 open_map();
               }
-              const auto gb = e.gbutton.button;
-              if ((gb == SDL_GAMEPAD_BUTTON_DPAD_UP || gb == SDL_GAMEPAD_BUTTON_DPAD_DOWN) && act.empty() &&
-                  try_open_club_details_shortcut())
-                continue;
+              if (e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_UP && try_open_club_details_shortcut()) continue;
               if (!in_post_race && act == "PhotoMode" && !picking) {
                 const drive::Vec3 pat = vehicle.position();
                 const drive::Vec3 pf = drive::rotate(vehicle.orientation(), {0, 0, 1});

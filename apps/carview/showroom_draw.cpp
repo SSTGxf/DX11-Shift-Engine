@@ -1093,17 +1093,15 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     const float min_inst_d2 = gb.min_inst_d2;
     const uint32_t grp_offset = gb.offset;
     const auto& fade_alphas = gb.fade_alphas;
-    // Distance-based runtime LOD detail culling for distant AI/traffic cars:
-    // scale ALL guest thresholds with model_lod_scale_ and keep interior/calipers/LOD1 intact
-    // well past close racing distance so nearby cars never pop.
+    // Distance-based guest LOD thresholds scaled by model_lod_scale_.
 #ifdef __ANDROID__
-    const float mid_dist = 10.0f * model_lod_scale_;
-    const float far_dist = (low_memory_mode_ ? 36.0f : 48.0f) * model_lod_scale_;
-    const float far_lod_d = (low_memory_mode_ ? 5.0f : 6.0f) * model_lod_scale_;
-    // Opponent cabins sit behind tinted glass: skipping guest interiors on mobile cuts ~120 draws
-    // and ~40k triangles across 8-car race packs with zero visible exterior pop.
-    const float interior_dist = 0.0f;
+    const float mid_dist = 10.0f * model_lod_scale_, far_dist = (low_memory_mode_ ? 36.0f : 48.0f) * model_lod_scale_;
+    const float far_lod_d = (low_memory_mode_ ? 5.0f : 6.0f) * model_lod_scale_, interior_dist = 0.0f;
     const float caliper_dist = (low_memory_mode_ ? 4.0f : 6.0f) * model_lod_scale_;
+#elif defined(__APPLE__)
+    const float mid_dist = 24.0f * model_lod_scale_, far_dist = 90.0f * model_lod_scale_;
+    const float far_lod_d = 18.0f * model_lod_scale_, interior_dist = 10.0f * model_lod_scale_;
+    const float caliper_dist = 10.0f * model_lod_scale_;
 #else
     const float mid_dist = (low_memory_mode_ ? 48.0f : 90.0f) * model_lod_scale_;
     const float far_dist = (low_memory_mode_ ? 120.0f : 180.0f) * model_lod_scale_;
@@ -1160,7 +1158,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
             if ((lod_mid || skip_guest_interior) && kl == 4u) continue;  // kInterior
             if ((lod_mid || skip_guest_caliper) && kl == 8u) continue;   // kCaliper
             if (lod_far && d.glass && d.is_cover) continue;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
             if (lod_mid && g->guest_ && d.glass && d.is_cover) continue;
             if (lod_mid && g->guest_ && d.is_rotor) continue;
             if (lod_mid && g->guest_ && !d.glass && d.lamp_channel == drive::LampChannel::kNone && d.index_count < 192u)
@@ -1223,7 +1221,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
               vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 1, 1,
                                       &g->material_sets_[d.descriptor], 0, nullptr);
             }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
             const bool dual_cover = false;
 #else
             const bool dual_cover = !lod_mid && (pass == 1 && d.is_cover && glass_mul_ && glass_add_);
@@ -1717,9 +1715,8 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
               ++world_stats_.culled;
               return;
             }
-#ifdef __ANDROID__
-            // On mobile, cull only truly tiny roadside clutter (< 1.0 m beyond 110 m, < 1.5 m beyond 155 m)
-            // so buildings, walls, and signs never pop prematurely.
+#if defined(__ANDROID__) || defined(__APPLE__)
+            // Cull tiny roadside clutter (< 1.0 m beyond 110 m, < 1.5 m beyond 155 m) on mobile/Apple Silicon.
             if (dmin2 > 110.0f * 110.0f) {
               const float ex = std::max({d.box_max[0] - d.box_min[0], d.box_max[1] - d.box_min[1],
                                          d.box_max[2] - d.box_min[2]});

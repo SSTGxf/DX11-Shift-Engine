@@ -122,8 +122,8 @@
       "max_nesting": 7
     },
     "apps/carview/drive_input_loop.cpp": {
-      "max_loc": 1517,
-      "max_func_loc": 1051,
+      "max_loc": 1514,
+      "max_func_loc": 1048,
       "max_nesting": 9
     },
     "apps/carview/drive_input_overlay_screens.cpp": {
@@ -486,9 +486,9 @@
       "max_nesting": 8
     },
     "apps/carview/showroom_draw.cpp": {
-      "max_loc": 2093,
-      "max_func_loc": 496,
-      "max_capture_lambda_loc": 147,
+      "max_loc": 2090,
+      "max_func_loc": 495,
+      "max_capture_lambda_loc": 146,
       "max_nesting": 7
     },
     "apps/carview/showroom_env.cpp": {
@@ -513,9 +513,9 @@
       "max_capture_lambda_loc": 111
     },
     "apps/carview/showroom_shadows.cpp": {
-      "max_loc": 1260,
-      "max_func_loc": 760,
-      "max_capture_lambda_loc": 403,
+      "max_loc": 1259,
+      "max_func_loc": 759,
+      "max_capture_lambda_loc": 402,
       "max_nesting": 7
     },
     "apps/carview/showroom_sky.cpp": {
@@ -843,8 +843,8 @@
       "raw_new_delete": 5
     },
     "libs/audio/src/sfx_engine.cpp": {
-      "max_loc": 5978,
-      "max_func_loc": 1793,
+      "max_loc": 5977,
+      "max_func_loc": 1792,
       "max_capture_lambda_loc": 98,
       "max_nesting": 7,
       "raw_new_delete": 21

@@ -1011,14 +1011,13 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
 #ifdef __ANDROID__
           const float near_car_d = (!allow_shadow_cutouts || r_.shadow_size_ <= 1024u) ? 26.0f : (low_memory_mode_ ? 28.0f : 32.0f);
           const float max_shadow_car_d = is_far ? (low_memory_mode_ ? 50.0f : 75.0f) : near_car_d;
-          const bool skip_far_shadow = !any_in_box || min_d2 > max_shadow_car_d * max_shadow_car_d;
-          const auto& shadow_draws = !g->far_draws_.empty() ? g->far_draws_ : g->draws_;
+#elif defined(__APPLE__)
+          const float max_shadow_car_d = is_far ? 120.0f : 65.0f;
 #else
           const float max_shadow_car_d = is_far ? 340.0f : 120.0f;
-          const bool skip_far_shadow = !any_in_box || min_d2 > max_shadow_car_d * max_shadow_car_d;
-          // Shadow maps only need exterior silhouettes: far_draws_ cuts shadow geometry by 3-5x.
-          const auto& shadow_draws = !g->far_draws_.empty() ? g->far_draws_ : g->draws_;
 #endif
+          const bool skip_far_shadow = !any_in_box || min_d2 > max_shadow_car_d * max_shadow_car_d;
+          const auto& shadow_draws = !g->far_draws_.empty() ? g->far_draws_ : g->draws_;
           if (!skip_far_shadow && solid_count > 0 && !shadow_draws.empty()) {
             const VkDeviceSize zero = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &g->vertex_buffer_.buffer, &zero);
@@ -1030,8 +1029,8 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
               vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                  sizeof(ShowroomPush), &bpush);
               vkCmdDrawIndexed(cmd, g->shadow_body_count_, solid_count, g->shadow_body_first_, 0, slot_base + offset);
-#ifdef __ANDROID__
-              const bool draw_inst_wheel_sh = (min_d2 < 18.0f * 18.0f);
+#if defined(__ANDROID__) || defined(__APPLE__)
+              const bool draw_inst_wheel_sh = (min_d2 < 20.0f * 20.0f);
 #else
               const bool draw_inst_wheel_sh = true;
 #endif
@@ -1052,7 +1051,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
               for (const auto& d : shadow_draws) {
                 if (d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0) continue;
                 const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
                 if (kl == 4u || kl == 5u || kl == 8u) continue;  // kInterior, kGauge, kCaliper
 #else
                 if (kl == 5u || kl == 8u) continue;  // keep kInterior casting shadows on desktop

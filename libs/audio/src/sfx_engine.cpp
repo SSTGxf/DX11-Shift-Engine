@@ -5385,6 +5385,18 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       }
     };
 
+    // Polyphony crowd normalization: keep packed race-start grids from overwhelming the player engine & master bus.
+    float crowd_w = 0.0f;
+    for (int v = 0; v < kMaxSlots; ++v) {
+      if (const int c = slot_car[size_t(v)]; c >= 0) {
+        const auto& cc = st.other_cars[size_t(c)];
+        const RolloffConfig& crc = (cc.is_traffic || cc.archetype == 6) ? traffic_rolloff_ : car_rolloff_;
+        crowd_w +=
+            crc.chassis_exhaust_l.eval(car_dists[size_t(c)], safe_clamp_f(cc.fov_rolloff_scale, 0.25f, 4.0f, 1.0f));
+      }
+    }
+    const float crowd_scale = 1.0f / std::sqrt(std::max(1.0f, crowd_w));
+
     // Pass 4: Render each persistent voice slot (active cars or 25 ms fade-out before reuse).
     for (int v = 0; v < kMaxSlots; ++v) {
       auto& sl = other_slots_[size_t(v)];
@@ -5398,22 +5410,20 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
           const float saved_smooth = smooth_;
           // Fast ~5 ms time constant ensures clean attenuation to silence within the 25 ms fade window.
           smooth_ = float(1.0 - std::exp(-1.0 / (0.0045 * double(rate_))));
-          if (sl.lo_voice.gain > 1e-4f) {
+          if (sl.lo_voice.gain > 1e-4f)
             mix_loop(sl.lo_voice, sl.last_lo_id, 0.0f, sl.lo_voice.pitch, sl.lo_voice.left, sl.lo_voice.right,
                      other_bus, frames);
-          } else {
+          else
             sl.lo_voice.gain = 0.0f;
-          }
-          if (sl.last_hi_id != SfxSoundId::kCount && sl.hi_voice.gain > 1e-4f) {
+          if (sl.last_hi_id != SfxSoundId::kCount && sl.hi_voice.gain > 1e-4f)
             mix_loop(sl.hi_voice, sl.last_hi_id, 0.0f, sl.hi_voice.pitch, sl.hi_voice.left, sl.hi_voice.right,
                      other_bus, frames);
-          } else {
+          else
             sl.hi_voice.gain = 0.0f;
-          }
-          if (sl.tire_xfade.cur.gain > 1e-4f || sl.tire_xfade.old.gain > 1e-4f) {
+          if (sl.tire_xfade.cur.gain > 1e-4f || sl.tire_xfade.old.gain > 1e-4f)
             mix_loop_crossfade(sl.tire_xfade, sl.last_tire_id, 0.0f, sl.tire_xfade.cur.pitch, sl.tire_xfade.cur.left,
                                sl.tire_xfade.cur.right, other_bus, frames);
-          } else {
+          else {
             sl.tire_xfade.cur.gain = 0.0f;
             sl.tire_xfade.old.gain = 0.0f;
           }
@@ -5424,17 +5434,15 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
               const int s = tyre_lod2_defs_[size_t(l2_fade_grp)][0].slot[size_t(i)];
               mix_loop_pcm(rv, s >= 0 ? event_samples_[size_t(s)] : nullptr, 0.0f, rv.pitch, rv.left, rv.right,
                            other_bus, frames);
-            } else {
+            } else
               rv.gain = 0.0f;
-            }
             auto& sv = sl.lod2_skid_voices[size_t(i)];
             if (sv.gain > 1e-4f) {
               const int s = tyre_lod2_defs_[size_t(l2_fade_grp)][1].slot[size_t(i)];
               mix_loop_pcm(sv, s >= 0 ? event_samples_[size_t(s)] : nullptr, 0.0f, sv.pitch, sv.left, sv.right,
                            other_bus, frames);
-            } else {
+            } else
               sv.gain = 0.0f;
-            }
           }
           if (EnginePlayer* ep = other_engine_for(sl.bound_car_id); ep && sl.eng_gain > 1e-5f) {
             mix_other_engine(sl, *ep, 0.0f, sl.eng_left, sl.eng_right, other_bus, frames, sl.eng_dist_drive);
@@ -5445,19 +5453,9 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
           smooth_ = saved_smooth;
           sl.fade_out_rem_s -= float(dt);
           if (sl.fade_out_rem_s <= 0.0f) {
-            sl.bound_car_id = 0u;
-            sl.active = false;
-            sl.fading_out = false;
-            sl.fade_out_rem_s = 0.0f;
-            sl.lo_voice.gain = 0.0f;
-            sl.hi_voice.gain = 0.0f;
-            sl.tire_xfade = {};
-            sl.lod2_roll_voices = {};
-            sl.lod2_skid_voices = {};
-            sl.has_prev_radial = false;
-            sl.prev_radial_dot = 0.0f;
-            sl.eng_gain = 0.0f;
-            sl.eng_dist_drive = 0.0f;
+            const double wcd = sl.whoosh_cooldown_s;
+            sl = {};
+            sl.whoosh_cooldown_s = wcd;
           }
         }
         continue;
@@ -5501,13 +5499,14 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
           u.muted = !sim_live;
           own->pitch_scale = std::clamp(double(doppler), 0.5, 2.0);
           own->set(u);
-          // Enable opponent engine Distortion (AUD-03) proportional to load & RPM for non-traffic ICE cars.
           const float dist_drive =
               (!car.is_traffic && car.archetype != 5 && car.archetype != 6)
-                  ? std::clamp(0.18f + 0.34f * float(u.throttle) * std::clamp(car.rpm / 6500.0f, 0.0f, 1.0f), 0.0f, 0.55f)
+                  ? std::clamp(0.08f + 0.16f * float(u.throttle) * std::clamp(car.rpm / 6500.0f, 0.0f, 1.0f), 0.0f,
+                               0.24f)
                   : 0.0f;
           sl.eng_dist_drive = dist_drive;
-          mix_other_engine(sl, *own, sim_live ? atten * view_other : 0.0f, pl, pr, other_bus, frames, dist_drive);
+          const float own_gain = sim_live ? (0.52f * atten * view_other * crowd_scale) : 0.0f;
+          mix_other_engine(sl, *own, own_gain, pl, pr, other_bus, frames, dist_drive);
         } else {
           // Smoothly decay eng_gain over ~5 ms instead of hard-zeroing (AUD-28).
           sl.eng_gain *= std::exp(-float(dt) / 0.005f);
@@ -5550,7 +5549,7 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
         sl.last_lo_id = lo_id;
         if (has_hi) sl.last_hi_id = hi_id;
 
-        const float base_gain = sim_live ? (0.55f * atten * view_other) : 0.0f;
+        const float base_gain = sim_live ? (0.55f * atten * view_other * crowd_scale) : 0.0f;
         if (has_hi) {
           const float xf_lo = (car.is_traffic || car.archetype == 6) ? 2200.0f : 2800.0f;
           const float xf_span = (car.is_traffic || car.archetype == 6) ? 1800.0f : 2400.0f;

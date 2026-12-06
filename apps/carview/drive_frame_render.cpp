@@ -2332,12 +2332,12 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                                                                                        : app.display_brightness;
           host.renderer.set_display_brightness_offset(carview::Renderer::brightness_offset_for(active_brightness));
           app.fmv_player.set_subtitles_enabled(app.subtitles_enabled);
-          host.renderer.set_skip_scene(map_overlay.active || app.fmv_player.active());
+          host.renderer.set_skip_scene(map_overlay.active || app.fmv_player.active() || club_open);
           host.showroom.set_scene_frozen(
               menu_paused && active_hub_room == HubRoom::kNone && !app.show_title && !app.fmv_player.active() &&
               !photo_mode.active() && !replay_viewer.active() && !trainer_freecam_active &&
-              (menu.open || settings_page.is_open() || mods_page.is_open() || save_page.is_open() ||
-               career_page.is_open() || achievements.screen_open() || events_page.is_open() ||
+              (menu.open || settings_page.is_open() || mods_page.is_open() || save_page.is_open() || club_open ||
+               car_club_open || career_page.is_open() || achievements.screen_open() || events_page.is_open() ||
                slice12.trainer_overlay.is_open() || hub_menu.open()));
           const int adpf_target =
               host.active_graphics.fps_cap > 0 ? host.active_graphics.fps_cap : std::max(60, host.display_hz);
