@@ -368,15 +368,15 @@ VehicleVisualEffectsState MultiGameCameraRig::update_vehicle_effects(const Vehic
     return std::clamp(current + (target - current) * alpha, 0.0f, 1.0f);
   };
 
-  float wrapped_hour = std::isfinite(hour_of_day) ? std::fmod(hour_of_day, 24.0f) : 12.0f;
-  if (wrapped_hour < 0.0f) wrapped_hour += 24.0f;
+  float wrapped_hour = std::isfinite(hour_of_day) ? std::fmod(hour_of_day + 24.0f, 24.0f) : 12.0f;
 
   VehicleVisualEffectsState out{};
   out.active_aero_deploy =
       std::clamp(prev.active_aero_deploy + (aero_target - prev.active_aero_deploy) * aero_alpha, 0.0f, 1.0f);
   out.brake_glow_front = step_glow(prev.brake_glow_front, target_front_glow);
   out.brake_glow_rear = step_glow(prev.brake_glow_rear, target_rear_glow);
-  out.brake_lights_on = (effective_brake > 0.05f) || vehicle.rest_hold() || vehicle.shaped_input().handbrake;
+  out.brake_lights_on = (effective_brake > 0.05f) || vehicle.rest_hold() || vehicle.shaped_input().handbrake ||
+                        (speed_kmh < 1.5f && vehicle.applied_throttle() < 0.02);
   out.reverse_lights_on = (vehicle.gear() < 0);
   out.headlights_on = (wrapped_hour < 6.5f) || (wrapped_hour >= 18.5f);
   return out;

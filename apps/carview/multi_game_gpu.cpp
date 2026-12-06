@@ -39,6 +39,7 @@
 #include "fh1data/archive.h"
 #include "fh1data/carbin.h"
 #include "multi_game_parity_headless.h"
+#include "multi_game_world_lights.h"
 #include "world/world_anim.h"
 
 namespace carview {
@@ -5041,6 +5042,7 @@ void MultiGameGpuHost::shutdown() {
   driver_wristband_mesh_ = world::SpectatorMeshLod{};
 
   r_.destroy_image(shared_carbon_tex_);
+  clear_world_light_fixtures(this);
   r_.destroy_image(shared_carbon_nrm_tex_);
   r_.destroy_image(shared_grille1_tex_);
   r_.destroy_image(shared_grille2_tex_);
@@ -6098,6 +6100,7 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
     std::vector<CoalescedBucket> buckets;
     constexpr float kCellSize = 256.0f;
 
+    extract_world_light_fixtures(this, batches);
     for (const auto& b : batches) {
       if (b.vertices.empty() || b.indices.empty()) continue;
       uint8_t pass = 0;
@@ -8801,7 +8804,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
   f.options[1] = has_xpr_cubemap_ ? 1.0f : 0.85f;
   f.options[2] = 2.0f;  // enable custom 1024^2 RGBA vinyl livery compositing when kCarFlagLivery is set
   f.tint[0] = f.tint[1] = f.tint[2] = f.tint[3] = 1.0f;
-  f.reflect_tint[0] = f.reflect_tint[1] = f.reflect_tint[2] = f.reflect_tint[3] = 1.0f;
+  compute_night_reflect_tint(night_amt, f.reflect_tint);
   f.drive[0] = 0.0f; f.drive[1] = 1.0f; f.drive[2] = 0.0f; f.drive[3] = 1.0f;
 
   if (has_tod_state_) {
@@ -9102,8 +9105,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     f.dyn_light_meta[1] = frame_cars_[0].brake_glow_front;
     f.dyn_light_meta[2] = frame_cars_[0].brake_glow_rear;
 
-    // Populate dynamic car point lights (backfire flame flash, player brake/reverse spill,
-    // and nearby braking rivals) into f.dyn_light_pos[0..5] / f.dyn_light_col[0..5].
+    // Populate dynamic car point lights into f.dyn_light_pos[0..5] / f.dyn_light_col[0..5].
     int dyn_count = 0;
     auto push_dyn = [&](float px, float py, float pz, float rad, float r, float g, float b, float spec) {
       if (dyn_count >= 6) return;
@@ -9165,20 +9167,22 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
                  1.55f * gain, 1.50f * gain, 1.38f * gain, 1.0f);
       }
     }
-    // 4) Nearby braking rival cars (up to remaining slots within 30 m).
+    // 4) Nearby braking rivals + elevated night streetlamps/festival lights.
     for (size_t ci = 1; ci < frame_cars_.size() && dyn_count < 6; ++ci) {
       const auto& rc = frame_cars_[ci];
       if (!rc.brake_lights_on || rc.asset_index >= cars_.size()) continue;
-      const float dx = float(rc.position.x) - eye_[0];
-      const float dy = float(rc.position.y) - eye_[1];
-      const float dz = float(rc.position.z) - eye_[2];
-      if (dx * dx + dy * dy + dz * dz > 30.0f * 30.0f) continue;
+      const float dx = float(rc.position.x) - eye_[0], dy = float(rc.position.y) - eye_[1],
+                  dz = float(rc.position.z) - eye_[2];
+      if (dx * dx + dy * dy + dz * dz > 900.0f) continue;
       const float rear_z = std::min(cars_[rc.asset_index].bmin[2], -1.45f);
       const drive::Vec3 off = drive::rotate(rc.orientation, {0.0, 0.78, double(rear_z - 0.38f)});
       const float gain = 0.32f + 0.55f * night_amt;
       push_dyn(float(rc.position.x + off.x), float(rc.position.y + off.y), float(rc.position.z + off.z), 5.8f,
                2.2f * gain, 0.12f * gain, 0.04f * gain, 1.0f);
     }
+    const float wl_focus[3] = {float(frame_cars_[0].position.x), float(frame_cars_[0].position.y),
+                               float(frame_cars_[0].position.z)};
+    fill_world_dyn_lights(this, wl_focus, night_amt, f.dyn_light_pos, f.dyn_light_col, dyn_count);
     f.dyn_light_meta[0] = float(dyn_count);
   }
 
@@ -9541,26 +9545,17 @@ void MultiGameGpuHost::update_lamp_glow_sprites() {
 
       const float inner_cos = std::cos(g.inner_cone_deg * (kPi / 180.0f));
       const float outer_cos = std::cos(g.outer_cone_deg * (kPi / 180.0f));
-      MgGlowSpriteGpu s{};
-      s.pos_radius[0] = px;
-      s.pos_radius[1] = py;
-      s.pos_radius[2] = pz;
-      s.pos_radius[3] = eval.radius_m;
-      s.dir_inner[0] = dir_w.x;
-      s.dir_inner[1] = dir_w.y;
-      s.dir_inner[2] = dir_w.z;
-      s.dir_inner[3] = inner_cos;
-      s.color_outer[0] = g.color[0] * eval.intensity * hdr_scale;
-      s.color_outer[1] = g.color[1] * eval.intensity * hdr_scale;
-      s.color_outer[2] = g.color[2] * eval.intensity * hdr_scale;
-      s.color_outer[3] = outer_cos;
-      s.extra[0] = float(std::clamp(g.texture_index - 1, 0, 6));
-      s.extra[1] = eval.view_bias_m;
-      s.extra[2] = max_dist;
-      s.extra[3] = 1.0f;
-      out[count++] = s;
+      const float gscale = eval.intensity * hdr_scale;
+      out[count++] = MgGlowSpriteGpu{
+          {px, py, pz, eval.radius_m},
+          {dir_w.x, dir_w.y, dir_w.z, inner_cos},
+          {g.color[0] * gscale, g.color[1] * gscale, g.color[2] * gscale, outer_cos},
+          {float(std::clamp(g.texture_index - 1, 0, 6)), eval.view_bias_m, max_dist, 1.0f},
+      };
     }
   }
+  append_world_glow_sprites(this, eye_, night_factor, hdr_scale, reinterpret_cast<WorldGlowSpritePod*>(out), count,
+                            kMaxMgGlowSprites);
   glow_count_ = count;
 }
 
