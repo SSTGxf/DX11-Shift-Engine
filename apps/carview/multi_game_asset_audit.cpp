@@ -32,6 +32,17 @@ std::string canonical_part_root(std::string_view name) {
   return lo;
 }
 
+bool is_lamp_cover_housing_pair(std::string_view a, std::string_view b) {
+  const std::string la = shift::core::lower_ascii(a);
+  const std::string lb = shift::core::lower_ascii(b);
+  auto is_glass = [](const std::string& s) { return s.rfind("glass", 0) == 0 || s.rfind("lexan", 0) == 0; };
+  auto is_lamp = [](const std::string& s) {
+    return s.find("light") != std::string::npos || s.find("lamp") != std::string::npos ||
+           s.find("mirror") != std::string::npos;
+  };
+  return (is_glass(la) && is_lamp(lb)) || (is_glass(lb) && is_lamp(la));
+}
+
 }  // namespace
 
 void MultiGameAssetAudit::record_car(const CarAssetAuditEntry& entry) {
@@ -78,6 +89,7 @@ uint32_t audit_car_part_overlaps(const std::vector<PartBoundsRecord>& parts, flo
     const std::string ri = canonical_part_root(parts[i].name);
     for (size_t j = i + 1u; j < parts.size(); ++j) {
       if (is_trivial_box(parts[j].min_xyz, parts[j].max_xyz)) continue;
+      if (is_lamp_cover_housing_pair(parts[i].name, parts[j].name)) continue;
       const float iou = compute_aabb_iou(parts[i].min_xyz, parts[i].max_xyz, parts[j].min_xyz, parts[j].max_xyz);
       if (iou < iou_threshold) continue;
       const std::string rj = canonical_part_root(parts[j].name);

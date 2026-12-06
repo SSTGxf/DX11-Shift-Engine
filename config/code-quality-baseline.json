@@ -308,8 +308,8 @@
       "max_func_loc": 314
     },
     "apps/carview/multi_game_boot.cpp": {
-      "max_loc": 10474,
-      "max_func_loc": 7684,
+      "max_loc": 10469,
+      "max_func_loc": 7678,
       "max_capture_lambda_loc": 793,
       "max_nesting": 9,
       "duplicate_helpers": 3
@@ -321,8 +321,8 @@
       "max_func_loc": 346
     },
     "apps/carview/multi_game_gpu.cpp": {
-      "max_loc": 11180,
-      "max_func_loc": 1714,
+      "max_loc": 11159,
+      "max_func_loc": 1706,
       "max_capture_lambda_loc": 317,
       "max_nesting": 7,
       "duplicate_helpers": 2

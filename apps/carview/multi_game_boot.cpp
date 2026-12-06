@@ -46,6 +46,7 @@
 #include "multi_game_gpu.h"
 #include "multi_game_parity_headless.h"
 #include "multi_game_photo_mode.h"
+#include "multi_game_render_depth.h"
 #include "multi_game_replay_rewind.h"
 #include "multi_game_shell.h"
 #include "multi_game_showroom.h"
@@ -3350,24 +3351,16 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   ropts.validation = cfg.validation;
   ropts.msaa = std::clamp(cfg.msaa, 1u, 4u);
   ropts.anisotropy = cfg.cli_aniso_explicit ? cfg.cli_graphics.anisotropy : 4.0f;
-  ropts.backface_cull = false;
-  ropts.reverse_z = false;  // MultiGameGpuHost uses standard [0..1] Vulkan clip Z
+  configure_multi_game_depth_options(ropts.reverse_z, ropts.backface_cull);
   ropts.post.enabled = cfg.post_on;
   ropts.post.bloom = (cfg.bloom_flag != 0);
   ropts.post.exposure = (cfg.exposure_given > 0.0) ? float(cfg.exposure_given) : 0.36f;
   ropts.graphics = cfg.cli_graphics;
-  if (!cfg.cli_scale_explicit && ropts.graphics.render_height == 0u) {
-    ropts.graphics.scale = 0;  // 1:1 native window / offscreen capture resolution
-  }
-  if (!cfg.cli_ssao_explicit && cfg.graphics_preset != "retail_360") {
-    ropts.graphics.ssao = modern::SsaoQuality::kHigh;
-  }
-  if (!cfg.cli_sscs_explicit && cfg.graphics_preset != "retail_360") {
+  if (!cfg.cli_scale_explicit && ropts.graphics.render_height == 0u) ropts.graphics.scale = 0;
+  if (!cfg.cli_ssao_explicit && cfg.graphics_preset != "retail_360") ropts.graphics.ssao = modern::SsaoQuality::kHigh;
+  if (!cfg.cli_sscs_explicit && cfg.graphics_preset != "retail_360")
     ropts.graphics.contact_shadows = modern::ContactShadows::kHigh;
-  }
-  if (!cfg.cli_aa_explicit) {
-    ropts.graphics.aa = modern::AaMode::kFxaaWorld;
-  }
+  if (!cfg.cli_aa_explicit) ropts.graphics.aa = modern::AaMode::kFxaaWorld;
   if (lower_ascii(cfg.shadows_flag) != "off") {
     ropts.shadow.size = 2048;
     ropts.shadow.cascades = 3;
@@ -10240,6 +10233,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       update_rearview_mirror(rw, rh, want_mirror);
 
       const auto poses = build_poses_with_fx(is_cockpit);
+      sync_multi_game_motion_objects(renderer, poses, car_half_extents);
       gpu_host.set_frame_state(vp, eye, sky_sample, poses, has_tod ? &tod_state : nullptr, elapsed_sec);
       push_frame_vfx(eye, elapsed_sec);
       renderer.set_camera_projection(cam_proj.near_z, cam_proj.far_z, cam_proj.proj00, cam_proj.proj11);
@@ -10430,6 +10424,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     update_cockpit_gauge_overlay(cam.is_cockpit);
     update_rearview_mirror(fb_w, fb_h, !cam.hide_hud && should_show_rearview_mirror(cam.is_cockpit));
     const auto poses = build_poses_with_fx(cam.is_cockpit);
+    sync_multi_game_motion_objects(renderer, poses, car_half_extents);
     const float shot_time_sec = float(double(step) * drive::Vehicle::kStep);
     gpu_host.set_frame_state(cam.vp, cam.eye, sky_sample, poses, has_tod ? &tod_state : nullptr, shot_time_sec);
     push_frame_vfx(cam.eye, shot_time_sec);

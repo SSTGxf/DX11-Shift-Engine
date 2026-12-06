@@ -334,7 +334,9 @@ int run_temporal_burst_capture(const DriveConfig& cfg, const std::string& game_i
     const drive::CameraView* use_view = locked_view;
     if (!use_view && cb.player_vehicle && cb.player_vehicle()) {
       const drive::Vec3 p = cb.player_vehicle()->position();
-      const double ang = double(f) / double(std::max<uint32_t>(1u, cfg.burst_frames)) * 6.28318530718;
+      // Smooth 6-degree close inspection arc (~0.1 deg/frame @ 60f) so real Z-fighting
+      // flickers sharply without aliasing high-frequency road/foliage textures.
+      const double ang = 0.62 + (double(f) / double(std::max<uint32_t>(1u, cfg.burst_frames))) * 0.104719755;
       orbit_view.eye = {p.x + std::sin(ang) * 4.4, p.y + 1.35, p.z + std::cos(ang) * 4.4};
       const double dx = p.x - orbit_view.eye[0];
       const double dy = (p.y + 0.65) - orbit_view.eye[1];

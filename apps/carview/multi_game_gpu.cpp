@@ -38,9 +38,13 @@
 #include "drive/lamps.h"
 #include "fh1data/archive.h"
 #include "fh1data/carbin.h"
+#include "multi_game_asset_audit.h"
+#include "multi_game_car_filter.h"
 #include "multi_game_parity_headless.h"
+#include "multi_game_render_depth.h"
 #include "multi_game_world_lights.h"
 #include "world/world_anim.h"
+#include "world_texture_uploader.h"
 
 namespace carview {
 namespace {
@@ -1576,11 +1580,6 @@ bool is_wheel_part(std::string_view part_name) {
          n.find("tyre") != std::string::npos;
 }
 
-bool is_upgrade_variant_part(std::string_view part_name) {
-  const std::string n = lower_ascii(part_name);
-  return n.size() > 4 && n.compare(n.size() - 4, 4, "race") == 0;
-}
-
 void build_procedural_wheel_mesh(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
                                  std::vector<fh1::RgbaImage>& levels) {
   verts.clear();
@@ -1732,29 +1731,8 @@ fh1::RgbaImage make_solid_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
 void build_vulkan_camera_vp_with_up(const std::array<float, 3>& eye, const std::array<float, 3>& target,
                                     const std::array<float, 3>& up_vec, float fovy_deg, float aspect, float near_z,
                                     float far_z, float out_vp[16]) {
-  const V3 e{eye[0], eye[1], eye[2]};
-  const V3 t{target[0], target[1], target[2]};
-  const V3 fwd = vnorm(t - e);
-  V3 ref_up = vnorm({up_vec[0], up_vec[1], up_vec[2]});
-  if (std::fabs(vdot(ref_up, fwd)) > 0.995f) ref_up = {0.0f, 0.0f, 1.0f};
-  // Forza game-frame is left-handed (+X right, +Y up, +Z forward).
-  const V3 right = vnorm(vcross(ref_up, fwd));
-  const V3 up = vcross(fwd, right);
-
-  float view[16]{};
-  view[0] = right.x;  view[4] = right.y;  view[8] = right.z;   view[12] = -vdot(right, e);
-  view[1] = up.x;     view[5] = up.y;     view[9] = up.z;      view[13] = -vdot(up, e);
-  view[2] = -fwd.x;   view[6] = -fwd.y;   view[10] = -fwd.z;   view[14] = vdot(fwd, e);
-  view[3] = 0.0f;     view[7] = 0.0f;     view[11] = 0.0f;     view[15] = 1.0f;
-
-  const float f = 1.0f / std::tan(fovy_deg * (kPi / 180.0f) * 0.5f);
-  float proj[16]{};
-  proj[0] = f / std::max(aspect, 0.25f);
-  proj[5] = -f;  // Vulkan Y-down NDC
-  proj[10] = far_z / (near_z - far_z);
-  proj[11] = -1.0f;
-  proj[14] = (far_z * near_z) / (near_z - far_z);
-  motion_math::mat4_mul(proj, view, out_vp);
+  build_multi_game_camera_vp(eye, target, up_vec, fovy_deg, aspect, near_z, far_z, multi_game_reverse_z_active(),
+                             out_vp);
 }
 
 void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<float, 3>& target, float fovy_deg,
@@ -1818,14 +1796,14 @@ bool MultiGameGpuHost::init(std::string& error) {
   }
 
   const VkDescriptorPoolSize sizes[4] = {
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 73728},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMultiGameDescriptorMaxSamplers},
       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 256},
       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 32},
       {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64},
   };
   VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   pi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-  pi.maxSets = 9216;
+  pi.maxSets = kMultiGameDescriptorMaxSets;
   pi.poolSizeCount = 4;
   pi.pPoolSizes = sizes;
   if (vkCreateDescriptorPool(r_.device_, &pi, nullptr, &pool_) != VK_SUCCESS) {
@@ -2180,10 +2158,10 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
     ds.depthCompareOp = r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
     VkPipelineRasterizationStateCreateInfo wrs = rs;
     if (alpha_blend && !depth_write) {
-      // Subtle road-decal depth bias so pass=4 painted markings never z-fight with asphalt.
+      // Lift painted road decals cleanly above asphalt in D32_SFLOAT Reverse-Z.
       wrs.depthBiasEnable = VK_TRUE;
-      wrs.depthBiasConstantFactor = r_.reverse_z() ? 2.0f : -2.0f;
-      wrs.depthBiasSlopeFactor = r_.reverse_z() ? 1.5f : -1.5f;
+      wrs.depthBiasConstantFactor = r_.reverse_z() ? 24.0f : -24.0f;
+      wrs.depthBiasSlopeFactor = r_.reverse_z() ? 2.5f : -2.5f;
     }
     VkPipelineColorBlendAttachmentState att{};
     att.colorWriteMask =
@@ -2605,7 +2583,12 @@ bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
       gp.pVertexInputState = &vi;
       gp.pInputAssemblyState = &ia;
       gp.pViewportState = &vp;
-      gp.pRasterizationState = &rs;
+      VkPipelineRasterizationStateCreateInfo car_rs = rs;
+      car_rs.cullMode =
+          (blend_mode == 0 && !coverage && r_.backface_cull()) ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+      car_rs.frontFace =
+          (car_rs.cullMode != VK_CULL_MODE_NONE) ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+      gp.pRasterizationState = &car_rs;
       gp.pMultisampleState = &ms;
       gp.pDepthStencilState = &ds;
       gp.pColorBlendState = &cb;
@@ -5368,6 +5351,7 @@ bool MultiGameGpuHost::upload_world_texture_image(const fh1::WorldTexture& wtex,
   vi.image = out.image;
   vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
   vi.format = fmt;
+  vi.components = xenos_swizzle_to_vk_components(wtex.blocks.swizzle);
   vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_count, 0, 1};
   if (vkCreateImageView(r_.device_, &vi, nullptr, &out.view) != VK_SUCCESS) {
     r_.destroy_image(out);
@@ -6220,8 +6204,8 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
     //    unique world textures up to 4096 images separated from 8-binding VkDescriptorSet material sets (up to 4096).
     std::sort(buckets.begin(), buckets.end(),
               [](const CoalescedBucket& a, const CoalescedBucket& b) { return a.indices.size() > b.indices.size(); });
-    constexpr size_t kMaxUniqueWorldTextures = 4096;
-    constexpr size_t kMaxWorldMatSets = 4096;
+    constexpr size_t kMaxUniqueWorldTextures = kMultiGameMaxWorldTextures;
+    constexpr size_t kMaxWorldMatSets = kMultiGameMaxWorldMatSets;
 
     std::unordered_map<std::string, VkImageView> image_cache;
     auto resolve_world_image = [&](const SlotKey& sk, bool srgb) -> VkImageView {
@@ -6240,9 +6224,12 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
             world_images_.push_back(std::move(img));
             image_cache[key] = view;
             ++out_xds_textures_used;
+            ++active_multi_game_asset_audit().world_textures_loaded;
             return view;
           }
         }
+      } else {
+        ++active_multi_game_asset_audit().world_textures_dropped_by_cap;
       }
       image_cache[key] = VK_NULL_HANDLE;
       return VK_NULL_HANDLE;
@@ -6763,14 +6750,14 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   }
 
   // 2. Pair body / lights / damage textures strictly to the chosen mesh LOD (eliminates LOD1-mesh/LOD0-atlas UV skew).
-  std::string best_xds;
+  const CarAtlasSelection atlas_sel = select_car_atlas_members(member_names, chosen_media, loaded_lod0);
+  std::string best_xds = atlas_sel.body_lod0_xds;
   std::string lights_xds;
   std::string interior_xds;
   std::string interior_emissive_xds;
   std::string wood_xds;
   std::string damage_xds;
   std::string damagelights_xds;
-  int best_xds_score = -1;
   int lights_score = -1;
   int interior_score = -1;
   int interior_em_score = -1;
@@ -6780,12 +6767,6 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     const std::string base = file_basename_lower(m);
     if (!ends_with_ci(base, ".xds")) continue;
     const bool is_lod0_tex = (base.find("lod0") != std::string::npos);
-
-    const int score = score_car_body_atlas(base, chosen_media, loaded_lod0);
-    if (score > best_xds_score) {
-      best_xds_score = score;
-      best_xds = m;
-    }
 
     // Lights atlas
     if (base.find("light") != std::string::npos && base.find("damage") == std::string::npos) {
@@ -6844,18 +6825,15 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   std::vector<fh1::RgbaImage> damagelights_tex_levels;
   const bool has_damagelights_tex = decode_member_xds(damagelights_xds, damagelights_tex_levels);
 
+  CarAssetAuditEntry car_audit{};
+  car_audit.media_name = chosen_media;
+  car_audit.carbin_member = best_carbin;
+  car_audit.body_atlas_member = best_xds;
   if (car_tex_levels.empty()) {
-    fh1::RgbaImage fallback;
-    fallback.width = 4;
-    fallback.height = 4;
-    fallback.rgba.assign(4u * 4u * 4u, 0);
-    for (size_t i = 0; i < 16; ++i) {
-      fallback.rgba[i * 4u + 0] = uint8_t(mat.default_hero_paint[0] * 255.0f);
-      fallback.rgba[i * 4u + 1] = uint8_t(mat.default_hero_paint[1] * 255.0f);
-      fallback.rgba[i * 4u + 2] = uint8_t(mat.default_hero_paint[2] * 255.0f);
-      fallback.rgba[i * 4u + 3] = 0;
-    }
-    car_tex_levels.push_back(std::move(fallback));
+    ++car_audit.fallback_texture_count;
+    car_tex_levels.push_back(make_solid_rgba(uint8_t(mat.default_hero_paint[0] * 255.0f),
+                                             uint8_t(mat.default_hero_paint[1] * 255.0f),
+                                             uint8_t(mat.default_hero_paint[2] * 255.0f), 255u));
   }
 
   GpuCarAsset asset{};
@@ -7446,11 +7424,16 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
            n.find("proxy") != std::string::npos;
   };
 
+  CarUpgradeFilter upg_filter;
+  upg_filter.index_carbin(carbin);
+  std::vector<PartBoundsRecord> emitted_ext_bounds;
+  std::vector<PartBoundsRecord> emitted_all_bounds;
+
   auto emit_carbin_part = [&](const fh1::Carbin& src_cb, const std::vector<std::vector<bool>>& trans_flags,
                               size_t part_idx, cars::bake::Role role, PbrBucket* explicit_dst,
                               bool emit_legacy_mesh) {
     const fh1::CarbinPart& part = src_cb.parts[part_idx];
-    if (part.empty_box() || is_upgrade_variant_part(part.name) || should_skip_part(part.name)) return;
+    if (part.empty_box() || upg_filter.should_skip_upgrade_variant(part.name) || should_skip_part(part.name)) return;
     if (explicit_dst == nullptr && is_placeholder_carbin_part(part)) return;
 
     const bool is_wheel = (explicit_dst == nullptr) && (role != cars::bake::Role::kCockpit) && is_wheel_part(part.name);
@@ -7485,12 +7468,9 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     auto& dst_i = is_wheel ? wheel_indices : body_indices;
     const cars::bake::Role eff_role = is_wheel ? cars::bake::Role::kWheel : role;
 
-    uint32_t chosen_lod = 0xFFFFFFFFu;
-    for (const auto& sub : part.subsections) {
-      if (sub.lod == 0) { chosen_lod = 0; break; }
-      if (sub.lod == 1 && chosen_lod != 0) chosen_lod = 1;
-      if (chosen_lod == 0xFFFFFFFFu) chosen_lod = sub.lod;
-    }
+    bool rejected_coarse_l0 = false;
+    const uint32_t chosen_lod = choose_best_carbin_lod(part, &rejected_coarse_l0);
+    if (chosen_lod == 0xFFFFFFFFu) return;
 
     bool emitted_any = false;
     for (size_t sub_idx = 0; sub_idx < part.subsections.size(); ++sub_idx) {
@@ -7597,8 +7577,13 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
       }
     }
     if (is_wheel && emitted_any) got_wheel_part = true;
-    if (emitted_any && explicit_dst == nullptr && role != cars::bake::Role::kCockpit) {
-      exterior_part_names.insert(lower_ascii(part.name));
+    if (emitted_any && explicit_dst == nullptr) {
+      const auto pbrec = build_carbin_part_bounds(part, role == cars::bake::Role::kCockpit);
+      if (role != cars::bake::Role::kCockpit) {
+        exterior_part_names.insert(lower_ascii(part.name));
+        emitted_ext_bounds.push_back(pbrec);
+      }
+      emitted_all_bounds.push_back(pbrec);
     }
   };
 
@@ -7609,19 +7594,8 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     emit_carbin_part(carbin, ext_trans_flags, pi, ext_role, nullptr, /*emit_legacy_mesh=*/true);
   }
 
-  // 7. Load full <car>_cockpit.carbin (steering wheel + exterior shell parts split into _cockpit.carbin
-  //    on FH1/FH2 LOD0 cars such as hooda, headlightL/R, mirrorL/R, glassF/LF/RF + cabin interior parts).
+  // 7. Load full <car>_cockpit.carbin (steering wheel + exterior shell parts split into _cockpit.carbin).
   if (!cockpit_carbin.empty()) {
-    auto is_cockpit_exterior_shell = [&](const std::string& pname_l) -> bool {
-      return is_hood_part(pname_l) || is_left_door_part(pname_l) || is_right_door_part(pname_l) ||
-             is_trunk_part(pname_l) || is_active_wing_part(pname_l) ||
-             pname_l.rfind("headlight", 0) == 0 || pname_l.rfind("taillight", 0) == 0 ||
-             pname_l.rfind("mirror", 0) == 0 || pname_l.rfind("bumper", 0) == 0 ||
-             pname_l.rfind("fender", 0) == 0 || pname_l.rfind("skirt", 0) == 0 ||
-             pname_l.rfind("glass", 0) == 0 || pname_l.rfind("lexan", 0) == 0 ||
-             pname_l.rfind("grille", 0) == 0 || pname_l.rfind("body", 0) == 0 ||
-             pname_l.rfind("roof", 0) == 0 || pname_l.rfind("wiper", 0) == 0;
-    };
     std::vector<uint8_t> cbytes;
     fh1::Carbin ccb;
     if (read_car_member(cockpit_carbin, cbytes, nullptr) && fh1::parse_carbin(cbytes, ccb, nullptr)) {
@@ -7636,8 +7610,9 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
             emit_carbin_part(ccb, cockpit_trans, pi, cars::bake::Role::kCockpit, &pbr_steer_b,
                              /*emit_legacy_mesh=*/false);
           }
-        } else if (!exterior_part_names.count(pname_l)) {
-          if (is_cockpit_exterior_shell(pname_l)) {
+        } else if (!exterior_part_names.count(pname_l) &&
+                   !is_cockpit_part_duplicate(build_carbin_part_bounds(part, true), emitted_ext_bounds)) {
+          if (is_cockpit_exterior_shell_part(pname_l)) {
             // Forza splits front exterior shell parts (e.g. FER_F40_87 hooda, headlightL/R, glassF,
             // mirrorL/R) into _cockpit.carbin so they are not duplicated in _lod0.carbin. Route
             // them through the exterior/articulated buckets with ext_role so they render in all
@@ -7680,6 +7655,10 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
       }
     }
   }
+
+  car_audit.upgrade_part_overlap_count =
+      audit_car_part_overlaps(emitted_all_bounds, 0.60f, &car_audit.overlap_pairs, &car_audit.cockpit_duplicate_parts);
+  active_multi_game_asset_audit().record_car(car_audit);
 
   if (body_min_y < 0.0f && body_min_y > -3.0f) {
     asset.body_lift_y = -body_min_y + 0.14f;

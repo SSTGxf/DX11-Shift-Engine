@@ -8,8 +8,11 @@
 
 #include "drive_cli.h"
 #include "multi_game_asset_audit.h"
+#include "multi_game_car_filter.h"
 #include "multi_game_preset_config.h"
+#include "multi_game_render_depth.h"
 #include "ui4_tree_export.h"
+#include "world_texture_uploader.h"
 
 namespace {
 
@@ -114,12 +117,67 @@ void test_real_ui4_tree_export() {
   EXPECT(saw_top && saw_br);
 }
 
+void test_wave_b_car_filter_depth_and_swizzle() {
+  // 1. Upgrade kit deduplication: stock bumperF present -> skip bumperFa/b/race; no stock exhaust -> keep exhausta only.
+  fh1::Carbin cb{};
+  auto add_part = [&](const char* name) {
+    fh1::CarbinPart p{};
+    p.name = name;
+    p.bounds = {0.0f, 0.0f, 0.0f, -0.5f, -0.25f, -0.25f, 0.5f, 0.25f, 0.25f};
+    cb.parts.push_back(std::move(p));
+  };
+  add_part("bumperF");
+  add_part("bumperFa");
+  add_part("bumperFb");
+  add_part("bumperFrace");
+  add_part("exhausta");
+  add_part("exhaustb");
+  add_part("glassFb");
+  add_part("rollcagea");
+  add_part("mirrorRa");  // non-upgrade lettered part must NEVER be skipped
+
+  carview::CarUpgradeFilter filt;
+  filt.index_carbin(cb);
+  EXPECT(!filt.should_skip_upgrade_variant("bumperF"));
+  EXPECT(filt.should_skip_upgrade_variant("bumperFa"));
+  EXPECT(filt.should_skip_upgrade_variant("bumperFb"));
+  EXPECT(filt.should_skip_upgrade_variant("bumperFrace"));
+  EXPECT(!filt.should_skip_upgrade_variant("exhausta"));
+  EXPECT(filt.should_skip_upgrade_variant("exhaustb"));
+  EXPECT(filt.should_skip_upgrade_variant("glassFb"));
+  EXPECT(filt.should_skip_upgrade_variant("rollcagea"));
+  EXPECT(!filt.should_skip_upgrade_variant("mirrorRa"));
+
+  // 2. Reverse-Z projection maps near -> z_ndc == 1.0, far -> z_ndc == 0.0.
+  float vp[16]{};
+  carview::build_multi_game_camera_vp({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 10.0f}, {0.0f, 1.0f, 0.0f}, 50.0f, 16.0f / 9.0f,
+                                      0.25f, 4500.0f, /*reverse_z=*/true, vp);
+  auto ndc_z = [&](float z) {
+    const float cz = vp[8] * z + vp[14];
+    const float cw = vp[11] * z + vp[15];
+    return cz / cw;
+  };
+  EXPECT(std::fabs(ndc_z(0.25f) - 1.0f) < 1e-3f);
+  EXPECT(std::fabs(ndc_z(4500.0f) - 0.0f) < 1e-3f);
+  EXPECT(ndc_z(10.0f) > ndc_z(100.0f));
+
+  // 3. Xenos channel swizzle -> hardware VkComponentMapping.
+  const auto sw = carview::xenos_swizzle_to_vk_components({1u, 0u, 4u, 5u});
+  EXPECT(sw.r == VK_COMPONENT_SWIZZLE_G);
+  EXPECT(sw.g == VK_COMPONENT_SWIZZLE_R);
+  EXPECT(sw.b == VK_COMPONENT_SWIZZLE_ZERO);
+  EXPECT(sw.a == VK_COMPONENT_SWIZZLE_ONE);
+  EXPECT(carview::is_non_identity_xenos_swizzle({1u, 0u, 4u, 5u}));
+  EXPECT(!carview::is_non_identity_xenos_swizzle({0u, 1u, 2u, 3u}));
+}
+
 }  // namespace
 
 int main() {
   test_preset_config();
   test_asset_overlap_and_audit_json();
   test_real_ui4_tree_export();
+  test_wave_b_car_filter_depth_and_swizzle();
   if (g_failures > 0) {
     std::cerr << g_failures << " test assertion(s) failed.\n";
     return 1;

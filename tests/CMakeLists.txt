@@ -879,9 +879,12 @@ if(SHIFT_BUILD_CARVIEW)
   add_executable(parity_v2_tooling_tests parity_v2_tooling_tests.cpp
     ../apps/carview/multi_game_preset_config.cpp
     ../apps/carview/multi_game_asset_audit.cpp
+    ../apps/carview/multi_game_car_filter.cpp
+    ../apps/carview/multi_game_render_depth.cpp
+    ../apps/carview/world_texture_uploader.cpp
     ../apps/carview/ui4_tree_export.cpp)
   target_include_directories(parity_v2_tooling_tests PRIVATE ../apps/carview)
-  target_link_libraries(parity_v2_tooling_tests PRIVATE carview_render carview_hud shift_core shift_ui shift_world)
+  target_link_libraries(parity_v2_tooling_tests PRIVATE carview_render carview_hud shift_core shift_ui shift_world shift_catalog)
   if(MSVC)
     target_compile_options(parity_v2_tooling_tests PRIVATE /W4)
   else()
