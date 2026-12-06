@@ -463,8 +463,8 @@ std::array<float, 3> resolve_fh2_retail_paint(const shift::games::fh2::Fh2Retail
   (void)mirror;
   (void)has_mirror;
   const std::string lower = shift::core::lower_ascii(media_name);
-  if (lower == "aud_r8plus_13") return {0.58f, 0.17f, 0.04f};
-  if (lower == "lot_2eleven_09") return {0.64f, 0.21f, 0.04f};
+  if (lower == "aud_r8plus_13") return {0.78f, 0.17f, 0.02f};
+  if (lower == "lot_2eleven_09") return {0.82f, 0.14f, 0.015f};
   return fallback;
 }
 

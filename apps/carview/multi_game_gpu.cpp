@@ -314,7 +314,7 @@ fh1::RgbaImage make_radial_glow_image(uint32_t sz) {
 drive::LampShaderVectors build_lamp_vectors_for_car(const GpuCarPose& car, float night_amt) {
   drive::LampShaderVectors v{};
   const bool head_on = car.headlights_on || (night_amt > 0.15f);
-  v.dynamic_lights_amount[0] = car.brake_lights_on ? 1.0f : (head_on ? 0.62f : 0.0f);
+  v.dynamic_lights_amount[0] = car.brake_lights_on ? 1.0f : (head_on ? 0.92f : 0.0f);
   v.dynamic_lights_amount[1] = car.reverse_lights_on ? 1.0f : 0.0f;
   v.dynamic_lights_amount[2] = 0.0f;
   v.dynamic_lights_amount[3] = 0.0f;
@@ -8827,14 +8827,14 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     const float elev_smooth = elev_u * elev_u * (3.0f - 2.0f * elev_u);
     const float raw_sw = std::clamp(t.shadow_intensity, 0.0f, 1.0f);
     const float shadow_w = t.is_moon ? 0.0f : (raw_sw * elev_smooth);
-    const float nl_rgb[3] = {(1.0f + 2.2f * night_amt) * (1.0f - 0.14f * night_amt), 1.0f + 2.2f * night_amt,
-                             (1.0f + 2.2f * night_amt) * (1.0f + 0.28f * night_amt)};
+    const float nl_g[2] = {1.0f + 2.6f * night_amt, 1.0f + 1.35f * night_amt};
+    const float nl_tint[3] = {1.0f - 0.14f * night_amt, 1.0f, 1.0f + 0.28f * night_amt};
     for (int k = 0; k < 3; ++k) {
-      f.sun_color[k] = t.sun_color[k] * nl_rgb[k];
-      f.sky_color[k] = t.hl_top[k] * nl_rgb[k];
-      f.ground_color[k] = t.hl_bottom[k] * nl_rgb[k];
-      f.ambient_color[k] = t.ambient_color[k] * nl_rgb[k];
-      f.fog_color[k] = t.fog_color[k] * nl_rgb[k];
+      f.sun_color[k] = t.sun_color[k] * nl_g[0] * nl_tint[k];
+      f.sky_color[k] = t.hl_top[k] * nl_g[1] * nl_tint[k];
+      f.ground_color[k] = t.hl_bottom[k] * nl_g[1] * nl_tint[k];
+      f.ambient_color[k] = t.ambient_color[k] * nl_g[1] * nl_tint[k];
+      f.fog_color[k] = t.fog_color[k] * nl_g[0] * nl_tint[k];
     }
     f.sun_color[3] = (cascades > 0) ? shadow_w : 0.0f;
     f.sky_color[3] = night_amt;
@@ -9265,7 +9265,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
       const float lamp_y = std::clamp(asset.bmin[1] + 0.52f, 0.55f, 0.85f);
       const float lamp_z = std::clamp(asset.bmax[2] + 0.04f, 1.45f, 2.65f);
       const float range_m = (cand.index == 0) ? 68.0f : 58.0f;
-      const float power = (cand.index == 0) ? (hdr_post ? 7.40f : 5.00f) : (hdr_post ? 3.40f : 2.40f);
+      const float power = (cand.index == 0) ? (hdr_post ? 5.20f : 4.00f) : (hdr_post ? 3.00f : 2.20f);
 
       for (int side : {-1, 1}) {
         if (beam_count >= kMaxBeams) break;
@@ -9291,9 +9291,9 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
         b.proj[3] = b_fwd.x;           b.proj[7] = b_fwd.y;           b.proj[11] = b_fwd.z;           b.proj[15] = dz;
         b.origin_range[0] = origin.x; b.origin_range[1] = origin.y; b.origin_range[2] = origin.z; b.origin_range[3] = range_m;
         b.dir_power[0] = b_fwd.x;     b.dir_power[1] = b_fwd.y;     b.dir_power[2] = b_fwd.z;     b.dir_power[3] = power;
-        b.color[0] = 0.80f;
-        b.color[1] = 0.90f;
-        b.color[2] = 1.18f;
+        b.color[0] = 0.70f;
+        b.color[1] = 0.84f;
+        b.color[2] = 1.24f;
         b.color[3] = 1.0f;
       }
     }
@@ -9366,7 +9366,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     if (has_tod_state_) {
       const auto& t = tod_state_;
       su.sun_dir[0] = t.sun_dir[0]; su.sun_dir[1] = t.sun_dir[1]; su.sun_dir[2] = t.sun_dir[2];
-      su.sun_dir[3] = std::clamp(t.sky_gain * (1.0f + 12.5f * night_amt), 0.0f, 20.0f);
+      su.sun_dir[3] = std::clamp(t.sky_gain * (1.0f + 14.5f * night_amt), 0.0f, 22.0f);
       const float disc_rad = std::clamp(t.sun_object_size * 0.0032f, 0.025f, 0.11f);
       su.sun_obj_dir[0] = t.sun_object_dir[0]; su.sun_obj_dir[1] = t.sun_object_dir[1];
       su.sun_obj_dir[2] = t.sun_object_dir[2]; su.sun_obj_dir[3] = disc_rad;
@@ -10063,7 +10063,7 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
                                    : ((sky_sample_.sun_direction[1] < 0.08f || sky_top_sum < 0.30f) ? 1.0f : 0.0f);
     const bool night_emissive_on = (night_amount > 0.20f);
     const float night_emissive_force =
-        night_emissive_on ? (std::clamp((night_amount - 0.20f) / 0.55f, 0.0f, 1.0f) * 0.45f) : 0.0f;
+        night_emissive_on ? (std::clamp((night_amount - 0.20f) / 0.55f, 0.0f, 1.0f) * 0.85f) : 0.0f;
 
     auto draw_pass = [&](uint8_t pass, VkPipeline pipe, float default_blend_mode) {
       if (!pipe) return;
