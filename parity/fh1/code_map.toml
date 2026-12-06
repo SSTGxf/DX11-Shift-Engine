@@ -1,13 +1,668 @@
-# SPVA Pillar 2 — FH1 Decompiled Retail Function -> Shift Engine Traceability Matrix
+# SPVA Pillar 2 — FH1 Executable Subsystem Behavioral Contracts & Traceability Matrix
 #
-# Every [[function]] MUST specify:
-#   - valid hex `base_addr` ("0x82......") and/or `tu_addr` ("0x82......")
-#   - an existing `engine_file` verified on disk
-#   - `status`: verified_1to1 | enhanced | partial | missing
+# Every [[contract]] defines an executable subsystem behavioral contract:
+#   - `id`: unique contract identifier
+#   - `subsystem`: FH1 subsystem domain
+#   - `engine_file`: existing engine implementation file verified on disk
+#   - `engine_symbol`: C++ / GLSL symbol machine-verified in comment-stripped `engine_file`
+#   - `ctest_target`: CTest target machine-verified in `tests/CMakeLists.txt` (and checked
+#                     against latest `LastTest.log` when present)
+#   - `status`: `verified` (1.0) | `partial` (0.5) | `missing` (0.0)
+#   - optional `base_addr` / `tu_addr`: retail XEX reference addresses
 #
-# Pillar 2 denominator in `tools/parity/scorecard.py` is derived from the full
-# retail function inventory (horizon1-recomp findings + fh1-symbols + genuinely
-# named Ghidra functions), NEVER `len(code_map.toml)`.
+# Scoring rule in `tools/parity/scorecard.py`:
+#   - `verified` earns 1.0 ONLY if `engine_file` exists, `engine_symbol` appears in
+#     comment-stripped `engine_file`, AND `ctest_target` exists in `tests/CMakeLists.txt`
+#     (and did not fail in the latest ctest log if present). Otherwise downgraded to
+#     `partial` (0.5) or `invalid` (0.0).
+#
+# Legacy [[function]] entries are retained at the bottom for metadata/backward compat.
+
+# ---- 1. Vehicle Physics / Drivetrain / Tires (7 contracts) ----
+
+[[contract]]
+id = "physics.vehicle_step"
+subsystem = "physics"
+engine_file = "libs/drive/src/vehicle.cpp"
+engine_symbol = "Vehicle::step"
+ctest_target = "physics_tests"
+status = "partial"
+base_addr = "0x82D46EF8"
+tu_addr = "0x82E08FF8"
+notes = "60 Hz / 360 Hz vehicle body step; open P3 lockstep speed/RPM parity gap against oracle maneuvers"
+
+[[contract]]
+id = "physics.tyre_curves"
+subsystem = "physics"
+engine_file = "libs/drive/src/vehicle.cpp"
+engine_symbol = "TyreCurves::blend"
+ctest_target = "drive_tests"
+status = "partial"
+base_addr = "0x82D2F348"
+tu_addr = "0x82DF1478"
+notes = "Longitudinal & lateral tyre slip curves and compound blending; pending full skidpad/drift lockstep calibration"
+
+[[contract]]
+id = "physics.disc_car_params"
+subsystem = "physics"
+engine_file = "libs/drive/src/from_physics.cpp"
+engine_symbol = "load_disc_car_physics"
+ctest_target = "drive_from_physics_vfs_test"
+status = "verified"
+notes = "Loads CarParams / gamedb drivetrain, suspension, aero, and tyre specs from retail disc & TU4"
+
+[[contract]]
+id = "physics.surface_friction"
+subsystem = "physics"
+engine_file = "libs/drive/src/surface_types.cpp"
+engine_symbol = "SurfacePhysicsTable::lookup"
+ctest_target = "drive_tests"
+status = "verified"
+notes = "Asphalt, gravel, dirt, grass, and rally surface grip & rolling resistance lookup"
+
+[[contract]]
+id = "physics.controls_deadzones"
+subsystem = "physics"
+engine_file = "libs/drive/src/controls.cpp"
+engine_symbol = "ControlDeadzones::clamp_valid"
+ctest_target = "controls_tests"
+status = "verified"
+notes = "Gamepad/wheel deadzones, steering linearity, and controller layout action mapping"
+
+[[contract]]
+id = "physics.rewind_buffer"
+subsystem = "physics"
+engine_file = "libs/drive/src/rewind.cpp"
+engine_symbol = "RewindBuffer::push_keyframe"
+ctest_target = "rewind_tests"
+status = "verified"
+notes = "Keyframe ring-buffer rewind with camera blend and state restoration"
+
+[[contract]]
+id = "physics.driving_line_and_rumble"
+subsystem = "physics"
+engine_file = "libs/drive/src/driving_line.cpp"
+engine_symbol = "BrakingTable::build"
+ctest_target = "driving_line_tests"
+status = "verified"
+notes = "Dynamic racing/braking line curvature & speed solver"
+
+[[contract]]
+id = "physics.damage_and_lamps"
+subsystem = "physics"
+engine_file = "libs/drive/src/damage.cpp"
+engine_symbol = "DamageFalloffBoxes::zone_weight"
+ctest_target = "livery_damage_tests"
+status = "verified"
+notes = "Voxel impact falloff boxes and mechanical damage channel mapping"
+
+# ---- 2. Chase / Cockpit / Cutscene Cameras (3 contracts) ----
+
+[[contract]]
+id = "camera.drive_chase_cockpit"
+subsystem = "camera"
+engine_file = "libs/drive/src/cameras.cpp"
+engine_symbol = "DriveCamera::set_car"
+ctest_target = "camera_tests"
+status = "partial"
+notes = "Five retail driving cameras (chase near/far, hood, bumper, cockpit); pending P4 chase-offset alignment with clean unmodded oracle"
+
+[[contract]]
+id = "camera.multi_game_rig"
+subsystem = "camera"
+engine_file = "apps/carview/multi_game_cameras.cpp"
+engine_symbol = "MultiGameCameraRig::set_mode"
+ctest_target = "multi_game_camera_controls_tests"
+status = "verified"
+notes = "6-camera rig mode switching, look-back, and orbit controls"
+
+[[contract]]
+id = "camera.cutscene_anark"
+subsystem = "cutscenes"
+engine_file = "libs/cutscene/src/cutscene.cpp"
+engine_symbol = "Cutscene::cam_at"
+ctest_target = "cutscene_tests"
+status = "partial"
+base_addr = "0x82649960"
+tu_addr = "0x826F2968"
+notes = "Free-roam & career cutscene camera track evaluation; pending frame-locked render parity"
+
+# ---- 3. Colorado World / Streaming / Collision (5 contracts) ----
+
+[[contract]]
+id = "world.lod_and_materials"
+subsystem = "world"
+engine_file = "libs/world/src/world.cpp"
+engine_symbol = "TrackMaterialSettings::load_xml"
+ctest_target = "world_tests"
+status = "verified"
+notes = "Colorado track cell loading, LOD suppression filter, and TrackMaterialSettings XML"
+
+[[contract]]
+id = "world.cell_streamer"
+subsystem = "world"
+engine_file = "libs/world/src/cell_streamer.cpp"
+engine_symbol = "CellGridStreamer::load_cell_impl"
+ctest_target = "native_cache_streaming_tests"
+status = "verified"
+notes = "Async Colorado cell grid streaming, native meshlet pack decoding, and BVH4 deserialization"
+
+[[contract]]
+id = "world.collision_surface"
+subsystem = "world"
+engine_file = "libs/world/src/collision.cpp"
+engine_symbol = "Collision::overlay_surface_xml"
+ctest_target = "collision_tests"
+status = "verified"
+notes = "Colorado collision mesh queries and surface physics XML overlay"
+
+[[contract]]
+id = "world.smashables"
+subsystem = "world"
+engine_file = "libs/world/src/smashables.cpp"
+engine_symbol = "SmashableWorld::prop_physics_origin"
+ctest_target = "smashables_tests"
+status = "verified"
+notes = "Breakable fences, posts, and debris RMB physics definitions"
+
+[[contract]]
+id = "world.gpu_arena_culling"
+subsystem = "world"
+engine_file = "apps/carview/world_gpu_logic.cpp"
+engine_symbol = "ArenaAllocator::allocate"
+ctest_target = "world_gpu_tests"
+status = "verified"
+notes = "GPU-driven world arena allocator, resident cell set, and draw-table culling"
+
+# ---- 4. Sky / Time of Day / VFX (3 contracts) ----
+
+[[contract]]
+id = "sky.tod_curves"
+subsystem = "sky_vfx"
+engine_file = "libs/world/src/tod.cpp"
+engine_symbol = "TodPreset::load_xml"
+ctest_target = "tod_tests"
+status = "verified"
+notes = "24-hour Colorado & Rally Time-of-Day XML scalar/vec3 curve evaluation"
+
+[[contract]]
+id = "sky.lighting_model"
+subsystem = "sky_vfx"
+engine_file = "libs/world/src/sky_lighting.cpp"
+engine_symbol = "Dynamic24hSkyModel::evaluate"
+ctest_target = "world_polish_tests"
+status = "partial"
+notes = "BakedTrackLightingModel and Dynamic24hSkyModel; pending P4 sky/ground CIELAB DeltaE00 calibration"
+
+[[contract]]
+id = "vfx.particle_library"
+subsystem = "sky_vfx"
+engine_file = "libs/world/src/vfx.cpp"
+engine_symbol = "ParticleLibrary::load"
+ctest_target = "vfx_tests"
+status = "verified"
+notes = "Particle effect definitions, tyre smoke/gravel dust, and time-of-day active gating"
+
+# ---- 5. Car Materials / Shaders / Bake (5 contracts) ----
+
+[[contract]]
+id = "render.car_bake"
+subsystem = "render_cars"
+engine_file = "libs/cars/src/bake.cpp"
+engine_symbol = "bake_textures"
+ctest_target = "visual_upgrades_tests"
+status = "verified"
+notes = "CarBin geometry, damage morph targets, and texture baking pipeline"
+
+[[contract]]
+id = "render.car_visual_setup"
+subsystem = "render_cars"
+engine_file = "libs/cars/src/visual_setup.cpp"
+engine_symbol = "CarLampDamageMask::is_lamp_broken"
+ctest_target = "cars_visual_parity_tests"
+status = "verified"
+notes = "Per-car visual upgrade parts, wheel/tyre media binding, and lamp damage masks"
+
+[[contract]]
+id = "render.car_lamps"
+subsystem = "render_cars"
+engine_file = "libs/drive/src/lamps.cpp"
+engine_symbol = "CarLampState::update"
+ctest_target = "lamps_tests"
+status = "verified"
+notes = "Headlamp ToD auto-activation, brake/reverse/turn signal lamp state evaluation"
+
+[[contract]]
+id = "render.livery_compositor"
+subsystem = "render_cars"
+engine_file = "libs/cars/src/livery_compositor.cpp"
+engine_symbol = "LiveryDocument::stamp_group"
+ctest_target = "livery_damage_tests"
+status = "verified"
+notes = "Multi-layer vinyl decal compositing, side mirroring, and group stamping"
+
+[[contract]]
+id = "render.car_shader_brdf"
+subsystem = "render_cars"
+engine_file = "apps/carview/shaders/showroom_frag.glsl"
+engine_symbol = "filmic_showroom"
+ctest_target = "rhi_shader_compat_tests"
+status = "partial"
+base_addr = "0x82435E78"
+tu_addr = "0x82465E28"
+notes = "Car paint/clearcoat/haze/filmic fragment shader; pending P4 MS-SSIM & DeltaE00 calibration against oracle"
+
+# ---- 6. Garage / PI / AutoUpgrade / Tuning (6 contracts) ----
+
+[[contract]]
+id = "garage.ownership_and_parts"
+subsystem = "garage"
+engine_file = "libs/garage/src/garage.cpp"
+engine_symbol = "Garage::owns_part"
+ctest_target = "garage_tests"
+status = "verified"
+notes = "Owned cars, selected CareerCar, purchased upgrade inventory, and slot mapping"
+
+[[contract]]
+id = "garage.pi_calculator"
+subsystem = "garage"
+engine_file = "libs/garage/src/pi_calc.cpp"
+engine_symbol = "PiConfig::finalize_segments"
+ctest_target = "pi_tuning_tests"
+status = "verified"
+notes = "Performance Index (PI) simulation segments, WOT curve, and class boundaries"
+
+[[contract]]
+id = "garage.auto_upgrade"
+subsystem = "garage"
+engine_file = "libs/garage/src/auto_upgrade.cpp"
+engine_symbol = "plan_auto_upgrade"
+ctest_target = "pi_tuning_tests"
+status = "verified"
+notes = "Target-class auto-upgrade planner with aspiration/drivetrain conversion re-keying"
+
+[[contract]]
+id = "garage.tuning_sliders"
+subsystem = "garage"
+engine_file = "libs/garage/src/tuning.cpp"
+engine_symbol = "build_tune_sliders"
+ctest_target = "pi_tuning_tests"
+status = "verified"
+notes = "Suspension, gear ratio, alignment, aero, and differential tuning sliders"
+
+[[contract]]
+id = "garage.autoshow_shop"
+subsystem = "garage"
+engine_file = "apps/carview/autoshow.cpp"
+engine_symbol = "Autoshow::open"
+ctest_target = "hub_shop_tests"
+status = "verified"
+notes = "Horizon Autoshow dealership catalog, make/model filter, and purchase flow"
+
+[[contract]]
+id = "garage.upgrade_shop"
+subsystem = "garage"
+engine_file = "apps/carview/upgrade_shop.cpp"
+engine_symbol = "UpgradeShop::open"
+ctest_target = "hub_shop_tests"
+status = "verified"
+notes = "Upgrade Shop category slots, credit discounts, and part installation"
+
+# ---- 7. Career / Wristbands / Showdowns / Showcases (6 contracts) ----
+
+[[contract]]
+id = "career.catalog_events"
+subsystem = "career"
+engine_file = "libs/race/src/career.cpp"
+engine_symbol = "CareerCatalog::find_event"
+ctest_target = "career_tests"
+status = "verified"
+notes = "Festival events, street races, star showdowns, and event restriction buckets"
+
+[[contract]]
+id = "career.first_time_flow"
+subsystem = "career"
+engine_file = "libs/race/src/first_time_career.cpp"
+engine_symbol = "FirstTimeCareer::set_event_trigger"
+ctest_target = "first_time_career_tests"
+status = "verified"
+notes = "Opening Horizon Festival first-time career stage progression"
+
+[[contract]]
+id = "career.campaign_director"
+subsystem = "career"
+engine_file = "libs/race/src/campaign_flow.cpp"
+engine_symbol = "DialogQueue::enqueue"
+ctest_target = "campaign_flow_tests"
+status = "verified"
+notes = "Festival campaign director, wristband unlock sequencing, and dialogue queue"
+
+[[contract]]
+id = "career.showcases"
+subsystem = "career"
+engine_file = "libs/race/src/showcase.cpp"
+engine_symbol = "ShowcaseOpponent::step"
+ctest_target = "progression_tests"
+status = "verified"
+notes = "Air/ground Horizon Showcase animated opponents and checkpoint clearance"
+
+[[contract]]
+id = "career.wristbands_and_rewards"
+subsystem = "career"
+engine_file = "libs/race/src/rewards.cpp"
+engine_symbol = "WristbandTables::points_for"
+ctest_target = "progression_tests"
+status = "verified"
+notes = "Wristband point thresholds, event credit payouts, and Star Showdown nemesis bonuses"
+
+[[contract]]
+id = "career.race_director_session"
+subsystem = "career"
+engine_file = "libs/race/src/race_director.cpp"
+engine_symbol = "RaceDirector::configure"
+ctest_target = "race_director_wave_d_test"
+status = "verified"
+notes = "Race starting grid, checkpoint gate detection, AI difficulty tiers, and finish order"
+
+# ---- 8. Rally Championship / Co-Driver / Splits (4 contracts) ----
+
+[[contract]]
+id = "rally.stage_tracks"
+subsystem = "rally"
+engine_file = "libs/race/src/rally.cpp"
+engine_symbol = "StageTrack::best_total"
+ctest_target = "rally_tests"
+status = "verified"
+notes = "Horizon Rally DLC stage loading, sector splits, and best-time tracking"
+
+[[contract]]
+id = "rally.championship_standings"
+subsystem = "rally"
+engine_file = "libs/race/src/rally_championship.cpp"
+engine_symbol = "RallyCatalog::find_championship"
+ctest_target = "club_rally_tests"
+status = "verified"
+tu_addr = "0x82587B40"
+notes = "4-stage cumulative Rally Championship standings, 50-driver field, and Rally Champion reward"
+
+[[contract]]
+id = "rally.codriver_pacenotes"
+subsystem = "rally"
+engine_file = "libs/race/src/rally_codriver.cpp"
+engine_symbol = "RallyPaceNoteTracker::load"
+ctest_target = "rally_tests"
+status = "verified"
+tu_addr = "0x82595B60"
+notes = "Rally co-driver pace-note gate triggers, distance modifiers, and hazard/finish chips"
+
+[[contract]]
+id = "rally.hud_split_time"
+subsystem = "rally"
+engine_file = "apps/carview/hud_screen.cpp"
+engine_symbol = "draw_hud_rally_split_time"
+ctest_target = "club_rally_tests"
+status = "verified"
+base_addr = "0x826BEC10"
+tu_addr = "0x8276ADD8"
+notes = "947_HUD RallySplitTime CPULine/PlayerLine delta and UP/DOWN/STAY indicators"
+
+# ---- 9. 1000 Club Challenges (3 contracts) ----
+
+[[contract]]
+id = "club.challenge_evaluator"
+subsystem = "1000_club"
+engine_file = "libs/freeroam/src/club.cpp"
+engine_symbol = "Challenge::format_description"
+ctest_target = "club_tests"
+status = "verified"
+tu_addr = "0x829490D8"
+notes = "All 22 condition tags, 1,145/1,145 XML challenges, reverse traps, and save_progress inheritance"
+
+[[contract]]
+id = "club.hud_overlay"
+subsystem = "1000_club"
+engine_file = "games/fh1/gameplay/club_screens.cpp"
+engine_symbol = "SceneScreen::frame"
+ctest_target = "club_rally_tests"
+status = "verified"
+tu_addr = "0x827EAC98"
+notes = "947_HUD HUDCarChallengeItem1..6, ACTIVATING/COMPLETING/FAIL BGF slides, and DisplayMode"
+
+[[contract]]
+id = "club.hub_menu"
+subsystem = "1000_club"
+engine_file = "games/fh1/gameplay/club_menu.cpp"
+engine_symbol = "ClubMenu::hub_tickets"
+ctest_target = "club_rally_tests"
+status = "verified"
+notes = "1000 Club hub menu medal counts, ticket sorting, and achievement progress"
+
+# ---- 10. Free-Roam Signs / Barns / SpeedTraps / Outposts / Skills (5 contracts) ----
+
+[[contract]]
+id = "freeroam.signs_and_barns"
+subsystem = "freeroam"
+engine_file = "libs/freeroam/src/collectibles.cpp"
+engine_symbol = "FreeRoam::set_barn_tuning"
+ctest_target = "freeroam_tests"
+status = "verified"
+base_addr = "0x828C0C80"
+tu_addr = "0x82972A38"
+notes = "Colorado upgrade discount signs (CFlyerState) and Barn Find rumours/discoveries (CBarnFindState)"
+
+[[contract]]
+id = "freeroam.speed_traps_zones"
+subsystem = "freeroam"
+engine_file = "libs/freeroam/src/speed_zones.cpp"
+engine_symbol = "SpeedActivitiesData::find_trap"
+ctest_target = "freeroam_tests"
+status = "verified"
+notes = "Speed traps (CSpeedCameraState) and average speed zones (CAverageSpeedState) gate tracking"
+
+[[contract]]
+id = "freeroam.outposts_and_pr_stunts"
+subsystem = "freeroam"
+engine_file = "libs/freeroam/src/outposts.cpp"
+engine_symbol = "OutpostCatalog::find_outpost"
+ctest_target = "outpost_tests"
+status = "verified"
+notes = "Horizon Outpost discovery and PR stunt challenge catalog"
+
+[[contract]]
+id = "freeroam.fast_travel"
+subsystem = "freeroam"
+engine_file = "libs/freeroam/src/fast_travel.cpp"
+engine_symbol = "outpost_fast_travel_cost"
+ctest_target = "outpost_tests"
+status = "verified"
+base_addr = "0x82613E28"
+notes = "Outpost and anywhere fast-travel cost and unlock rules"
+
+[[contract]]
+id = "freeroam.skills_and_sponsors"
+subsystem = "freeroam"
+engine_file = "libs/freeroam/src/skills.cpp"
+engine_symbol = "SkillsData::rank_for_points"
+ctest_target = "freeroam_challenges_tests"
+status = "verified"
+notes = "Skill chains, popularity ranks, and sponsor free-roam challenges"
+
+# ---- 11. Profile / ForzaProfile.body / SQLite Save (3 contracts) ----
+
+[[contract]]
+id = "profile.body_codec"
+subsystem = "saves"
+engine_file = "libs/profile/src/profile.cpp"
+engine_symbol = "parse_body"
+ctest_target = "save_import_tests"
+status = "partial"
+base_addr = "0x82C666D0"
+tu_addr = "0x82D272B0"
+notes = "ForzaProfile.body value-tree & tail class-record parser/serializer; pending tail byte-parity fixes on barns/missions"
+
+[[contract]]
+id = "profile.drive_save_export"
+subsystem = "saves"
+engine_file = "libs/profile/src/drive_save.cpp"
+engine_symbol = "export_forza_profile"
+ctest_target = "save_ecosystem_tests"
+status = "partial"
+notes = "Round-trip export of ForzaProfile.body + PlayerDatabase.sqlite; pending Tuning_* NULL vs -1.0 column parity"
+
+[[contract]]
+id = "profile.backups_integrity"
+subsystem = "saves"
+engine_file = "libs/profile/src/backup.cpp"
+engine_symbol = "peek_save"
+ctest_target = "save_ecosystem_tests"
+status = "verified"
+notes = "SHA-256 save integrity backups and atomic snapshot rotation"
+
+# ---- 12. Audio Engine / Exhaust / Ambience / Radio / VO (6 contracts) ----
+
+[[contract]]
+id = "audio.engine_mixer"
+subsystem = "audio"
+engine_file = "libs/audio/src/audio_engine.cpp"
+engine_symbol = "AudioEngine::init_ui_music"
+ctest_target = "audio_parity_tests"
+status = "partial"
+base_addr = "0x82BB5918"
+tu_addr = "0x82C74230"
+notes = "Main real-time audio engine mixer & bus routing; pending P6 envelope/octave/centroid parity against oracle"
+
+[[contract]]
+id = "audio.engine_sound_synth"
+subsystem = "audio"
+engine_file = "libs/audio/src/engine_sound.cpp"
+engine_symbol = "DrivetrainSpring::step"
+ctest_target = "audio_tests"
+status = "verified"
+notes = "RPM/load crossfade loops, granular exhaust pitch, and drivetrain spring oscillation"
+
+[[contract]]
+id = "audio.world_acoustics"
+subsystem = "audio"
+engine_file = "libs/audio/src/world_acoustics.cpp"
+engine_symbol = "WorldAcousticsData::load_configs"
+ctest_target = "acoustics_vo_radio_tests"
+status = "partial"
+notes = "Reverb zones and ambient acoustics; missing AMB_*.fev regional ambient bank wiring"
+
+[[contract]]
+id = "audio.mixer_snapshots"
+subsystem = "audio"
+engine_file = "libs/audio/src/snapshots.cpp"
+engine_symbol = "SnapshotMatrix::load"
+ctest_target = "audio_parity_tests"
+status = "verified"
+base_addr = "0x82BB5570"
+notes = "Multiplicative audio mixer snapshots across gameplay/pause/map/menu categories"
+
+[[contract]]
+id = "audio.radio_and_dj"
+subsystem = "audio"
+engine_file = "libs/audio/src/radio_dj.cpp"
+engine_symbol = "RadioDjWristbands::on_awarded"
+ctest_target = "radio_dj_tests"
+status = "verified"
+notes = "Horizon Pulse/Bass Arena/Rocks radio scheduling and gameplay-triggered DJ banter"
+
+[[contract]]
+id = "audio.vo_codriver_satnav"
+subsystem = "audio"
+engine_file = "libs/audio/src/vo_player.cpp"
+engine_symbol = "VoPlayer::load"
+ctest_target = "acoustics_vo_radio_tests"
+status = "verified"
+notes = "Localized DialogueScript VO, CoDriver_<LANG>.fev, Rally_VO_<LANG>.fev, and SatNav_<LANG>.fev playback"
+
+# ---- 13. UI4 Anark / HUD / Pause / Map / Menus (6 contracts) ----
+
+[[contract]]
+id = "ui.anark_scene_runtime"
+subsystem = "ui"
+engine_file = "libs/ui/src/anark_runtime.cpp"
+engine_symbol = "AnarkUiRuntime::load_scene_from_vfs"
+ctest_target = "ui_runtime_tests"
+status = "partial"
+notes = "Anark BSG/BGF scene graph & slide runtime; pending P5 masked SSIM >= 0.98 and anchor <= 2px parity"
+
+[[contract]]
+id = "ui.gpu_bridge"
+subsystem = "ui"
+engine_file = "apps/carview/ui4_gpu_bridge.cpp"
+engine_symbol = "Ui4GpuBridge::upload_rgba"
+ctest_target = "multi_game_ui4_tests"
+status = "partial"
+notes = "UI4 fontmap/vfont/texture GPU bridge; pending P5 layout & visual diff convergence"
+
+[[contract]]
+id = "ui.driving_hud"
+subsystem = "ui"
+engine_file = "apps/carview/hud.cpp"
+engine_symbol = "draw_hud"
+ctest_target = "ui_tests"
+status = "partial"
+notes = "Driving HUD tach/speedometer/minimap/radio popup; pending P5 anchor box export and SSIM parity"
+
+[[contract]]
+id = "ui.colorado_map"
+subsystem = "ui"
+engine_file = "apps/carview/map_view.cpp"
+engine_symbol = "MapView::classify_icon_role"
+ctest_target = "road_discovery_tests"
+status = "verified"
+notes = "Interactive Colorado map, road discovery overlay, icon filters, and GPS routing"
+
+[[contract]]
+id = "ui.pause_settings_page"
+subsystem = "ui"
+engine_file = "apps/carview/settings_page.cpp"
+engine_symbol = "SettingsPage::build"
+ctest_target = "settings_tests"
+status = "verified"
+notes = "Pause menu settings pages, difficulty/assists, video/audio options, and key rebinds"
+
+[[contract]]
+id = "ui.photo_mode_and_achievements"
+subsystem = "ui"
+engine_file = "apps/carview/photo_mode.cpp"
+engine_symbol = "PhotoEffects::apply_preset"
+ctest_target = "photo_mode_tests"
+status = "verified"
+notes = "Photo Mode effects presets, aperture/shutter blur, and achievement tracking"
+
+# ---- 14. Traffic / AI (3 contracts) ----
+
+[[contract]]
+id = "traffic.road_graph"
+subsystem = "traffic_ai"
+engine_file = "libs/traffic/src/roads.cpp"
+engine_symbol = "Roads::build"
+ctest_target = "traffic_tests"
+status = "verified"
+notes = "Colorado road network graph construction, nearest-road lookup, and traffic density sampling"
+
+[[contract]]
+id = "traffic.gps_solver"
+subsystem = "traffic_ai"
+engine_file = "libs/traffic/src/gps.cpp"
+engine_symbol = "GpsSolver::build"
+ctest_target = "gps_tests"
+status = "verified"
+notes = "Turn-by-turn GPS shortest-path solver with roundabout and U-turn detection"
+
+[[contract]]
+id = "traffic.population_and_ai_driver"
+subsystem = "traffic_ai"
+engine_file = "libs/drive/src/ai_driver.cpp"
+engine_symbol = "RacingLine::plan_geometry"
+ctest_target = "race_tests"
+status = "verified"
+notes = "Traffic vehicle spawning/lane-following and AI opponent racing-line corner-speed planner"
+
+# ---- Legacy [[function]] metadata (retained for backward compatibility) ----
 
 [[function]]
 subsystem = "1000_club"

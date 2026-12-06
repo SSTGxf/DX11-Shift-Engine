@@ -144,3 +144,46 @@ max_grad = "Retail typo for max_grade in one 1000 Club XML; ignored per SPEC-V4-
 
 [db_tables]
 # Tables proven unused or Xbox-Live-only (binary-checked against XEX strings_xrefs) can be listed here.
+
+[string_tables]
+# Xbox Live Marketplace, Storefront, and Xbox 360 WMV replay-upload tables (unreachable offline):
+ingamemarketplace = "Xbox Live In-Game Marketplace string table (requires Xbox Live billing; unreachable offline)"
+storefront = "Xbox Live Storefront community browser string table (requires Xbox Live LSP; unreachable offline)"
+wmv_export = "Xbox 360 WMV replay video exporter string table for Forzamotorsport.net upload (unreachable offline)"
+
+[audio_fev]
+# Individual proven-unused or offline-unreachable .fev banks can be listed here.
+
+[audio_fev_locale_families]
+# Localized VO bank families (`<prefix><LOC>.fev`) collapse when their dynamic
+# locale-resolution pattern is machine-verified in a reachable runtime source file.
+# The canonical English bank (`<prefix>EN.fev`) stays in the denominator so genuinely
+# missing core/English banks are always exposed.
+[audio_fev_locale_families.codriver]
+prefix = "CoDriver_"
+canonical_locale = "EN"
+file = "libs/audio/src/codriver_vo.cpp"
+pattern = '"CoDriver_" + lang + ".fev"'
+reason = "Dynamic locale loader in CoDriverVoPlayer loads CoDriver_<LANG>.fev across all locales"
+
+[audio_fev_locale_families.rally_vo]
+prefix = "Rally_VO_"
+canonical_locale = "EN"
+file = "libs/audio/src/vo_player.cpp"
+pattern = '"Rally_VO_" + lang + ".fev"'
+reason = "Dynamic locale loader in VoPlayer::load_rally_vo loads Rally_VO_<LANG>.fev across all locales"
+
+[audio_fev_locale_families.satnav]
+prefix = "SatNav_"
+canonical_locale = "EN"
+file = "libs/audio/src/satnav_vo.cpp"
+pattern = '"SatNav_" + lang + ".fev"'
+reason = "Dynamic locale loader in SatNavVoPlayer loads SatNav_<LANG>.fev across all locales"
+
+[audio_fev_locale_families.vo]
+prefix = "VO_"
+canonical_locale = "EN"
+file = "libs/audio/src/vo_player.cpp"
+pattern = '"VO_" + lang + "_Stream.fsb"'
+reason = "Dynamic locale loader in VoPlayer resolves VO_<LANG> banks by language code"
+

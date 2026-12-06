@@ -191,7 +191,7 @@ def compute_masked_ssim_psnr(
     }
 
 
-def compute_box_metrics(ref_boxes: Dict[str, List[float]], cand_boxes: Dict[str, List[float]]) -> Dict[str, float]:
+def compute_box_metrics(ref_boxes: Dict[str, List[float]], cand_boxes: Dict[str, List[float]]) -> Dict[str, Any]:
     """Computes per-element IoU and median / p95 pixel anchor error across named UI elements."""
     ious: List[float] = []
     errs: List[float] = []
@@ -213,10 +213,17 @@ def compute_box_metrics(ref_boxes: Dict[str, List[float]], cand_boxes: Dict[str,
         errs.append(math.hypot(rcx - ccx, rcy - ccy))
 
     if not errs:
-        return {"mean_iou": 1.0, "median_anchor_px": 0.0, "p95_anchor_px": 0.0, "missing_elements": missing}
+        return {
+            "anchor_measured": False,
+            "mean_iou": None,
+            "median_anchor_px": None,
+            "p95_anchor_px": None,
+            "missing_elements": missing,
+        }
     errs_sorted = sorted(errs)
     p95_idx = min(len(errs_sorted) - 1, int(math.ceil(0.95 * len(errs_sorted))) - 1)
     return {
+        "anchor_measured": True,
         "mean_iou": sum(ious) / len(ious),
         "median_anchor_px": statistics.median(errs_sorted),
         "p95_anchor_px": errs_sorted[p95_idx],
@@ -243,22 +250,26 @@ def write_html_report(out_html: pathlib.Path, entries: List[dict], summary: Opti
             if e.get("heatmap_b64")
             else "—"
         )
+        med_txt = f"{e['median_anchor_px']:.2f} px" if e.get("median_anchor_px") is not None else "n/a"
+        p95_txt = f"{e['p95_anchor_px']:.2f} px" if e.get("p95_anchor_px") is not None else "n/a"
         rows.append(
             f"<tr><td>{e['screen']}</td><td style='color:{color};font-weight:700'>{status}</td>"
             f"<td>{e['ssim']*100:.2f}%</td><td>{e['psnr']:.1f} dB</td>"
-            f"<td>{e.get('median_anchor_px', 0.0):.2f} px</td><td>{e.get('p95_anchor_px', 0.0):.2f} px</td>"
+            f"<td>{med_txt}</td><td>{p95_txt}</td>"
             f"<td>{img_tag}</td></tr>"
         )
     summary_html = ""
     if summary is not None:
         s_status = "PASS" if summary["passed"] else "FAIL"
         s_col = "#10b981" if summary["passed"] else "#ef4444"
+        s_med = f"{summary['median_anchor_px']:.2f} px" if summary.get("median_anchor_px") is not None else "n/a"
+        s_p95 = f"{summary['p95_anchor_px']:.2f} px" if summary.get("p95_anchor_px") is not None else "n/a"
         summary_html = (
             f"<p style='font-size:16px'>MG-2 Batch Gate: <strong style='color:{s_col}'>{s_status}</strong> | "
             f"Screens: {summary['screen_count']} | Mean SSIM: {summary['mean_ssim']*100:.3f}% "
             f"(>= {summary['gates']['mean_ssim']*100:.1f}%) | Min SSIM: {summary['min_ssim']*100:.3f}% "
             f"(>= {summary['gates']['min_screen_ssim']*100:.1f}%) | "
-            f"Median Anchor: {summary['median_anchor_px']:.2f} px (p95: {summary['p95_anchor_px']:.2f} px, "
+            f"Median Anchor: {s_med} (p95: {s_p95}, "
             f"<= {summary['gates']['max_median_anchor_px']:.1f} px)</p>"
         )
     html = (
@@ -326,44 +337,57 @@ def evaluate_batch_manifest(
                 {
                     "screen": screen,
                     "passed": False,
+                    "anchor_measured": False,
+                    "anchor_ok": False,
                     "error": f"dimension mismatch ref={rw}x{rh} cand={cw}x{ch}",
                     "ssim": 0.0,
                     "psnr": 0.0,
-                    "median_anchor_px": 999.0,
-                    "p95_anchor_px": 999.0,
+                    "mean_iou": None,
+                    "median_anchor_px": None,
+                    "p95_anchor_px": None,
                 }
             )
             ssim_list.append(0.0)
-            anchor_medians.append(999.0)
-            anchor_p95s.append(999.0)
             continue
 
         mpx = _load_png_rgb(mask_path)[2] if mask_path else None
         metrics = compute_masked_ssim_psnr(rw, rh, rpx, cpx, mpx)
-        box_m = {"mean_iou": 1.0, "median_anchor_px": 0.0, "p95_anchor_px": 0.0, "missing_elements": 0}
+        box_m: Dict[str, Any] = {
+            "anchor_measured": False,
+            "mean_iou": None,
+            "median_anchor_px": None,
+            "p95_anchor_px": None,
+            "missing_elements": 0,
+        }
         if item.get("boxes_ref") is not None and item.get("boxes_cand") is not None:
             box_m = compute_box_metrics(
                 _load_boxes_field(base_dir, item["boxes_ref"]),
                 _load_boxes_field(base_dir, item["boxes_cand"]),
             )
-        screen_pass = (
-            metrics["ssim"] >= min_screen_ssim and box_m["median_anchor_px"] <= max_anchor_px
+        anchor_ok = bool(
+            box_m["anchor_measured"]
+            and box_m["median_anchor_px"] is not None
+            and float(box_m["median_anchor_px"]) <= max_anchor_px
         )
-        entry: Dict[str, Any] = {"screen": screen, "passed": screen_pass, **metrics, **box_m}
+        screen_pass = metrics["ssim"] >= min_screen_ssim and anchor_ok
+        entry: Dict[str, Any] = {"screen": screen, "passed": screen_pass, "anchor_ok": anchor_ok, **metrics, **box_m}
         if include_heatmap:
             entry["heatmap_b64"] = base64.b64encode(build_diff_heatmap(rw, rh, rpx, cpx)).decode("ascii")
         entries.append(entry)
         ssim_list.append(metrics["ssim"])
-        anchor_medians.append(box_m["median_anchor_px"])
-        anchor_p95s.append(box_m["p95_anchor_px"])
+        if box_m["anchor_measured"] and box_m["median_anchor_px"] is not None:
+            anchor_medians.append(float(box_m["median_anchor_px"]))
+            anchor_p95s.append(float(box_m["p95_anchor_px"]))
 
     if not entries:
         return {
             "screen_count": 0,
             "mean_ssim": 0.0,
             "min_ssim": 0.0,
-            "median_anchor_px": 0.0,
-            "p95_anchor_px": 0.0,
+            "anchor_measured": False,
+            "anchor_ok": False,
+            "median_anchor_px": None,
+            "p95_anchor_px": None,
             "dim_errors": dim_errors,
             "gates": {
                 "mean_ssim": min_mean_ssim,
@@ -376,21 +400,30 @@ def evaluate_batch_manifest(
 
     mean_ssim = sum(ssim_list) / len(ssim_list)
     min_ssim = min(ssim_list)
-    med_anchor = statistics.median(anchor_medians)
-    p95_sorted = sorted(anchor_p95s)
-    p95_idx = min(len(p95_sorted) - 1, int(math.ceil(0.95 * len(p95_sorted))) - 1)
-    p95_anchor = p95_sorted[p95_idx]
+    all_anchors_measured = all(bool(e.get("anchor_measured", False)) for e in entries)
+    if anchor_medians:
+        med_anchor: Optional[float] = statistics.median(anchor_medians)
+        p95_sorted = sorted(anchor_p95s)
+        p95_idx = min(len(p95_sorted) - 1, int(math.ceil(0.95 * len(p95_sorted))) - 1)
+        p95_anchor: Optional[float] = p95_sorted[p95_idx]
+        batch_anchor_ok = all_anchors_measured and med_anchor <= max_anchor_px
+    else:
+        med_anchor = None
+        p95_anchor = None
+        batch_anchor_ok = False
 
     overall_passed = (
         dim_errors == 0
         and mean_ssim >= min_mean_ssim
         and min_ssim >= min_screen_ssim
-        and med_anchor <= max_anchor_px
+        and batch_anchor_ok
     )
     return {
         "screen_count": len(entries),
         "mean_ssim": mean_ssim,
         "min_ssim": min_ssim,
+        "anchor_measured": all_anchors_measured,
+        "anchor_ok": batch_anchor_ok,
         "median_anchor_px": med_anchor,
         "p95_anchor_px": p95_anchor,
         "dim_errors": dim_errors,
@@ -500,10 +533,22 @@ def run_self_test() -> int:
         res_fail = evaluate_batch_manifest(fail_manifest)
         assert not res_fail["passed"] and res_fail["min_ssim"] < MG2_MIN_SCREEN_SSIM_GATE, res_fail
 
+        # 5. Negative control: missing anchor boxes MUST NOT vacuously pass as 0.00px / IoU=1.0!
+        no_box_manifest = td_path / "no_boxes.json"
+        no_box_manifest.write_text(
+            json.dumps(
+                {"screens": [{"screen": "unboxed", "ref": "ref.png", "cand": "cand_ok.png", "mask": "mask.png"}]}
+            ),
+            encoding="utf-8",
+        )
+        res_nobox = evaluate_batch_manifest(no_box_manifest)
+        assert not res_nobox["anchor_measured"] and not res_nobox["anchor_ok"] and not res_nobox["passed"], res_nobox
+        assert res_nobox["median_anchor_px"] is None and res_nobox["screens"][0]["mean_iou"] is None, res_nobox
+
     print(
         f"ui-parity-diff self-test PASSED: masked_exact_ssim={m_ok['ssim']:.4f}, "
         f"shifted_ssim={m_bad['ssim']:.4f}, anchor_err={bm['median_anchor_px']:.1f}px, "
-        f"batch_pass_mean={res_pass['mean_ssim']:.4f}"
+        f"batch_pass_mean={res_pass['mean_ssim']:.4f}, no_boxes_fail={res_nobox['passed']}"
     )
     return 0
 
@@ -545,10 +590,12 @@ def main() -> int:
             }
             args.json_out.parent.mkdir(parents=True, exist_ok=True)
             args.json_out.write_text(json.dumps(clean_report, indent=2), encoding="utf-8")
+        med_s = f"{report['median_anchor_px']:.2f}px" if report.get("median_anchor_px") is not None else "n/a"
+        p95_s = f"{report['p95_anchor_px']:.2f}px" if report.get("p95_anchor_px") is not None else "n/a"
         print(
             f"[batch] {'PASS' if report['passed'] else 'FAIL'} screens={report['screen_count']} "
             f"mean_ssim={report['mean_ssim']*100:.3f}% min_ssim={report['min_ssim']*100:.3f}% "
-            f"anchor_med={report['median_anchor_px']:.2f}px anchor_p95={report['p95_anchor_px']:.2f}px"
+            f"anchor_med={med_s} anchor_p95={p95_s} anchor_ok={report['anchor_ok']}"
         )
         return 0 if report["passed"] else 1
 
@@ -562,14 +609,25 @@ def main() -> int:
         return 2
     mpx = _load_png_rgb(args.mask)[2] if args.mask else None
     metrics = compute_masked_ssim_psnr(rw, rh, rpx, cpx, mpx)
-    box_m = {"mean_iou": 1.0, "median_anchor_px": 0.0, "p95_anchor_px": 0.0, "missing_elements": 0}
+    box_m: Dict[str, Any] = {
+        "anchor_measured": False,
+        "mean_iou": None,
+        "median_anchor_px": None,
+        "p95_anchor_px": None,
+        "missing_elements": 0,
+    }
     if args.boxes_ref and args.boxes_cand:
         box_m = compute_box_metrics(
             json.loads(args.boxes_ref.read_text(encoding="utf-8")),
             json.loads(args.boxes_cand.read_text(encoding="utf-8")),
         )
-    passed = metrics["ssim"] >= args.min_ssim and box_m["median_anchor_px"] <= args.max_anchor_px
-    entry = {"screen": args.screen, "passed": passed, **metrics, **box_m}
+    anchor_ok = bool(
+        box_m["anchor_measured"]
+        and box_m["median_anchor_px"] is not None
+        and float(box_m["median_anchor_px"]) <= args.max_anchor_px
+    )
+    passed = metrics["ssim"] >= args.min_ssim and anchor_ok
+    entry = {"screen": args.screen, "passed": passed, "anchor_ok": anchor_ok, **metrics, **box_m}
     if args.html_out:
         entry["heatmap_b64"] = base64.b64encode(build_diff_heatmap(rw, rh, rpx, cpx)).decode("ascii")
         write_html_report(args.html_out, [entry])
@@ -577,9 +635,10 @@ def main() -> int:
         out_clean = {k: v for k, v in entry.items() if k != "heatmap_b64"}
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(out_clean, indent=2), encoding="utf-8")
+    med_s = f"{box_m['median_anchor_px']:.2f}px" if box_m.get("median_anchor_px") is not None else "n/a"
     print(
         f"[{args.screen}] {'PASS' if passed else 'FAIL'} ssim={metrics['ssim']*100:.2f}% "
-        f"psnr={metrics['psnr']:.1f}dB anchor_med={box_m['median_anchor_px']:.2f}px"
+        f"psnr={metrics['psnr']:.1f}dB anchor_med={med_s} anchor_ok={anchor_ok}"
     )
     return 0 if passed else 1
 

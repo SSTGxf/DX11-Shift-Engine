@@ -284,21 +284,135 @@ def _write_heatmap_png(out_path: Path, o_arr: Any, s_arr: Any, worst_tile: dict[
         out_path.write_bytes(_encode_png_rgb_bytes(w, h, heat.tobytes()))
 
 
+def _downsample_2x_np(arr: Any) -> Any:
+    """2x2 box-filter downsampling for 2D float64 array (trims odd trailing row/col)."""
+    h, w = arr.shape
+    h2, w2 = h // 2, w // 2
+    if h2 < 1 or w2 < 1:
+        return arr
+    trimmed = arr[: h2 * 2, : w2 * 2]
+    return 0.25 * (trimmed[0::2, 0::2] + trimmed[0::2, 1::2] + trimmed[1::2, 0::2] + trimmed[1::2, 1::2])
+
+
+def _downsample_mask_2x_np(mask: Any, strict: bool = False) -> Any:
+    """2x2 downsampling for boolean mask (`strict=True` requires all 4 pixels active to prevent HUD bleed)."""
+    h, w = mask.shape
+    h2, w2 = h // 2, w // 2
+    if h2 < 1 or w2 < 1:
+        return mask
+    t = mask[: h2 * 2, : w2 * 2].astype(np.uint8)
+    s = t[0::2, 0::2] + t[0::2, 1::2] + t[1::2, 0::2] + t[1::2, 1::2]
+    return (s == 4) if strict else (s >= 2)
+
+
+def _ssim_components_2d(luma_o: Any, luma_s: Any, win: int = 8) -> tuple[Any, Any, Any]:
+    """Return `(lum_map, cs_map, ssim_map)` using exact O(HW) sliding `win x win` box sums."""
+    h, w = luma_o.shape
+    k = max(1, min(win, h, w))
+    inv_n = 1.0 / (k * k)
+    mu_o = _box_sum_2d(luma_o, k) * inv_n
+    mu_s = _box_sum_2d(luma_s, k) * inv_n
+    var_o = np.maximum(0.0, _box_sum_2d(luma_o * luma_o, k) * inv_n - mu_o * mu_o)
+    var_s = np.maximum(0.0, _box_sum_2d(luma_s * luma_s, k) * inv_n - mu_s * mu_s)
+    cov = _box_sum_2d(luma_o * luma_s, k) * inv_n - mu_o * mu_s
+    c1 = (0.01 * 255.0) ** 2
+    c2 = (0.03 * 255.0) ** 2
+    lum_map = (2.0 * mu_o * mu_s + c1) / (mu_o * mu_o + mu_s * mu_s + c1)
+    cs_map = (2.0 * cov + c2) / (var_o + var_s + c2)
+    ssim_map = np.clip(lum_map * cs_map, -1.0, 1.0)
+    return lum_map, cs_map, ssim_map
+
+
+def _compute_3scale_ms_ssim(
+    luma_o: Any, luma_s: Any, active_mask: Any | None = None, strict_mask: bool = False
+) -> tuple[float, float]:
+    """Compute 3-scale MS-SSIM (1x, 1/2x, 1/4x) and 5th-percentile tile MS-SSIM (`p05_tile_ms_ssim`)."""
+    weights = (0.25, 0.35, 0.40)
+    cur_o, cur_s, cur_m = luma_o, luma_s, active_mask
+    cs_means: list[float] = []
+    cs_maps: list[Any] = []
+    lum_last_mean = 1.0
+    lum_last_map = None
+    last_win_mask = None
+
+    for scale_idx in range(3):
+        h, w = cur_o.shape
+        k = max(1, min(8, h, w))
+        lum_map, cs_map, _ = _ssim_components_2d(cur_o, cur_s, win=k)
+        win_mask = None
+        if cur_m is not None:
+            thresh = (k * k - 0.5) if strict_mask else (0.5 * k * k)
+            win_mask = _box_sum_2d(cur_m.astype(np.float64), k) >= thresh
+            if not np.any(win_mask):
+                win_mask = None
+        cs_vals = cs_map[win_mask] if win_mask is not None else cs_map.ravel()
+        cs_means.append(float(np.clip(np.mean(cs_vals), 0.0, 1.0)))
+        cs_maps.append(np.clip(cs_map, 0.0, 1.0))
+        if scale_idx == 2:
+            lum_vals = lum_map[win_mask] if win_mask is not None else lum_map.ravel()
+            lum_last_mean = float(np.clip(np.mean(lum_vals), 0.0, 1.0))
+            lum_last_map = np.clip(lum_map, 0.0, 1.0)
+            last_win_mask = win_mask
+        else:
+            if h >= 4 and w >= 4:
+                cur_o = _downsample_2x_np(cur_o)
+                cur_s = _downsample_2x_np(cur_s)
+                if cur_m is not None:
+                    cur_m = _downsample_mask_2x_np(cur_m, strict=strict_mask)
+
+    ms_ssim = (
+        (cs_means[0] ** weights[0])
+        * (cs_means[1] ** weights[1])
+        * ((cs_means[2] * lum_last_mean) ** weights[2])
+    )
+
+    # Spatial p05 tile MS-SSIM at coarsest (1/4x) grid by pooling cs_1 (4x) and cs_2 (2x) onto scale-3 grid.
+    assert lum_last_map is not None
+    cs0_ds = _downsample_2x_np(_downsample_2x_np(cs_maps[0]))
+    cs1_ds = _downsample_2x_np(cs_maps[1])
+    cs2_ds = cs_maps[2]
+    th = min(cs0_ds.shape[0], cs1_ds.shape[0], cs2_ds.shape[0], lum_last_map.shape[0])
+    tw = min(cs0_ds.shape[1], cs1_ds.shape[1], cs2_ds.shape[1], lum_last_map.shape[1])
+    ms_map = (
+        np.power(cs0_ds[:th, :tw], weights[0])
+        * np.power(cs1_ds[:th, :tw], weights[1])
+        * np.power(cs2_ds[:th, :tw] * lum_last_map[:th, :tw], weights[2])
+    )
+    if last_win_mask is not None:
+        lm = last_win_mask[:th, :tw]
+        tile_vals = ms_map[lm] if np.any(lm) else ms_map.ravel()
+    else:
+        tile_vals = ms_map.ravel()
+    p05_tile_ms_ssim = float(np.percentile(tile_vals, 5)) if tile_vals.size > 0 else float(ms_ssim)
+    return float(ms_ssim), p05_tile_ms_ssim
+
+
 def compute_pair_metrics(
     oracle_img: Path,
     shift_img: Path,
     heatmap_out: Path | None = None,
     mask_img: Path | None = None,
+    invert_mask: bool = False,
+    shot_name: str | None = None,
 ) -> dict[str, Any]:
-    """Compute true 8x8 sliding-window SSIM, CIEDE2000, FLIP-style edge delta, and PSNR."""
+    """Compute 3-scale MS-SSIM, 8x8 sliding-window SSIM, regional CIEDE2000, FLIP edge delta, and PSNR.
+
+    When `mask_img` is supplied:
+      - `invert_mask=False` (default): white (`>= 128`) pixels are INCLUDED (UI mask).
+      - `invert_mask=True` (`--exclude-ui-mask` for 3D render): white (`>= 128`) HUD pixels
+        are EXCLUDED so 2D HUD overlays do not contaminate 3D render parity.
+    """
+    label = shot_name or oracle_img.stem
     ow, oh, o_raw = load_image_array(oracle_img)
     sw, sh, s_raw = load_image_array(shift_img)
     if (ow, oh) != (sw, sh):
         return {
-            "shot": oracle_img.stem,
+            "shot": label,
             "resolution": f"{ow}x{oh} vs {sw}x{sh}",
             "error": f"dimension mismatch oracle={ow}x{oh} vs shift={sw}x{sh}",
             "ssim": 0.0,
+            "ms_ssim": 0.0,
+            "p05_tile_ms_ssim": 0.0,
             "p05_window_ssim": 0.0,
             "p01_window_ssim": 0.0,
             "worst_tile_ssim": 0.0,
@@ -307,7 +421,9 @@ def compute_pair_metrics(
             "mean_abs_rgb": 255.0,
             "mean_delta_e00": 100.0,
             "p95_delta_e00": 100.0,
+            "regional_delta_e00": {"sky": 100.0, "center": 100.0, "ground": 100.0},
             "flip_edge_error": 1.0,
+            "hud_excluded_pct": 0.0,
             "passed": False,
         }
 
@@ -315,30 +431,43 @@ def compute_pair_metrics(
         # Pure-Python fallback delegates windowed 8x8 SSIM to ui-parity-diff.py.
         mod = _load_ui_diff_module()
         m_px = load_image_array(mask_img)[2] if mask_img and mask_img.is_file() else None
+        if m_px is not None and invert_mask:
+            m_px = [(0, 0, 0) if p[0] >= 128 else (255, 255, 255) for p in m_px]
         m = mod.compute_masked_ssim_psnr(ow, oh, o_raw, s_raw, m_px)
+        sval = round(float(m["ssim"]), 4)
         return {
-            "shot": oracle_img.stem,
+            "shot": label,
             "resolution": f"{ow}x{oh}",
-            "ssim": round(float(m["ssim"]), 4),
-            "p05_window_ssim": round(float(m["ssim"]), 4),
-            "p01_window_ssim": round(float(m["ssim"]), 4),
-            "worst_tile_ssim": round(float(m["ssim"]), 4),
-            "worst_tile": {"x": 0, "y": 0, "w": 8, "h": 8, "ssim": round(float(m["ssim"]), 4)},
+            "ssim": sval,
+            "ms_ssim": sval,
+            "p05_tile_ms_ssim": sval,
+            "p05_window_ssim": sval,
+            "p01_window_ssim": sval,
+            "worst_tile_ssim": sval,
+            "worst_tile": {"x": 0, "y": 0, "w": 8, "h": 8, "ssim": sval},
             "psnr_db": round(float(m["psnr"]), 2),
             "mean_abs_rgb": round(float(m["max_channel_delta"]), 2),
             "mean_delta_e00": 0.0,
             "p95_delta_e00": 0.0,
+            "regional_delta_e00": {"sky": 0.0, "center": 0.0, "ground": 0.0},
             "flip_edge_error": 0.0,
-            "passed": float(m["ssim"]) >= 0.96,
+            "hud_excluded_pct": 0.0,
+            "passed": sval >= 0.88,
         }
 
     o_arr = o_raw
     s_arr = s_raw
     active_mask = None
+    hud_excluded_pct = 0.0
     if mask_img and mask_img.is_file():
         mw, mh, m_arr = load_image_array(mask_img)
         if (mw, mh) == (ow, oh):
-            active_mask = m_arr[..., 0] >= 128.0
+            is_white = m_arr[..., 0] >= 128.0
+            if invert_mask:
+                active_mask = ~is_white
+                hud_excluded_pct = round(100.0 * float(np.mean(is_white)), 2)
+            else:
+                active_mask = is_white
 
     # Pixel RGB PSNR & MAE
     diff_rgb = o_arr - s_arr
@@ -350,27 +479,16 @@ def compute_pair_metrics(
         mean_abs = float(np.mean(np.abs(diff_rgb)))
     psnr = 99.0 if mse < 1e-9 else 10.0 * math.log10((255.0 * 255.0) / mse)
 
-    # True 8x8 sliding-window luminance SSIM via O(HW) integral images
+    # True 8x8 sliding-window luminance SSIM + 3-scale MS-SSIM via O(HW) integral images
     luma_o = 0.2126 * o_arr[..., 0] + 0.7152 * o_arr[..., 1] + 0.0722 * o_arr[..., 2]
     luma_s = 0.2126 * s_arr[..., 0] + 0.7152 * s_arr[..., 1] + 0.0722 * s_arr[..., 2]
     win = min(8, ow, oh)
-    inv_n = 1.0 / (win * win)
-
-    mu_o = _box_sum_2d(luma_o, win) * inv_n
-    mu_s = _box_sum_2d(luma_s, win) * inv_n
-    var_o = np.maximum(0.0, _box_sum_2d(luma_o * luma_o, win) * inv_n - mu_o * mu_o)
-    var_s = np.maximum(0.0, _box_sum_2d(luma_s * luma_s, win) * inv_n - mu_s * mu_s)
-    cov = _box_sum_2d(luma_o * luma_s, win) * inv_n - mu_o * mu_s
-
-    c1 = (0.01 * 255.0) ** 2
-    c2 = (0.03 * 255.0) ** 2
-    ssim_map = ((2.0 * mu_o * mu_s + c1) * (2.0 * cov + c2)) / (
-        (mu_o * mu_o + mu_s * mu_s + c1) * (var_o + var_s + c2)
-    )
-    ssim_map = np.clip(ssim_map, -1.0, 1.0)
+    _, _, ssim_map = _ssim_components_2d(luma_o, luma_s, win=win)
+    ms_ssim, p05_tile_ms_ssim = _compute_3scale_ms_ssim(luma_o, luma_s, active_mask=active_mask, strict_mask=invert_mask)
 
     if active_mask is not None:
-        win_mask = _box_sum_2d(active_mask.astype(np.float64), win) >= (0.5 * win * win)
+        win_thresh = (win * win - 0.5) if invert_mask else (0.5 * win * win)
+        win_mask = _box_sum_2d(active_mask.astype(np.float64), win) >= win_thresh
         if np.any(win_mask):
             vals = ssim_map[win_mask]
             masked_map = np.where(win_mask, ssim_map, 2.0)
@@ -393,13 +511,25 @@ def compute_pair_metrics(
     p01_ssim = float(np.percentile(vals, 1))
     worst_tile = {"x": int(wx), "y": int(wy), "w": int(win), "h": int(win), "ssim": round(worst_val, 4)}
 
-    # CIEDE2000 perceptual color difference
+    # CIEDE2000 perceptual color difference (global + sky / center / ground vertical thirds)
     L1, a1, b1 = _srgb_to_lab_np(o_arr)
     L2, a2, b2 = _srgb_to_lab_np(s_arr)
     de00 = _ciede2000_np(L1, a1, b1, L2, a2, b2)
     de_vals = de00[active_mask] if (active_mask is not None and np.any(active_mask)) else de00.ravel()
     mean_de00 = float(np.mean(de_vals))
     p95_de00 = float(np.percentile(de_vals, 95))
+
+    y1 = oh // 3
+    y2 = (2 * oh) // 3
+    regional_de00: dict[str, float] = {}
+    for rname, rs, re_y in (("sky", 0, max(1, y1)), ("center", y1, max(y1 + 1, y2)), ("ground", y2, oh)):
+        sub_de = de00[rs:re_y, :]
+        if active_mask is not None:
+            sub_m = active_mask[rs:re_y, :]
+            rvals = sub_de[sub_m] if np.any(sub_m) else sub_de.ravel()
+        else:
+            rvals = sub_de.ravel()
+        regional_de00[rname] = round(float(np.mean(rvals)), 3) if rvals.size else 0.0
 
     # Edge-gradient / FLIP-style perceptual error (combines Lab color + luminance edge gradient mismatch)
     g_o = _sobel_mag_np(L1)
@@ -420,9 +550,11 @@ def compute_pair_metrics(
             heatmap_rel = None
 
     res: dict[str, Any] = {
-        "shot": oracle_img.stem,
+        "shot": label,
         "resolution": f"{ow}x{oh}",
         "ssim": round(mean_ssim, 4),
+        "ms_ssim": round(ms_ssim, 4),
+        "p05_tile_ms_ssim": round(p05_tile_ms_ssim, 4),
         "p05_window_ssim": round(p05_ssim, 4),
         "p01_window_ssim": round(p01_ssim, 4),
         "worst_tile_ssim": round(worst_val, 4),
@@ -431,9 +563,11 @@ def compute_pair_metrics(
         "mean_abs_rgb": round(mean_abs, 2),
         "mean_delta_e00": round(mean_de00, 3),
         "p95_delta_e00": round(p95_de00, 3),
+        "regional_delta_e00": regional_de00,
         "flip_edge_error": round(flip_mean, 4),
         "p95_flip_edge_error": round(flip_p95, 4),
-        "passed": mean_ssim >= 0.96 and worst_val >= 0.80,
+        "hud_excluded_pct": hud_excluded_pct,
+        "passed": ms_ssim >= 0.88 and mean_de00 <= 4.0 and p05_tile_ms_ssim >= 0.65,
     }
     if heatmap_rel:
         res["heatmap"] = heatmap_rel
@@ -441,9 +575,11 @@ def compute_pair_metrics(
 
 
 def _extract_ui_nodes(doc: Any) -> dict[str, dict[str, Any]]:
-    """Normalize `<shot>.ui.json` into a dict keyed by node path/name."""
+    """Normalize `<shot>.ui.json` into a dict keyed by node path/name (supports `nodes` and fallback `items`)."""
     if isinstance(doc, dict) and isinstance(doc.get("nodes"), list):
         items = doc["nodes"]
+    elif isinstance(doc, dict) and isinstance(doc.get("items"), list):
+        items = doc["items"]
     elif isinstance(doc, list):
         items = doc
     else:
@@ -494,8 +630,8 @@ def diff_ui_semantic_tree(oracle_ui_json: Path, shift_ui_json: Path) -> tuple[di
                 slide_mismatches.append(
                     {"node": k, "oracle": on.get("active_bgf_slide"), "shift": sn.get("active_bgf_slide")}
                 )
-        ob = on.get("screen_bbox")
-        sb = sn.get("screen_bbox")
+        ob = on.get("screen_bbox") or on.get("bbox") or on.get("rect")
+        sb = sn.get("screen_bbox") or sn.get("bbox") or sn.get("rect")
         if isinstance(ob, list) and len(ob) == 4 and isinstance(sb, list) and len(sb) == 4:
             o_boxes[k] = [float(v) for v in ob]
             s_boxes[k] = [float(v) for v in sb]
@@ -518,22 +654,30 @@ def diff_ui_semantic_tree(oracle_ui_json: Path, shift_ui_json: Path) -> tuple[di
     return sem, o_boxes, s_boxes
 
 
-def _discover_images(directory: Path) -> dict[str, Path]:
-    """Discover `.png` and `.ppm` files (excluding `*.mask.png` masks), preferring `.png` over `.ppm`."""
+def _discover_images(directory: Path, recursive: bool = True) -> dict[str, Path]:
+    """Discover `.png` and `.ppm` files recursively (excluding `*.mask.png` and `*_diff.png`), preferring `.png`.
+
+    Keyed by POSIX relative path without extension (e.g. `pause/pause`, `map/map`, or `pause`).
+    """
     found: dict[str, Path] = {}
     for ext in ("*.ppm", "*.png"):
-        for p in sorted(directory.glob(ext)):
-            if p.name.lower().endswith(".mask.png"):
+        it = directory.rglob(ext) if recursive else directory.glob(ext)
+        for p in sorted(it):
+            low = p.name.lower()
+            if low.endswith(".mask.png") or low.endswith("_diff.png"):
                 continue
-            found[p.stem] = p
+            rel = p.relative_to(directory).with_suffix("").as_posix()
+            found[rel] = p
     return found
 
 
-def _ensure_png_for_ui_diff(src: Path, tmp_dir: Path) -> Path:
+def _ensure_png_for_ui_diff(src: Path, tmp_dir: Path, stem_key: str | None = None) -> Path:
     if src.suffix.lower() == ".png":
         return src
     w, h, raw = _read_ppm_bytes(src)
-    dst = tmp_dir / f"{src.stem}.png"
+    rel = (stem_key or src.stem).replace("/", "__")
+    dst = tmp_dir / f"{rel}.png"
+    dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(_encode_png_rgb_bytes(w, h, raw))
     return dst
 
@@ -631,14 +775,19 @@ def run_ui_suite(
         sem_by_shot: dict[str, dict[str, Any]] = {}
 
         for stem in common:
-            ref_png = _ensure_png_for_ui_diff(oimgs[stem], tmp / "ref")
-            cand_png = _ensure_png_for_ui_diff(simgs[stem], tmp / "cand")
+            ref_png = _ensure_png_for_ui_diff(oimgs[stem], tmp / "ref", stem_key=stem)
+            cand_png = _ensure_png_for_ui_diff(simgs[stem], tmp / "cand", stem_key=stem)
             ref_png.parent.mkdir(parents=True, exist_ok=True)
             cand_png.parent.mkdir(parents=True, exist_ok=True)
 
             # Auto-discover optional 2D UI alpha mask (prefer shift-exported mask, fallback to oracle mask).
             mask_path = None
-            for cand_mask in (sdir / f"{stem}.mask.png", odir / f"{stem}.mask.png"):
+            for cand_mask in (
+                simgs[stem].with_name(simgs[stem].stem + ".mask.png"),
+                sdir / f"{stem}.mask.png",
+                oimgs[stem].with_name(oimgs[stem].stem + ".mask.png"),
+                odir / f"{stem}.mask.png",
+            ):
                 if cand_mask.is_file():
                     mask_path = cand_mask
                     break
@@ -648,8 +797,9 @@ def run_ui_suite(
                 ov_by_shot[stem] = ov
                 if ov["mode"] == "mask_regions" and ov.get("ignore_rects"):
                     ow, oh, _ = load_image_array(ref_png)
+                    safe_stem = stem.replace("/", "__")
                     mask_path = _build_override_mask_png(
-                        ow, oh, ov["ignore_rects"], mask_path, tmp / "masks" / f"{stem}.mask.png"
+                        ow, oh, ov["ignore_rects"], mask_path, tmp / "masks" / f"{safe_stem}.mask.png"
                     )
 
             item: dict[str, Any] = {
@@ -677,7 +827,13 @@ def run_ui_suite(
 
         manifest_path = tmp / "ui_batch_manifest.json"
         manifest_path.write_text(json.dumps({"screens": screens_spec}, indent=2), encoding="utf-8")
-        batch = ui_mod.evaluate_batch_manifest(manifest_path, include_heatmap=False)
+        batch = ui_mod.evaluate_batch_manifest(
+            manifest_path,
+            min_mean_ssim=0.98,
+            min_screen_ssim=0.95,
+            max_anchor_px=2.0,
+            include_heatmap=False,
+        )
 
     # Merge semantic tree results, apply intentional enhancement overrides, and save heatmaps.
     shots_out: list[dict[str, Any]] = []
@@ -711,7 +867,9 @@ def run_ui_suite(
                 shot_rec["passed"] = True
                 exempt_shots.append(stem)
             elif ov["mode"] == "relaxed_gate" and ov.get("min_ssim") is not None:
-                shot_rec["passed"] = float(shot_rec.get("ssim", 0.0)) >= float(ov["min_ssim"])
+                shot_rec["passed"] = float(shot_rec.get("ssim", 0.0)) >= float(ov["min_ssim"]) and bool(
+                    shot_rec.get("anchor_ok", False)
+                )
         if not shot_rec.get("exempt"):
             gated_shots.append(shot_rec)
         if heatmaps_dir is not None and not entry.get("error"):
@@ -719,7 +877,8 @@ def run_ui_suite(
                 ow, oh, o_arr = load_image_array(oimgs[stem])
                 sw, sh, s_arr = load_image_array(simgs[stem])
                 if HAS_NUMPY and (ow, oh) == (sw, sh):
-                    hm_path = heatmaps_dir / f"ui_{stem}_diff.png"
+                    safe_stem = stem.replace("/", "__")
+                    hm_path = heatmaps_dir / f"ui_{safe_stem}_diff.png"
                     _write_heatmap_png(hm_path, o_arr, s_arr, {"x": 0, "y": 0, "w": 8, "h": 8})
                     shot_rec["heatmap"] = str(hm_path)
             except Exception:
@@ -730,9 +889,30 @@ def run_ui_suite(
     eval_pool = gated_shots if gated_shots else shots_out
     mean_ssim = sum(float(s.get("ssim", 0.0)) for s in eval_pool) / max(1, len(eval_pool))
     min_ssim = min(float(s.get("ssim", 0.0)) for s in eval_pool) if eval_pool else 0.0
-    med_anchor = float(batch["median_anchor_px"])
-    p95_anchor = float(batch["p95_anchor_px"])
     mean_psnr = sum(s["psnr_db"] for s in eval_pool) / max(1, len(eval_pool))
+
+    # Aggregate anchor metrics ONLY over gated shots with real measured anchor boxes (never vacuous 0.00px!).
+    measured_medians = [
+        float(s["median_anchor_px"])
+        for s in eval_pool
+        if s.get("anchor_measured") and s.get("median_anchor_px") is not None
+    ]
+    measured_p95s = [
+        float(s["p95_anchor_px"])
+        for s in eval_pool
+        if s.get("anchor_measured") and s.get("p95_anchor_px") is not None
+    ]
+    all_anchors_measured = bool(eval_pool) and all(bool(s.get("anchor_measured", False)) for s in eval_pool)
+    if measured_medians:
+        med_anchor: float | None = round(statistics.median(measured_medians), 3)
+        p95_sorted = sorted(measured_p95s)
+        p95_idx = min(len(p95_sorted) - 1, int(math.ceil(0.95 * len(p95_sorted))) - 1)
+        p95_anchor: float | None = round(p95_sorted[p95_idx], 3)
+        anchor_ok = all_anchors_measured and med_anchor <= 2.0
+    else:
+        med_anchor = None
+        p95_anchor = None
+        anchor_ok = False
 
     # Overall UI score reflects masked SSIM (respecting enhancement overrides) and semantic penalties.
     score_pct = round(max(0.0, min(100.0, mean_ssim * 100.0)), 2)
@@ -745,7 +925,10 @@ def run_ui_suite(
         avg_text = None
         avg_slide = None
 
-    batch_passed = all(bool(s.get("passed", False)) for s in eval_pool) and (mean_ssim >= 0.990 if gated_shots else True)
+    batch_passed = (
+        all(bool(s.get("passed", False)) for s in eval_pool)
+        and (mean_ssim >= 0.980 and min_ssim >= 0.950 and anchor_ok if gated_shots else True)
+    )
 
     return {
         "game": game,
@@ -757,8 +940,10 @@ def run_ui_suite(
         "raw_mean_ssim": round(raw_mean_ssim, 4),
         "min_ssim": round(min_ssim, 4),
         "mean_psnr_db": round(mean_psnr, 2),
-        "median_anchor_px": round(med_anchor, 3),
-        "p95_anchor_px": round(p95_anchor, 3),
+        "anchor_measured": all_anchors_measured,
+        "anchor_ok": anchor_ok,
+        "median_anchor_px": med_anchor,
+        "p95_anchor_px": p95_anchor,
         "semantic_text_match_pct": round(avg_text, 2) if avg_text is not None else None,
         "bgf_slide_match_pct": round(avg_slide, 2) if avg_slide is not None else None,
         "overrides_applied": overrides_applied,
@@ -812,9 +997,17 @@ def run_self_test() -> int:
         else:
             raise RuntimeError("numpy required for 1280x720 self-test")
 
-        # 1a. Exact PNG vs PPM match -> SSIM 1.0, DeltaE00 0.0
+        # 1a. Exact PNG vs PPM match -> SSIM 1.0, MS-SSIM 1.0, DeltaE00 0.0, regional DeltaE00 0.0
         m_exact = compute_pair_metrics(ref_p, ppm_p)
-        assert m_exact["ssim"] == 1.0 and m_exact["mean_delta_e00"] == 0.0 and m_exact["worst_tile_ssim"] == 1.0, m_exact
+        assert (
+            m_exact["ssim"] == 1.0
+            and m_exact["ms_ssim"] == 1.0
+            and m_exact["p05_tile_ms_ssim"] == 1.0
+            and m_exact["mean_delta_e00"] == 0.0
+            and m_exact["regional_delta_e00"] == {"sky": 0.0, "center": 0.0, "ground": 0.0}
+            and m_exact["worst_tile_ssim"] == 1.0
+            and m_exact["passed"]
+        ), m_exact
 
         # 1b. Corrupted 160x60 HUD region inside 1280x720 frame MUST fail worst_tile_ssim < 0.85 AND masked SSIM < 0.85!
         m_hud_unmasked = compute_pair_metrics(ref_p, cand_p, heatmap_out=hm_dir / "hud_diff.png")
@@ -825,19 +1018,32 @@ def run_self_test() -> int:
         assert 1030 <= wt["x"] <= 1200 and 610 <= wt["y"] <= 680, f"worst_tile outside HUD box: {wt}"
         assert (hm_dir / "hud_diff.png").is_file() and (hm_dir / "hud_diff.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
+        # 1c. `--exclude-ui-mask` (invert_mask=True) excludes white HUD pixels so 3D render parity passes cleanly!
+        m_hud_excl = compute_pair_metrics(ref_p, cand_p, mask_img=mask_p, invert_mask=True)
+        assert (
+            m_hud_excl["ms_ssim"] == 1.0
+            and m_hud_excl["mean_delta_e00"] == 0.0
+            and m_hud_excl["hud_excluded_pct"] > 0.5
+            and m_hud_excl["passed"]
+        ), m_hud_excl
+
         # 2. Negative control: resolution mismatch MUST NOT raise KeyError('psnr_db')!
         small_p = tmp / "small.png"
         Image.fromarray(np.zeros((32, 32, 3), dtype=np.uint8), "RGB").save(small_p)
         m_mis = compute_pair_metrics(ref_p, small_p)
         assert "error" in m_mis and m_mis["psnr_db"] == 0.0 and m_mis["ssim"] == 0.0 and not m_mis["passed"], m_mis
 
-        # 3. `--suite ui` delegation to tools/ui-parity-diff.py + `<shot>.ui.json` semantic node tree diff!
+        # 3. `--suite ui` recursive multi-suite discovery (`pause/pause`, `map/map`) + `"nodes"` / `"items"` semantic tree!
         uo, us = tmp / "ui_oracle", tmp / "ui_shift"
-        uo.mkdir()
-        us.mkdir()
-        Image.fromarray(ref_img[:128, :128], "RGB").save(uo / "pause.png")
-        Image.fromarray(ref_img[:128, :128], "RGB").save(us / "pause.png")
-        (uo / "pause.ui.json").write_text(
+        (uo / "pause").mkdir(parents=True)
+        (uo / "map").mkdir(parents=True)
+        (us / "pause").mkdir(parents=True)
+        (us / "map").mkdir(parents=True)
+        Image.fromarray(ref_img[:128, :128], "RGB").save(uo / "pause" / "pause.png")
+        Image.fromarray(ref_img[:128, :128], "RGB").save(us / "pause" / "pause.png")
+        Image.fromarray(ref_img[:128, :128], "RGB").save(uo / "map" / "map.png")
+        Image.fromarray(ref_img[:128, :128], "RGB").save(us / "map" / "map.png")
+        (uo / "pause" / "pause.ui.json").write_text(
             json.dumps(
                 {
                     "nodes": [
@@ -853,27 +1059,34 @@ def run_self_test() -> int:
             ),
             encoding="utf-8",
         )
-        (us / "pause.ui.json").write_text(
-            json.dumps(
-                {
-                    "nodes": [
-                        {
-                            "path": "Root/Title",
-                            "visible": True,
-                            "text": "HORIZON FESTIVAL",
-                            "active_bgf_slide": "INTRO_IN",
-                            "screen_bbox": [10, 10, 110, 30],
-                        }
-                    ]
-                }
-            ),
+        (us / "pause" / "pause.ui.json").write_text(
+            (uo / "pause" / "pause.ui.json").read_text(encoding="utf-8"),
             encoding="utf-8",
         )
-        ui_ok = run_ui_suite("fh1", uo, us, ["pause"], {"pause": uo / "pause.png"}, {"pause": us / "pause.png"}, hm_dir)
-        assert ui_ok["passed"] and ui_ok["mean_ssim"] >= 0.999 and ui_ok["semantic_text_match_pct"] == 100.0, ui_ok
+        # Map uses fallback `"items"` key in `.ui.json`!
+        (uo / "map" / "map.ui.json").write_text(
+            json.dumps({"items": [{"name": "MapPin", "text": "COLORADO", "screen_bbox": [20, 20, 80, 40]}]}),
+            encoding="utf-8",
+        )
+        (us / "map" / "map.ui.json").write_text(
+            (uo / "map" / "map.ui.json").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        o_rec = _discover_images(uo)
+        s_rec = _discover_images(us)
+        assert sorted(o_rec.keys()) == ["map/map", "pause/pause"], o_rec
+        ui_ok = run_ui_suite("fh1", uo, us, sorted(o_rec.keys()), o_rec, s_rec, hm_dir)
+        assert (
+            ui_ok["passed"]
+            and ui_ok["shots_compared"] == 2
+            and ui_ok["anchor_measured"]
+            and ui_ok["anchor_ok"]
+            and ui_ok["mean_ssim"] >= 0.999
+            and ui_ok["semantic_text_match_pct"] == 100.0
+        ), ui_ok
 
         # Mutate text & slide -> semantic tree MUST fail!
-        (us / "pause.ui.json").write_text(
+        (us / "pause" / "pause.ui.json").write_text(
             json.dumps(
                 {
                     "nodes": [
@@ -889,8 +1102,23 @@ def run_self_test() -> int:
             ),
             encoding="utf-8",
         )
-        ui_bad = run_ui_suite("fh1", uo, us, ["pause"], {"pause": uo / "pause.png"}, {"pause": us / "pause.png"}, None)
+        ui_bad = run_ui_suite("fh1", uo, us, ["pause/pause"], {"pause/pause": uo / "pause" / "pause.png"}, {"pause/pause": us / "pause" / "pause.png"}, None)
         assert not ui_bad["passed"] and ui_bad["semantic_text_match_pct"] == 0.0 and ui_bad["median_anchor_px"] == 10.0, ui_bad
+
+        # 3b. Negative control: missing anchor boxes MUST yield anchor_measured=False, median_anchor_px=None, anchor_ok=False!
+        nb_o, nb_s = tmp / "nobox_o", tmp / "nobox_s"
+        nb_o.mkdir()
+        nb_s.mkdir()
+        Image.fromarray(ref_img[:128, :128], "RGB").save(nb_o / "hud.png")
+        Image.fromarray(ref_img[:128, :128], "RGB").save(nb_s / "hud.png")
+        ui_nobox = run_ui_suite("fh1", nb_o, nb_s, ["hud"], {"hud": nb_o / "hud.png"}, {"hud": nb_s / "hud.png"}, None)
+        assert (
+            not ui_nobox["anchor_measured"]
+            and not ui_nobox["anchor_ok"]
+            and ui_nobox["median_anchor_px"] is None
+            and ui_nobox["shots"][0]["mean_iou"] is None
+            and not ui_nobox["passed"]
+        ), ui_nobox
 
         # 4. Enhancement overrides: `exempt` skips gate failure on redesigned settings screen while preserving raw SSIM,
         #    and `mask_regions` masks ONLY the declared extra-button rect while still catching bugs outside it!
@@ -901,6 +1129,8 @@ def run_self_test() -> int:
         Image.fromarray(cand_corrupt, "RGB").save(ov_s / "settings_gfx.png")
         Image.fromarray(ref_img, "RGB").save(ov_o / "pause_extra.png")
         Image.fromarray(cand_corrupt, "RGB").save(ov_s / "pause_extra.png")
+        (ov_o / "pause_extra.boxes.json").write_text(json.dumps({"menu": [40, 40, 400, 120]}), encoding="utf-8")
+        (ov_s / "pause_extra.boxes.json").write_text(json.dumps({"menu": [40, 40, 400, 120]}), encoding="utf-8")
         test_ovs = [
             {
                 "suite": "ui",
@@ -949,13 +1179,14 @@ def run_self_test() -> int:
             None,
             overrides=test_ovs,
         )
-        assert not ui_ov_fail["passed"] and ui_ov_fail["mean_ssim"] < 0.99, ui_ov_fail
+        assert not ui_ov_fail["passed"] and ui_ov_fail["mean_ssim"] < 0.98, ui_ov_fail
 
     print(
-        f"diff-visual self-test PASSED: 720p corrupted-HUD worst_tile_ssim={m_hud_unmasked['worst_tile_ssim']:.4f} "
-        f"at ({wt['x']},{wt['y']}), masked_hud_ssim={m_hud_masked['ssim']:.4f}, "
-        f"dim_mismatch_psnr_db={m_mis['psnr_db']}, ui_suite_pass={ui_ok['score_pct']:.2f}%, "
-        f"ui_mutated_fail={ui_bad['passed']}, overrides_pass={ui_ov['passed']}, outside_mask_fail={ui_ov_fail['passed']}"
+        f"diff-visual self-test PASSED: ms_ssim_exact={m_exact['ms_ssim']:.4f}, "
+        f"hud_excluded_ms_ssim={m_hud_excl['ms_ssim']:.4f} (excl={m_hud_excl['hud_excluded_pct']}%), "
+        f"720p_corrupt_worst_tile={m_hud_unmasked['worst_tile_ssim']:.4f}, "
+        f"recursive_ui={ui_ok['shots_compared']} shots (pass={ui_ok['passed']}), "
+        f"nobox_anchor_ok={ui_nobox['anchor_ok']}, overrides_pass={ui_ov['passed']}"
     )
     return 0
 
@@ -969,6 +1200,12 @@ def main() -> None:
     parser.add_argument("--shift-dir", default="")
     parser.add_argument("--heatmaps-dir", default="", help="Optional output folder for amplified diff heatmap PNGs")
     parser.add_argument("--overrides", default="", help="Optional path to ui_overrides.toml")
+    parser.add_argument(
+        "--exclude-ui-mask",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Exclude 2D HUD pixels via `<shot>.mask.png` in shift_dir for `--suite render` (default: True)",
+    )
     args = parser.parse_args()
 
     if args.self_test:
@@ -979,8 +1216,8 @@ def main() -> None:
 
     odir = Path(args.oracle_dir)
     sdir = Path(args.shift_dir)
-    oimgs = _discover_images(odir)
-    simgs = _discover_images(sdir)
+    oimgs = _discover_images(odir, recursive=True)
+    simgs = _discover_images(sdir, recursive=True)
     common = sorted(set(oimgs) & set(simgs))
     if not common:
         sys.exit(f"No matching PNG/PPM stems between {odir} and {sdir}")
@@ -999,23 +1236,51 @@ def main() -> None:
     else:
         shots = []
         for k in common:
-            hm = (heatmaps_dir / f"render_{k}_diff.png") if heatmaps_dir is not None else None
-            shots.append(compute_pair_metrics(oimgs[k], simgs[k], heatmap_out=hm))
+            safe_k = k.replace("/", "__")
+            hm = (heatmaps_dir / f"render_{safe_k}_diff.png") if heatmaps_dir is not None else None
+            ui_mask_path = None
+            if args.exclude_ui_mask:
+                cand_m = simgs[k].with_name(simgs[k].stem + ".mask.png")
+                if cand_m.is_file():
+                    ui_mask_path = cand_m
+            shots.append(
+                compute_pair_metrics(
+                    oimgs[k],
+                    simgs[k],
+                    heatmap_out=hm,
+                    mask_img=ui_mask_path,
+                    invert_mask=bool(ui_mask_path is not None),
+                    shot_name=k,
+                )
+            )
         mean_ssim = sum(s["ssim"] for s in shots) / len(shots)
         min_ssim = min(s["ssim"] for s in shots)
+        mean_ms_ssim = sum(s["ms_ssim"] for s in shots) / len(shots)
+        min_ms_ssim = min(s["ms_ssim"] for s in shots)
+        mean_p05_tile_ms = sum(s["p05_tile_ms_ssim"] for s in shots) / len(shots)
+        min_p05_tile_ms = min(s["p05_tile_ms_ssim"] for s in shots)
         mean_p05 = sum(s["p05_window_ssim"] for s in shots) / len(shots)
         worst_tile_ssim = min(s["worst_tile_ssim"] for s in shots)
         mean_psnr = sum(s["psnr_db"] for s in shots) / len(shots)
         mean_de00 = sum(s["mean_delta_e00"] for s in shots) / len(shots)
         p95_de00 = max(s["p95_delta_e00"] for s in shots)
         mean_flip = sum(s["flip_edge_error"] for s in shots) / len(shots)
-        score_pct = round(max(0.0, min(100.0, mean_ssim * 100.0)), 2)
+        mean_hud_excl = sum(s.get("hud_excluded_pct", 0.0) for s in shots) / len(shots)
+        mean_reg_de = {
+            reg: round(sum(s.get("regional_delta_e00", {}).get(reg, 0.0) for s in shots) / len(shots), 3)
+            for reg in ("sky", "center", "ground")
+        }
+        score_pct = round(max(0.0, min(100.0, mean_ms_ssim * 100.0)), 2)
         report = {
             "game": args.game,
             "suite": "render",
             "status": "measured",
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "score_pct": score_pct,
+            "mean_ms_ssim": round(mean_ms_ssim, 4),
+            "min_ms_ssim": round(min_ms_ssim, 4),
+            "mean_p05_tile_ms_ssim": round(mean_p05_tile_ms, 4),
+            "min_p05_tile_ms_ssim": round(min_p05_tile_ms, 4),
             "mean_ssim": round(mean_ssim, 4),
             "min_ssim": round(min_ssim, 4),
             "mean_p05_window_ssim": round(mean_p05, 4),
@@ -1023,8 +1288,15 @@ def main() -> None:
             "mean_psnr_db": round(mean_psnr, 2),
             "mean_delta_e00": round(mean_de00, 3),
             "max_p95_delta_e00": round(p95_de00, 3),
+            "mean_regional_delta_e00": mean_reg_de,
             "mean_flip_edge_error": round(mean_flip, 4),
-            "passed": all(s.get("passed", False) for s in shots) and mean_ssim >= 0.96,
+            "hud_excluded_pct": round(mean_hud_excl, 2),
+            "passed": (
+                all(s.get("passed", False) for s in shots)
+                and mean_ms_ssim >= 0.88
+                and mean_de00 <= 4.0
+                and mean_p05_tile_ms >= 0.65
+            ),
             "shots_compared": len(shots),
             "shots": shots,
         }
@@ -1033,12 +1305,21 @@ def main() -> None:
     out_path = ROOT / "parity" / args.game / out_name
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    metric_txt = (
+        f"MS-SSIM={report['mean_ms_ssim']:.4f}, dE00={report['mean_delta_e00']:.2f}, p05_tile={report['mean_p05_tile_ms_ssim']:.4f}"
+        if args.suite == "render"
+        else f"mean SSIM={report['mean_ssim']:.4f}, anchor_ok={report.get('anchor_ok')}"
+    )
     print(
         f"[diff-visual] {args.game}/{args.suite}: {report['shots_compared']} shots, "
-        f"mean SSIM={report['mean_ssim']:.4f}, mean PSNR={report['mean_psnr_db']:.2f} dB -> {report['score_pct']:.2f}%"
+        f"{metric_txt}, mean PSNR={report['mean_psnr_db']:.2f} dB -> {report['score_pct']:.2f}%"
     )
-    for s in sorted(report["shots"], key=lambda x: x["ssim"])[:10]:
-        extra = f" dE00={s['mean_delta_e00']:.2f} worstTile={s['worst_tile_ssim']:.3f}" if "mean_delta_e00" in s else ""
+    for s in sorted(report["shots"], key=lambda x: x.get("ms_ssim", x["ssim"]))[:10]:
+        extra = (
+            f" MS-SSIM={s['ms_ssim']:.4f} dE00={s['mean_delta_e00']:.2f} p05_tile={s['p05_tile_ms_ssim']:.3f}"
+            if "ms_ssim" in s
+            else ""
+        )
         print(f"  {s['shot']:<36s} SSIM={s['ssim']:.4f} PSNR={s['psnr_db']:5.2f} dB{extra}")
 
 

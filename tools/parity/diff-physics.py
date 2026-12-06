@@ -127,10 +127,16 @@ def _normalize_record(r: dict[str, Any], default_hz: float = 60.0) -> dict[str, 
     elif all(k in r and r[k] is not None for k in ("vx", "vy", "vz")):
         vel = (float(r["vx"]), float(r["vy"]), float(r["vz"]))
 
-    # Speed (m/s)
+    # Speed (m/s) & optional signed forward_speed_mps
+    forward_speed_mps: float | None = None
+    if "forward_speed_mps" in r and r["forward_speed_mps"] is not None:
+        forward_speed_mps = float(r["forward_speed_mps"])
+
     speed_mps: float | None = None
     if "speed_mps" in r and r["speed_mps"] is not None:
         speed_mps = float(r["speed_mps"])
+    elif forward_speed_mps is not None:
+        speed_mps = forward_speed_mps
     elif "speed_kmh" in r and r["speed_kmh"] is not None:
         speed_mps = float(r["speed_kmh"]) / 3.6
     elif "speed_mph" in r and r["speed_mph"] is not None:
@@ -165,6 +171,7 @@ def _normalize_record(r: dict[str, Any], default_hz: float = 60.0) -> dict[str, 
         "pos": pos,
         "vel": vel,
         "speed_mps": speed_mps,
+        "forward_speed_mps": forward_speed_mps,
         "yaw_deg": yaw_deg,
         "rpm": rpm,
         "gear": gear,
@@ -176,7 +183,7 @@ def _normalize_record(r: dict[str, Any], default_hz: float = 60.0) -> dict[str, 
 
 def _load_physics_oracle_bin(path: Path) -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = []
-    t = 0.0
+    t: float | None = None
     with path.open("rb") as stream:
         while True:
             head = stream.read(_PO_HEADER.size)
@@ -190,17 +197,26 @@ def _load_physics_oracle_bin(path: Path) -> list[dict[str, Any]]:
                 break
             if kind != 0 or window != 0:
                 continue
+            if t is None:
+                t = float(_frame) / 60.0 if _frame > 0 else 0.0
             pos = struct.unpack_from(">fff", blob, _PO_POSITION)
             vel = struct.unpack_from(">fff", blob, _PO_VELOCITY)
             fwd = struct.unpack_from(">fff", blob, _PO_ROWS[2])
             raw_gear = blob[_PO_DYN + 2240]
             gear = -1 if raw_gear == 0 else (0 if raw_gear >= 9 else int(raw_gear))
+            fwd_norm = math.sqrt(fwd[0] ** 2 + fwd[1] ** 2 + fwd[2] ** 2)
+            fwd_spd = (
+                (vel[0] * fwd[0] + vel[1] * fwd[1] + vel[2] * fwd[2]) / fwd_norm
+                if fwd_norm > 1e-6
+                else struct.unpack_from(">f", blob, _PO_DYN + 3128)[0]
+            )
             steps.append(
                 {
                     "t_s": t,
                     "pos": pos,
                     "vel": vel,
                     "speed_mps": struct.unpack_from(">f", blob, _PO_DYN + 3128)[0],
+                    "forward_speed_mps": fwd_spd,
                     "yaw_deg": math.degrees(math.atan2(fwd[0], fwd[2])),
                     "rpm": struct.unpack_from(">f", blob, _PO_DYN + 324)[0] * 60.0 / (2.0 * math.pi),
                     "gear": gear,
@@ -321,21 +337,68 @@ def _interp_sample(rows: list[dict[str, Any]], times: list[float], t: float) -> 
         else None
     )
     spd = a["speed_mps"] + (b["speed_mps"] - a["speed_mps"]) * u
+    fwd_spd = None
+    if a.get("forward_speed_mps") is not None and b.get("forward_speed_mps") is not None:
+        fwd_spd = a["forward_speed_mps"] + (b["forward_speed_mps"] - a["forward_speed_mps"]) * u
     yaw = None
     if a["yaw_deg"] is not None and b["yaw_deg"] is not None:
         yaw = _lerp_angle_deg(a["yaw_deg"], b["yaw_deg"], u)
     rpm = None
     if a["rpm"] is not None and b["rpm"] is not None:
         rpm = a["rpm"] + (b["rpm"] - a["rpm"]) * u
+    gas = None
+    if a.get("gas") is not None and b.get("gas") is not None:
+        gas = a["gas"] + (b["gas"] - a["gas"]) * u
+    brake = None
+    if a.get("brake") is not None and b.get("brake") is not None:
+        brake = a["brake"] + (b["brake"] - a["brake"]) * u
     near = a if u < 0.5 else b
     return {
         "t_s": t,
         "pos": pos,
         "speed_mps": spd,
+        "forward_speed_mps": fwd_spd,
         "yaw_deg": yaw,
         "rpm": rpm,
         "gear": near["gear"],
+        "gas": gas,
+        "brake": brake,
     }
+
+
+def _is_active_sample(r: dict[str, Any]) -> bool:
+    spd = r.get("speed_mps")
+    if spd is not None and abs(float(spd)) > 0.2:
+        return True
+    gas = r.get("gas")
+    if gas is not None and float(gas) > 0.05:
+        return True
+    brake = r.get("brake")
+    if brake is not None and float(brake) > 0.05:
+        return True
+    return False
+
+
+def _select_speed_compare_mode(
+    grid_o: list[dict[str, Any]], grid_s: list[dict[str, Any]]
+) -> tuple[str, bool]:
+    """Choose 'signed' vs 'magnitude' speed comparison, returning (mode, use_forward_speed)."""
+    o_has_fwd = all(r.get("forward_speed_mps") is not None for r in grid_o)
+    s_has_fwd = all(r.get("forward_speed_mps") is not None for r in grid_s)
+    if o_has_fwd and s_has_fwd:
+        return "signed", True
+
+    o_has_neg = any(r["speed_mps"] < -0.05 for r in grid_o)
+    if o_has_neg:
+        return "signed", False
+
+    # Oracle has no negative speed values (e.g. unsigned scalar magnitude from fh1.physics_trace).
+    o_reverse_pos = any(r.get("gear") is not None and r["gear"] < 0 and r["speed_mps"] > 0.1 for r in grid_o)
+    s_has_neg = any(r["speed_mps"] < -0.05 for r in grid_s)
+    if o_reverse_pos or s_has_neg:
+        return "magnitude", False
+
+    return "signed", False
 
 
 def compare_traces(
@@ -346,6 +409,7 @@ def compare_traces(
     min_overlap_s: float = 1.0,
     window_s: float = 2.0,
     allow_no_pos: bool = False,
+    trim_idle: bool = True,
 ) -> dict[str, Any]:
     """Align oracle & shift telemetry on simulated time `t_s >= 0.0` and compute full + 2s-window metrics."""
     orows = load_telemetry(oracle_path, label="oracle", default_hz=hz, allow_no_pos=allow_no_pos)
@@ -356,18 +420,44 @@ def compare_traces(
 
     otimes = [r["t_s"] for r in orows]
     stimes = [r["t_s"] for r in srows]
-    t_start = max(otimes[0], stimes[0])
+    t_start_raw = max(otimes[0], stimes[0])
     t_end = min(otimes[-1], stimes[-1])
-    overlap_s = t_end - t_start
-    if overlap_s < min_overlap_s:
+    overlap_raw_s = t_end - t_start_raw
+    if overlap_raw_s < min_overlap_s:
         raise PhysicsValidationError(
-            f"Overlapping simulated duration {overlap_s:.3f}s < required {min_overlap_s:.3f}s "
+            f"Overlapping simulated duration {overlap_raw_s:.3f}s < required {min_overlap_s:.3f}s "
             f"(oracle=[{otimes[0]:.3f}, {otimes[-1]:.3f}], shift=[{stimes[0]:.3f}, {stimes[-1]:.3f}])"
         )
 
+    # Idle pre-roll trim: slice overlap window to start 0.5 s before first active sample in either trace.
+    t_start = t_start_raw
+    trimmed_idle_s = 0.0
+    if trim_idle:
+        first_active: float | None = None
+        for r in orows:
+            if t_start_raw <= r["t_s"] <= t_end and _is_active_sample(r):
+                first_active = r["t_s"] if first_active is None else min(first_active, r["t_s"])
+                break
+        for r in srows:
+            if t_start_raw <= r["t_s"] <= t_end and _is_active_sample(r):
+                first_active = r["t_s"] if first_active is None else min(first_active, r["t_s"])
+                break
+        if first_active is not None:
+            cand_start = max(t_start_raw, first_active - 0.5)
+            if cand_start > t_start_raw + 1e-6 and (t_end - cand_start) >= min_overlap_s:
+                t_start = cand_start
+                trimmed_idle_s = t_start - t_start_raw
+
+    overlap_s = t_end - t_start
     n = int(math.floor(overlap_s * hz)) + 1
     grid_o = [_interp_sample(orows, otimes, t_start + k / hz) for k in range(n)]
     grid_s = [_interp_sample(srows, stimes, t_start + k / hz) for k in range(n)]
+
+    speed_compare_mode, use_fwd_speed = _select_speed_compare_mode(grid_o, grid_s)
+
+    def _eff_speed(sample: dict[str, Any]) -> float:
+        val = float(sample["forward_speed_mps"]) if use_fwd_speed else float(sample["speed_mps"])
+        return abs(val) if speed_compare_mode == "magnitude" else val
 
     pos_sq = 0.0
     pos_n = 0
@@ -386,7 +476,7 @@ def compare_traces(
         if po is not None and ps is not None:
             pos_sq += (po[0] - ps[0]) ** 2 + (po[1] - ps[1]) ** 2 + (po[2] - ps[2]) ** 2
             pos_n += 1
-        so, ss = o["speed_mps"], s["speed_mps"]
+        so, ss = _eff_speed(o), _eff_speed(s)
         spd_sq += (so - ss) ** 2
         spd_ref_sq += max(1.0, so * so)
         if o["yaw_deg"] is not None and s["yaw_deg"] is not None:
@@ -433,7 +523,7 @@ def compare_traces(
                 err_sq = (do[0] - ds[0]) ** 2 + (do[1] - ds[1]) ** 2 + (do[2] - ds[2]) ** 2
                 w_pos_sq_list.append(err_sq)
                 w_max_pos_err = max(w_max_pos_err, math.sqrt(err_sq))
-            w_spd_sq_list.append((ok["speed_mps"] - sk["speed_mps"]) ** 2)
+            w_spd_sq_list.append((_eff_speed(ok) - _eff_speed(sk)) ** 2)
             if ok["yaw_deg"] is not None and sk["yaw_deg"] is not None:
                 dy = _angle_diff_deg(ok["yaw_deg"], sk["yaw_deg"])
                 w_yaw_sq_list.append(dy * dy)
@@ -467,6 +557,8 @@ def compare_traces(
         "oracle_file": str(oracle_path),
         "shift_file": str(shift_path),
         "position_tracked": has_pos,
+        "speed_compare_mode": speed_compare_mode,
+        "trimmed_idle_s": round(trimmed_idle_s, 4),
         "samples_compared": n,
         "overlap_start_s": round(t_start, 4),
         "overlap_end_s": round(t_end, 4),
@@ -711,11 +803,87 @@ def run_self_test() -> int:
         assert r1["scenarios_measured"] == 1 and r2["scenarios_measured"] == 2, (r1, r2)
         assert "accel_0_100" in r2["scenarios"] and "braking_100_0" in r2["scenarios"], r2
 
+        # 7. Reverse-gear magnitude alignment: unsigned oracle (+13.0 m/s, gear=-1) vs signed shift (-12.9 m/s, gear=-1)
+        #    MUST compare in 'magnitude' mode (~0.77% error), NOT 130%!
+        rev_o = tmp / "rev_oracle.jsonl"
+        rev_s = tmp / "rev_shift.jsonl"
+        ro_lines, rs_lines = [], []
+        for k in range(181):  # 3.0 s
+            t = k / 60.0
+            ro_lines.append(
+                json.dumps(
+                    {
+                        "event": "fh1.physics_trace",
+                        "t_s": round(t, 6),
+                        "cars": f"0:R34:0:13.000:4000:-1:0.000:1.000:0.000",
+                    }
+                )
+            )
+            rs_lines.append(
+                json.dumps(
+                    {
+                        "t_s": round(t, 6),
+                        "speed_mps": -12.9,
+                        "rpm": 4000.0,
+                        "gear": -1,
+                        "gas": 0.0,
+                        "brake": 1.0,
+                    }
+                )
+            )
+        rev_o.write_text("\n".join(ro_lines) + "\n", encoding="utf-8")
+        rev_s.write_text("\n".join(rs_lines) + "\n", encoding="utf-8")
+        m_rev = compare_traces(rev_o, rev_s, scenario="reverse_trap", allow_no_pos=True)
+        assert m_rev["speed_compare_mode"] == "magnitude", m_rev
+        assert m_rev["speed_rel_err_pct"] < 1.5, f"expected ~0.77% reverse magnitude err, got {m_rev}"
+        assert m_rev["score_pct"] >= 98.0, m_rev
+
+        # 7b. When BOTH oracle and candidate provide signed `forward_speed_mps`, compare signed-to-signed!
+        rev_o_signed = tmp / "rev_oracle_signed.jsonl"
+        rev_s_signed = tmp / "rev_shift_signed.jsonl"
+        rev_o_signed.write_text(
+            "\n".join(
+                json.dumps({"t_s": round(k / 60.0, 6), "forward_speed_mps": 13.0, "gear": 1}) for k in range(121)
+            ) + "\n",
+            encoding="utf-8",
+        )
+        rev_s_signed.write_text(
+            "\n".join(
+                json.dumps({"t_s": round(k / 60.0, 6), "forward_speed_mps": -13.0, "gear": -1}) for k in range(121)
+            ) + "\n",
+            encoding="utf-8",
+        )
+        m_signed = compare_traces(rev_o_signed, rev_s_signed, scenario="signed_mismatch", allow_no_pos=True)
+        assert m_signed["speed_compare_mode"] == "signed", m_signed
+        assert m_signed["speed_rel_err_pct"] > 150.0, m_signed
+
+        # 8. Idle pre-roll trimming: 8.0s parked idle followed by 3.0s driving -> trims ~7.5s of idle pre-roll!
+        idle_o = tmp / "idle_o.jsonl"
+        idle_s = tmp / "idle_s.jsonl"
+        io_lines, is_lines = [], []
+        for k in range(661):  # 0.0 .. 11.0 s
+            t = k / 60.0
+            active = t >= 8.0
+            spd = 0.0 if not active else 10.0 * (t - 8.0)
+            gas = 0.0 if not active else 1.0
+            o_gear = 1 if not active else 2
+            s_gear = 1  # matches during 8s idle, mismatches during 3s driving!
+            io_lines.append(json.dumps({"t_s": round(t, 6), "speed_mps": round(spd, 4), "gas": gas, "gear": o_gear}))
+            is_lines.append(json.dumps({"t_s": round(t, 6), "speed_mps": round(spd, 4), "gas": gas, "gear": s_gear}))
+        idle_o.write_text("\n".join(io_lines) + "\n", encoding="utf-8")
+        idle_s.write_text("\n".join(is_lines) + "\n", encoding="utf-8")
+        m_trimmed = compare_traces(idle_o, idle_s, scenario="idle_trim", allow_no_pos=True, trim_idle=True)
+        m_untrimmed = compare_traces(idle_o, idle_s, scenario="idle_notrim", allow_no_pos=True, trim_idle=False)
+        assert m_trimmed["trimmed_idle_s"] >= 7.4, m_trimmed
+        assert m_untrimmed["trimmed_idle_s"] == 0.0, m_untrimmed
+        assert m_trimmed["gear_match_pct"] < 25.0 and m_untrimmed["gear_match_pct"] > 70.0, (m_trimmed, m_untrimmed)
+
     print(
         f"diff-physics self-test PASSED: pre-GO aligned (pos_rms={m_exact['pos_rms_m']:.4f}m, "
         f"score={m_exact['score_pct']:.2f}%), pretty telemetry-json={len(loaded_pretty)}/181 frames, "
         f"divergent_score={m_slow['score_pct']:.2f}% (win2s={m_slow['window_2s_pos_rms_m']:.3f}m), "
-        f"multi-maneuver=2 preserved"
+        f"reverse_mag_err={m_rev['speed_rel_err_pct']:.2f}% ({m_rev['speed_compare_mode']}), "
+        f"idle_trimmed={m_trimmed['trimmed_idle_s']:.2f}s (gear={m_trimmed['gear_match_pct']}% vs {m_untrimmed['gear_match_pct']}%)"
     )
     return 0
 
@@ -735,6 +903,12 @@ def main() -> None:
         "--allow-no-pos",
         action="store_true",
         help="Allow speed/RPM/gear-only traces (e.g. pinyon_shift fh1.physics_trace without 3D world pos)",
+    )
+    parser.add_argument(
+        "--trim-idle",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Trim parked idle pre-roll to start 0.5s before first active sample (default: True; --no-trim-idle to disable)",
     )
     args = parser.parse_args()
 
@@ -756,13 +930,23 @@ def main() -> None:
                 raise PhysicsValidationError(f"No matching maneuver trace stems between {odir} and {sdir}")
             for stem in common:
                 new_scenarios[stem] = compare_traces(
-                    ofiles[stem], sfiles[stem], scenario=stem, hz=args.hz, allow_no_pos=args.allow_no_pos
+                    ofiles[stem],
+                    sfiles[stem],
+                    scenario=stem,
+                    hz=args.hz,
+                    allow_no_pos=args.allow_no_pos,
+                    trim_idle=args.trim_idle,
                 )
         else:
             if not args.oracle or not args.shift:
                 parser.error("--oracle and --shift (or --battery-dir / --self-test) are required")
             new_scenarios[args.name] = compare_traces(
-                Path(args.oracle), Path(args.shift), scenario=args.name, hz=args.hz, allow_no_pos=args.allow_no_pos
+                Path(args.oracle),
+                Path(args.shift),
+                scenario=args.name,
+                hz=args.hz,
+                allow_no_pos=args.allow_no_pos,
+                trim_idle=args.trim_idle,
             )
     except PhysicsValidationError as exc:
         print(f"[diff-physics] VALIDATION ERROR: {exc}", file=sys.stderr)

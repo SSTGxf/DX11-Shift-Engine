@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import hashlib
 import json
 import math
 import os
@@ -396,6 +397,95 @@ def _run_profile_export(oracle_repo: Path, run_state_root: Path, out_dir: Path, 
     }
 
 
+BENIGN_ARCHIVE_MODS = {"zz-archive-patches"}
+
+
+def _executable_provenance(exe_path: Path | None) -> dict[str, Any]:
+    """Compute executable path, UTC mtime, and SHA-256 digest for oracle provenance."""
+    if exe_path is None or not exe_path.is_file():
+        return {"path": str(exe_path) if exe_path else None, "exists": False, "mtime_utc": None, "sha256": None}
+    st = exe_path.stat()
+    mtime_utc = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+    h = hashlib.sha256()
+    with exe_path.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return {
+        "path": str(exe_path.resolve()),
+        "exists": True,
+        "size_bytes": st.st_size,
+        "mtime_utc": mtime_utc,
+        "sha256": h.hexdigest(),
+    }
+
+
+def _locate_fh1_executable(cfg: dict[str, Any], out_dir: Path) -> Path | None:
+    """Find `pinyon_shift.exe` / `pinyon_shift` from result.json build.directory or games.toml oracle_build_dir."""
+    cand_dirs: list[Path] = []
+    res_file = out_dir / "result.json"
+    if res_file.is_file():
+        try:
+            rj = json.loads(res_file.read_text(encoding="utf-8"))
+            bdir = (rj.get("build") or {}).get("directory")
+            if bdir:
+                cand_dirs.append(Path(bdir))
+        except Exception:
+            pass
+    if cfg.get("oracle_build_dir"):
+        cand_dirs.append(expand_path(cfg["oracle_build_dir"]))
+    for d in cand_dirs:
+        for name in ("pinyon_shift.exe", "pinyon_shift"):
+            p = d / name
+            if p.is_file():
+                return p
+    return None
+
+
+def _check_result_enabled_mods(out_dir: Path, allow_mods: bool) -> tuple[dict[str, Any], bool]:
+    """Inspect `result.json` `config.enabled_mods`; warn/fail on gameplay/camera mods unless `--allow-mods`."""
+    res_file = out_dir / "result.json"
+    if not res_file.is_file():
+        return {"enabled_mods": [], "non_retail_mods": [], "allow_mods": allow_mods, "checked": False}, True
+    try:
+        rj = json.loads(res_file.read_text(encoding="utf-8"))
+    except Exception:
+        return {"enabled_mods": [], "non_retail_mods": [], "allow_mods": allow_mods, "checked": False}, True
+
+    raw = (rj.get("config") or {}).get("enabled_mods")
+    if raw is None:
+        raw = rj.get("enabled_mods")
+    if isinstance(raw, str):
+        enabled = [m.strip() for m in raw.split(",") if m.strip()]
+    elif isinstance(raw, list):
+        enabled = [str(m).strip() for m in raw if str(m).strip()]
+    else:
+        enabled = []
+
+    non_retail = [m for m in enabled if m.lower() not in BENIGN_ARCHIVE_MODS]
+    info: dict[str, Any] = {
+        "checked": True,
+        "enabled_mods": enabled,
+        "non_retail_mods": non_retail,
+        "allow_mods": allow_mods,
+    }
+    if non_retail:
+        joined = ", ".join(non_retail)
+        if allow_mods:
+            print(
+                f"[capture-oracle] WARNING: non-retail oracle mod(s) active ({joined}); proceeding due to --allow-mods.",
+                file=sys.stderr,
+            )
+            return info, True
+        err = f"non-retail oracle mod(s) active in result.json config.enabled_mods ({joined}); disable mods or pass --allow-mods"
+        info["provenance_error"] = err
+        print(f"[capture-oracle] PROVENANCE ERROR: {err}", file=sys.stderr)
+        return info, False
+    return info, True
+
+
 def run_fh1_oracle(cfg: dict[str, Any], args: argparse.Namespace, out_dir: Path) -> int:
     oracle_repo = expand_path(cfg["oracle_repo"])
     runner = expand_path(cfg["oracle_runner"])
@@ -504,10 +594,15 @@ def run_fh1_oracle(cfg: dict[str, Any], args: argparse.Namespace, out_dir: Path)
         if args.suite == "gameplay":
             post_steps["profile_export"] = _run_profile_export(oracle_repo, run_state_root, out_dir, args.xex_image)
 
+        exe_prov = _executable_provenance(_locate_fh1_executable(cfg, out_dir))
+        mod_check, mods_ok = _check_result_enabled_mods(out_dir, allow_mods=bool(getattr(args, "allow_mods", False)))
+
         meta = {
             "game": "fh1",
             "suite": args.suite,
             "oracle": "pinyon_shift",
+            "oracle_executable": exe_prov,
+            "mods_provenance": mod_check,
             "route": str(args.route),
             "seed": str(args.seed),
             "returncode": res.returncode,
@@ -515,6 +610,8 @@ def run_fh1_oracle(cfg: dict[str, Any], args: argparse.Namespace, out_dir: Path)
             "captured_at": datetime.now(timezone.utc).isoformat(),
         }
         (out_dir / "oracle_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        if not mods_ok:
+            return 3
 
     return res.returncode
 
@@ -588,6 +685,7 @@ def run_xenia_oracle(cfg: dict[str, Any], args: argparse.Namespace, out_dir: Pat
         "game": args.game,
         "suite": args.suite,
         "oracle": Path(xenia_bin).name,
+        "oracle_executable": _executable_provenance(Path(xenia_bin)),
         "xex": str(args.xex),
         "timeout_s": args.timeout,
         "timed_out": timed_out,
@@ -610,6 +708,11 @@ def main() -> None:
     parser.add_argument("--overwrite", action="store_true", help="Clean existing capture directory and .state dir before running")
     parser.add_argument("--timeout", type=int, default=300, help="Explicit timeout in seconds (required for Xenia)")
     parser.add_argument("--allow-unscripted-xenia", action="store_true", help="Allow bounded unscripted Xenia smoke run")
+    parser.add_argument(
+        "--allow-mods",
+        action="store_true",
+        help="Allow non-retail oracle mods (e.g. immersive_camera) in result.json config.enabled_mods without failing",
+    )
     parser.add_argument("--list-seeds", action="store_true")
     parser.add_argument("extra", nargs=argparse.REMAINDER)
     args = parser.parse_args()

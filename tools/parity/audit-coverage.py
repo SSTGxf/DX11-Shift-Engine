@@ -5,9 +5,16 @@ Compares `.local/truth/<game>/manifest.json` against comment-stripped C++ string
 literals, SQL query AST tokens, scoped parser files, `parity/<game>/parser_bindings.toml`,
 and `parity/<game>/known_unused.toml`.
 
-Zero raw substring matching: comments (`//`, `/* ... */`) are stripped before
-scanning and only verified string literals, SQL table/column references, and
-machine-checked dynamic bindings count as coverage.
+Enforces:
+  - Zero raw substring matching: comments (`//`, `/* ... */`) are stripped before
+    scanning and only verified string literals, table-scoped SQL references, and
+    machine-checked dynamic bindings count as coverage.
+  - Runtime reachability gate: computes `#include` + exported-symbol reachability
+    starting from `apps/` and `games/` entry roots. Any `libs/` translation unit
+    with zero non-test callers is flagged as `staged_unwired` and gets 0% credit.
+  - Zero cross-table SQL column leakage: a column `col` on `tbl` must be queried
+    on `tbl` directly (or via `SELECT *` on `tbl` with identifier/literal usage
+    in that same file), never leaked from another table.
 
 Usage:
   python tools/parity/audit-coverage.py --game fh1
@@ -29,7 +36,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 GAMES_TOML = ROOT / "parity" / "games.toml"
 
-# 30 core retail gameplay/UI/world/DLC DB tables present in FH1 TU4 + DLC SQLite schemas.
+# 31 core retail gameplay/UI/world/DLC DB tables present in FH1 TU4 + DLC SQLite schemas.
 FH1_KEY_DB_TABLES = {
     "Data_Car",
     "Data_CarBody",
@@ -73,7 +80,26 @@ _SQL_KEYWORDS = {
     "true", "false", "rowid",
 }
 
+_CPP_KEYWORDS = {
+    "if", "for", "while", "switch", "catch", "return", "sizeof", "alignof", "decltype",
+    "static_assert", "else", "do", "try", "namespace", "class", "struct", "enum", "union",
+    "template", "typename", "using", "static_cast", "dynamic_cast", "reinterpret_cast",
+    "const_cast", "new", "delete", "throw", "operator", "true", "false", "nullptr",
+    "const", "constexpr", "inline", "virtual", "override", "final", "noexcept",
+    "extern", "static", "void", "int", "float", "double", "bool", "char", "short",
+    "long", "unsigned", "signed", "auto", "public", "private", "protected",
+}
+
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*["<]([^">]+)[">]', re.MULTILINE)
+_NAME_BEFORE_PAREN_RE = re.compile(r"(?:([A-Za-z_]\w*)::)?([A-Za-z_~]\w*)\s*\($")
+_CAMEL_TO_SNAKE_1 = re.compile(r"(.)([A-Z][a-z]+)")
+_CAMEL_TO_SNAKE_2 = re.compile(r"([a-z0-9])([A-Z])")
+
+
+def _to_snake_lower(name: str) -> str:
+    s1 = _CAMEL_TO_SNAKE_1.sub(r"\1_\2", name)
+    return _CAMEL_TO_SNAKE_2.sub(r"\1_\2", s1).lower()
 
 
 def strip_cpp_comments(src: str) -> str:
@@ -229,11 +255,13 @@ def index_literal_tokens(literals: list[str]) -> set[str]:
     return tokens
 
 
-def extract_sql_references(literals: list[str]) -> tuple[set[str], set[str], dict[str, set[str]]]:
-    """Extract SQL table names and column references from SQL string literals."""
+def extract_sql_references(
+    literals: list[str],
+) -> tuple[set[str], dict[str, set[str]], set[str]]:
+    """Extract table-scoped SQL table names, column references, and SELECT * tables from SQL string literals."""
     tables: set[str] = set()
-    global_cols: set[str] = set()
     cols_by_table: dict[str, set[str]] = defaultdict(set)
+    select_star_tables: set[str] = set()
 
     sql_trigger = re.compile(r"\b(?:select|insert\s+into|update|delete\s+from|pragma\s+table_info)\b", re.IGNORECASE)
     table_clause_re = re.compile(
@@ -242,6 +270,8 @@ def extract_sql_references(literals: list[str]) -> tuple[set[str], set[str], dic
     )
     pragma_re = re.compile(r"table_info\s*\(\s*[\"'`\[]?([A-Za-z_][A-Za-z0-9_]*)[\"'`\]]?\s*\)", re.IGNORECASE)
     dotted_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\b")
+    select_star_re = re.compile(r"\bselect\b[^;]*?\*", re.IGNORECASE)
+    select_alias_star_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\.\*", re.IGNORECASE)
 
     for lit in literals:
         if not sql_trigger.search(lit):
@@ -264,29 +294,42 @@ def extract_sql_references(literals: list[str]) -> tuple[set[str], set[str], dic
             tables.add(tbl)
             stmt_tables.append(tbl)
 
-        # 2. Extract qualified `table_or_alias.column` references.
+        if not stmt_tables:
+            continue
+
+        # Detect SELECT * / SELECT alias.* on tables in this statement.
+        alias_stars = [m.group(1).lower() for m in select_alias_star_re.finditer(lit)]
+        if alias_stars:
+            for al in alias_stars:
+                if al in alias_map:
+                    select_star_tables.add(alias_map[al])
+        elif select_star_re.search(lit):
+            # Ignore COUNT(*) which is not a column wildcard.
+            no_count_star = re.sub(r"\bcount\s*\(\s*\*\s*\)", "", lit, flags=re.IGNORECASE)
+            if select_star_re.search(no_count_star):
+                for t in stmt_tables:
+                    select_star_tables.add(t)
+
+        # 2. Extract qualified `table_or_alias.column` references (assigned strictly to that table!).
         for m in dotted_re.finditer(lit):
             lhs = m.group(1).lower()
             col = m.group(2).lower()
             if col in _SQL_KEYWORDS:
                 continue
-            global_cols.add(col)
             if lhs in alias_map:
                 cols_by_table[alias_map[lhs]].add(col)
 
-        # 3. Extract unqualified column identifiers in SELECT / WHERE / ORDER BY / GROUP BY / SET.
-        for tok in _IDENT_RE.findall(lit):
+        # 3. Extract unqualified column identifiers AFTER stripping dotted `alias.col` spans
+        # so qualified references on table A never leak onto table B in a JOIN.
+        lit_no_dotted = dotted_re.sub(" ", lit)
+        for tok in _IDENT_RE.findall(lit_no_dotted):
             lo = tok.lower()
-            if lo in _SQL_KEYWORDS or lo in alias_map or lo in tables:
+            if lo in _SQL_KEYWORDS or lo in alias_map or lo in stmt_tables:
                 continue
-            global_cols.add(lo)
-            if len(stmt_tables) == 1:
-                cols_by_table[stmt_tables[0]].add(lo)
-            else:
-                for t in stmt_tables:
-                    cols_by_table[t].add(lo)
+            for t in stmt_tables:
+                cols_by_table[t].add(lo)
 
-    return tables, global_cols, cols_by_table
+    return tables, cols_by_table, select_star_tables
 
 
 def scan_source_files(file_paths: list[Path]) -> dict[Path, tuple[str, list[str]]]:
@@ -313,16 +356,302 @@ def collect_repo_cpp_files(roots: list[str], base_root: Path = ROOT) -> list[Pat
         if not base.is_dir():
             continue
         for p in sorted(base.rglob("*")):
-            if p.is_file() and p.suffix.lower() in exts:
-                out.append(p)
+            if not p.is_file() or p.suffix.lower() not in exts:
+                continue
+            rel_parts = p.relative_to(base_root).parts
+            # Never count unit-test files (e.g. libs/cars/tests/*) as live runtime coverage!
+            if "tests" in rel_parts:
+                continue
+            out.append(p)
     return out
+
+
+def _extract_exported_symbols(code_no_comments: str) -> set[str]:
+    """O(N) extractor of non-static C++ symbols defined outside anonymous namespaces."""
+    syms: set[str] = set()
+    n = len(code_no_comments)
+    i = 0
+    stmt_start = 0
+    ns_depth = 0
+    while i < n:
+        ch = code_no_comments[i]
+        if ch == '"' or ch == "'":
+            q = ch
+            i += 1
+            while i < n:
+                if code_no_comments[i] == "\\":
+                    i += 2
+                elif code_no_comments[i] == q:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        if ch == ";":
+            stmt_start = i + 1
+            i += 1
+            continue
+        if ch == "{":
+            head = code_no_comments[stmt_start:i].strip()
+            head_lines = [ln for ln in head.splitlines() if not ln.lstrip().startswith("#")]
+            head = " ".join(head_lines).strip()
+            if re.match(r"^namespace\s*$", head):
+                # Skip anonymous namespace completely (internal linkage only).
+                depth = 1
+                i += 1
+                while i < n and depth > 0:
+                    c2 = code_no_comments[i]
+                    if c2 == '"' or c2 == "'":
+                        q = c2
+                        i += 1
+                        while i < n:
+                            if code_no_comments[i] == "\\":
+                                i += 2
+                            elif code_no_comments[i] == q:
+                                i += 1
+                                break
+                            else:
+                                i += 1
+                        continue
+                    if c2 == "{":
+                        depth += 1
+                    elif c2 == "}":
+                        depth -= 1
+                    i += 1
+                stmt_start = i
+                continue
+            if re.match(r"^namespace\s+[A-Za-z_]", head):
+                ns_depth += 1
+                i += 1
+                stmt_start = i
+                continue
+            # Function / method / class definition outside anonymous namespace.
+            if not re.match(r"^static\b", head):
+                pidx = head.find("(")
+                if pidx != -1:
+                    m = _NAME_BEFORE_PAREN_RE.search(head[: pidx + 1])
+                    if m:
+                        cls, fn = m.group(1), m.group(2)
+                        if cls and cls not in _CPP_KEYWORDS:
+                            syms.add(cls)
+                        if fn and fn not in _CPP_KEYWORDS and not fn.startswith("~"):
+                            syms.add(fn)
+            # Skip function/type body.
+            depth = 1
+            i += 1
+            while i < n and depth > 0:
+                c2 = code_no_comments[i]
+                if c2 == '"' or c2 == "'":
+                    q = c2
+                    i += 1
+                    while i < n:
+                        if code_no_comments[i] == "\\":
+                            i += 2
+                        elif code_no_comments[i] == q:
+                            i += 1
+                            break
+                        else:
+                            i += 1
+                    continue
+                if c2 == "{":
+                    depth += 1
+                elif c2 == "}":
+                    depth -= 1
+                i += 1
+            stmt_start = i
+            continue
+        if ch == "}":
+            if ns_depth > 0:
+                ns_depth -= 1
+            stmt_start = i + 1
+            i += 1
+            continue
+        i += 1
+    return syms
+
+
+def compute_runtime_reachability(
+    all_cpp_files: list[Path],
+    file_cache: dict[Path, tuple[str, list[str]]],
+    base_root: Path,
+    engine_roots: list[str],
+) -> tuple[set[Path], list[str]]:
+    """Compute fixed-point `#include` + exported-symbol reachability from `apps/` & `games/` entry roots.
+
+    Returns `(reachable_files, staged_unwired_rel_paths)`.
+    Any `.cpp` TU under `libs/` with ZERO callers from `apps/`, `games/`, or reachable `libs/`
+    is flagged as `staged_unwired` and excluded from `reachable_files` (0% runtime credit).
+    """
+    entry_files: set[Path] = set()
+    lib_cpps: list[Path] = []
+    lib_headers: set[Path] = set()
+    other_files: set[Path] = set()
+
+    for p in all_cpp_files:
+        rel = p.relative_to(base_root).as_posix()
+        if rel.startswith("libs/"):
+            if p.suffix.lower() in (".cpp", ".cc", ".c"):
+                lib_cpps.append(p)
+            elif p.suffix.lower() in (".h", ".hpp"):
+                lib_headers.add(p)
+            else:
+                other_files.add(p)
+        else:
+            entry_files.add(p)
+
+    # Check if caller explicitly supplied entry roots (`apps/...` or `games/...`).
+    has_entry_root = any(
+        r.replace("\\", "/").startswith(("apps/", "games/")) or r in ("apps", "games")
+        for r in engine_roots
+    )
+    if not entry_files and not has_entry_root:
+        # Fallback for isolated unit-test fixtures that only pass a single non-entry folder.
+        return set(all_cpp_files), []
+
+    # Build header lookup index (`include/` stripped + full relative path).
+    header_index: dict[str, Path] = {}
+    for p in all_cpp_files:
+        if p.suffix.lower() in (".h", ".hpp"):
+            rel = p.relative_to(base_root).as_posix()
+            parts = rel.split("/")
+            if "include" in parts:
+                idx = parts.index("include")
+                header_index["/".join(parts[idx + 1 :])] = p
+            header_index[rel] = p
+
+    def resolve_includes(fp: Path) -> list[Path]:
+        entry = file_cache.get(fp)
+        if not entry:
+            return []
+        stripped = entry[0]
+        res: list[Path] = []
+        for m in _INCLUDE_RE.finditer(stripped):
+            inc = m.group(1).replace("\\", "/")
+            if inc in header_index:
+                res.append(header_index[inc])
+            else:
+                cand = (fp.parent / inc)
+                if cand.is_file():
+                    try:
+                        cand_r = cand.resolve()
+                        # Map back to exact Path key in file_cache if present.
+                        rel_c = cand_r.relative_to(base_root.resolve()).as_posix()
+                        if rel_c in header_index:
+                            res.append(header_index[rel_c])
+                    except ValueError:
+                        pass
+        return res
+
+    idents_by_file: dict[Path, set[str]] = {
+        p: set(_IDENT_RE.findall(file_cache[p][0])) for p in all_cpp_files if p in file_cache
+    }
+
+    cpp_own_headers: dict[Path, set[Path]] = {}
+    cpp_lib_headers: dict[Path, set[Path]] = {}
+    cpp_lib_prefix: dict[Path, str] = {}
+    cpp_exports: dict[Path, set[str]] = {}
+    for cpp in lib_cpps:
+        rel = cpp.relative_to(base_root).as_posix()
+        parts = rel.split("/")
+        lib_prefix = "/".join(parts[:2]) + "/" if len(parts) >= 2 else "libs/"
+        cpp_lib_prefix[cpp] = lib_prefix
+        own = {
+            h for h in lib_headers
+            if h.relative_to(base_root).as_posix().startswith(lib_prefix) and h.stem == cpp.stem
+        }
+        cpp_own_headers[cpp] = own
+        cpp_lib_headers[cpp] = {
+            h for h in resolve_includes(cpp) if h.relative_to(base_root).as_posix().startswith(lib_prefix)
+        }
+        cpp_exports[cpp] = _extract_exported_symbols(file_cache[cpp][0]) if cpp in file_cache else set()
+
+    reach_files: set[Path] = set(entry_files) | set(other_files)
+    reach_headers: set[Path] = set()
+    # Track identifier reference counts so we can check caller references in O(|exports|) time.
+    ident_counts: dict[str, int] = defaultdict(int)
+    lib_reach_idents: dict[str, set[str]] = defaultdict(set)
+
+    def add_idents(fp: Path) -> None:
+        ids = idents_by_file.get(fp, set())
+        for tok in ids:
+            ident_counts[tok] += 1
+        rel = fp.relative_to(base_root).as_posix()
+        if rel.startswith("libs/"):
+            parts = rel.split("/")
+            lp = "/".join(parts[:2]) + "/" if len(parts) >= 2 else "libs/"
+            lib_reach_idents[lp].update(ids)
+
+    for ef in reach_files:
+        add_idents(ef)
+
+    def expand_headers(seed_files: list[Path]) -> None:
+        q = list(seed_files)
+        while q:
+            cur = q.pop()
+            for h in resolve_includes(cur):
+                if h not in reach_headers:
+                    reach_headers.add(h)
+                    add_idents(h)
+                    q.append(h)
+
+    expand_headers(list(reach_files))
+
+    changed = True
+    while changed:
+        changed = False
+        for cpp in lib_cpps:
+            if cpp in reach_files:
+                continue
+            own = cpp_own_headers[cpp]
+            lib_hs = cpp_lib_headers[cpp]
+            exports = cpp_exports[cpp]
+            lp = cpp_lib_prefix[cpp]
+
+            if own:
+                header_reached = bool(own & reach_headers)
+                if not header_reached:
+                    continue
+                if not exports:
+                    sym_used = True
+                else:
+                    # Must be referenced by at least one reachable file OUTSIDE `own` headers.
+                    own_in_reach = own & reach_headers
+                    sym_used = False
+                    for sym in exports:
+                        own_hits = sum(1 for oh in own_in_reach if sym in idents_by_file.get(oh, set()))
+                        if ident_counts.get(sym, 0) > own_hits:
+                            sym_used = True
+                            break
+            else:
+                # TU sharing a library header (e.g. auto_upgrade.cpp -> garage.h, rhi_vk_device.cpp -> extern from rhi_factory.cpp).
+                header_reached = bool(lib_hs & reach_headers)
+                same_lib_sym = bool(exports & lib_reach_idents.get(lp, set()))
+                if not header_reached and not same_lib_sym:
+                    continue
+                if not exports:
+                    sym_used = header_reached
+                else:
+                    sym_used = same_lib_sym or any(ident_counts.get(sym, 0) > 0 for sym in exports)
+
+            if sym_used:
+                reach_files.add(cpp)
+                add_idents(cpp)
+                expand_headers([cpp])
+                changed = True
+
+    staged_unwired = sorted(
+        cpp.relative_to(base_root).as_posix() for cpp in lib_cpps if cpp not in reach_files
+    )
+    reachable_all = reach_files | reach_headers
+    return reachable_all, staged_unwired
 
 
 def verify_parser_bindings(
     bindings_cfg: dict[str, Any],
     base_root: Path = ROOT,
+    reachable_files: set[Path] | None = None,
 ) -> tuple[dict[tuple[str, str], set[str]], list[dict[str, str]]]:
-    """Load & machine-verify every [[binding]] pattern against comment-stripped source files."""
+    """Load & machine-verify every [[binding]] pattern against reachable comment-stripped source files."""
     verified: dict[tuple[str, str], set[str]] = defaultdict(set)
     invalid: list[dict[str, str]] = []
     for entry in bindings_cfg.get("binding", []):
@@ -335,12 +664,59 @@ def verify_parser_bindings(
         if not rel_file or not fpath.is_file():
             invalid.append({"file": rel_file, "pattern": pattern, "reason": "file_not_found"})
             continue
+        if reachable_files is not None and fpath not in reachable_files:
+            invalid.append({"file": rel_file, "pattern": pattern, "reason": "staged_unwired_file"})
+            continue
         stripped = strip_cpp_comments(fpath.read_text(encoding="utf-8", errors="ignore"))
         if not pattern or pattern not in stripped:
             invalid.append({"file": rel_file, "pattern": pattern, "reason": "pattern_not_in_comment_stripped_code"})
             continue
         verified[(kind, cat)].update(tokens)
     return verified, invalid
+
+
+def _verify_fev_locale_families(
+    known_unused: dict[str, Any],
+    base_root: Path,
+    reachable_files: set[Path],
+    file_cache: dict[Path, tuple[str, list[str]]],
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Verify `[audio_fev_locale_families]` dynamic loader patterns in reachable runtime code."""
+    verified_families: list[dict[str, str]] = []
+    invalid_families: list[dict[str, str]] = []
+    raw_fams = known_unused.get("audio_fev_locale_families", {})
+    if not isinstance(raw_fams, dict):
+        return verified_families, invalid_families
+
+    for fam_name, cfg in raw_fams.items():
+        if not isinstance(cfg, dict):
+            continue
+        prefix = str(cfg.get("prefix", "")).strip()
+        canonical = str(cfg.get("canonical_locale", "EN")).strip().lower()
+        rel_file = str(cfg.get("file", "")).strip()
+        pattern = str(cfg.get("pattern", ""))
+        reason = str(cfg.get("reason", f"Dynamic locale loader for {prefix}<LOC>.fev"))
+        fpath = base_root / rel_file
+        if not prefix or not rel_file or not fpath.is_file():
+            invalid_families.append({"family": fam_name, "file": rel_file, "pattern": pattern, "reason": "file_not_found"})
+            continue
+        if fpath not in reachable_files:
+            invalid_families.append({"family": fam_name, "file": rel_file, "pattern": pattern, "reason": "staged_unwired_file"})
+            continue
+        stripped = file_cache[fpath][0] if fpath in file_cache else strip_cpp_comments(fpath.read_text(encoding="utf-8", errors="ignore"))
+        if not pattern or pattern not in stripped:
+            invalid_families.append({"family": fam_name, "file": rel_file, "pattern": pattern, "reason": "pattern_not_in_comment_stripped_code"})
+            continue
+        verified_families.append(
+            {
+                "family": fam_name,
+                "prefix": prefix.lower(),
+                "canonical_locale": canonical,
+                "file": rel_file,
+                "reason": reason,
+            }
+        )
+    return verified_families, invalid_families
 
 
 def audit_from_inputs(
@@ -355,38 +731,72 @@ def audit_from_inputs(
     unused_scenes = {k.lower(): str(v) for k, v in known_unused.get("ui4_scenes", {}).items()}
     unused_xml_attrs = {k.lower(): str(v) for k, v in known_unused.get("xml_attributes", {}).items()}
     unused_db_tables = {k.lower(): str(v) for k, v in known_unused.get("db_tables", {}).items()}
+    unused_str_tables = {k.lower(): str(v) for k, v in known_unused.get("string_tables", {}).items()}
+    unused_fevs = {k.lower(): str(v) for k, v in known_unused.get("audio_fev", {}).items()}
 
     all_cpp_files = collect_repo_cpp_files(engine_roots, base_root=base_root)
     file_cache = scan_source_files(all_cpp_files)
 
+    # Call-graph / #include reachability gate: staged_unwired TUs get 0% runtime coverage credit!
+    reachable_files, staged_unwired = compute_runtime_reachability(
+        all_cpp_files, file_cache, base_root=base_root, engine_roots=engine_roots
+    )
+
     all_literals: list[str] = []
-    for _, lits in file_cache.values():
-        all_literals.extend(lits)
+    for fp in sorted(reachable_files):
+        if fp in file_cache:
+            all_literals.extend(file_cache[fp][1])
     global_lit_tokens = index_literal_tokens(all_literals)
 
-    verified_bindings, invalid_bindings = verify_parser_bindings(bindings_cfg, base_root=base_root)
+    verified_bindings, invalid_bindings = verify_parser_bindings(
+        bindings_cfg, base_root=base_root, reachable_files=reachable_files
+    )
+    fev_locale_families, invalid_fev_fams = _verify_fev_locale_families(
+        known_unused, base_root=base_root, reachable_files=reachable_files, file_cache=file_cache
+    )
+    invalid_bindings.extend(invalid_fev_fams)
 
-    # Scoped XML parser token sets (using parser_bindings.toml [xml_scopes] when available).
+    # Scoped XML parser token sets (using parser_bindings.toml [xml_scopes], ONLY reachable files!).
     xml_scopes_cfg = bindings_cfg.get("xml_scopes", {})
     xml_tokens_by_cat: dict[str, set[str]] = {}
     for cat, rel_files in xml_scopes_cfg.items():
         cat_lits: list[str] = []
         for rf in rel_files:
             fp = base_root / rf
-            if fp not in file_cache and fp.is_file():
-                file_cache.update(scan_source_files([fp]))
+            if fp not in reachable_files:
+                continue
             if fp in file_cache:
                 cat_lits.extend(file_cache[fp][1])
         if cat_lits:
             xml_tokens_by_cat[cat] = index_literal_tokens(cat_lits)
 
-    # SQL references extracted from SQL literals across all C++ files (plus scoped sql files).
-    sql_tables, sql_global_cols, sql_cols_by_table = extract_sql_references(all_literals)
+    # Table-scoped SQL references extracted ONLY from reachable C++ files!
+    sql_tables: set[str] = set()
+    sql_cols_by_table: dict[str, set[str]] = defaultdict(set)
+    select_star_files_by_table: dict[str, set[Path]] = defaultdict(set)
+    file_idents_lower: dict[Path, set[str]] = {}
+    file_lit_tokens: dict[Path, set[str]] = {}
+
+    for fp in sorted(reachable_files):
+        if fp not in file_cache:
+            continue
+        stripped, lits = file_cache[fp]
+        t_set, c_map, star_set = extract_sql_references(lits)
+        sql_tables.update(t_set)
+        for tbl_k, cset in c_map.items():
+            sql_cols_by_table[tbl_k].update(cset)
+        if star_set:
+            for tbl_k in star_set:
+                select_star_files_by_table[tbl_k].add(fp)
+            if fp not in file_idents_lower:
+                file_idents_lower[fp] = {tok.lower() for tok in _IDENT_RE.findall(stripped)}
+                file_lit_tokens[fp] = index_literal_tokens(lits)
+
     sql_scope_files = bindings_cfg.get("sql_scopes", {}).get("files", [])
     sql_scope_lits: list[str] = []
     for rf in sql_scope_files:
         fp = base_root / rf
-        if fp in file_cache:
+        if fp in reachable_files and fp in file_cache:
             sql_scope_lits.extend(file_cache[fp][1])
     sql_scope_lit_tokens = index_literal_tokens(sql_scope_lits) if sql_scope_lits else global_lit_tokens
 
@@ -444,7 +854,7 @@ def audit_from_inputs(
                     cat_missing_attrs.append(f"{tag}.{attr}")
         xml_audit[cat] = {
             "files": schema.get("files", 0),
-            "scoped_parser_files": len(xml_scopes_cfg.get(cat, [])),
+            "scoped_parser_files": len([rf for rf in xml_scopes_cfg.get(cat, []) if (base_root / rf) in reachable_files]),
             "checked": cat_checked,
             "covered": cat_hit,
             "pct": round(100.0 * cat_hit / cat_checked, 2) if cat_checked else 100.0,
@@ -452,7 +862,7 @@ def audit_from_inputs(
             "missing_attrs": cat_missing_attrs[:60],
         }
 
-    # 3. SQLite DB Tables AND Columns coverage (SQL AST tokens + verified bindings).
+    # 3. SQLite DB Tables AND Table-Scoped Columns coverage (NO cross-table column leakage!).
     db_schema = manifest.get("db_schema", {})
     bound_tables = verified_bindings.get(("db_table", ""), set())
     bound_cols = verified_bindings.get(("db_column", ""), set())
@@ -463,12 +873,21 @@ def audit_from_inputs(
 
     def column_is_referenced(tbl: str, col: str) -> bool:
         tl, cl = tbl.lower(), col.lower()
-        return (
-            cl in sql_cols_by_table.get(tl, set())
-            or cl in sql_global_cols
-            or f"{tl}.{cl}" in bound_cols
-            or cl in bound_cols
-        )
+        if cl in sql_cols_by_table.get(tl, set()):
+            return True
+        if f"{tl}.{cl}" in bound_cols:
+            return True
+        # SELECT * on `tbl`: allow column credit ONLY if the file running SELECT * on `tbl`
+        # actually references the column identifier/snake_case field or string literal.
+        star_files = select_star_files_by_table.get(tl)
+        if star_files:
+            snake = _to_snake_lower(col)
+            for fp in star_files:
+                ids = file_idents_lower.get(fp, set())
+                lits = file_lit_tokens.get(fp, set())
+                if cl in ids or snake in ids or cl in lits:
+                    return True
+        return False
 
     db_used_all: list[str] = []
     db_unreferenced: list[dict[str, Any]] = []
@@ -498,25 +917,49 @@ def audit_from_inputs(
             else:
                 key_cols_missing.append(f"{tbl}.{col}")
 
-    # 4. String Tables coverage (exact literal / stem match in comment-stripped code).
+    # 4. String Tables coverage (exact literal / stem match + `[string_tables]` exemptions).
     str_used: list[str] = []
+    str_unused: list[dict[str, str]] = []
     str_missing: list[dict[str, Any]] = []
     bound_strs = verified_bindings.get(("string_table", ""), set())
     for tbl, info in sorted(manifest.get("string_tables", {}).items()):
         lo = tbl.lower()
-        if lo in global_lit_tokens or f"{lo}.str" in global_lit_tokens or lo in bound_strs:
+        if lo in unused_str_tables:
+            str_unused.append({"table": tbl, "reason": unused_str_tables[lo]})
+        elif lo in global_lit_tokens or f"{lo}.str" in global_lit_tokens or lo in bound_strs:
             str_used.append(tbl)
         else:
             str_missing.append({"table": tbl, "count": info.get("count", 0), "source": info.get("source", "")})
 
-    # 5. Audio Banks (.fev) coverage (exact literal / stem match in comment-stripped code).
+    # 5. Audio Banks (.fev) coverage (+ `[audio_fev]` exemptions & `[audio_fev_locale_families]` collapsing).
     fev_list = manifest.get("audio_banks", {}).get("fev", [])
     fev_used: list[str] = []
+    fev_unused: list[dict[str, str]] = []
+    fev_locale_collapsed: list[dict[str, str]] = []
     fev_missing: list[str] = []
     bound_fevs = verified_bindings.get(("audio_fev", ""), set())
+
+    def match_collapsed_locale_family(fev_name: str) -> dict[str, str] | None:
+        stem = Path(fev_name).stem.lower()
+        for fam in fev_locale_families:
+            pref = fam["prefix"]
+            if stem.startswith(pref):
+                loc = stem[len(pref) :]
+                if loc and loc != fam["canonical_locale"]:
+                    return fam
+        return None
+
     for fev in fev_list:
         fl = fev.lower()
         stem = Path(fev).stem.lower()
+        if fl in unused_fevs or stem in unused_fevs:
+            reason = unused_fevs.get(fl, unused_fevs.get(stem, "unused"))
+            fev_unused.append({"fev": fev, "reason": reason})
+            continue
+        fam = match_collapsed_locale_family(fev)
+        if fam is not None:
+            fev_locale_collapsed.append({"fev": fev, "family": fam["family"], "file": fam["file"], "reason": fam["reason"]})
+            continue
         if fl in global_lit_tokens or stem in global_lit_tokens or fl in bound_fevs or stem in bound_fevs:
             fev_used.append(fev)
         else:
@@ -526,6 +969,8 @@ def audit_from_inputs(
         return round(100.0 * hit / total, 2) if total > 0 else 0.0
 
     ui_eff_total = len(ui_wired) + len(ui_missing)
+    str_eff_total = len(str_used) + len(str_missing)
+    fev_eff_total = len(fev_used) + len(fev_missing)
     subscores = {
         "ui4_scenes": {
             "covered": len(ui_wired),
@@ -554,24 +999,28 @@ def audit_from_inputs(
         },
         "string_tables": {
             "covered": len(str_used),
-            "total": len(str_used) + len(str_missing),
+            "total": str_eff_total,
+            "unused_verified": len(str_unused),
             "locales": len(manifest.get("string_locales", [])),
-            "pct": pct(len(str_used), len(str_used) + len(str_missing)) if manifest.get("string_tables") else 100.0,
+            "pct": pct(len(str_used), str_eff_total) if str_eff_total else 100.0,
         },
         "audio_fev_banks": {
             "covered": len(fev_used),
-            "total": len(fev_list),
+            "total": fev_eff_total,
+            "unused_verified": len(fev_unused),
+            "locale_collapsed": len(fev_locale_collapsed),
             "fev_events_total": manifest.get("audio_banks", {}).get("fev_events_total", 0),
-            "pct": pct(len(fev_used), len(fev_list)) if fev_list else 100.0,
+            "pct": pct(len(fev_used), fev_eff_total) if fev_eff_total else 100.0,
         },
     }
 
-    # Pillar 1 aggregate across retail content dimensions (includes DB column coverage!).
-    db_combined_pct = 0.60 * subscores["db_key_tables"]["pct"] + 0.40 * subscores["db_key_columns"]["pct"]
+    # Pillar 1 aggregate across retail content dimensions (includes 10% weight on db_all_tables!).
+    db_key_combined = 0.60 * subscores["db_key_tables"]["pct"] + 0.40 * subscores["db_key_columns"]["pct"]
     pillar_pct = round(
-        0.30 * subscores["ui4_scenes"]["pct"]
-        + 0.25 * db_combined_pct
-        + 0.20 * subscores["xml_all_schemas"]["pct"]
+        0.25 * subscores["ui4_scenes"]["pct"]
+        + 0.25 * db_key_combined
+        + 0.10 * subscores["db_all_tables"]["pct"]
+        + 0.15 * subscores["xml_all_schemas"]["pct"]
         + 0.15 * subscores["string_tables"]["pct"]
         + 0.10 * subscores["audio_fev_banks"]["pct"],
         2,
@@ -581,9 +1030,11 @@ def audit_from_inputs(
         "game": game,
         "pillar": "p1_coverage",
         "status": "measured",
-        "method": "comment_stripped_literals_and_sql_ast",
+        "method": "reachable_runtime_literals_and_table_scoped_sql_ast",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "score_pct": pillar_pct,
+        "staged_unwired_count": len(staged_unwired),
+        "staged_unwired_files": staged_unwired,
         "subscores": subscores,
         "invalid_parser_bindings": invalid_bindings,
         "gaps": {
@@ -595,7 +1046,10 @@ def audit_from_inputs(
             "db_key_columns_missing_sample": key_cols_missing[:80],
             "db_all_tables_unreferenced_top": sorted(db_unreferenced, key=lambda x: -x["rows"])[:40],
             "string_tables_missing": str_missing,
+            "string_tables_verified_unused": str_unused,
             "audio_fev_missing": fev_missing,
+            "audio_fev_verified_unused": fev_unused,
+            "audio_fev_locale_collapsed": fev_locale_collapsed,
             "xml_by_category": xml_audit,
         },
     }
@@ -634,12 +1088,26 @@ def audit_game(game: str) -> dict[str, Any]:
 def run_self_test() -> int:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        src_dir = tmp / "libs" / "fake"
+        app_dir = tmp / "apps" / "carview"
+        inc_dir = tmp / "libs" / "fake" / "include" / "fake"
+        src_dir = tmp / "libs" / "fake" / "src"
+        app_dir.mkdir(parents=True)
+        inc_dir.mkdir(parents=True)
         src_dir.mkdir(parents=True)
 
-        # Negative control: comments AND unquoted identifiers MUST NOT count as covered!
+        # Live runtime entry point calls `parse_real()` in `libs/fake/src/parser.cpp`
+        # and does NOT include or call `libs/fake/src/dead_island.cpp`.
+        (app_dir / "main.cpp").write_text(
+            '#include "fake/parser.h"\nint main() { parse_real(); return 0; }\n',
+            encoding="utf-8",
+        )
+        (inc_dir / "parser.h").write_text("void parse_real();\n", encoding="utf-8")
+        (inc_dir / "dead_island.h").write_text("void load_dead_island();\n", encoding="utf-8")
+
+        # Reachable TU: has real literals, concatenated SQL, dynamic locale loader, and comment-only decoys.
         (src_dir / "parser.cpp").write_text(
             """
+            #include "fake/parser.h"
             // <FakeXmlTag> FakeTable "CommentedScene" "FakeXmlAttr"
             /* Multi-line comment:
                SELECT FakeCol FROM FakeTable;
@@ -649,19 +1117,37 @@ def run_self_test() -> int:
             void parse_real() {
                 const char* q = "SELECT Id, ModelName "
                                 "FROM RealTable WHERE Year > 2000";
+                const char* q_other = "SELECT Id, Name FROM OtherTable";
+                const char* q_target = "SELECT Code FROM TargetTable";
                 const char* t = "RealXmlTag";
                 const char* a = "RealXmlAttr";
                 const char* ui = "UI4/RealScene.bsg";
                 const char* st = "realstrings.str";
-                const char* fv = "RealAudio.fev";
-                // Dynamic pattern inside real code:
+                const char* fv = "CoDriver_EN.fev";
+                std::string lang = "EN";
+                auto dyn_fev = "CoDriver_" + lang + ".fev";
                 const char* dyn = "dyn_param" + std::to_string(0);
             }
             """,
             encoding="utf-8",
         )
 
-        # 1. Negative control manifest: everything lives ONLY in comments or bare identifiers -> 0% covered!
+        # Negative control (a): uncalled dead-island TU (zero callers in apps/games/reachable libs) -> MUST get 0%!
+        (src_dir / "dead_island.cpp").write_text(
+            """
+            #include "fake/dead_island.h"
+            void load_dead_island() {
+                const char* q = "SELECT SecretCol FROM DeadTable";
+                const char* ui = "UI4/DeadScene.bsg";
+                const char* st = "deadstrings.str";
+                const char* fv = "DeadAudio.fev";
+                const char* x = "DeadXmlTag";
+            }
+            """,
+            encoding="utf-8",
+        )
+
+        # 1. Negative control: comment-only + forged binding -> 0% covered!
         neg_manifest = {
             "ui4_scenes": {
                 "commentedscene": {"name": "CommentedScene", "source": "disc", "has_bgf": True, "reachability": "reachable_retail"},
@@ -680,15 +1166,14 @@ def run_self_test() -> int:
             "string_tables": {},
             "audio_banks": {"fev": [], "fsb": []},
         }
-        # Also include a forged binding whose pattern only exists inside a comment -> MUST be rejected!
         forged_bindings = {
-            "xml_scopes": {"neg_xml": ["libs/fake/parser.cpp"]},
+            "xml_scopes": {"neg_xml": ["libs/fake/src/parser.cpp"]},
             "binding": [
                 {
                     "kind": "xml_tag",
                     "category": "neg_xml",
                     "tokens": ["FakeXmlTag"],
-                    "file": "libs/fake/parser.cpp",
+                    "file": "libs/fake/src/parser.cpp",
                     "pattern": "<FakeXmlTag>",  # only appears in `//` comment!
                 }
             ],
@@ -698,7 +1183,7 @@ def run_self_test() -> int:
             manifest=neg_manifest,
             known_unused={},
             bindings_cfg=forged_bindings,
-            engine_roots=["libs/fake"],
+            engine_roots=["apps/carview", "libs"],
             base_root=tmp,
             key_tables_override={"FakeTable"},
         )
@@ -709,7 +1194,60 @@ def run_self_test() -> int:
         assert neg_rep["subscores"]["ui4_scenes"]["dead_on_disc"] == 1, neg_rep["subscores"]
         assert len(neg_rep["invalid_parser_bindings"]) == 1, neg_rep["invalid_parser_bindings"]
 
-        # 2. Positive control manifest: real string literals, concatenated SQL, verified dynamic binding -> 100%!
+        # 2. Negative control (a): dead-island TU with ZERO non-test callers MUST be `staged_unwired` and score 0%!
+        dead_manifest = {
+            "ui4_scenes": {
+                "deadscene": {"name": "DeadScene", "source": "tu", "has_bgf": True, "reachability": "reachable_retail"},
+            },
+            "xml_schemas": {"dead_xml": {"files": 1, "tags": ["DeadXmlTag"], "attributes_by_tag": {}}},
+            "db_schema": {"DeadTable": {"rows": 5, "columns": ["SecretCol"], "source": "tu"}},
+            "string_tables": {"deadstrings": {"count": 1, "source": "tu"}},
+            "audio_banks": {"fev": ["DeadAudio.fev"], "fsb": []},
+        }
+        dead_rep = audit_from_inputs(
+            game="test",
+            manifest=dead_manifest,
+            known_unused={},
+            bindings_cfg={},
+            engine_roots=["apps/carview", "libs"],
+            base_root=tmp,
+            key_tables_override={"DeadTable"},
+        )
+        assert "libs/fake/src/dead_island.cpp" in dead_rep["staged_unwired_files"], dead_rep["staged_unwired_files"]
+        assert dead_rep["score_pct"] == 0.0, dead_rep
+        assert dead_rep["subscores"]["ui4_scenes"]["pct"] == 0.0, dead_rep["subscores"]
+        assert dead_rep["subscores"]["db_key_tables"]["pct"] == 0.0, dead_rep["subscores"]
+        assert dead_rep["subscores"]["db_key_columns"]["pct"] == 0.0, dead_rep["subscores"]
+        assert dead_rep["subscores"]["string_tables"]["pct"] == 0.0, dead_rep["subscores"]
+        assert dead_rep["subscores"]["audio_fev_banks"]["pct"] == 0.0, dead_rep["subscores"]
+
+        # 3. Negative control (b): generic column names (`Id`, `Name`) queried on `OtherTable` MUST NOT leak onto `TargetTable`!
+        leak_manifest = {
+            "ui4_scenes": {},
+            "xml_schemas": {},
+            "db_schema": {
+                "OtherTable": {"rows": 5, "columns": ["Id", "Name"], "source": "tu"},
+                "TargetTable": {"rows": 5, "columns": ["Id", "Name", "Code"], "source": "tu"},
+            },
+            "string_tables": {},
+            "audio_banks": {"fev": [], "fsb": []},
+        }
+        leak_rep = audit_from_inputs(
+            game="test",
+            manifest=leak_manifest,
+            known_unused={},
+            bindings_cfg={},
+            engine_roots=["apps/carview", "libs"],
+            base_root=tmp,
+            key_tables_override={"TargetTable"},
+        )
+        assert leak_rep["subscores"]["db_key_tables"]["pct"] == 100.0, leak_rep["subscores"]
+        assert leak_rep["subscores"]["db_key_columns"]["covered"] == 1, leak_rep["subscores"]
+        assert leak_rep["subscores"]["db_key_columns"]["total"] == 3, leak_rep["subscores"]
+        assert "TargetTable.Id" in leak_rep["gaps"]["db_key_columns_missing_sample"], leak_rep["gaps"]
+        assert "TargetTable.Name" in leak_rep["gaps"]["db_key_columns_missing_sample"], leak_rep["gaps"]
+
+        # 4. Positive control: real literals + string_tables exemption + audio_fev_locale_families collapsing -> 100%!
         pos_manifest = {
             "ui4_scenes": {
                 "realscene": {"name": "RealScene", "source": "tu", "has_bgf": True, "reachability": "reachable_retail"},
@@ -725,39 +1263,56 @@ def run_self_test() -> int:
             "db_schema": {
                 "RealTable": {"rows": 5, "columns": ["Id", "ModelName", "Year"], "source": "tu"},
             },
-            "string_tables": {"realstrings": {"count": 10, "source": "tu"}},
-            "audio_banks": {"fev": ["RealAudio.fev"], "fsb": []},
+            "string_tables": {
+                "realstrings": {"count": 10, "source": "tu"},
+                "storefront": {"count": 50, "source": "tu"},
+            },
+            "audio_banks": {"fev": ["CoDriver_EN.fev", "CoDriver_FR.fev", "CoDriver_DE.fev"], "fsb": []},
         }
         good_bindings = {
-            "xml_scopes": {"pos_xml": ["libs/fake/parser.cpp"]},
+            "xml_scopes": {"pos_xml": ["libs/fake/src/parser.cpp"]},
             "binding": [
                 {
                     "kind": "xml_attr",
                     "category": "pos_xml",
                     "tokens": ["dyn_param0"],
-                    "file": "libs/fake/parser.cpp",
+                    "file": "libs/fake/src/parser.cpp",
                     "pattern": '"dyn_param" + std::to_string(0)',
                 }
             ],
         }
+        pos_unused = {
+            "string_tables": {"storefront": "Xbox Live Storefront (offline unreachable)"},
+            "audio_fev_locale_families": {
+                "codriver": {
+                    "prefix": "CoDriver_",
+                    "canonical_locale": "EN",
+                    "file": "libs/fake/src/parser.cpp",
+                    "pattern": '"CoDriver_" + lang + ".fev"',
+                    "reason": "Dynamic locale loader",
+                }
+            },
+        }
         pos_rep = audit_from_inputs(
             game="test",
             manifest=pos_manifest,
-            known_unused={},
+            known_unused=pos_unused,
             bindings_cfg=good_bindings,
-            engine_roots=["libs/fake"],
+            engine_roots=["apps/carview", "libs"],
             base_root=tmp,
             key_tables_override={"RealTable"},
         )
         assert pos_rep["score_pct"] == 100.0, pos_rep
         assert pos_rep["subscores"]["db_key_columns"]["pct"] == 100.0, pos_rep["subscores"]
+        assert pos_rep["subscores"]["string_tables"]["unused_verified"] == 1, pos_rep["subscores"]
+        assert pos_rep["subscores"]["audio_fev_banks"]["locale_collapsed"] == 2, pos_rep["subscores"]
         assert pos_rep["subscores"]["ui4_scenes"]["total"] == 1 and pos_rep["subscores"]["ui4_scenes"]["dead_on_disc"] == 1
-        assert len(pos_rep["invalid_parser_bindings"]) == 0
+        assert len(pos_rep["invalid_parser_bindings"]) == 0, pos_rep["invalid_parser_bindings"]
 
     print(
         f"audit-coverage self-test PASSED: comment-only xml={neg_rep['subscores']['xml_all_schemas']['pct']}%, "
-        f"comment-only db={neg_rep['subscores']['db_key_tables']['pct']}%, "
-        f"forged_binding_rejected={len(neg_rep['invalid_parser_bindings'])}, "
+        f"dead_island_score={dead_rep['score_pct']}% (staged_unwired={dead_rep['staged_unwired_count']}), "
+        f"sql_no_leak={leak_rep['subscores']['db_key_columns']['covered']}/{leak_rep['subscores']['db_key_columns']['total']}, "
         f"real_literals_score={pos_rep['score_pct']}%"
     )
     return 0
@@ -765,7 +1320,7 @@ def run_self_test() -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="SPVA Pillar 1 coverage & ignored-data auditor.")
-    parser.add_argument("--self-test", action="store_true", help="Run comment-stripping & SQL/XML self-tests")
+    parser.add_argument("--self-test", action="store_true", help="Run comment-stripping, reachability & SQL/XML self-tests")
     parser.add_argument("--game", default="fh1")
     args = parser.parse_args()
 
@@ -775,6 +1330,8 @@ def main() -> None:
     r = audit_game(args.game)
     s = r["subscores"]
     print(f"=== SPVA Pillar 1 Coverage Audit ({args.game}) : {r['score_pct']:.2f}% ===")
+    if r.get("staged_unwired_files"):
+        print(f"  Staged/unwired TUs (0% credit): {r['staged_unwired_count']} ({', '.join(r['staged_unwired_files'][:8])})")
     print(
         f"  UI4 scenes:      {s['ui4_scenes']['covered']}/{s['ui4_scenes']['total']} ({s['ui4_scenes']['pct']}%)  "
         f"[+{s['ui4_scenes']['unused_verified']} unused, +{s['ui4_scenes']['dead_on_disc']} dead_on_disc]"
@@ -782,14 +1339,20 @@ def main() -> None:
     print(
         f"  DB key tables:   {s['db_key_tables']['covered']}/{s['db_key_tables']['total']} ({s['db_key_tables']['pct']}%)  "
         f"| key cols: {s['db_key_columns']['covered']}/{s['db_key_columns']['total']} ({s['db_key_columns']['pct']}%) "
-        f"(all DB: {s['db_all_tables']['covered']}/{s['db_all_tables']['total']})"
+        f"| all DB: {s['db_all_tables']['covered']}/{s['db_all_tables']['total']} ({s['db_all_tables']['pct']}%)"
     )
     print(f"  XML tags/attrs:  {s['xml_all_schemas']['covered']}/{s['xml_all_schemas']['total']} ({s['xml_all_schemas']['pct']}%)")
     if "club_challenges" in r["gaps"]["xml_by_category"]:
         cc = r["gaps"]["xml_by_category"]["club_challenges"]
         print(f"    1000 Club XML: {cc['covered']}/{cc['checked']} ({cc['pct']}%)")
-    print(f"  String tables:   {s['string_tables']['covered']}/{s['string_tables']['total']} ({s['string_tables']['pct']}%) [{s['string_tables']['locales']} locales]")
-    print(f"  Audio .fev:      {s['audio_fev_banks']['covered']}/{s['audio_fev_banks']['total']} ({s['audio_fev_banks']['pct']}%) [{s['audio_fev_banks']['fev_events_total']} events]")
+    print(
+        f"  String tables:   {s['string_tables']['covered']}/{s['string_tables']['total']} ({s['string_tables']['pct']}%) "
+        f"[+{s['string_tables']['unused_verified']} unused, {s['string_tables']['locales']} locales]"
+    )
+    print(
+        f"  Audio .fev:      {s['audio_fev_banks']['covered']}/{s['audio_fev_banks']['total']} ({s['audio_fev_banks']['pct']}%) "
+        f"[+{s['audio_fev_banks']['locale_collapsed']} locale_collapsed, {s['audio_fev_banks']['fev_events_total']} events]"
+    )
     if r["invalid_parser_bindings"]:
         print(f"  WARNING invalid parser_bindings: {r['invalid_parser_bindings']}")
     if r["gaps"]["db_key_tables_missing"]:

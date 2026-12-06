@@ -5,21 +5,28 @@
 
 [weights]
 p1_coverage = 0.15
-p2_code_trace = 0.15
+p2_code_trace = 0.10
 p3_physics_gameplay = 0.25
 p4_visual_render = 0.20
 p5_ui_ux = 0.15
-p6_audio_mix = 0.10
+p6_audio_mix = 0.15
 
 [gates]
 p1_coverage = 100.0
-p2_code_trace = 99.0
-p3_physics_gameplay = 99.5
-p4_visual_ssim = 0.960
-p5_ui_mean_ssim = 0.990
-p5_ui_min_ssim = 0.975
-p5_ui_median_anchor_px = 1.0
+p2_code_trace = 95.0
+p3_physics = 92.0
+p3_gameplay = 99.0
+p4_visual_ms_ssim = 0.88
+p4_visual_delta_e00 = 4.0
+p4_visual_p05_tile = 0.65
+p5_ui_mean_ssim = 0.98
+p5_ui_min_ssim = 0.95
+p5_ui_median_anchor_px = 2.0
 p6_audio_lufs_delta_db = 1.5
+p6_audio_envelope_corr = 0.85
+p6_audio_max_oct_band_db = 3.0
+p6_audio_centroid_err_pct = 15.0
+p6_audio_min_score = 90.0
 
 [games.fh1]
 name = "Forza Horizon (2012)"

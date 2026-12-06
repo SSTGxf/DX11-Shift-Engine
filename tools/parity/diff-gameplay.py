@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import math
@@ -143,9 +144,29 @@ def flatten_profile_fields(fields: list[ProfileField], prefix: str = "") -> dict
     return flat
 
 
-def parse_tail_summary(tail: bytes) -> dict[str, int]:
-    """Extract Colorado signs/barns and CCarChallengeState totals from ForzaProfile.body tail."""
-    summary: dict[str, int] = {}
+def _encode_tail_record(name: str, cls: str, ver: int, payload: bytes) -> bytes:
+    """Helper to encode a tail class-serialized record (used by self-tests)."""
+    nb = name.encode("ascii")
+    cb = cls.encode("ascii")
+    return struct.pack(">I", len(nb)) + nb + struct.pack(">I", len(cb)) + cb + struct.pack(">II", ver, len(payload)) + payload
+
+
+def _encode_tail_block(records: list[tuple[str, str, int, bytes]], ver: int = 1) -> bytes:
+    buf = bytearray(struct.pack(">II", ver, len(records)))
+    for name, cls, rver, payload in records:
+        buf += _encode_tail_record(name, cls, rver, payload)
+    return bytes(buf)
+
+
+def parse_tail_summary(tail: bytes) -> dict[str, Any]:
+    """Extract full per-record state from ForzaProfile.body tail blocks.
+
+    Inspects every Colorado sub-record (CFlyerState, CBarnFindState, CMissionState,
+    CRoadDiscovery, CSpeedCameraState, CAverageSpeedState, CGasStationState, etc.),
+    SponsorshipState (CHorizonSponsorshipState), CCarChallengeState, and any other
+    top-level tail records so any single altered byte is detected and reported.
+    """
+    summary: dict[str, Any] = {}
     at = 0
     blocks: list[list[tuple[str, str, int, bytes]]] = []
     try:
@@ -174,34 +195,111 @@ def parse_tail_summary(tail: bytes) -> dict[str, int]:
 
     if not blocks:
         return summary
-    for name, cls, _ver, payload in blocks[0]:
-        if name == "Colorado" and len(payload) >= 4:
-            sub = parse_tail_records(b"\x00\x00\x00\x00" + payload)
-            signs = [k for k in sub if k[1] == "CFlyerState" and len(k[3]) >= 2]
-            barns = [k for k in sub if k[1] == "CBarnFindState" and len(k[3]) >= 15]
-            summary["tail/Colorado/signs"] = len(signs)
-            summary["tail/Colorado/signs_found"] = sum(int(k[3][1]) for k in signs)
-            summary["tail/Colorado/barns"] = len(barns)
-            summary["tail/Colorado/barns_found"] = sum(
-                1 for k in barns if struct.unpack_from(">I", k[3], 11)[0] == 2
-            )
-        elif cls == "CCarChallengeState" and len(payload) >= 4:
-            try:
-                (cars,) = struct.unpack_from(">I", payload, 0)
-                cur, ch_total, ch_done = 4, 0, 0
-                for _ in range(cars):
-                    _car_id, n = struct.unpack_from(">II", payload, cur)
-                    cur += 8
-                    for _ in range(n):
-                        _key, flag_a, _flag_b, blen = struct.unpack_from(">IBBI", payload, cur)
-                        cur += 10 + blen
-                        ch_total += 1
-                        ch_done += int(flag_a != 0)
-                summary["tail/CarChallenges/cars"] = cars
-                summary["tail/CarChallenges/total"] = ch_total
-                summary["tail/CarChallenges/completed"] = ch_done
-            except struct.error:
-                pass
+
+    for bi, blk in enumerate(blocks):
+        for name, cls, _ver, payload in blk:
+            if name == "Colorado" and len(payload) >= 4:
+                sub = parse_tail_records(b"\x00\x00\x00\x00" + payload)
+                signs = [k for k in sub if k[1] == "CFlyerState" and len(k[3]) >= 2]
+                barns = [k for k in sub if k[1] == "CBarnFindState" and len(k[3]) >= 15]
+                summary["tail/Colorado/signs"] = len(signs)
+                summary["tail/Colorado/signs_found"] = sum(int(k[3][1]) for k in signs)
+                summary["tail/Colorado/barns"] = len(barns)
+                summary["tail/Colorado/barns_found"] = sum(
+                    1 for k in barns if struct.unpack_from(">I", k[3], 11)[0] == 2
+                )
+                for sname, scls, _sver, sp in sub:
+                    if scls == "CFlyerState" and len(sp) >= 2:
+                        summary[f"tail/Colorado/Flyer/{sname}/flag0"] = int(sp[0])
+                        summary[f"tail/Colorado/Flyer/{sname}/found"] = int(sp[1])
+                        if len(sp) > 2:
+                            summary[f"tail/Colorado/Flyer/{sname}/extra_hex"] = sp[2:].hex()
+                    elif scls == "CBarnFindState" and len(sp) >= 15:
+                        found_at, rumour_at = struct.unpack_from(">ff", sp, 3)
+                        (status_val,) = struct.unpack_from(">I", sp, 11)
+                        summary[f"tail/Colorado/BarnFind/{sname}/revealed"] = int(sp[0])
+                        summary[f"tail/Colorado/BarnFind/{sname}/discovered"] = int(sp[1])
+                        summary[f"tail/Colorado/BarnFind/{sname}/collected"] = int(sp[2])
+                        summary[f"tail/Colorado/BarnFind/{sname}/found_at"] = round(float(found_at), 4) if math.isfinite(found_at) else str(found_at)
+                        summary[f"tail/Colorado/BarnFind/{sname}/rumour_at"] = round(float(rumour_at), 4) if math.isfinite(rumour_at) else str(rumour_at)
+                        summary[f"tail/Colorado/BarnFind/{sname}/status"] = int(status_val)
+                        if len(sp) > 15:
+                            summary[f"tail/Colorado/BarnFind/{sname}/extra_hex"] = sp[15:].hex()
+                    elif scls == "CMissionState":
+                        if len(sp) >= 1:
+                            summary[f"tail/Colorado/Mission/{sname}/flag0"] = int(sp[0])
+                        if len(sp) >= 2:
+                            summary[f"tail/Colorado/Mission/{sname}/flag1"] = int(sp[1])
+                        summary[f"tail/Colorado/Mission/{sname}/bytes_hex"] = sp.hex()
+                    elif scls == "CRoadDiscovery" and len(sp) >= 4:
+                        (nodes,) = struct.unpack_from(">I", sp, 0)
+                        bit_count = sum(bin(b).count("1") for b in sp[4:])
+                        summary[f"tail/Colorado/RoadDiscovery/{sname}/nodes"] = int(nodes)
+                        summary[f"tail/Colorado/RoadDiscovery/{sname}/discovered_bits"] = int(bit_count)
+                        summary[f"tail/Colorado/RoadDiscovery/{sname}/sha256"] = hashlib.sha256(sp).hexdigest()[:16]
+                    elif scls == "CSpeedCameraState":
+                        summary[f"tail/Colorado/SpeedCamera/{sname}/bytes_hex"] = sp.hex()
+                    elif scls in ("CAverageSpeedState", "CSpeedZoneState"):
+                        summary[f"tail/Colorado/AverageSpeed/{sname}/bytes_hex"] = sp.hex()
+                    elif scls == "CGasStationState":
+                        if len(sp) >= 1:
+                            summary[f"tail/Colorado/GasStation/{sname}/discovered"] = int(sp[0])
+                        summary[f"tail/Colorado/GasStation/{sname}/bytes_hex"] = sp.hex()
+                    else:
+                        summary[f"tail/Colorado/{scls}/{sname}/bytes_hex"] = sp.hex()
+            elif name == "SponsorshipState" and cls == "CHorizonSponsorshipState" and len(payload) >= 20:
+                summary["tail/SponsorshipState/sha256"] = hashlib.sha256(payload).hexdigest()[:16]
+                try:
+                    points, _w1, _w2, _w3, n_ch = struct.unpack_from(">IIIII", payload, 0)
+                    summary["tail/SponsorshipState/popularity_points"] = int(points)
+                    cur = 20
+                    for _ in range(min(n_ch, 4096)):
+                        (cn,) = struct.unpack_from(">I", payload, cur)
+                        cname = payload[cur + 4 : cur + 4 + cn].decode("ascii")
+                        cur += 4 + cn
+                        (cm,) = struct.unpack_from(">I", payload, cur)
+                        ccls = payload[cur + 4 : cur + 4 + cm].decode("ascii")
+                        cur += 4 + cm
+                        _cver, csz = struct.unpack_from(">II", payload, cur)
+                        cur += 8
+                        cp = payload[cur : cur + csz]
+                        cur += csz
+                        if ccls == "CSponsorshipChallengeState" and len(cp) >= 8:
+                            tiers, cnt = struct.unpack_from(">II", cp, 0)
+                            summary[f"tail/SponsorshipState/{cname}/tiers_claimed"] = int(tiers)
+                            summary[f"tail/SponsorshipState/{cname}/count"] = int(cnt)
+                        else:
+                            summary[f"tail/SponsorshipState/{cname}/bytes_hex"] = cp.hex()
+                except (struct.error, UnicodeDecodeError):
+                    pass
+            elif cls == "CCarChallengeState" and len(payload) >= 4:
+                try:
+                    (cars,) = struct.unpack_from(">I", payload, 0)
+                    cur, ch_total, ch_done = 4, 0, 0
+                    for _ in range(cars):
+                        car_start = cur
+                        car_id, n = struct.unpack_from(">II", payload, cur)
+                        cur += 8
+                        car_done = 0
+                        for _ in range(n):
+                            _key, flag_a, _flag_b, blen = struct.unpack_from(">IBBI", payload, cur)
+                            cur += 10 + blen
+                            ch_total += 1
+                            ch_done += int(flag_a != 0)
+                            car_done += int(flag_a != 0)
+                        summary[f"tail/CarChallenges/car_{car_id}/done"] = car_done
+                        summary[f"tail/CarChallenges/car_{car_id}/sha256"] = hashlib.sha256(
+                            payload[car_start:cur]
+                        ).hexdigest()[:16]
+                    summary["tail/CarChallenges/cars"] = cars
+                    summary["tail/CarChallenges/total"] = ch_total
+                    summary["tail/CarChallenges/completed"] = ch_done
+                    if cur < len(payload):
+                        summary["tail/CarChallenges/trailing_sha256"] = hashlib.sha256(payload[cur:]).hexdigest()[:16]
+                except struct.error:
+                    summary["tail/CarChallenges/sha256"] = hashlib.sha256(payload).hexdigest()[:16]
+            else:
+                summary[f"tail/block{bi}/{name}/{cls}/sha256"] = hashlib.sha256(payload).hexdigest()[:16]
     return summary
 
 
@@ -270,9 +368,7 @@ def compare_profiles(oracle_body: Path, shift_body: Path) -> dict[str, Any]:
     }
 
 
-def _canonical_cell(v: Any) -> Any:
-    if isinstance(v, float):
-        return round(v, 4)
+def _raw_cell(v: Any) -> Any:
     if isinstance(v, bytes):
         return v.hex()
     return v
@@ -292,15 +388,62 @@ def _load_sqlite_tables(db_path: Path) -> dict[str, dict[str, Any]]:
             ).fetchall()
         ]
         for t in tables:
-            cols = [r[1] for r in conn.execute(f'PRAGMA table_info("{t}")').fetchall()]
-            rows = [tuple(_canonical_cell(c) for c in row) for row in conn.execute(f'SELECT * FROM "{t}"').fetchall()]
+            tinfo = conn.execute(f'PRAGMA table_info("{t}")').fetchall()
+            cols = [r[1] for r in tinfo]
+            pk_pairs = sorted((int(r[5]), idx) for idx, r in enumerate(tinfo) if int(r[5]) > 0)
+            pk_indices = [idx for _, idx in pk_pairs]
+            rows = [tuple(_raw_cell(c) for c in row) for row in conn.execute(f'SELECT * FROM "{t}"').fetchall()]
             rows.sort(key=lambda r: tuple("" if x is None else str(x) for x in r))
-            out[t] = {"columns": cols, "rows": rows}
+            out[t] = {"columns": cols, "pk_indices": pk_indices, "rows": rows}
     except sqlite3.Error as exc:
         raise GameplayValidationError(f"Corrupt SQLite {db_path}: {exc}") from exc
     finally:
         conn.close()
     return out
+
+
+def _align_rows_by_pk(
+    ocols: list[str],
+    scols: list[str],
+    pk_indices: list[int],
+    orows: list[tuple[Any, ...]],
+    srows: list[tuple[Any, ...]],
+) -> tuple[str, dict[Any, dict[str, Any]], dict[Any, dict[str, Any]]]:
+    """Align rows by primary key (or unique first column ID), falling back to sorted row index."""
+    o_dicts = [{ocols[i]: r[i] for i in range(len(ocols))} for r in orows]
+    s_dicts = [{scols[i]: r[i] for i in range(len(scols))} for r in srows]
+
+    # 1. Try declared SQLite primary key column(s) if present in both schemas and unique.
+    if pk_indices:
+        pk_cols = [ocols[i] for i in pk_indices if i < len(ocols) and ocols[i] in scols]
+        if len(pk_cols) == len(pk_indices) and pk_cols:
+            okeys = [tuple(d[c] for c in pk_cols) for d in o_dicts]
+            skeys = [tuple(d[c] for c in pk_cols) for d in s_dicts]
+            if len(set(okeys)) == len(okeys) and len(set(skeys)) == len(skeys):
+                return (
+                    "pk:" + ",".join(pk_cols),
+                    {k: d for k, d in zip(okeys, o_dicts)},
+                    {k: d for k, d in zip(skeys, s_dicts)},
+                )
+
+    # 2. Try first column when shared and unique across both tables.
+    if ocols and scols and ocols[0] == scols[0]:
+        c0 = ocols[0]
+        okeys0 = [d[c0] for d in o_dicts]
+        skeys0 = [d[c0] for d in s_dicts]
+        if len(set(okeys0)) == len(okeys0) and len(set(skeys0)) == len(skeys0):
+            return (
+                f"col0:{c0}",
+                {k: d for k, d in zip(okeys0, o_dicts)},
+                {k: d for k, d in zip(skeys0, s_dicts)},
+            )
+
+    # 3. Fallback: sorted row index alignment.
+    return (
+        "row_index",
+        {i: d for i, d in enumerate(o_dicts)},
+        {i: d for i, d in enumerate(s_dicts)},
+    )
 
 
 def compare_sqlite_dbs(oracle_db: Path, shift_db: Path) -> dict[str, Any]:
@@ -313,57 +456,149 @@ def compare_sqlite_dbs(oracle_db: Path, shift_db: Path) -> dict[str, Any]:
     table_reports: dict[str, Any] = {}
     table_scores: list[float] = []
     diffs: list[dict[str, Any]] = []
+    total_cells_all = 0
+    total_cells_matched_all = 0
 
     for tbl in all_tables:
         if tbl not in stables:
-            table_reports[tbl] = {"status": "missing_in_shift", "oracle_rows": len(otables[tbl]["rows"]), "shift_rows": 0, "score_pct": 0.0}
+            n_rows = len(otables[tbl]["rows"])
+            n_cols = len(otables[tbl]["columns"])
+            n_cells = n_rows * n_cols
+            total_cells_all += n_cells
+            table_reports[tbl] = {
+                "status": "missing_in_shift",
+                "oracle_rows": n_rows,
+                "shift_rows": 0,
+                "exact_rows": 0,
+                "cells_total": n_cells,
+                "cells_matched": 0,
+                "cell_score_pct": 0.0,
+                "differing_columns": list(otables[tbl]["columns"]),
+                "score_pct": 0.0,
+            }
             table_scores.append(0.0)
-            diffs.append({"table": tbl, "kind": "missing_in_shift", "oracle_rows": len(otables[tbl]["rows"])})
+            diffs.append({"table": tbl, "kind": "missing_in_shift", "oracle_rows": n_rows})
             continue
         if tbl not in otables:
-            table_reports[tbl] = {"status": "extra_in_shift", "oracle_rows": 0, "shift_rows": len(stables[tbl]["rows"]), "score_pct": 0.0}
+            n_rows = len(stables[tbl]["rows"])
+            n_cols = len(stables[tbl]["columns"])
+            n_cells = n_rows * n_cols
+            total_cells_all += n_cells
+            table_reports[tbl] = {
+                "status": "extra_in_shift",
+                "oracle_rows": 0,
+                "shift_rows": n_rows,
+                "exact_rows": 0,
+                "cells_total": n_cells,
+                "cells_matched": 0,
+                "cell_score_pct": 0.0,
+                "differing_columns": list(stables[tbl]["columns"]),
+                "score_pct": 0.0,
+            }
             table_scores.append(0.0)
-            diffs.append({"table": tbl, "kind": "extra_in_shift", "shift_rows": len(stables[tbl]["rows"])})
+            diffs.append({"table": tbl, "kind": "extra_in_shift", "shift_rows": n_rows})
             continue
 
         ocols, scols = otables[tbl]["columns"], stables[tbl]["columns"]
         orows, srows = otables[tbl]["rows"], stables[tbl]["rows"]
         col_match = ocols == scols
+        all_cols = ocols if col_match else list(dict.fromkeys(ocols + scols))
 
-        # Multiset overlap of canonicalized rows.
-        from collections import Counter
+        align_mode, o_map, s_map = _align_rows_by_pk(ocols, scols, otables[tbl]["pk_indices"], orows, srows)
+        all_keys = sorted(set(o_map) | set(s_map), key=lambda k: str(k))
 
-        oc, sc = Counter(orows), Counter(srows)
-        common = sum((oc & sc).values())
-        union = sum((oc | sc).values())
-        row_pct = 100.0 if union == 0 else (100.0 * common / union)
-        tbl_pct = round(row_pct * (1.0 if col_match else 0.7), 2)
+        cells_total = 0
+        cells_matched = 0
+        exact_rows = 0
+        missing_row_keys: list[Any] = []
+        extra_row_keys: list[Any] = []
+        col_diff_counts: dict[str, int] = {}
+        col_diff_samples: dict[str, dict[str, Any]] = {}
+
+        for rk in all_keys:
+            in_o = rk in o_map
+            in_s = rk in s_map
+            if in_o and in_s:
+                od, sd = o_map[rk], s_map[rk]
+                row_exact = True
+                for c in all_cols:
+                    cells_total += 1
+                    has_o, has_s = c in od, c in sd
+                    if has_o and has_s and _values_equal(od[c], sd[c], float_tol=1e-4):
+                        cells_matched += 1
+                    else:
+                        row_exact = False
+                        col_diff_counts[c] = col_diff_counts.get(c, 0) + 1
+                        if c not in col_diff_samples:
+                            col_diff_samples[c] = {
+                                "column": c,
+                                "key": rk if isinstance(rk, (int, float, str)) else list(rk),
+                                "oracle": od.get(c) if has_o else "<missing_col>",
+                                "shift": sd.get(c) if has_s else "<missing_col>",
+                            }
+                if row_exact:
+                    exact_rows += 1
+            elif in_o:
+                cells_total += len(all_cols)
+                missing_row_keys.append(rk if isinstance(rk, (int, float, str)) else list(rk))
+            else:
+                cells_total += len(all_cols)
+                extra_row_keys.append(rk if isinstance(rk, (int, float, str)) else list(rk))
+
+        total_cells_all += cells_total
+        total_cells_matched_all += cells_matched
+
+        cell_score_pct = 100.0 if cells_total == 0 else round(100.0 * cells_matched / cells_total, 2)
+        tbl_pct = round(cell_score_pct * (1.0 if col_match else 0.7), 2)
         table_scores.append(tbl_pct)
+
+        diff_cols_sorted = sorted(col_diff_counts.keys())
+        is_exact = col_match and cells_matched == cells_total and not missing_row_keys and not extra_row_keys
         table_reports[tbl] = {
-            "status": "match" if (col_match and common == union) else "diff",
+            "status": "match" if is_exact else "diff",
+            "align_mode": align_mode,
             "columns_match": col_match,
             "oracle_rows": len(orows),
             "shift_rows": len(srows),
-            "matched_rows": common,
+            "exact_rows": exact_rows,
+            "matched_rows": exact_rows,
+            "cells_total": cells_total,
+            "cells_matched": cells_matched,
+            "cell_score_pct": cell_score_pct,
+            "differing_columns": diff_cols_sorted,
             "score_pct": tbl_pct,
         }
-        if not col_match or common != union:
+        if not is_exact:
             diffs.append(
                 {
                     "table": tbl,
-                    "kind": "schema_diff" if not col_match else "row_diff",
+                    "kind": "schema_diff" if not col_match else "cell_diff",
+                    "align_mode": align_mode,
                     "oracle_rows": len(orows),
                     "shift_rows": len(srows),
-                    "matched_rows": common,
-                    "missing_in_shift_sample": [list(r) for r in list((oc - sc).elements())[:5]],
-                    "extra_in_shift_sample": [list(r) for r in list((sc - oc).elements())[:5]],
+                    "exact_rows": exact_rows,
+                    "cells_total": cells_total,
+                    "cells_matched": cells_matched,
+                    "cell_score_pct": cell_score_pct,
+                    "differing_columns": diff_cols_sorted,
+                    "differing_column_samples": [
+                        {**col_diff_samples[c], "mismatched_rows": col_diff_counts[c]} for c in diff_cols_sorted[:40]
+                    ],
+                    "missing_row_keys_sample": missing_row_keys[:10],
+                    "extra_row_keys_sample": extra_row_keys[:10],
                 }
             )
 
-    score_pct = round(sum(table_scores) / len(table_scores), 2)
+    table_avg_pct = round(sum(table_scores) / len(table_scores), 2)
+    cell_weighted_pct = round(100.0 * total_cells_matched_all / total_cells_all, 2) if total_cells_all > 0 else table_avg_pct
+    score_pct = round(min(table_avg_pct, cell_weighted_pct), 2)
     return {
         "tables_total": len(all_tables),
         "tables_exact": sum(1 for v in table_reports.values() if v["status"] == "match"),
+        "cells_total": total_cells_all,
+        "cells_matched": total_cells_matched_all,
+        "table_avg_score_pct": table_avg_pct,
+        "cell_weighted_score_pct": cell_weighted_pct,
         "score_pct": score_pct,
         "tables": table_reports,
         "diffs": diffs[:60],
@@ -584,9 +819,58 @@ def run_self_test() -> int:
         except GameplayValidationError:
             pass
 
+        # 5. Negative control: flipped CBarnFindState.revealed byte & CMissionState byte in tail MUST be caught!
+        def make_profile_with_tail(barn_revealed: int, mission_byte: int) -> bytes:
+            main = ProfileField(
+                name="Main",
+                kind=STRUCT_TYPE,
+                children=[ProfileField("Credits", 0x03, 125000)],
+            )
+            barn_payload = struct.pack(">BBBffI", barn_revealed, 1, 0, 120.0, 60.0, 1)
+            mission_payload = bytes([mission_byte, 1, 0x05])
+            road_payload = struct.pack(">II", 32, 0x0000FFFF)
+            col_children = [
+                ("barnfind_01", "CBarnFindState", 1, barn_payload),
+                ("photoshoot_09", "CMissionState", 1, mission_payload),
+                ("roads", "CRoadDiscovery", 1, road_payload),
+            ]
+            col_payload = struct.pack(">I", len(col_children)) + b"".join(
+                _encode_tail_record(*rec) for rec in col_children
+            )
+            tail = _encode_tail_block([("Colorado", "CHorizonLocationState", 1, col_payload)])
+            return encode_profile_body([main], tail=tail)
+
+        (odir / "tail_o.body").write_bytes(make_profile_with_tail(1, 1))
+        (sdir / "tail_s.body").write_bytes(make_profile_with_tail(0, 2))
+        r_tail = compare_profiles(odir / "tail_o.body", sdir / "tail_s.body")
+        diff_fields = {d["field"] for d in r_tail["diffs"]}
+        assert "tail/Colorado/BarnFind/barnfind_01/revealed" in diff_fields, r_tail
+        assert "tail/Colorado/Mission/photoshoot_09/flag0" in diff_fields, r_tail
+        assert r_tail["score_pct"] < 100.0, r_tail
+
+        # 6. Negative control: SQLite Tuning_* NULL vs -1.0 cell diff caught by PK-aligned cell differ!
+        def make_tuning_db(path: Path, spring_front: float | None) -> None:
+            conn = sqlite3.connect(str(path))
+            conn.execute(
+                "CREATE TABLE Career_Garage (Id INTEGER PRIMARY KEY, CarId INTEGER, Tuning_SpringFront REAL, Tuning_RideHeight REAL)"
+            )
+            conn.execute("INSERT INTO Career_Garage VALUES (?, ?, ?, ?)", (1, 1323, spring_front, 0.15))
+            conn.commit()
+            conn.close()
+
+        make_tuning_db(odir / "tune_o.sqlite", None)
+        make_tuning_db(sdir / "tune_s.sqlite", -1.0)
+        r_tune = compare_sqlite_dbs(odir / "tune_o.sqlite", sdir / "tune_s.sqlite")
+        cg = r_tune["tables"]["Career_Garage"]
+        assert cg["cells_total"] == 4 and cg["cells_matched"] == 3 and cg["cell_score_pct"] == 75.0, cg
+        assert cg["exact_rows"] == 0 and cg["differing_columns"] == ["Tuning_SpringFront"], cg
+        assert r_tune["score_pct"] == 75.0, r_tune
+
     print(
         f"diff-gameplay self-test PASSED: exact={r_ok['score_pct']:.2f}%, "
-        f"mutated={r_bad['score_pct']:.2f}%, merged_60_40={merged['score_pct']:.2f}%"
+        f"mutated={r_bad['score_pct']:.2f}%, merged_60_40={merged['score_pct']:.2f}%, "
+        f"tail_barn_diff={r_tail['fields_diff']} fields, "
+        f"sqlite_null_vs_neg1={cg['cell_score_pct']:.2f}% ({cg['differing_columns']})"
     )
     return 0
 

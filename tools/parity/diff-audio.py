@@ -367,46 +367,165 @@ def stereo_metrics(
     }
 
 
+ISO_OCTAVE_CENTERS_HZ: tuple[tuple[str, float], ...] = (
+    ("31.5hz", 31.5),
+    ("63hz", 63.0),
+    ("125hz", 125.0),
+    ("250hz", 250.0),
+    ("500hz", 500.0),
+    ("1000hz", 1000.0),
+    ("2000hz", 2000.0),
+    ("4000hz", 4000.0),
+    ("8000hz", 8000.0),
+    ("16000hz", 16000.0),
+)
+
+
+def _power_spectrum_dbfs(sr: int, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return `(freqs, pa, pb)` Parseval-normalized one-sided power spectra averaged across channels."""
+    n = min(a.shape[0], b.shape[0])
+    win = np.hanning(n)
+    w_norm = max(1e-12, 0.5 * n * float(np.sum(win * win)))
+    freqs = np.fft.rfftfreq(n, d=1.0 / sr)
+    pa = np.zeros(freqs.size, dtype=np.float64)
+    pb = np.zeros(freqs.size, dtype=np.float64)
+    for c in range(a.shape[1]):
+        pa += (np.abs(np.fft.rfft(a[:n, c] * win)) ** 2) / w_norm
+    for c in range(b.shape[1]):
+        pb += (np.abs(np.fft.rfft(b[:n, c] * win)) ** 2) / w_norm
+    pa /= max(1, a.shape[1])
+    pb /= max(1, b.shape[1])
+    return freqs, pa, pb
+
+
 def spectral_3band_delta(sr: int, a: np.ndarray, b: np.ndarray) -> dict[str, float]:
     """3-band spectral energy delta (dB): Low 20-250 Hz, Mid 250-4000 Hz, High 4-16 kHz."""
     n = min(a.shape[0], b.shape[0])
     if n < 32:
         return {"low_20_250hz": 0.0, "mid_250_4000hz": 0.0, "high_4000_16000hz": 0.0, "max_band_delta_db": 0.0}
 
-    win = np.hanning(n)
-    freqs = np.fft.rfftfreq(n, d=1.0 / sr)
-    # Sum power spectrum across channels (preserves L/R energy without phase cancellation!).
-    pa = np.zeros(freqs.size, dtype=np.float64)
-    pb = np.zeros(freqs.size, dtype=np.float64)
-    for c in range(a.shape[1]):
-        pa += np.abs(np.fft.rfft(a[:n, c] * win)) ** 2
-    for c in range(b.shape[1]):
-        pb += np.abs(np.fft.rfft(b[:n, c] * win)) ** 2
-    pa /= max(1, a.shape[1])
-    pb /= max(1, b.shape[1])
-
+    freqs, pa, pb = _power_spectrum_dbfs(sr, a, b)
     bands = [
         ("low_20_250hz", 20.0, 250.0),
         ("mid_250_4000hz", 250.0, 4000.0),
         ("high_4000_16000hz", 4000.0, min(16000.0, 0.49 * sr)),
     ]
+    total_ea = float(np.sum(pa))
+    total_eb = float(np.sum(pb))
+    total_db = -96.0 if max(total_ea, total_eb) < 1e-10 else 10.0 * math.log10(max(total_ea, total_eb))
+    band_floor = max(-65.0, total_db - 45.0)
     out: dict[str, float] = {}
     for name, f_lo, f_hi in bands:
         mask = (freqs >= f_lo) & (freqs < f_hi)
         if not np.any(mask):
             out[name] = 0.0
             continue
-        ea = float(np.mean(pa[mask]))
-        eb = float(np.mean(pb[mask]))
-        da = -96.0 if ea < 1e-12 else 10.0 * math.log10(ea)
-        db = -96.0 if eb < 1e-12 else 10.0 * math.log10(eb)
-        # Ignore pure noise-floor bands where both are below -80 dB.
-        if da < -80.0 and db < -80.0:
+        ea = float(np.sum(pa[mask]))
+        eb = float(np.sum(pb[mask]))
+        da = -96.0 if ea < 1e-10 else 10.0 * math.log10(ea)
+        db = -96.0 if eb < 1e-10 else 10.0 * math.log10(eb)
+        if da < band_floor and db < band_floor:
             out[name] = 0.0
         else:
-            out[name] = round(abs(da - db), 3)
+            out[name] = round(abs(max(da, band_floor) - max(db, band_floor)), 3)
     out["max_band_delta_db"] = round(max(out.values()), 3)
     return out
+
+
+def spectral_octave_band_delta(sr: int, a: np.ndarray, b: np.ndarray) -> dict[str, float]:
+    """10 ISO octave-band spectral energy deltas (dB): 31.5 Hz .. 16 kHz, each ±0.5 octave."""
+    n = min(a.shape[0], b.shape[0])
+    if n < 64:
+        res = {name: 0.0 for name, _ in ISO_OCTAVE_CENTERS_HZ}
+        res["max_oct_band_delta_db"] = 0.0
+        return res
+
+    freqs, pa, pb = _power_spectrum_dbfs(sr, a, b)
+    total_ea = float(np.sum(pa))
+    total_eb = float(np.sum(pb))
+    total_db = -96.0 if max(total_ea, total_eb) < 1e-10 else 10.0 * math.log10(max(total_ea, total_eb))
+    # Psychoacoustic / resampling-artifact floor: ignore empty bands >45 dB below broadband signal energy.
+    band_floor = max(-65.0, total_db - 45.0)
+    nyq = 0.49 * sr
+    half_oct = math.sqrt(2.0)
+    out: dict[str, float] = {}
+    for name, fc in ISO_OCTAVE_CENTERS_HZ:
+        f_lo = fc / half_oct
+        f_hi = min(fc * half_oct, nyq)
+        if f_lo >= nyq:
+            out[name] = 0.0
+            continue
+        mask = (freqs >= f_lo) & (freqs < f_hi)
+        if not np.any(mask):
+            out[name] = 0.0
+            continue
+        ea = float(np.sum(pa[mask]))
+        eb = float(np.sum(pb[mask]))
+        da = -96.0 if ea < 1e-10 else 10.0 * math.log10(ea)
+        db = -96.0 if eb < 1e-10 else 10.0 * math.log10(eb)
+        if da < band_floor and db < band_floor:
+            out[name] = 0.0
+        else:
+            out[name] = round(abs(max(da, band_floor) - max(db, band_floor)), 3)
+    out["max_oct_band_delta_db"] = round(max(out.values()), 3) if out else 0.0
+    return out
+
+
+def spectral_centroid_trajectory_err_pct(
+    sr: int, a: np.ndarray, b: np.ndarray, frame_ms: int = 100, active_dbfs: float = -50.0
+) -> float:
+    """Time-windowed spectral centroid trajectory relative error (%) across 100 ms active frames (> -50 dBFS)."""
+    n = min(a.shape[0], b.shape[0])
+    win_n = max(64, int(round(sr * frame_ms / 1000.0)))
+    n_frames = n // win_n
+    if n_frames == 0:
+        return 0.0
+
+    win = np.hanning(win_n)
+    freqs = np.fft.rfftfreq(win_n, d=1.0 / sr)
+    f_mask = freqs >= 20.0
+    f_use = freqs[f_mask]
+    errs: list[float] = []
+
+    for idx in range(n_frames):
+        s0 = idx * win_n
+        s1 = s0 + win_n
+        fa = a[s0:s1]
+        fb = b[s0:s1]
+        ra = rms_db_1d(fa)
+        rb = rms_db_1d(fb)
+        a_act = ra > active_dbfs
+        b_act = rb > active_dbfs
+        if not a_act and not b_act:
+            continue
+        if a_act != b_act:
+            errs.append(1.0)
+            continue
+        ma = np.zeros(freqs.size, dtype=np.float64)
+        mb = np.zeros(freqs.size, dtype=np.float64)
+        for c in range(fa.shape[1]):
+            ma += np.abs(np.fft.rfft(fa[:, c] * win))
+        for c in range(fb.shape[1]):
+            mb += np.abs(np.fft.rfft(fb[:, c] * win))
+        ma_u = ma[f_mask]
+        mb_u = mb[f_mask]
+        sa_sum = float(np.sum(ma_u))
+        sb_sum = float(np.sum(mb_u))
+        if sa_sum < 1e-12 and sb_sum < 1e-12:
+            continue
+        ca = float(np.sum(f_use * ma_u) / max(1e-12, sa_sum))
+        cb = float(np.sum(f_use * mb_u) / max(1e-12, sb_sum))
+        errs.append(min(2.0, abs(ca - cb) / max(50.0, ca)))
+
+    if not errs:
+        return 0.0
+    return round(100.0 * (sum(errs) / len(errs)), 2)
+
+
+def _discover_wavs(directory: Path, recursive: bool = True) -> dict[str, Path]:
+    """Recursively discover `.wav` captures keyed by relative POSIX stem."""
+    it = directory.rglob("*.wav") if recursive else directory.glob("*.wav")
+    return {p.relative_to(directory).with_suffix("").as_posix(): p for p in sorted(it) if p.is_file()}
 
 
 def compare_audio_pair(
@@ -432,7 +551,7 @@ def compare_audio_pair(
     d_lufs = abs(lufs_o - lufs_s)
 
     # Fold 5.1+ surround captures to stereo via ITU-R BS.775 (loudness-matched to BS.1770-4)
-    # so RMS, peak, stereo balance/correlation, envelope, and 3-band spectral diffs compare 2ch vs 2ch.
+    # so RMS, peak, stereo balance/correlation, envelope, and spectral diffs compare 2ch vs 2ch.
     sa_eval = downmix_to_stereo_bs775(sr_o, sa, preserve_bs1770_lufs=True) if raw_ch_o >= 6 else sa
     sb_eval = downmix_to_stereo_bs775(sr_o, sb, preserve_bs1770_lufs=True) if raw_ch_s >= 6 else sb
 
@@ -459,9 +578,13 @@ def compare_audio_pair(
     env_corr = envelope_corr(sr_o, sa_eval, sb_eval)
     st = stereo_metrics(sa_eval, sb_eval, raw_channels_oracle=raw_ch_o, raw_channels_shift=raw_ch_s)
     bands = spectral_3band_delta(sr_o, sa_eval, sb_eval)
+    oct_bands = spectral_octave_band_delta(sr_o, sa_eval, sb_eval)
+    max_oct_d = float(oct_bands["max_oct_band_delta_db"])
+    centroid_err_pct = spectral_centroid_trajectory_err_pct(sr_o, sa_eval, sb_eval)
 
     lufs_score = max(0.0, min(100.0, 100.0 - max(0.0, d_lufs - max_lufs_delta_db) * 8.0))
-    band_score = max(0.0, min(100.0, 100.0 - max(0.0, bands["max_band_delta_db"] - 2.0) * 5.0))
+    oct_score = max(0.0, min(100.0, 100.0 - max(0.0, max_oct_d - 2.0) * 5.0))
+    centroid_score = max(0.0, min(100.0, 100.0 - max(0.0, centroid_err_pct - 5.0) * 2.0))
     polarity_inverted = st["oracle_lr_corr"] >= 0.0 and st["shift_lr_corr"] < -0.25
     stereo_pen = max(0.0, st["lr_balance_delta_db"] - 1.5) * 8.0 + max(0.0, st["interchannel_corr_delta"] - 0.15) * 60.0
     if polarity_inverted:
@@ -469,7 +592,12 @@ def compare_audio_pair(
     stereo_score = max(0.0, min(100.0, 100.0 - stereo_pen))
 
     score_pct = round(
-        0.35 * lufs_score + 0.20 * (env_corr * 100.0) + 0.15 * onset_score + 0.15 * stereo_score + 0.15 * band_score,
+        0.25 * lufs_score
+        + 0.20 * (env_corr * 100.0)
+        + 0.10 * onset_score
+        + 0.15 * stereo_score
+        + 0.15 * oct_score
+        + 0.15 * centroid_score,
         2,
     )
     if onset_error is not None:
@@ -480,10 +608,13 @@ def compare_audio_pair(
         onset_error is None
         and onset_score > 0.0
         and d_lufs <= max_lufs_delta_db
+        and env_corr >= 0.85
+        and max_oct_d <= 3.0
+        and centroid_err_pct <= 15.0
         and st["lr_balance_delta_db"] <= 1.5
         and st["interchannel_corr_delta"] <= 0.25
         and not polarity_inverted
-        and bands["max_band_delta_db"] <= 3.5
+        and score_pct >= 90.0
     )
 
     return {
@@ -501,8 +632,11 @@ def compare_audio_pair(
         "onset_score": round(onset_score, 2),
         "onset_error": onset_error,
         "envelope_corr": round(env_corr, 4),
+        "centroid_rel_err_pct": centroid_err_pct,
         "stereo": st,
         "spectral_band_delta_db": bands,
+        "octave_band_delta_db": oct_bands,
+        "max_oct_band_delta_db": round(max_oct_d, 3),
         "score_pct": score_pct,
         "passed": passed,
     }
@@ -606,14 +740,64 @@ def run_self_test() -> int:
         m_swap = compare_audio_pair(w16, w_swap, "swapped_lr")
         assert not m_swap["passed"] and m_swap["stereo"]["lr_balance_delta_db"] > 3.0, m_swap
 
+        # 8. Negative control: broadband noise matched to exact -18 LUFS AND matching 3-band tilt MUST FAIL `passed`!
+        rng = np.random.default_rng(12345)
+        n_samp = t.size
+        # Reference: engine-like modulated harmonic sweep normalized to exactly -18.0 LUFS.
+        mod = env * (0.55 + 0.45 * np.sin(2 * math.pi * 2.5 * t))
+        ref_eng_l = mod * (0.30 * np.sin(2 * math.pi * 110 * t) + 0.25 * np.sin(2 * math.pi * 330 * t) + 0.08 * np.sin(2 * math.pi * 5500 * t))
+        ref_eng_r = 0.95 * ref_eng_l
+        ref_eng = np.stack([ref_eng_l, ref_eng_r], axis=1)
+        ref_lufs = integrated_lufs(sr, ref_eng)
+        ref_eng = ref_eng * (10.0 ** ((-18.0 - ref_lufs) / 20.0))
+
+        # Synthesize broadband noise shaped in the 3 coarse bands (Low/Mid/High) to match ref_eng's exact 3-band energy AND -18.0 LUFS!
+        raw_n = rng.standard_normal(n_samp)
+        spec_n = np.fft.rfft(raw_n)
+        spec_r = np.fft.rfft(ref_eng[:, 0])
+        ff = np.fft.rfftfreq(n_samp, d=1.0 / sr)
+        shaped = np.zeros_like(spec_n)
+        for f_lo, f_hi in ((20.0, 250.0), (250.0, 4000.0), (4000.0, 16000.0)):
+            m = (ff >= f_lo) & (ff < f_hi)
+            er = float(np.sum(np.abs(spec_r[m]) ** 2))
+            en = float(np.sum(np.abs(spec_n[m]) ** 2))
+            if en > 1e-12:
+                shaped[m] = spec_n[m] * math.sqrt(er / en)
+        noise_1d = env * np.fft.irfft(shaped, n=n_samp)
+        noise_st = np.stack([noise_1d, 0.95 * noise_1d], axis=1)
+        noise_lufs = integrated_lufs(sr, noise_st)
+        noise_st = np.clip(noise_st * (10.0 ** ((-18.0 - noise_lufs) / 20.0)), -1.0, 1.0)
+
+        w_eng = tmp / "ref_engine_m18.wav"
+        w_noise = tmp / "noise_matched_3band_m18.wav"
+        write_wav_multichannel(w_eng, sr, ref_eng, bit_depth=16)
+        write_wav_multichannel(w_noise, sr, noise_st, bit_depth=16)
+        m_noise = compare_audio_pair(w_eng, w_noise, "broadband_noise_m18")
+        assert m_noise["lufs_delta_db"] < 0.25, m_noise
+        # Verify the old 3-band gate (<= 3.5 dB) would have passed, while the new 10-octave + centroid + env gate FAILS!
+        assert m_noise["spectral_band_delta_db"]["max_band_delta_db"] <= 3.5, m_noise
+        assert not m_noise["passed"], f"broadband noise matched to -18 LUFS & 3-band MUST FAIL: {m_noise}"
+        assert (
+            m_noise["max_oct_band_delta_db"] > 3.0
+            or m_noise["centroid_rel_err_pct"] > 15.0
+            or m_noise["envelope_corr"] < 0.85
+        ), m_noise
+
+        # 9. Recursive WAV discovery in nested probe folders.
+        rec_dir = tmp / "rec_audio"
+        (rec_dir / "rally").mkdir(parents=True)
+        (rec_dir / "freeroam").mkdir(parents=True)
+        write_wav_multichannel(rec_dir / "rally" / "stage1.wav", sr, stereo, bit_depth=16)
+        write_wav_multichannel(rec_dir / "freeroam" / "idle.wav", sr, stereo, bit_depth=16)
+        found_wavs = _discover_wavs(rec_dir, recursive=True)
+        assert sorted(found_wavs.keys()) == ["freeroam/idle", "rally/stage1"], found_wavs
+
     print(
         f"diff-audio self-test PASSED: 24b/32f LUFS_d={m32['lufs_delta_db']:.4f}dB, "
         f"5.1_vs_bs775 LUFS_d={m_51['lufs_delta_db']:.4f}dB (score={m_51['score_pct']}%), "
-        f"uncorr51_lfe_d={m_u51['lufs_delta_db']:.4f}dB, "
-        f"silent_onset={m_silent['onset_score']} (pass={m_silent['passed']}), "
-        f"inverted_ic_delta={m_inv['stereo']['interchannel_corr_delta']:.2f} (pass={m_inv['passed']}), "
-        f"swapped_lr_bal={m_swap['stereo']['lr_balance_delta_db']:.2f}dB (pass={m_swap['passed']}), "
-        f"48k_vs_44.1k_lufs_d={m_44['lufs_delta_db']:.3f}dB"
+        f"noise_m18_3band_matched FAIL (passed={m_noise['passed']}, max_oct={m_noise['max_oct_band_delta_db']:.1f}dB, "
+        f"centroid_err={m_noise['centroid_rel_err_pct']:.1f}%, env_corr={m_noise['envelope_corr']:.3f}), "
+        f"silent_onset={m_silent['onset_score']}, inverted_pass={m_inv['passed']}, recursive_wavs=2"
     )
     return 0
 
@@ -634,8 +818,8 @@ def main() -> None:
         parser.error("--oracle-dir and --shift-dir are required unless --self-test is passed")
 
     odir, sdir = Path(args.oracle_dir), Path(args.shift_dir)
-    owavs = {p.stem: p for p in sorted(odir.glob("*.wav"))}
-    swavs = {p.stem: p for p in sorted(sdir.glob("*.wav"))}
+    owavs = _discover_wavs(odir, recursive=True)
+    swavs = _discover_wavs(sdir, recursive=True)
     common = sorted(set(owavs) & set(swavs))
     if not common:
         sys.exit(f"No matching .wav stems between {odir} and {sdir}")
@@ -650,20 +834,30 @@ def main() -> None:
 
     score_pct = round(sum(p["score_pct"] for p in probes) / len(probes), 2)
     max_lufs_d = round(max(p["lufs_delta_db"] for p in probes), 3)
+    min_env_corr = round(min(p["envelope_corr"] for p in probes), 4)
+    max_oct_d = round(max(p["max_oct_band_delta_db"] for p in probes), 3)
+    max_centroid_err = round(max(p["centroid_rel_err_pct"] for p in probes), 2)
     report = {
         "game": args.game,
         "status": "measured",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "probes_compared": len(probes),
         "max_lufs_delta_db": max_lufs_d,
-        "passed": all(p["passed"] for p in probes),
+        "min_envelope_corr": min_env_corr,
+        "max_oct_band_delta_db": max_oct_d,
+        "max_centroid_rel_err_pct": max_centroid_err,
+        "passed": all(p["passed"] for p in probes) and score_pct >= 90.0,
         "score_pct": score_pct,
         "probes": probes,
     }
     out_path = ROOT / "parity" / args.game / "audio_parity.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"[diff-audio] {args.game}: {len(probes)} probes, max LUFS delta={max_lufs_d:.2f} dB -> {score_pct:.2f}% (passed={report['passed']})")
+    print(
+        f"[diff-audio] {args.game}: {len(probes)} probes, max LUFS delta={max_lufs_d:.2f} dB, "
+        f"min_env={min_env_corr:.3f}, max_oct={max_oct_d:.2f} dB, centroid_err={max_centroid_err:.1f}% "
+        f"-> {score_pct:.2f}% (passed={report['passed']})"
+    )
 
 
 if __name__ == "__main__":
