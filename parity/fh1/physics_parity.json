@@ -1,14 +1,14 @@
 {
   "game": "fh1",
   "status": "measured",
-  "generated_at": "2026-12-06T18:11:08.245691+00:00",
+  "generated_at": "2026-12-06T19:02:27.764631+00:00",
   "scenarios_measured": 3,
   "canonical_maneuvers_total": 10,
   "score_pct": 94.04,
   "scenarios": {
     "launch_sweep": {
       "scenario": "launch_sweep",
-      "measured_at": "2026-12-06T18:11:06.886441+00:00",
+      "measured_at": "2026-12-06T19:02:26.740563+00:00",
       "oracle_file": ".local\\truth\\fh1\\oracles\\audio\\launch_sweep\\physics-oracle.bin",
       "shift_file": ".local\\truth\\fh1\\candidates\\audio\\launch_sweep\\physics.jsonl",
       "position_tracked": true,
@@ -34,7 +34,7 @@
     },
     "launch_brake": {
       "scenario": "launch_brake",
-      "measured_at": "2026-12-06T18:11:07.570958+00:00",
+      "measured_at": "2026-12-06T19:02:27.305299+00:00",
       "oracle_file": ".local\\truth\\fh1\\oracles\\physics\\launch_brake\\physics-oracle.bin",
       "shift_file": ".local\\truth\\fh1\\candidates\\physics\\launch_brake\\physics.jsonl",
       "position_tracked": true,
@@ -60,7 +60,7 @@
     },
     "steer": {
       "scenario": "steer",
-      "measured_at": "2026-12-06T18:11:08.243668+00:00",
+      "measured_at": "2026-12-06T19:02:27.762628+00:00",
       "oracle_file": ".local\\truth\\fh1\\oracles\\physics\\steer\\physics-oracle.bin",
       "shift_file": ".local\\truth\\fh1\\candidates\\physics\\steer\\physics.jsonl",
       "position_tracked": true,

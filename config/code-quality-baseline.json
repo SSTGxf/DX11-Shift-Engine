@@ -283,8 +283,8 @@
       "max_capture_lambda_loc": 33
     },
     "apps/carview/map_view.cpp": {
-      "max_loc": 2664,
-      "max_func_loc": 405,
+      "max_loc": 2660,
+      "max_func_loc": 402,
       "max_capture_lambda_loc": 103,
       "max_nesting": 7,
       "duplicate_helpers": 1
@@ -1657,7 +1657,7 @@
     },
     "tests/ui_tests.cpp": {
       "max_loc": 1940,
-      "max_func_loc": 1037
+      "max_func_loc": 988
     },
     "tests/vfx_tests.cpp": {
       "max_loc": 1044,

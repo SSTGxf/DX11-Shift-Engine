@@ -751,11 +751,12 @@ void DriveSession::run_fh1test_lockstep() {
       prewarm_fh1test_audio(*this, 30);
       audio_capture_remaining_s = 8.0;
     }
-
     if (!wait_active) {
       jsonl_out << format_physics_jsonl_line(vehicle, di, script_frame, double(script_frame) * logical_dt) << '\n';
+      if (!has_cam_lock && !app.show_title && !fh1test_is_sim_paused(*this) &&
+          (script_frame == 0 || !vehicle.rest_hold()))
+        (void)drive_frame(float(app.width) / float(app.height), logical_dt);
     }
-
     if (!wait_active && next_capture < script.captures.size() && script.captures[next_capture].frame == script_frame) {
       const auto& cap = script.captures[next_capture];
       wheel_poses(vehicle, poses);
@@ -764,7 +765,6 @@ void DriveSession::run_fh1test_lockstep() {
       host.showroom.set_draw_car(true);
       tod_cockpit_cam = !has_cam_lock && have_rig && rig.mode() == drive::CameraMode::kCockpit;
       place_world();
-
       const float aspect = float(app.width) / float(app.height);
       ShowroomFrame frame{};
       if (has_cam_lock) {
@@ -777,7 +777,7 @@ void DriveSession::run_fh1test_lockstep() {
         frame = scenic_orbit_frame(info, vehicle, aspect, yaw, 5.8f, 1.48f, host.renderer.reverse_z(), host.ground,
                                    &host.cam_proj);
       } else {
-        frame = drive_frame(aspect, fh1test_is_sim_paused(*this) ? 0.0 : logical_dt);
+        frame = drive_frame(aspect, 0.0);
       }
       host.showroom.set_frame(frame);
       host.renderer.set_camera_projection(host.cam_proj.near_z, host.cam_proj.far_z, host.cam_proj.proj00,

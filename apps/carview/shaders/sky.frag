@@ -281,7 +281,7 @@ void main() {
     // Honors FogSkyHeightFadeStart/End and world horizon fog density with a generous smooth band
     // so distant mountains merge cleanly into the sky without a sharp horizon cut line.
     float f_start = min(sky.fog_color.w, -0.01);
-    float f_end = max(sky.fog_sky.x, max(f_start + 0.12, 0.14));
+    float f_end = max(sky.fog_sky.x, max(f_start + 0.18, 0.22));
     float ft = clamp((V.y - f_start) / (f_end - f_start), 0.0, 1.0);
     float skirt_a = (1.0 - ft * ft * (3.0 - 2.0 * ft)) * clamp(sky.fog_sky.y, 0.0, 1.0);
     float below_h = (1.0 - smoothstep(-0.02, 0.0, V.y)) * clamp(sky.fog_sky.y, 0.0, 1.0);

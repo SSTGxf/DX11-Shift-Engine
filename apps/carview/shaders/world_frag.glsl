@@ -328,7 +328,7 @@ mediump vec3 apply_haze_dir(mediump vec3 colour, highp float d, mediump vec3 vie
     mediump float h_u = clamp((world_y - frame.fog_params.y) / h_span, 0.0, 1.0);
     mediump float h_smooth = h_u * h_u * (3.0 - 2.0 * h_u);
     mediump float day_haze = smoothstep(-0.02, 0.16, dot(up, sun)) * (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
-    mediump float min_aerial = clamp(fog_dist * 0.22 * day_haze, 0.0, 0.35);
+    mediump float min_aerial = clamp(fog_dist * 0.30 * day_haze, 0.0, 0.42);
     mediump float fog_amt = clamp(max(fog_dist * (1.0 - h_smooth * frame.fog_params.w), min_aerial), 0.0, 1.0);
     // Single XML-aligned sun-scatter distance ramp (frame.fog_scatter.rgb carries un-attenuated scatter color).
     mediump float sc_dist = clamp(d / 10000.0, 0.0, 1.0);
@@ -1574,6 +1574,7 @@ void main() {
   float ndl = max(dot(n, sun), 0.0);
   float raw_shade = 1.0;
   bool is_bb_shadow = (flags & kFlagBillboard) != 0u;
+  bool is_fol_soft = is_bb_shadow || ((flags & (kFlagAnimFlag | kFlagGrass)) == (kFlagAnimFlag | kFlagGrass));
   if (shadow_scale > 0.001 && (is_bb_shadow || ndl > 0.0) &&
       (!kMobileFast || kThreeCascades || eye_dist < 420.0)) {
     // Tree billboard cards and alpha-cutout foliage (world_coverage_, kWorldPassMode == 2) use
@@ -1582,7 +1583,7 @@ void main() {
     float s_val = sun_shadow(v_position, is_bb_shadow ? up : n_geom, !is_bb_shadow && blend != kCoverage,
                              (kWorldPassMode == 2) || (blend == kCoverage) || is_bb_shadow ||
                                  (kMobileFast && eye_dist > 24.0));
-    raw_shade = is_bb_shadow ? mix(0.32, 1.0, s_val) : s_val;
+    raw_shade = is_fol_soft ? mix(0.38, 1.0, s_val) : s_val;
   }
   mediump float shade = mix(1.0, raw_shade, shadow_scale);
   mediump float ibl_amb = frame.sun_color.w >= 0.0 ? max(frame.car_light_top.w, 0.01) : 1.0;
@@ -1614,10 +1615,10 @@ void main() {
   mediump vec3 light = (sun_col * mix(1.0, 1.36, day_bounce) * ndl * shade + hemi_amb) * ao + lm_irrad;
   mediump vec3 colour = albedo_shaded * light * draw.up.w;
 
-  // Soft view-dependent backlit subsurface translucency on tree billboards and animated 3D tree foliage.
+  // Soft view-dependent backlit subsurface translucency on tree billboards, grass, and animated 3D tree foliage.
 #ifndef OPAQUE_NO_DISCARD
   bool is_tree_foliage = (flags & (kFlagAnimFlag | kFlagGrass)) == (kFlagAnimFlag | kFlagGrass);
-  bool is_foliage_sss = ((flags & kFlagBillboard) != 0u) || is_tree_foliage;
+  bool is_foliage_sss = ((flags & (kFlagBillboard | kFlagGrass)) != 0u) || is_tree_foliage;
   if (is_foliage_sss) {
     float sun_elev_fol = clamp(dot(up, sun), 0.0, 1.0);
     float sss_vis = smoothstep(0.02, 0.22, sun_elev_fol);
@@ -1625,9 +1626,9 @@ void main() {
       mediump float bs_d = clamp(dot(view, -sun), 0.0, 1.0);
       mediump float back_scatter = pow(bs_d, 1.8);
       mediump float rim_wrap = clamp(dot(-n, sun) * 0.5 + 0.5, 0.0, 1.0);
-      mediump float sss_gain = ((flags & kFlagBillboard) != 0u ? 0.66 : 0.72) * sss_vis;
-      mediump vec3 fol_sss = t.rgb * vec3(1.26, 1.08, 0.74) * sun_col * (back_scatter * 0.62 + rim_wrap * 0.38) *
-                             mix(0.50, 1.0, shade) * sss_gain * ao;
+      mediump float sss_gain = ((flags & kFlagBillboard) != 0u ? 0.92 : 1.02) * sss_vis;
+      mediump vec3 fol_sss = t.rgb * vec3(1.28, 1.10, 0.76) * sun_col * (back_scatter * 0.58 + rim_wrap * 0.42) *
+                             mix(0.60, 1.0, shade) * sss_gain * ao;
       colour += fol_sss * draw.up.w;
     }
   }
@@ -1651,9 +1652,9 @@ void main() {
     float ochre_mask = smoothstep(1.30, 1.85, rb_ratio) * smoothstep(1.10, 1.42, gb_ratio) *
                        (1.0 - smoothstep(1.75, 2.35, rg_ratio));
     float dirt_road = has_real_spec ? (ochre_mask * 0.78) : ochre_mask;
-    float road_asphalt_w = 1.0 - 0.94 * dirt_road;
+    float road_asphalt_w = 1.0 - 0.86 * dirt_road;
     road_layer_spec = mix(1.0, 0.40, layer_b_w) * mix(1.0, 0.26, layer_c_w) * road_asphalt_w;
-    road_layer_gloss = mix(1.0, 0.34, layer_b_w) * mix(1.0, 0.22, layer_c_w) * mix(1.0, 0.35, dirt_road);
+    road_layer_gloss = mix(1.0, 0.34, layer_b_w) * mix(1.0, 0.22, layer_c_w) * mix(1.0, 0.25, dirt_road);
     if (kEnableSsr) surf_gloss = clamp((0.18 + 0.24 * spec_mask) * road_spec_mod * road_layer_spec, 0.02, 0.44);
     mediump float road_day = smoothstep(-0.04, 0.16, dot(up, sun)) * (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
     if (road_day > 0.001) {
@@ -1735,9 +1736,10 @@ void main() {
       float inv_bt = 1.0 / max(t.b, 0.02);
       float ochre_t = smoothstep(1.30, 1.85, t.r * inv_bt) * smoothstep(1.10, 1.42, t.g * inv_bt) *
                       (1.0 - smoothstep(1.75, 2.35, t.r / max(t.g, 0.02)));
-      float matte_soil = mix(1.0, 0.25, ochre_t);
+      float matte_soil = mix(1.0, 0.52, ochre_t);
       float terrain_layer_spec = mix(1.0, 0.50, layer_b_w) * mix(1.0, 0.36, layer_c_w) * matte_soil;
-      float terrain_layer_gloss = mix(14.0, 8.0, clamp(layer_b_w * 0.72 + layer_c_w * 0.88, 0.0, 1.0));
+      float terrain_layer_gloss =
+          mix(14.0, 8.0, clamp(layer_b_w * 0.72 + layer_c_w * 0.88, 0.0, 1.0)) * mix(1.0, 0.45, ochre_t);
       if (kEnableSsr) surf_gloss = clamp((0.05 + 0.08 * spec_mask) * terrain_layer_spec, 0.0, 0.13);
       highp float fres = 0.03 + 0.12 * (omv_s2 * omv_s2);
       highp float spec = safe_spec_pow(dot(n_hp, h_v), terrain_layer_gloss) * fres * spec_mask * terrain_layer_spec *

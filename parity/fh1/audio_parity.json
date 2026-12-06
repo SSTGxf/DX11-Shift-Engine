@@ -1,12 +1,12 @@
 {
   "game": "fh1",
   "status": "measured",
-  "generated_at": "2026-12-06T18:11:30.923568+00:00",
+  "generated_at": "2026-12-06T19:02:44.369463+00:00",
   "probes_compared": 1,
   "max_lufs_delta_db": 0.226,
   "min_envelope_corr": 0.8503,
-  "max_oct_band_delta_db": 2.019,
-  "max_centroid_rel_err_pct": 13.5,
+  "max_oct_band_delta_db": 2.022,
+  "max_centroid_rel_err_pct": 13.49,
   "passed": true,
   "score_pct": 94.44,
   "probes": [
@@ -25,7 +25,7 @@
       "onset_score": 100.0,
       "onset_error": null,
       "envelope_corr": 0.8503,
-      "centroid_rel_err_pct": 13.5,
+      "centroid_rel_err_pct": 13.49,
       "stereo": {
         "channels_oracle": 6,
         "channels_shift": 2,
@@ -52,11 +52,11 @@
         "1000hz": 0.438,
         "2000hz": 0.205,
         "4000hz": 1.037,
-        "8000hz": 0.175,
-        "16000hz": 2.019,
-        "max_oct_band_delta_db": 2.019
+        "8000hz": 0.176,
+        "16000hz": 2.022,
+        "max_oct_band_delta_db": 2.022
       },
-      "max_oct_band_delta_db": 2.019,
+      "max_oct_band_delta_db": 2.022,
       "score_pct": 94.44,
       "passed": true
     }

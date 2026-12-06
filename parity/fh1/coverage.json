@@ -3,12 +3,10 @@
   "pillar": "p1_coverage",
   "status": "measured",
   "method": "reachable_runtime_literals_and_table_scoped_sql_ast",
-  "generated_at": "2026-12-06T18:11:06.251848+00:00",
+  "generated_at": "2026-12-06T19:02:26.234084+00:00",
   "score_pct": 100.0,
-  "staged_unwired_count": 1,
-  "staged_unwired_files": [
-    "libs/drive/src/profile_ground.cpp"
-  ],
+  "staged_unwired_count": 0,
+  "staged_unwired_files": [],
   "subscores": {
     "ui4_scenes": {
       "covered": 84,

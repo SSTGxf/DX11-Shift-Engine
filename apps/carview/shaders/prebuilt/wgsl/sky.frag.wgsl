@@ -805,7 +805,7 @@ fn main_1() {
         f_start = min(_e1300.fog_color.w, -0.01f);
         let _e1307 = sky;
         let _e1310 = f_start;
-        f_end = max(_e1307.fog_sky.x, max((_e1310 + 0.12f), 0.14f));
+        f_end = max(_e1307.fog_sky.x, max((_e1310 + 0.18f), 0.22f));
         let _e1317 = V;
         let _e1319 = f_start;
         let _e1321 = f_end;
