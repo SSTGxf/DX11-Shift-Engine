@@ -113,7 +113,7 @@ void mat4_from_pose(const drive::Vec3& pos, const drive::Quat& rot, float out[16
 
 struct WorldPush {
   float model[16];
-  float sun[4];
+  float sun[4] = {0.0f, 0.0f, 0.0f, 2.0f};
   float up[4];
   float tint[4];
   float params[4];
@@ -8827,24 +8827,18 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     const float elev_smooth = elev_u * elev_u * (3.0f - 2.0f * elev_u);
     const float raw_sw = std::clamp(t.shadow_intensity, 0.0f, 1.0f);
     const float shadow_w = t.is_moon ? 0.0f : (raw_sw * elev_smooth);
-    f.sun_color[0] = t.sun_color[0];
-    f.sun_color[1] = t.sun_color[1];
-    f.sun_color[2] = t.sun_color[2];
+    const float nl_rgb[3] = {(1.0f + 2.2f * night_amt) * (1.0f - 0.14f * night_amt), 1.0f + 2.2f * night_amt,
+                             (1.0f + 2.2f * night_amt) * (1.0f + 0.28f * night_amt)};
+    for (int k = 0; k < 3; ++k) {
+      f.sun_color[k] = t.sun_color[k] * nl_rgb[k];
+      f.sky_color[k] = t.hl_top[k] * nl_rgb[k];
+      f.ground_color[k] = t.hl_bottom[k] * nl_rgb[k];
+      f.ambient_color[k] = t.ambient_color[k] * nl_rgb[k];
+      f.fog_color[k] = t.fog_color[k] * nl_rgb[k];
+    }
     f.sun_color[3] = (cascades > 0) ? shadow_w : 0.0f;
-
-    f.sky_color[0] = t.hl_top[0];
-    f.sky_color[1] = t.hl_top[1];
-    f.sky_color[2] = t.hl_top[2];
     f.sky_color[3] = night_amt;
-
-    f.ground_color[0] = t.hl_bottom[0];
-    f.ground_color[1] = t.hl_bottom[1];
-    f.ground_color[2] = t.hl_bottom[2];
     f.ground_color[3] = std::clamp(t.day_night_post, 0.0f, 1.0f);
-
-    f.ambient_color[0] = t.ambient_color[0];
-    f.ambient_color[1] = t.ambient_color[1];
-    f.ambient_color[2] = t.ambient_color[2];
     f.ambient_color[3] = std::max(0.05f, t.ibl_ambient_scale);
 
     f.car_light_top[0] = t.car_hl_top[0];
@@ -8861,10 +8855,6 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     f.car_sun_color[1] = t.car_sun_color[1];
     f.car_sun_color[2] = t.car_sun_color[2];
     f.car_sun_color[3] = t.ibl_direct_car;
-
-    f.fog_color[0] = t.fog_color[0];
-    f.fog_color[1] = t.fog_color[1];
-    f.fog_color[2] = t.fog_color[2];
     f.fog_color[3] = t.fog_start;
 
     f.fog_scatter[0] = t.fog_sun_scatter_color[0];
@@ -9261,7 +9251,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     }
     std::sort(cands.begin(), cands.end(), [](const BeamCarCand& a, const BeamCarCand& b) { return a.dist2 < b.dist2; });
 
-    const float tan_x = std::tan(38.0f * (kPi / 180.0f));
+    const float tan_x = std::tan(52.0f * (kPi / 180.0f));
     const float tan_y = std::tan(18.5f * (kPi / 180.0f));
     const float pitch_rad = -5.5f * (kPi / 180.0f);
     const float cp = std::cos(pitch_rad), sp = std::sin(pitch_rad);
@@ -9275,7 +9265,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
       const float lamp_y = std::clamp(asset.bmin[1] + 0.52f, 0.55f, 0.85f);
       const float lamp_z = std::clamp(asset.bmax[2] + 0.04f, 1.45f, 2.65f);
       const float range_m = (cand.index == 0) ? 68.0f : 58.0f;
-      const float power = (cand.index == 0) ? (hdr_post ? 3.65f : 2.65f) : (hdr_post ? 2.15f : 1.65f);
+      const float power = (cand.index == 0) ? (hdr_post ? 7.40f : 5.00f) : (hdr_post ? 3.40f : 2.40f);
 
       for (int side : {-1, 1}) {
         if (beam_count >= kMaxBeams) break;
@@ -9301,7 +9291,10 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
         b.proj[3] = b_fwd.x;           b.proj[7] = b_fwd.y;           b.proj[11] = b_fwd.z;           b.proj[15] = dz;
         b.origin_range[0] = origin.x; b.origin_range[1] = origin.y; b.origin_range[2] = origin.z; b.origin_range[3] = range_m;
         b.dir_power[0] = b_fwd.x;     b.dir_power[1] = b_fwd.y;     b.dir_power[2] = b_fwd.z;     b.dir_power[3] = power;
-        b.color[0] = 1.0f; b.color[1] = 0.96f; b.color[2] = 0.88f; b.color[3] = 1.0f;
+        b.color[0] = 0.80f;
+        b.color[1] = 0.90f;
+        b.color[2] = 1.18f;
+        b.color[3] = 1.0f;
       }
     }
     const float beam_gate = (night_amt > 0.01f) ? std::clamp(std::max(night_amt, any_explicit ? 0.85f : 0.0f), 0.0f, 1.0f)
@@ -9373,7 +9366,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     if (has_tod_state_) {
       const auto& t = tod_state_;
       su.sun_dir[0] = t.sun_dir[0]; su.sun_dir[1] = t.sun_dir[1]; su.sun_dir[2] = t.sun_dir[2];
-      su.sun_dir[3] = std::clamp(t.sky_gain, 0.0f, 4.0f);
+      su.sun_dir[3] = std::clamp(t.sky_gain * (1.0f + 12.5f * night_amt), 0.0f, 20.0f);
       const float disc_rad = std::clamp(t.sun_object_size * 0.0032f, 0.025f, 0.11f);
       su.sun_obj_dir[0] = t.sun_object_dir[0]; su.sun_obj_dir[1] = t.sun_object_dir[1];
       su.sun_obj_dir[2] = t.sun_object_dir[2]; su.sun_obj_dir[3] = disc_rad;
@@ -10070,7 +10063,7 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
                                    : ((sky_sample_.sun_direction[1] < 0.08f || sky_top_sum < 0.30f) ? 1.0f : 0.0f);
     const bool night_emissive_on = (night_amount > 0.20f);
     const float night_emissive_force =
-        night_emissive_on ? (std::clamp((night_amount - 0.20f) / 0.55f, 0.0f, 1.0f) * 0.28f) : 0.0f;
+        night_emissive_on ? (std::clamp((night_amount - 0.20f) / 0.55f, 0.0f, 1.0f) * 0.45f) : 0.0f;
 
     auto draw_pass = [&](uint8_t pass, VkPipeline pipe, float default_blend_mode) {
       if (!pipe) return;
@@ -10596,7 +10589,10 @@ void MultiGameGpuHost::draw_vehicles(VkCommandBuffer cmd, const float vp[16], co
 
         WorldPush dpc{};
         motion_math::mat4_mul(car_model, seat_tr, dpc.model);
-        dpc.sun[0] = push_sun.x; dpc.sun[1] = push_sun.y; dpc.sun[2] = push_sun.z; dpc.sun[3] = 0.0f;
+        dpc.sun[0] = push_sun.x;
+        dpc.sun[1] = push_sun.y;
+        dpc.sun[2] = push_sun.z;
+        dpc.sun[3] = 2.0f;
         dpc.up[0] = 0.0f; dpc.up[1] = 1.0f; dpc.up[2] = 0.0f; dpc.up[3] = 1.0f;
         dpc.tint[0] = dpc.tint[1] = dpc.tint[2] = dpc.tint[3] = 1.0f;
         dpc.params[0] = 0.0f;

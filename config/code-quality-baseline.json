@@ -321,7 +321,7 @@
       "max_func_loc": 346
     },
     "apps/carview/multi_game_gpu.cpp": {
-      "max_loc": 11204,
+      "max_loc": 11200,
       "max_func_loc": 1726,
       "max_capture_lambda_loc": 317,
       "max_nesting": 7,
@@ -1037,7 +1037,7 @@
       "duplicate_helpers": 1
     },
     "libs/fh1data/src/placements.cpp": {
-      "max_loc": 815,
+      "max_loc": 804,
       "max_func_loc": 159,
       "max_nesting": 6
     },

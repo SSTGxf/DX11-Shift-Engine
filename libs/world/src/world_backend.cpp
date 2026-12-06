@@ -2718,8 +2718,8 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
   visual_batches_.clear();
 
   constexpr size_t kMaxWorldChunks = 720;
-  constexpr size_t kMaxPlacedProps = 1100;
-  constexpr size_t kMaxVisualTris = 2600000;
+  constexpr size_t kMaxPlacedProps = 4000;
+  constexpr size_t kMaxVisualTris = 4000000;
   const double prop_rad = std::min(std::max(radius_m, 420.0), 640.0);
   size_t loaded_world_chunks = 0;
   size_t loaded_placed_props = 0;

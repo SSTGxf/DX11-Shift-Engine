@@ -451,12 +451,11 @@ void apply_fh2_retail_render_calibration(const DriveConfig& cfg, const world::To
   if (!cfg.parity_retail || cfg.exposure_given > 0.0) return;
   const float lights = std::clamp(tod_state.switch_on_lights, 0.0f, 1.0f);
   if (lights <= 0.05f) return;
-  // Retail FH2 night scenes (Sisteron 23:37 / Nice 21:06) hold rich twilight/night exposure
-  // rather than letting 6-frame headless auto-exposure lift dark asphalt to midday grey.
-  const float dn = std::clamp(tod_state.day_night_post, 0.0f, 1.0f);
+  // Calibrated retail FH2 twilight/night exposure (keeps foreground road/car balanced while
+  // letting lifted night sky_gain, moonlight hemisphere, and xenon headlights match Xbox 360).
   ps.auto_exposure = false;
-  ps.exposure = std::clamp(0.92f - 0.34f * dn, 0.48f, 0.78f);
-  ps.bloom_scale *= 0.78f;
+  ps.exposure = 1.20f;
+  ps.bloom_scale *= 0.85f;
 }
 
 std::array<float, 3> resolve_fh2_retail_paint(const shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,

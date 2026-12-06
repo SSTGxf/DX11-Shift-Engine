@@ -2,7 +2,7 @@
   "game": "fh2",
   "pillar": "p3_physics_gameplay",
   "status": "measured",
-  "generated_at": "2026-12-06T14:07:51.165640+00:00",
+  "generated_at": "2026-12-06T15:04:22.361042+00:00",
   "weights": {
     "physics": 0.6,
     "gameplay": 0.4

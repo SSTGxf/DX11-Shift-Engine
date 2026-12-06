@@ -2,14 +2,14 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-06T14:08:00.699708+00:00",
-  "overall_archival_pct": 75.37,
-  "overall_measured_pct": 75.37,
+  "generated_at": "2026-12-06T15:04:39.542905+00:00",
+  "overall_archival_pct": 75.51,
+  "overall_measured_pct": 75.51,
   "overall_gates_passed": false,
   "failed_gates": [
     "p3_physics_gameplay (physics(92.26%>=92.0%), gameplay(98.95%>=99.0%))",
-    "p4_visual_render (ms_ssim=0.5401>=0.88, dE00=11.79<=4.0, p05_tile=0.028>=0.65)",
-    "p5_ui_ux (mean=0.3378>=0.98, min=0.1889>=0.95, anchor=0.00px<=2.0px)",
+    "p4_visual_render (ms_ssim=0.5319>=0.88, dE00=8.76<=4.0, p05_tile=0.000>=0.65)",
+    "p5_ui_ux (mean=0.3652>=0.98, min=0.1889>=0.95, anchor=0.00px<=2.0px)",
     "p6_audio_mix (lufs=0.39dB<=1.5dB, score=74.4%>=90%, env=0.098>=0.85, oct=2.55dB<=3.0dB, cent=23.8%<=15%)"
   ],
   "weights": {
@@ -215,29 +215,29 @@
     },
     "p4_visual_render": {
       "status": "measured",
-      "score_pct": 54.01,
-      "mean_ms_ssim": 0.5401,
-      "min_ms_ssim": 0.5288,
-      "mean_p05_tile_ms_ssim": 0.0278,
-      "mean_ssim": 0.4957,
-      "min_ssim": 0.4937,
-      "mean_delta_e00": 11.795,
+      "score_pct": 53.19,
+      "mean_ms_ssim": 0.5319,
+      "min_ms_ssim": 0.4853,
+      "mean_p05_tile_ms_ssim": 0.0,
+      "mean_ssim": 0.5595,
+      "min_ssim": 0.5259,
+      "mean_delta_e00": 8.756,
       "hud_excluded_pct": 0.0,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "ms_ssim=0.5401>=0.88, dE00=11.79<=4.0, p05_tile=0.028>=0.65"
+      "gate_detail": "ms_ssim=0.5319>=0.88, dE00=8.76<=4.0, p05_tile=0.000>=0.65"
     },
     "p5_ui_ux": {
       "status": "measured",
-      "score_pct": 31.17,
-      "mean_ssim": 0.3378,
+      "score_pct": 33.22,
+      "mean_ssim": 0.3652,
       "min_ssim": 0.1889,
       "anchor_measured": true,
       "anchor_ok": true,
       "median_anchor_px": 0.0,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "mean=0.3378>=0.98, min=0.1889>=0.95, anchor=0.00px<=2.0px"
+      "gate_detail": "mean=0.3652>=0.98, min=0.1889>=0.95, anchor=0.00px<=2.0px"
     },
     "p6_audio_mix": {
       "status": "measured",

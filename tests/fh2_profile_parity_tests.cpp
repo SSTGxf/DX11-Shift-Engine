@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "fh1data/pgeo_header.h"
 #include "games/fh2/fh2_audio_master.h"
 #include "games/fh2/fh2_parity_tables.h"
 #include "games/fh2/fh2_profile_export.h"
@@ -221,6 +222,38 @@ void test_xml_schemas_and_world_lod() {
   CHECK(lod.suppressed("sisteron_road", 2, bmin, bmax));
 }
 
+void test_pgeo_header_layout() {
+  std::vector<uint8_t> fh2_tile(0xD0u, 0u);
+  fh2_tile[0x58] = 0x30u;  // non-zero long header flag
+  fh2_tile[0x84] = 3u;     // 3 u16 route IDs at +0x86
+  fh2_tile[0x86] = 0x09u;
+  fh2_tile[0x87] = 0xA9u;  // 2473
+  fh2_tile[0x88] = 0x00u;
+  fh2_tile[0x89] = 0x00u;  // 0 (freeroam)
+  fh2_tile[0x8A] = 0x09u;
+  fh2_tile[0x8B] = 0xACu;  // 2476
+  const char* name = "models_area_47";
+  std::memcpy(&fh2_tile[0xAC], name, 14);
+  size_t hsz = 0;
+  bool has_rt = false;
+  std::vector<uint8_t> routes;
+  CHECK(fh1::parse_pgeo_header_layout(fh2_tile, 15u, hsz, has_rt, routes, true));
+  CHECK(hsz == 0xACu);
+  CHECK(has_rt);
+  CHECK(routes.size() == 3u);
+  CHECK(routes[0] == 255u && routes[1] == 0u && routes[2] == 255u);
+
+  std::vector<uint8_t> fh1_tile(0xB0u, 0u);
+  fh1_tile[0x58] = 0x01u;
+  fh1_tile[0x84] = 2u;
+  fh1_tile[0x85] = 0u;
+  fh1_tile[0x86] = 12u;
+  std::memcpy(&fh1_tile[0x98], "colorado_prop", 13);
+  CHECK(fh1::parse_pgeo_header_layout(fh1_tile, 14u, hsz, has_rt, routes, true));
+  CHECK(hsz == 0x98u);
+  CHECK(has_rt && routes.size() == 2u && routes[0] == 0u && routes[1] == 12u);
+}
+
 }  // namespace
 
 int main() {
@@ -228,6 +261,7 @@ int main() {
   test_parity_tables_and_ui4_registry();
   test_audio_master_bus();
   test_xml_schemas_and_world_lod();
+  test_pgeo_header_layout();
   if (g_failed == 0) {
     std::printf("fh2_profile_parity_tests: ALL PASSED\n");
     return 0;
