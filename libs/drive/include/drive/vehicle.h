@@ -947,8 +947,8 @@ class Vehicle {
   double engine_omega_ = 0;    // rad/s
   double abs_timer_[kWheels]{};
   double abs_scale_[kWheels]{1, 1, 1, 1};
-  double vel_dep_long_[kWheels]{};
-  double vel_dep_lat_[kWheels]{};
+  double vel_dep_long_[kWheels]{}, vel_dep_lat_[kWheels]{};
+  double sliding_state_[kWheels]{};
   double spring_defl_[kWheels]{};
   double spring_ring_[kWheels][3]{};
   int spring_ring_pos_ = 0;

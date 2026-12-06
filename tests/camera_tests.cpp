@@ -350,10 +350,79 @@ void test_cockpit_pivot_spring_mult_and_extra_layers() {
   CHECK(std::fabs(shift_v.fov_degrees - base_v.fov_degrees) > 0.05);
 }
 
+void test_chase_settle_noise_and_look_at_lift() {
+  // 1. Settled (dt >= kSettle) OneWhenStationary Perlin sway evaluates at neutral
+  // midpoint 0.0 (no frozen pitch/yaw offset), while live ticks (dt < kSettle)
+  // still oscillate from noise_seed.
+  drive::CameraTuning t_plain;
+  t_plain.chase[0].height = 0.0;
+  t_plain.chase[0].radius = 0.0;
+  t_plain.chase[0].target = -0.30;
+  t_plain.chase[0].height_min = 1.80;
+  t_plain.chase[0].height_max = 1.80;
+  t_plain.chase[0].fov = 48.5;
+  t_plain.chase[0].yaw_k = 30.0;
+  t_plain.chase[0].yaw_d = 10.0;
+  t_plain.chase[0].height_k = 40.0;
+  t_plain.chase[0].height_d = 12.0;
+  drive::CameraTuning t_noise = t_plain;
+  drive::CameraLayer sway;
+  sway.input = drive::CameraLayer::Input::kOneWhenStationary;
+  sway.output = drive::CameraLayer::Output::kCameraYPR;
+  sway.mapping = drive::CameraLayer::Mapping::kLinear;
+  sway.noise = drive::CameraLayer::Noise::kPerlin;
+  sway.noise_freq = 0.15;
+  sway.noise_seed = 0.25;
+  sway.noise_range_min = -1.0;
+  sway.noise_range_max = 1.0;
+  sway.param[0] = 0.30;
+  sway.param[1] = 0.30;
+  t_noise.layers[0].push_back(sway);
+
+  drive::CameraCar car;
+  car.box_min = {-0.85, 0.20, -2.00};
+  car.box_max = {0.85, 1.30, 2.00};
+  car.com = {0.0, 0.45, 0.0};
+  const auto in = parked(0.45);
+
+  drive::DriveCamera cam_plain, cam_noise;
+  cam_plain.set_tuning(t_plain);
+  cam_plain.set_car(car);
+  cam_plain.set_mode(drive::CameraMode::kFollowLow);
+  cam_noise.set_tuning(t_noise);
+  cam_noise.set_car(car);
+  cam_noise.set_mode(drive::CameraMode::kFollowLow);
+
+  const auto vp0 = cam_plain.update(0.0, in);
+  const auto vn0 = cam_noise.update(0.0, in);
+  // Settled frame has zero frozen Perlin bias in both pitch and yaw.
+  CHECK(near(vn0.forward[0], vp0.forward[0], 1e-9));
+  CHECK(near(vn0.forward[1], vp0.forward[1], 1e-9));
+  // Live ticks still apply Perlin sway.
+  const auto vn1 = cam_noise.update(0.016, in);
+  CHECK(std::fabs(vn1.forward[1] - vp0.forward[1]) > 1e-4);
+
+  // 2. Chase look-at vertical lift raises pitch by kLookAtLift[0] while keeping
+  // eye height pinned to height_min (1.800 m above ground).
+  CHECK(near(vp0.eye[1] + 0.45, 1.800, 1e-4));
+  const double dx = car.com[0] - vp0.eye[0];
+  const double dz = car.com[2] - vp0.eye[2];
+  const double r = std::hypot(dx, dz);
+  const double drop_expected =
+      drive::DriveCamera::kEyeLift[0] - t_plain.chase[0].target - drive::DriveCamera::kLookAtLift[0];
+  const double pitch_expected = -drop_expected / std::hypot(r, drop_expected);
+  CHECK(near(vp0.forward[1], pitch_expected, 1e-6));
+}
+
+void run_synthetic_camera_tests() {
+  test_cockpit_pivot_spring_mult_and_extra_layers();
+  test_chase_settle_noise_and_look_at_lift();
+}
+
 }  // namespace
 
 int main() {
-  test_cockpit_pivot_spring_mult_and_extra_layers();
+  run_synthetic_camera_tests();
   if (failures) {
     std::printf("FAILED synthetic camera tests (%d failures)\n", failures);
     return 1;

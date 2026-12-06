@@ -469,6 +469,63 @@ void test_torque_free_planar_yaw_scaling() {
   CHECK(wy_tf < wy_raw * 0.72);
 }
 
+void test_braking_downshift_rev_match_uses_ref_speed() {
+  // Under heavy ABS-off braking where driven rear wheels lock/slip heavily below
+  // vehicle speed, kRevMatch must blip toward the body-speed-referenced lower gear
+  // RPM rather than collapsing toward the braked driven wheel speed.
+  drive::CarParams p = make_rwd_roadster();
+  p.use_per_car_brakes = false;
+  p.front_brake_torque = 2200.0;
+  p.rear_brake_torque = 3200.0;  // heavy rear lockup under ABS-off braking
+  drive::Vehicle v(p);
+  drive::VehicleAssists va{};
+  va.braking = 2;  // ABS off
+  v.set_assists(va);
+  const drive::FlatGround flat;
+  v.launch({0, 0, 0}, 0, 32.0);
+  for (int i = 0; i < 12; ++i) v.step({0, 0.5, 0, false}, flat);
+  CHECK(v.gear() >= 3);
+
+  double peak_rev_match_rpm = 0.0;
+  bool saw_rev_match = false;
+  for (int i = 0; i < 360; ++i) {
+    v.step({0, 0.0, 1.0, false}, flat);
+    if (v.gear() == 2 && (v.gear_state() == drive::Vehicle::GearState::kRevMatch ||
+                          v.gear_state() == drive::Vehicle::GearState::kClutchOut)) {
+      saw_rev_match = true;
+      peak_rev_match_rpm = std::max(peak_rev_match_rpm, v.rpm());
+    }
+    if (v.speed() < 5.0) break;
+  }
+  CHECK(saw_rev_match);
+  CHECK(peak_rev_match_rpm > 3000.0);
+}
+
+void test_sustained_burnout_sliding_fade() {
+  // Sustained forward wheelspin (sr > 4.0) builds sliding_state_ and trims forward
+  // longitudinal drive slightly (~3-5%) compared to low-slip drive (sr <= 1.8),
+  // while leaving normal non-burnout traction completely unaffected.
+  drive::CarParams p = make_rwd_roadster();
+  p.torque_scale = 520.0;
+  p.accel_scale0 = 1.225;
+  p.accel_scale1 = 1.225;
+  const drive::FlatGround flat;
+  drive::Vehicle v(p);
+  v.reset({0, 0, 0}, 0);
+  double early_ratio = 0.0, late_ratio = 0.0;
+  for (int i = 0; i < 120; ++i) {
+    v.step({0, 1.0, 0, false}, flat);
+    const auto& rl = v.wheels()[2];
+    if (rl.load > 1000.0 && rl.slip_ratio > 4.0) {
+      if (i >= 25 && i <= 45 && early_ratio == 0.0) early_ratio = rl.fx / rl.load;
+      if (i >= 85 && i <= 115 && late_ratio == 0.0) late_ratio = rl.fx / rl.load;
+    }
+  }
+  CHECK(early_ratio > 0.8 && late_ratio > 0.8);
+  CHECK(late_ratio < early_ratio * 0.985);
+  CHECK(late_ratio > early_ratio * 0.90);
+}
+
 }  // namespace
 
 int main() {
@@ -484,6 +541,8 @@ int main() {
   test_surface_baseline_drag_subtracted();
   test_mesh_ground_smooth_road_normals();
   test_torque_free_planar_yaw_scaling();
+  test_braking_downshift_rev_match_uses_ref_speed();
+  test_sustained_burnout_sliding_fade();
   if (g_failures > 0) {
     std::fprintf(stderr, "vehicle_parity_tests: %d failure(s)\n", g_failures);
     return 1;

@@ -749,8 +749,7 @@ void Vehicle::reset(const Vec3& position, double heading) {
     prev_compression_[i] = 0;
     abs_timer_[i] = 0;
     abs_scale_[i] = 1.0;
-    vel_dep_long_[i] = 0;
-    vel_dep_lat_[i] = 0;
+    vel_dep_long_[i] = vel_dep_lat_[i] = sliding_state_[i] = 0;
     spring_defl_[i] = 0;
     tyre_temp_c_[size_t(i)] = 80.0;
     for (double& s : spring_ring_[i]) s = 0;
@@ -1629,9 +1628,6 @@ void Vehicle::update_gearbox(double dt) {
     engine_throttle_ = driver;
     return;
   }
-  // The gearbox's own throttle in a rev-match: towards the clutch output's
-  // speed in the new gear (ours: proportional over 200 rpm).
-  auto rev_request = [&] { return std::clamp((std::fabs(out_rpm()) - rpm_now) / 200, 0.0, 1.0); };
   const bool in_shift = state_ == GearState::kClutchIn || state_ == GearState::kGearChange ||
                         state_ == GearState::kRevMatch || state_ == GearState::kClutchOut;
 
@@ -1643,12 +1639,15 @@ void Vehicle::update_gearbox(double dt) {
     }
   }
   const double avg_driven_radius = driven_r_den > 0 ? (driven_r_num / driven_r_den) : std::max(1e-3, p_.tyre_radius[2]);
-  // Reference wheel angular velocity that never collapses to 0 when the handbrake or
-  // ABS-off braking locks the driven wheels at speed.
+  // Reference wheel omega never collapses to 0 when braking/handbrake locks driven wheels.
   auto ref_wheel_omega = [&]() {
     const double w_body = std::max(0.0, v) / std::max(1e-3, avg_driven_radius);
     return std::max(std::max(0.0, input_omega()), w_body);
   };
+  auto rev_target_rpm = [&]() {
+    return gear_ > 0 ? std::max(out_rpm(), ref_wheel_omega() * ratio(gear_) * kRpm) : std::fabs(out_rpm());
+  };
+  auto rev_request = [&] { return std::clamp((rev_target_rpm() - rpm_now) / 200, 0.0, 1.0); };
   auto auto_gear_for_speed = [&]() {
     const double w_ref = ref_wheel_omega();
     const double cap_rpm = p_.downshift_brake_fraction * red;
@@ -1984,7 +1983,7 @@ void Vehicle::update_gearbox(double dt) {
       // Hold rev-match for at least rev_match_time; extend when transmission/shift damage
       // slows synchronization until RPM converges or the damaged timeout elapses.
       if (state_time_ >= p_.rev_match_time - 1e-9 &&
-          (std::fabs(rpm_now - std::clamp(out_rpm(), idle, red)) <= 180.0 ||
+          (std::fabs(rpm_now - std::clamp(rev_target_rpm(), idle, red)) <= 180.0 ||
            state_time_ >= p_.rev_match_time + damage_.shift_time_add + 0.25 * trans_damage_ - 1e-9)) {
         enter(GearState::kClutchOut);
       }
@@ -2546,14 +2545,11 @@ void Vehicle::substep(double dt, const Ground& ground) {
     double kx = grip[i] * rear * hb_grip * ai * p.long_scale[a] * p.long_misc_scale * p.tire_mod_friction_scale *
                 damage_.tyre_grip[size_t(i)];
     kx *= brk_slip ? (p.brake_friction_scale * (abs_off_boost ? p.abs_off_braking_friction_scale : 1.0))
-                   : lerp(p.accel_scale0, p.accel_scale1, ramp(std::fabs(vx[i]), p.accel_speed0, p.accel_speed1));
+                   : lerp(p.accel_scale0, p.accel_scale1, ramp(std::fabs(vx[i]), p.accel_speed0, p.accel_speed1)) *
+                         (1.0 - 0.043 * sliding_state_[i]);
     double ky = grip[i] * rear * hb_grip * ai * p.lat_scale[a] * p.lat_compound_scale * p.long_misc_scale *
                 p.tire_mod_friction_scale * damage_.tyre_grip[size_t(i)];
-    // No thermal grip factor (FEEL-02): the original's tyre temperature model
-    // is not decoded, and its affect curves stay within 1 % of 1.
-    // No camber term (FEEL-01): in the original, camber acts only through
-    // List_TireAffectCurve, which stays within 1 % of 1 on the R34
-    // (SPEC-CAR-PHYSICS, tyre law).
+    // Temperature/camber affect curves stay within 1% of 1 on normal driving (FEEL-01/02).
     // The rear-grip fix: g + d (1 - g), g the scale faded out by the
     // normalised slip angle, d by the road wheels' steer angle in degrees.
     if (a == 1) {
@@ -2946,6 +2942,8 @@ void Vehicle::substep(double dt, const Ground& ground) {
     const double cool_target = 75.0;
     const double cool_rate = (0.04 + 0.002 * std::fabs(vx[i])) * (tyre_temp_c_[size_t(i)] - cool_target);
     tyre_temp_c_[size_t(i)] = std::clamp(tyre_temp_c_[size_t(i)] + (heat_in - cool_rate) * dt, 25.0, 175.0);
+    const double s_tgt = (!ai_ && w.contact && w.slip_ratio > 1.8) ? ramp(w.slip_ratio, 1.8, 4.0) : 0.0;
+    sliding_state_[i] += (s_tgt - sliding_state_[i]) * std::min(1.0, dt / (s_tgt > sliding_state_[i] ? 0.35 : 0.50));
   }
   // FrictionTorqueMod (Q68): rescale and clamp tyres' yaw torque by slip cosine, speed, and off-road blend.
   {

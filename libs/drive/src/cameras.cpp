@@ -500,7 +500,7 @@ DriveCamera::LayerOut DriveCamera::step_layers(double dt, const CameraInput& in)
       if (!st.started) st.noise_phase = l.noise_seed;
       const double f_mult = eval_curve(l.noise_freq_mapping, l.noise_freq_points, l.noise_freq_mirrored, x);
       if (dt < kSettle) st.noise_phase += dt * l.noise_freq * f_mult;
-      const double n = eval_noise(l.noise, st.noise_phase);
+      const double n = dt >= kSettle ? 0.0 : eval_noise(l.noise, st.noise_phase);
       const double mapped = l.noise_range_min + 0.5 * (n + 1.0) * (l.noise_range_max - l.noise_range_min);
       s *= mapped;
     }
@@ -861,7 +861,7 @@ CameraView DriveCamera::chase(double dt, const CameraInput& in, const LayerOut& 
   eye[1] = com[1] + height + c_ + h_;
   // The view's direction is the chase eye's to the look-at, not re-aimed
   // from the eye the layers move (SPEC-CAMERAS, How the layers compose).
-  const V3 look_at = add(add(com, {0, car_.box_max[1] - car_.com[1] + target + c_, 0}),
+  const V3 look_at = add(add(com, {0, car_.box_max[1] - car_.com[1] + target + kLookAtLift[i] + c_, 0}),
                          vector(in.car_to_world, l.target_xyz));
   V3 f = normalise(add(look_at, mul(eye, -1)));
   // The layers' car-space offsets (the speed pull-back, the pitch lift),
