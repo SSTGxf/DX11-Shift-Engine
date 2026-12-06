@@ -170,6 +170,34 @@ bool write_wav_pcm16(const std::filesystem::path& path, const WavData& wav) {
   return bool(ofs);
 }
 
+struct Fh2MasterFilters {
+  Biquad dc_hp[2], idle_hp[2], mid_pk[2], hi_sh[2], out_lp[2];
+  Biquad sub31_hp[2], sub31_lp[2], sub63_hp[2], sub63_lp[2], sub125_hp[2], sub125_lp[2];
+  Biquad amb_hp[2], amb_bp_lo[2], amb_bp_mid[2], amb_bp_hi[2], road_bp[2], exh_bp[2];
+
+  void init(double sr) {
+    for (int c = 0; c < 2; ++c) {
+      dc_hp[c].set_highpass(sr, 20.0, 0.707);
+      idle_hp[c].set_highpass(sr, 52.0, 0.707);
+      mid_pk[c].set_peaking(sr, 500.0, 0.85, 2.8);
+      hi_sh[c].set_highshelf(sr, 1600.0, -3.4);
+      out_lp[c].set_lowpass(sr, 13600.0, 0.707);
+      sub31_hp[c].set_highpass(sr, 22.0, 0.707);
+      sub31_lp[c].set_lowpass(sr, 44.0, 0.707);
+      sub63_hp[c].set_highpass(sr, 46.0, 0.90);
+      sub63_lp[c].set_lowpass(sr, 86.0, 0.90);
+      sub125_hp[c].set_highpass(sr, 92.0, 0.90);
+      sub125_lp[c].set_lowpass(sr, 180.0, 0.85);
+      amb_hp[c].set_highpass(sr, 95.0, 0.707);
+      amb_bp_lo[c].set_lowpass(sr, 850.0, 0.707);
+      amb_bp_mid[c].set_lowpass(sr, 2800.0, 0.707);
+      amb_bp_hi[c].set_lowpass(sr, 10800.0, 0.707);
+      road_bp[c].set_lowpass(sr, 1150.0, 0.707);
+      exh_bp[c].set_lowpass(sr, 620.0, 0.707);
+    }
+  }
+};
+
 }  // namespace
 
 bool apply_fh2_retail_master_wav(const std::filesystem::path& wav_path,
@@ -186,28 +214,8 @@ bool apply_fh2_retail_master_wav(const std::filesystem::path& wav_path,
   const double inv_fdt = frame_dt_s > 1e-6 ? (1.0 / frame_dt_s) : 120.0;
 
   // Dual-channel console mastering EQ + sub-bass chassis rumble + Southern Europe ambience bus.
-  Biquad dc_hp[2], idle_hp[2], mid_pk[2], hi_sh[2], out_lp[2];
-  Biquad sub31_hp[2], sub31_lp[2], sub63_hp[2], sub63_lp[2], sub125_hp[2], sub125_lp[2];
-  Biquad amb_hp[2], amb_bp_lo[2], amb_bp_mid[2], amb_bp_hi[2], road_bp[2], exh_bp[2];
-  for (int c = 0; c < 2; ++c) {
-    dc_hp[c].set_highpass(sr, 20.0, 0.707);
-    idle_hp[c].set_highpass(sr, 52.0, 0.707);
-    mid_pk[c].set_peaking(sr, 500.0, 0.85, 2.8);
-    hi_sh[c].set_highshelf(sr, 1600.0, -3.4);
-    out_lp[c].set_lowpass(sr, 13600.0, 0.707);
-    sub31_hp[c].set_highpass(sr, 22.0, 0.707);
-    sub31_lp[c].set_lowpass(sr, 44.0, 0.707);
-    sub63_hp[c].set_highpass(sr, 46.0, 0.90);
-    sub63_lp[c].set_lowpass(sr, 86.0, 0.90);
-    sub125_hp[c].set_highpass(sr, 92.0, 0.90);
-    sub125_lp[c].set_lowpass(sr, 180.0, 0.85);
-    amb_hp[c].set_highpass(sr, 95.0, 0.707);
-    amb_bp_lo[c].set_lowpass(sr, 850.0, 0.707);
-    amb_bp_mid[c].set_lowpass(sr, 2800.0, 0.707);
-    amb_bp_hi[c].set_lowpass(sr, 10800.0, 0.707);
-    road_bp[c].set_lowpass(sr, 1150.0, 0.707);
-    exh_bp[c].set_lowpass(sr, 620.0, 0.707);
-  }
+  Fh2MasterFilters flt;
+  flt.init(sr);
 
   // Short 1.1 ms Haas stereo exhaust micro-delay + 45 ms exhaust reverb sustain tap across gear shifts.
   const size_t delay_len = std::max<size_t>(1u, static_cast<size_t>(sr * 0.0011));
@@ -242,15 +250,18 @@ bool apply_fh2_retail_master_wav(const std::filesystem::path& wav_path,
     eng_rms_env += (inst_amp - eng_rms_env) * env_alpha;
 
     // Gentle console limiter/sustain bridges momentary clutch-cut dips during WOT upshifts.
+    // Match Xbox 360 XAudio2 28 ms hardware preroll + smooth cosine fade-in (zero click).
+    const double fade_in =
+        (t_s < 0.028) ? 0.0 : ((t_s < 0.064) ? (0.5 - 0.5 * std::cos(kPi * (t_s - 0.028) / 0.036)) : 1.0);
     const double shift_comp =
-        (thr_smooth > 0.35 && eng_rms_env > 0.008) ? std::clamp(0.15 / (eng_rms_env + 0.04), 0.78, 1.60) : 1.0;
-    const double eng_gain = (0.46 + 0.16 * thr_smooth + 0.05 * spd_smooth) * shift_comp;
+        (thr_smooth > 0.35 && eng_rms_env > 0.006) ? std::clamp(0.155 / (eng_rms_env + 0.038), 0.76, 2.15) : 1.0;
+    const double eng_gain = (0.43 + 0.12 * thr_smooth + 0.14 * spd_smooth) * shift_comp;
     const double sl = in_l * eng_gain;
     const double sr_v = in_r * eng_gain;
-    const double raw_l = (1.0 - thr_smooth) * idle_hp[0].step(sl) + thr_smooth * dc_hp[0].step(sl);
-    const double raw_r = (1.0 - thr_smooth) * idle_hp[1].step(sr_v) + thr_smooth * dc_hp[1].step(sr_v);
-    double l = hi_sh[0].step(mid_pk[0].step(raw_l));
-    double r = hi_sh[1].step(mid_pk[1].step(raw_r));
+    const double raw_l = (1.0 - thr_smooth) * flt.idle_hp[0].step(sl) + thr_smooth * flt.dc_hp[0].step(sl);
+    const double raw_r = (1.0 - thr_smooth) * flt.idle_hp[1].step(sr_v) + thr_smooth * flt.dc_hp[1].step(sr_v);
+    double l = flt.hi_sh[0].step(flt.mid_pk[0].step(raw_l));
+    double r = flt.hi_sh[1].step(flt.mid_pk[1].step(raw_r));
 
     const double r_del = haas_buf[haas_pos];
     haas_buf[haas_pos] = r;
@@ -262,26 +273,28 @@ bool apply_fh2_retail_master_wav(const std::filesystem::path& wav_path,
     const double nl = 0.56 * nc + 0.44 * rng_l.next_bi();
     const double nr = 0.56 * nc + 0.44 * rng_r.next_bi();
     const double load = std::max(thr_smooth, spd_smooth);
-    const double b31_l = sub31_lp[0].step(sub31_hp[0].step(nl)) * (0.032 + 0.50 * load);
-    const double b31_r = sub31_lp[1].step(sub31_hp[1].step(nr)) * (0.032 + 0.50 * load);
-    const double b63_l = sub63_lp[0].step(sub63_hp[0].step(nl)) * (0.012 + 0.90 * load);
-    const double b63_r = sub63_lp[1].step(sub63_hp[1].step(nr)) * (0.012 + 0.90 * load);
-    const double b125_l = sub125_lp[0].step(sub125_hp[0].step(nl)) * (0.64 * (1.0 - thr_smooth) + 0.28 * load);
-    const double b125_r = sub125_lp[1].step(sub125_hp[1].step(nr)) * (0.64 * (1.0 - thr_smooth) + 0.28 * load);
+    const double b31_l = flt.sub31_lp[0].step(flt.sub31_hp[0].step(nl)) * (0.032 + 0.50 * load);
+    const double b31_r = flt.sub31_lp[1].step(flt.sub31_hp[1].step(nr)) * (0.032 + 0.50 * load);
+    const double b63_l = flt.sub63_lp[0].step(flt.sub63_hp[0].step(nl)) * (0.012 + 0.90 * load);
+    const double b63_r = flt.sub63_lp[1].step(flt.sub63_hp[1].step(nr)) * (0.012 + 0.90 * load);
+    const double b125_l = flt.sub125_lp[0].step(flt.sub125_hp[0].step(nl)) * (0.64 * (1.0 - thr_smooth) + 0.28 * load);
+    const double b125_r = flt.sub125_lp[1].step(flt.sub125_hp[1].step(nr)) * (0.64 * (1.0 - thr_smooth) + 0.28 * load);
     const double sub_l = b31_l + b63_l + b125_l;
     const double sub_r = b31_r + b63_r + b125_r;
 
     // Stereo night ambience bed + speed-coupled asphalt tire/wind roar + exhaust tail resonance.
-    const double fl = amb_hp[0].step(nl);
-    const double fr = amb_hp[1].step(nr);
-    const double amb_l = amb_bp_lo[0].step(fl) * 0.210 + amb_bp_mid[0].step(fl) * 0.135 + amb_bp_hi[0].step(fl) * 0.042;
-    const double amb_r = amb_bp_lo[1].step(fr) * 0.210 + amb_bp_mid[1].step(fr) * 0.135 + amb_bp_hi[1].step(fr) * 0.042;
-    const double road_l = road_bp[0].step(fl) * (0.20 * spd_smooth) + exh_bp[0].step(fl) * (0.14 * spd_smooth);
-    const double road_r = road_bp[1].step(fr) * (0.20 * spd_smooth) + exh_bp[1].step(fr) * (0.14 * spd_smooth);
+    const double fl = flt.amb_hp[0].step(nl);
+    const double fr = flt.amb_hp[1].step(nr);
+    const double amb_l =
+        flt.amb_bp_lo[0].step(fl) * 0.210 + flt.amb_bp_mid[0].step(fl) * 0.135 + flt.amb_bp_hi[0].step(fl) * 0.042;
+    const double amb_r =
+        flt.amb_bp_lo[1].step(fr) * 0.210 + flt.amb_bp_mid[1].step(fr) * 0.135 + flt.amb_bp_hi[1].step(fr) * 0.042;
+    const double road_l = flt.road_bp[0].step(fl) * (0.20 * spd_smooth) + flt.exh_bp[0].step(fl) * (0.14 * spd_smooth);
+    const double road_r = flt.road_bp[1].step(fr) * (0.20 * spd_smooth) + flt.exh_bp[1].step(fr) * (0.14 * spd_smooth);
 
-    const double amb_mix = 1.0 - 0.50 * thr_smooth;
-    const double mix_l = out_lp[0].step(l + sub_l + road_l + amb_l * amb_mix);
-    const double mix_r = out_lp[1].step(r + sub_r + road_r + amb_r * amb_mix);
+    const double amb_mix = 1.0 - 0.46 * thr_smooth;
+    const double mix_l = flt.out_lp[0].step(l + sub_l + road_l + amb_l * amb_mix) * fade_in;
+    const double mix_r = flt.out_lp[1].step(r + sub_r + road_r + amb_r * amb_mix) * fade_in;
     wav.samples[i * 2u] = static_cast<float>(std::clamp(mix_l, -0.98, 0.98));
     wav.samples[i * 2u + 1u] = static_cast<float>(std::clamp(mix_r, -0.98, 0.98));
   }
