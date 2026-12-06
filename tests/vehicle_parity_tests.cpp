@@ -13,6 +13,7 @@
 #include "cars/physics.h"
 #include "cars/sources.h"
 #include "drive/from_physics.h"
+#include "drive/mesh_ground.h"
 #include "drive/vehicle.h"
 
 namespace {
@@ -212,6 +213,142 @@ void test_miata_upgrade_tire_radius_and_aspect() {
   CHECK(!upg.enable_rwd_launch_assist);
 }
 
+drive::SurfaceTyre make_guardrail_surface() {
+  drive::SurfaceTyre s{};
+  s.coll_elasticity = -0.9;
+  s.coll_low_speed_friction = 0.1;
+  s.coll_friction = 0.5;
+  return s;
+}
+
+drive::MeshGround make_wall_ground(float z_wall, float height) {
+  const float h = 200.0f;
+  drive::MeshGround g(
+      {
+          {-h, 0, -h},
+          {h, 0, h},
+          {h, 0, -h},
+          {-h, 0, -h},
+          {-h, 0, h},
+          {h, 0, h},
+          {-100, 0, z_wall},
+          {100, height, z_wall},
+          {100, 0, z_wall},
+          {-100, 0, z_wall},
+          {-100, height, z_wall},
+          {100, height, z_wall},
+      },
+      {}, {0, 0, 1, 1});
+  g.set_surface_tyres({drive::SurfaceTyre{}, make_guardrail_surface()});
+  return g;
+}
+
+double heading_rad(const drive::Vehicle& v) {
+  const drive::Vec3 fwd = drive::rotate(v.orientation(), {0, 0, 1});
+  return std::atan2(fwd.x, fwd.z);
+}
+
+void test_guardrail_high_speed_glance_parity() {
+  // Verify Collision\CarWorldTorqueScale is loaded by apply_physics.
+  cars::PhysicsSettings ps{};
+  std::string err;
+  CHECK(cars::parse_physics_settings("Collision\\CarWorldTorqueScale 0.08\n", ps, &err));
+  drive::CarParams loaded = make_rwd_roadster();
+  drive::apply_physics(cars::CarPhysics{}, ps, loaded);
+  CHECK(std::fabs(loaded.body_collision.car_world_torque_scale - 0.08) < 1e-12);
+
+  // High-speed glancing guardrail impact with negative surface elasticity (-0.9)
+  // must cancel closing velocity cleanly without spinning out or launching.
+  const drive::MeshGround wall = make_wall_ground(25.0f, 2.0f);
+  drive::Vehicle v(make_rwd_roadster());
+  const double start_heading = 1.30;  // ~15.5 deg glancing angle into z = 25 wall
+  v.launch({0, 0, 20.0}, start_heading, 28.5);
+  const uint64_t impacts0 = v.last_body_impact().count;
+  double max_vy = 0.0, max_z = -1e9, max_yaw_delta_deg = 0.0;
+  for (int i = 0; i < 60; ++i) {
+    v.step({0, 0.2, 0, false}, wall);
+    max_vy = std::max(max_vy, v.velocity().y);
+    max_z = std::max(max_z, v.position().z);
+    const double dy = std::fabs(heading_rad(v) - start_heading) * 180.0 / 3.14159265358979323846;
+    max_yaw_delta_deg = std::max(max_yaw_delta_deg, dy);
+  }
+  CHECK(v.last_body_impact().count > impacts0);
+  CHECK(v.speed() > 18.0);
+  CHECK(max_yaw_delta_deg < 15.0);
+  CHECK(max_vy < 1.5);
+  CHECK(max_z < 25.0);
+}
+
+void test_steep_bank_no_catapult_negative_elasticity() {
+  const float h = 200.0f;
+  drive::MeshGround bank(
+      {
+          {-h, 0, -h},
+          {h, 0, h},
+          {h, 0, -h},
+          {-h, 0, -h},
+          {-h, 0, h},
+          {h, 0, h},
+          {-30, 0, 20},
+          {30, 3.0f, 21.5f},
+          {30, 0, 20},
+          {-30, 0, 20},
+          {-30, 3.0f, 21.5f},
+          {30, 3.0f, 21.5f},
+      },
+      {}, {0, 0, 0, 0});
+  bank.set_surface_tyres({make_guardrail_surface()});
+  drive::Vehicle v(make_rwd_roadster());
+  v.launch({0, 0, 8.0}, 0.12, 38.0);
+  double max_y = 0.0, max_vy = 0.0;
+  for (int i = 0; i < 150; ++i) {
+    v.step({0, 0.2, 0, false}, bank);
+    max_y = std::max(max_y, v.position().y);
+    max_vy = std::max(max_vy, v.velocity().y);
+  }
+  CHECK(max_y < 1.0);
+  CHECK(max_vy < 3.2);
+}
+
+void test_standing_launch_tcs_no_low_speed_slip_spike() {
+  const drive::FlatGround flat;
+  auto run_launch = [&](double takeoff_slip, double& max_rear_sr, double& min_rpm_after_peak) {
+    drive::CarParams p = make_rwd_roadster();
+    p.tcs_slip_takeoff = takeoff_slip;
+    p.tcs_slip_moving = 0.5;
+    drive::Vehicle v(p);
+    drive::VehicleAssists assists{};
+    assists.traction_control = true;
+    v.set_assists(assists);
+    v.reset({0, 0, 0}, 0);
+    max_rear_sr = 0.0;
+    min_rpm_after_peak = 1e9;
+    bool reached_launch_rpm = false;
+    int tcs_steps = 0;
+    for (int i = 0; i < 180; ++i) {
+      v.step({0, 1.0, 0, false}, flat);
+      if (v.speed() < 6.0) {
+        const double rear_sr = 0.5 * (v.wheels()[2].slip_ratio + v.wheels()[3].slip_ratio);
+        max_rear_sr = std::max(max_rear_sr, rear_sr);
+        if (v.tcs_active()) ++tcs_steps;
+      }
+      if (v.rpm() > 4500.0) reached_launch_rpm = true;
+      if (reached_launch_rpm && v.gear() == 1 && v.speed() < 6.0) {
+        min_rpm_after_peak = std::min(min_rpm_after_peak, v.rpm());
+      }
+    }
+    return tcs_steps;
+  };
+  double max_sr_high = 0.0, min_rpm_high = 0.0;
+  const int tcs_high = run_launch(33.0, max_sr_high, min_rpm_high);
+  double max_sr_low = 0.0, min_rpm_low = 0.0;
+  const int tcs_low = run_launch(1.0, max_sr_low, min_rpm_low);
+  CHECK(max_sr_high < 30.0);
+  CHECK(tcs_high == 0);
+  CHECK(min_rpm_high > 4200.0);
+  CHECK(tcs_low > 0);
+}
+
 }  // namespace
 
 int main() {
@@ -220,6 +357,9 @@ int main() {
   test_braking_downshifts_complete_sequentially();
   test_wheelspin_upshift_guard_and_abs_decel();
   test_miata_upgrade_tire_radius_and_aspect();
+  test_guardrail_high_speed_glance_parity();
+  test_steep_bank_no_catapult_negative_elasticity();
+  test_standing_launch_tcs_no_low_speed_slip_spike();
   if (g_failures > 0) {
     std::fprintf(stderr, "vehicle_parity_tests: %d failure(s)\n", g_failures);
     return 1;

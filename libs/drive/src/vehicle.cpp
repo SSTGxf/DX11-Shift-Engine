@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <sstream>
 
+#include "body_collision_solver.h"
+
 namespace drive {
 namespace {
 
@@ -36,6 +38,9 @@ double ramp(double x, double x0, double x1) {  // 0 at x0, 1 at x1, clamped
   return std::clamp((x - x0) / (x1 - x0), 0.0, 1.0);
 }
 double sign(double x) { return x > 0 ? 1 : x < 0 ? -1 : 0; }
+double slip_denom(double d, bool brk, const CarParams& p) {
+  return brk ? d : std::max(d, p.long_slip_speed_floor);
+}
 
 bool solve_4x4(double a[4][4], double b[4], double x[4]) {
   for (int col = 0; col < 4; ++col) {
@@ -2512,7 +2517,7 @@ void Vehicle::substep(double dt, const Ground& ground) {
     // curve is still read at the road's (SPEC-CAR-PHYSICS, Off-road surfaces).
     const double alpha_norm = alpha_pk + surf[i].off_roadness * (surf[i].off_road_peak_sa - alpha_pk);
     const double denom = std::max(std::fabs(vx[i]), p.slip_speed_floor);
-    const double sigma = (omega * p.tyre_radius[i] - vx[i]) / denom;
+    const double sigma = (omega * p.tyre_radius[i] - vx[i]) / slip_denom(denom, slowing[i] || rest_hold_, p);
     // Below the floor speed the angle becomes the linear term v_y / v_min.
     const double alpha = std::atan2(vy[i], denom) * 180 / kPi;
     double sx = sigma / sig_pk;
@@ -3054,142 +3059,10 @@ void Vehicle::substep(double dt, const Ground& ground) {
 }
 
 void Vehicle::body_contacts(double dt, const Ground& ground) {
-  // The original's car-to-world contact (SPEC_QUESTIONS Q100, Q101). Its
-  // collision spheres (MAXData; a stand-in set on the body box for a car
-  // without one), raised to stay CarCollSphereMinDistAboveGround (ground
-  // spheres: CarGroundCollSphereMinDistAboveGround) above the lowest
-  // wheel's ground, give up to 16 contacts. The body is first pushed out
-  // along their normals, each contact taking only the depth the push so
-  // far leaves (position only: the velocity is untouched). Then each
-  // contact closing on its surface gives an impulse from the same
-  // velocities: the normal one (1 + Elasticity) times the closing speed's,
-  // the friction one mu times it (at most the car's mass times 7 mph),
-  // against the sliding direction (scaled by 0.2 per m/s below 5 m/s);
-  // mu blends from LowSpeedFrictionCoefficient to FrictionCoefficient over
-  // FrictionLowSpeedMph..FrictionHighSpeedMph. The impulses and their
-  // moments are averaged over the closing contacts, the moment scaled per
-  // body axis by CarObjWorldCollTorqueScale, and applied.
-  const CarParams& p = p_;
-  const auto& bc = p.body_collision;
-  const Vec3 up = rotate(rot_, {0, 1, 0});
-  body_force_ = 0;
-
-  // The spheres in the car frame (y = 0 the ground at rest).
-  thread_local std::vector<CarParams::CollSphere> box_spheres;
-  const std::vector<CarParams::CollSphere>* spheres = &bc.spheres;
-  if (spheres->empty()) {
-    // Stand-in (ours): the box's 8 corners and 6 face middles, radius 0.15 m.
-    box_spheres.clear();
-    const double r = 0.15;
-    const Vec3 h{0.5 * p.size.x - r, 0.5 * p.size.y - r, 0.5 * p.size.z - r};
-    const Vec3 c{0, p.sill_height + 0.5 * p.size.y, p.body_box_z};
-    for (int k = 0; k < 27; ++k) {
-      const int ix = k % 3 - 1, iy = k / 3 % 3 - 1, iz = k / 9 - 1;
-      const int nz = (ix != 0) + (iy != 0) + (iz != 0);
-      if (nz != 3 && nz != 1) continue;
-      box_spheres.push_back({c + Vec3{ix * h.x, iy * h.y, iz * h.z}, r, iy < 0 && nz == 3 ? 1 : 2});
-    }
-    spheres = &box_spheres;
-  }
-  double ground_y = 1e9;
-  for (int i = 0; i < kWheels; ++i) ground_y = std::min(ground_y, w_[i].centre.y - p.tyre_radius[i]);
-  const int n_spheres = int(std::min<size_t>(spheres->size(), 64));
-  SphereQuery query[64];
-  SphereHit hits[64];
-  for (int k = 0; k < n_spheres; ++k) {
-    const auto& sp = (*spheres)[size_t(k)];
-    Vec3 c = sp.centre;
-    const double lift = (sp.flags & 1) ? bc.ground_min_above_ground : bc.min_above_ground;
-    if (c.y - sp.radius < ground_y + lift) c.y = ground_y + lift + sp.radius;
-    query[k] = {pos_ + rotate(rot_, c - com_local_), sp.radius};
-  }
-  const Vec3 inside_local{0, p.sill_height + 0.5 * p.size.y, p.body_box_z};
-  const Vec3 inside = pos_ + rotate(rot_, inside_local - com_local_);
-  ground.sphere_contacts(inside, query, n_spheres, hits);
-
-  // Up to 16 contacts, the deepest.
-  int order[64];
-  int n = 0;
-  for (int k = 0; k < n_spheres; ++k)
-    if (hits[k].depth > 0) order[n++] = k;
-  std::sort(order, order + n, [&](int a, int b) { return hits[a].depth > hits[b].depth; });
-  n = std::min(n, 16);
-  if (n == 0) {
-    body_free_time_ += dt;
-    return;
-  }
-
-  // Push-out.
-  Vec3 push{};
-  for (int i = 0; i < n; ++i) {
-    const SphereHit& h = hits[order[i]];
-    const double rem = h.depth - dot(push, h.normal);
-    if (rem > 0) push = push + h.normal * rem;
-  }
-  pos_ = pos_ + push;
-  // The wheels move with the body: their compression change is no damper
-  // rate (the original moves each wheel's stored position too).
-  const double lift_along_up = dot(push, up);
-  for (int i = 0; i < kWheels; ++i) prev_compression_[i] -= lift_along_up;
-
-  // Impulses from the same velocities, averaged over the closing contacts.
-  auto inv_inertia = [&](const Vec3& v) {
-    const Vec3 l = rotate_inverse(rot_, v);
-    return rotate(rot_, Vec3{l.x / inertia_.x, l.y / inertia_.y, l.z / inertia_.z});
-  };
-  const double inv_mass = 1.0 / p.mass;
-  constexpr double kMph = 0.44704;
-  Vec3 sum_p{}, sum_l{};
-  int closing_n = 0;
-  double closing = 0.0;
-  Vec3 closing_normal = hits[order[0]].normal;
-  for (int i = 0; i < n; ++i) {
-    const SphereHit& h = hits[order[i]];
-    const Vec3 at = query[order[i]].centre - h.normal * query[order[i]].radius;
-    const Vec3 arm = at - pos_;
-    const Vec3 u = vel_ + cross(ang_, arm);
-    const double vn = dot(u, h.normal);
-    if (vn >= 0) continue;
-    if (-vn > closing) {
-      closing = -vn;
-      closing_normal = h.normal;
-    }
-    const double k_n = inv_mass + dot(h.normal, cross(inv_inertia(cross(arm, h.normal)), arm));
-    const double j = std::max(0.0, -(1.0 + h.tyre.coll_elasticity) * vn / k_n);
-    double mu = h.tyre.coll_friction;
-    if (h.tyre.coll_low_speed_friction >= 0) {
-      const double span = bc.friction_high_mph - bc.friction_low_mph;
-      const double t = span > 0 ? std::clamp((length(u) / kMph - bc.friction_low_mph) / span, 0.0, 1.0) : 1.0;
-      mu = h.tyre.coll_low_speed_friction + (h.tyre.coll_friction - h.tyre.coll_low_speed_friction) * t;
-    }
-    const double jt = mu * std::min(j, p.mass * 7.0 * kMph);
-    const Vec3 vt = u - h.normal * vn;
-    const double vt2 = dot(vt, vt);
-    const Vec3 dir = vt2 > 25.0 ? vt * (-1.0 / std::sqrt(vt2)) : vt * -0.2;
-    const Vec3 imp = h.normal * j + dir * jt;
-    sum_p = sum_p + imp;
-    sum_l = sum_l + cross(arm, imp);
-    ++closing_n;
-  }
-  if (closing_n > 0) {
-    const Vec3 imp = sum_p * (1.0 / closing_n);
-    Vec3 l_loc = rotate_inverse(rot_, sum_l * (1.0 / closing_n));
-    l_loc = {l_loc.x * bc.world_torque_scale.x, l_loc.y * bc.world_torque_scale.y, l_loc.z * bc.world_torque_scale.z};
-    vel_ = vel_ + imp * inv_mass;
-    ang_ = ang_ + inv_inertia(rotate(rot_, l_loc));
-    body_force_ = length(imp) / dt;
-  }
-  const SphereHit& deepest = hits[order[0]];
-  if (body_force_ >= strongest_.force)
-    strongest_ = {deepest.point, deepest.normal, body_force_, deepest.surface, deepest.triangle};
-  // A body impact: contact after a step or more without one (the camera's
-  // collision pulse reads each once, Q67).
-  if (body_free_time_ >= kStep - 1e-9) {
-    impact_.normal = closing_normal;
-    impact_.speed = closing;
-    ++impact_.count;
-  }
-  body_free_time_ = 0.0;
+  detail::BodyContactState state{pos_,        vel_,       ang_,    rot_,
+                                 inertia_,    com_local_, w_,      prev_compression_,
+                                 body_force_, strongest_, impact_, body_free_time_};
+  detail::solve_body_contacts(p_, dt, kStep, ground, state);
 }
 
 void Vehicle::gimbal_lock(double dt) {

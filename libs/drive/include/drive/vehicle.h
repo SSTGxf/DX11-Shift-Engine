@@ -214,14 +214,12 @@ struct CarParams {
     // PhysicsSettings.ini: spheres stay this far above the wheels' ground.
     double min_above_ground = 0.11;         // CarCollSphereMinDistAboveGround
     double ground_min_above_ground = 0.4;   // CarGroundCollSphereMinDistAboveGround
-    // Collision\FrictionLowSpeedMph / FrictionHighSpeedMph: the blend from
-    // the pair's LowSpeedFrictionCoefficient to its FrictionCoefficient.
+    // Collision\FrictionLowSpeedMph / FrictionHighSpeedMph speed blend.
     double friction_low_mph = 10, friction_high_mph = 40;
-    // CarObjWorldCollTorqueScalePitch / Yaw / Roll: the contact angular
-    // impulse's body-frame x, y, z scales.
+    // CarObjWorldCollTorqueScalePitch/Yaw/Roll and Collision\CarWorldTorqueScale.
     Vec3 world_torque_scale{0.55, 0.65, 0.55};
-    // GimbalLock: a tilt spring past GimbalCosAngle0 and a reflection of the
-    // tilting spin past GimbalCosAngle1.
+    double car_world_torque_scale = 0.05;
+    // GimbalLock tilt spring and angular reflection thresholds.
     bool gimbal_on = true;
     double gimbal_cos0 = 0.87, gimbal_cos1 = 0.82, gimbal_k = 50;
     double gimbal_d_compress = 5, gimbal_d_rebound = 0, gimbal_elasticity = 0.2;
@@ -269,12 +267,10 @@ struct CarParams {
   // Under drive: accel_scale0 at accel_speed0 m/s to accel_scale1 at accel_speed1, clamped.
   double accel_scale0 = 1.2, accel_scale1 = 1.1, accel_speed0 = 5, accel_speed1 = 15;
   double long_misc_scale = 1.01;   // the spec's unidentified constant, on both forces
-  // Rear lateral FixListing multiplier: `rear_fix_scale` up to the
-  // normalised slip angle fix_slip0, faded to 1 by fix_slip1, and cancelled
-  // as the road wheels' steer angle goes from fix_steer0 to fix_steer1
-  // degrees.
+  // Rear lateral FixListing multiplier over normalised slip and steer angle.
   double rear_fix_scale = 1, fix_slip0 = 0.5, fix_slip1 = 1, fix_steer0 = 0.5, fix_steer1 = 1;
-  double slip_speed_floor = 1.0;   // m/s, v_min in the slips (ours)
+  double slip_speed_floor = 1.0;       // m/s, lateral slip v_min floor
+  double long_slip_speed_floor = 6.0;  // m/s, longitudinal slip denominator floor
   double wheel_inertia = 1.6;      // kg m^2 per wheel
   // On a wheel whose applied torque slows it (brake, or engine braking
   // through the driveline): TorqueFreeLongFrictionScaleBrake x

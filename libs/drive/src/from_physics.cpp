@@ -711,6 +711,7 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   bc.world_torque_scale = {s.get("CarObjWorldCollTorqueScalePitch", bc.world_torque_scale.x),
                            s.get("CarObjWorldCollTorqueScaleYaw", bc.world_torque_scale.y),
                            s.get("CarObjWorldCollTorqueScaleRoll", bc.world_torque_scale.z)};
+  bc.car_world_torque_scale = s.get("Collision\\CarWorldTorqueScale", bc.car_world_torque_scale);
   bc.gimbal_on = s.get("GimbalLock\\GimbalLockOn", bc.gimbal_on ? 1 : 0) != 0;
   bc.gimbal_cos0 = s.get("GimbalLock\\GimbalCosAngle0", bc.gimbal_cos0);
   bc.gimbal_cos1 = s.get("GimbalLock\\GimbalCosAngle1", bc.gimbal_cos1);
@@ -718,10 +719,8 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   bc.gimbal_d_compress = s.get("GimbalLock\\GimbalSpringDCompress", bc.gimbal_d_compress);
   bc.gimbal_d_rebound = s.get("GimbalLock\\GimbalSpringDRebound", bc.gimbal_d_rebound);
   bc.gimbal_elasticity = s.get("GimbalLock\\GimbalAngImpulseElasticity", bc.gimbal_elasticity);
-  // MAXData's spheres and full geometric bounding box into our frame:
-  // y from the box's bottom (ground at stock ride height), z aligned using the
-  // authoritative Data_CarBody.BottomCenterWheelbasePosZ (car-frame z = box z +
-  // (-BottomCenterWheelbasePosZ)), falling back to MAXData only when absent.
+  // MAXData spheres and bounding box into our frame: y from box bottom, z
+  // aligned via Data_CarBody.BottomCenterWheelbasePosZ (MAXData fallback).
   const double z0 = car.has("Data_CarBody.BottomCenterWheelbasePosZ")
                         ? car.get("Data_CarBody.BottomCenterWheelbasePosZ", 0.0)
                         : car.get("MAXData.BottomCenterWheelbasePos.z", 0.0);
