@@ -10,6 +10,7 @@
 #include "games/fh2/fh2_audio_master.h"
 #include "games/fh2/fh2_parity_tables.h"
 #include "games/fh2/fh2_ui4_registry.h"
+#include "games/fh2/fh2_xml_schemas.h"
 #include "renderer.h"
 #include "shift/core/string_utils.h"
 #include "stb_image_write.h"
@@ -367,10 +368,13 @@ void init_fh2_parity_runtime(const shift::vfs::VirtualFileSystem& vfs, sqlite3* 
   tables.load(vfs, catalog_db, locale_code);
   shift::games::fh2::Fh2Ui4SceneRegistry ui4_reg;
   const size_t ui4_present = ui4_reg.index(vfs);
+  shift::games::fh2::Fh2XmlSchemaRuntime xml_rt;
+  (void)xml_rt.load(vfs);
   const auto& s = tables.summary();
-  std::printf("[FH2] parity-runtime: db_tables=%zu rows=%zu str=%zu fev=%zu ui4_extra=%zu/%zu\n", s.db_tables_queried,
-              s.db_rows_total, s.string_tables_indexed, s.audio_fev_banks_indexed, ui4_present,
-              ui4_reg.registered_count());
+  const auto& xs = xml_rt.summary();
+  std::printf("[FH2] parity-runtime: db_tables=%zu rows=%zu str=%zu fev=%zu ui4_extra=%zu/%zu xml=%zu(%zu/%zu)\n",
+              s.db_tables_queried, s.db_rows_total, s.string_tables_indexed, s.audio_fev_banks_indexed, ui4_present,
+              ui4_reg.registered_count(), xs.files_parsed, xs.tags_matched, xs.attrs_matched);
 }
 
 void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u, drive::CarParams& params) {

@@ -13,8 +13,10 @@
 #include "games/fh2/fh2_parity_tables.h"
 #include "games/fh2/fh2_profile_export.h"
 #include "games/fh2/fh2_ui4_registry.h"
+#include "games/fh2/fh2_xml_schemas.h"
 #include "profile/profile.h"
 #include "shift/vfs/vfs.h"
+#include "world/world.h"
 
 namespace {
 
@@ -195,12 +197,37 @@ void test_audio_master_bus() {
   fs::remove(wav, ec);
 }
 
+void test_xml_schemas_and_world_lod() {
+  Fh2XmlSchemaRuntime rt;
+  Fh2XmlCategoryStats st{};
+  CHECK(rt.parse_xml_text(fh2_track_xml_spec(),
+                          "<Track><AmbientColour numKeys=\"2\"/><AtmosphereTopColour numKeys=\"1\"/></Track>", st));
+  CHECK(st.files_parsed == 1u && st.tags_matched >= 2u && st.attrs_matched >= 2u);
+
+  Fh2XmlCategoryStats ui_st{};
+  CHECK(rt.parse_xml_text(fh2_ui_xml_spec(),
+                          "<MapRenderProfiles><LoadingGroup name=\"fh2\" order=\"1\"/></MapRenderProfiles>", ui_st));
+  CHECK(ui_st.tags_matched >= 2u && ui_st.attrs_matched >= 2u);
+
+  Fh2XmlCategoryStats cc_st{};
+  CHECK(rt.parse_xml_text(fh2_carchallenges_xml_spec(), "<Challenge><NamedTransforms/></Challenge>", cc_st));
+  CHECK(cc_st.tags_matched == 1u);
+
+  world::WorldLodFilter lod;
+  const std::array<float, 3> bmin{0.0f, 0.0f, 0.0f};
+  const std::array<float, 3> bmax{10.0f, 10.0f, 10.0f};
+  lod.add("sisteron_road", 0, bmin, bmax);
+  CHECK(!lod.suppressed("sisteron_road", 0, bmin, bmax));
+  CHECK(lod.suppressed("sisteron_road", 2, bmin, bmax));
+}
+
 }  // namespace
 
 int main() {
   test_active_save_mutation_roundtrip();
   test_parity_tables_and_ui4_registry();
   test_audio_master_bus();
+  test_xml_schemas_and_world_lod();
   if (g_failed == 0) {
     std::printf("fh2_profile_parity_tests: ALL PASSED\n");
     return 0;
