@@ -95,17 +95,12 @@ void main() {
   if (mode == 0 || mode == 2) {
     // 1. Atmosphere gradient dome + elliptical sun haze (SKY_AND_TOD.md §3.2):
     // honor AtmosphereBottomClampPower (atmo_bottom.w), AtmosphereClampPower (atmo_haze.w),
-    // and AtmosphereColourPower (atmo_top.w) with a C1-smooth soft knee at the horizon so
-    // atmo_pow < 1.0 never creates a razor-sharp horizontal white shelf at V.y = lo.
+    // and AtmosphereColourPower (atmo_top.w) directly.
     highp float lo = clamp(sky.atmo_bottom.w, 0.0, 0.85);
-    highp float hi = max(sky.atmo_haze.w, lo + 0.08);
+    highp float hi = max(sky.atmo_haze.w, lo + 0.05);
     highp float atmo_pow = max(sky.atmo_top.w, 0.04);
-    highp float h_u = clamp((V.y - lo * 0.25) / max(hi - lo * 0.25, 0.08), 0.0, 1.0);
-    highp float knee_eps = 0.035;
-    highp float pow_knee = pow(knee_eps, atmo_pow);
-    highp float h_raw = (pow(h_u + knee_eps, atmo_pow) - pow_knee) /
-                        max(pow(1.0 + knee_eps, atmo_pow) - pow_knee, 1e-4);
-    highp float h_t = clamp(h_raw, 0.0, 1.0) * smoothstep(-0.02, max(lo + 0.08, 0.12), V.y);
+    highp float h_u = clamp((V.y - lo) / max(hi - lo, 0.05), 0.0, 1.0);
+    highp float h_t = pow(h_u, atmo_pow);
     vec3 base_rgb = mix(sky.atmo_bottom.rgb, sky.atmo_top.rgb, float(h_t));
 
     highp vec3 S = normalize(sky.haze_dir.xyz);

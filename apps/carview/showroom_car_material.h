@@ -1,0 +1,37 @@
+// Car sub-material classification, lamp cover transmittance/opacity parameters,
+// interior albedo scale overrides, and active lamp emission helpers.
+#pragma once
+
+#include <cstdint>
+#include <string_view>
+
+#include "cars/shader_settings.h"
+#include "drive/lamps.h"
+
+namespace carview {
+
+struct ShowroomPush;
+
+// Returns true for glass techniques that sample car lights_lod0.xds / lights.xds in slot 1.
+bool is_lamp_glass_slot1_technique(std::string_view technique);
+
+// Configures kGlass lamp covers (detail_glass_*, lights_gls_*, lights_glass, light_glass,
+// red_glass, and lamp cover parts) for two-pass multiply + additive rendering.
+void configure_lamp_cover_draw(std::string_view technique, std::string_view part_name_l,
+                               const cars::CarShaderOverrides& overrides, uint32_t& flags, bool& is_cover,
+                               ShowroomPush& push);
+
+// Configures kInterior sub-material ID and per-car / per-technique albedo scaling.
+void configure_interior_draw(std::string_view technique, const cars::CarShaderOverrides& overrides, float& submat_id,
+                             ShowroomPush& push);
+
+// Configures kOpaque cutout flags, sub-material ID, and matte_colors PaintScale tint.
+void configure_opaque_draw(std::string_view technique, std::string_view part_name_l,
+                           const cars::CarShaderOverrides& overrides, uint32_t& flags, float& submat_id,
+                           ShowroomPush& push);
+
+// Evaluates active lamp emission for `channel` and writes emissive tint + flag into `push`.
+void apply_lamp_emission(drive::LampChannel channel, const drive::LampShaderVectors& vectors,
+                         const drive::LampColorTable& colors, ShowroomPush& push);
+
+}  // namespace carview

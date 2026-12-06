@@ -1366,19 +1366,7 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
                 }
               }
             } else if (ml == "shadersettings.xml") {
-              cars::ShaderFinishParams fp = base_fp;
-              if (cars::parse_shader_settings_xml(xml_sv, fp) &&
-                  fp.gauge_emissive_scale != base_fp.gauge_emissive_scale) {
-                car_shader_overrides_.gauge_emissive_scale = fp.gauge_emissive_scale;
-                car_shader_overrides_.has_gauge_emissive_override = true;
-                car_shader_overrides_.loaded_any = true;
-              }
-              float ifs = car_shader_overrides_.interior_final_scale;
-              if (cars::parse_interior_final_scale_xml(xml_sv, ifs)) {
-                car_shader_overrides_.interior_final_scale = ifs;
-                car_shader_overrides_.has_interior_final_scale = true;
-                car_shader_overrides_.loaded_any = true;
-              }
+              (void)cars::parse_car_shader_settings_xml(xml_sv, car_shader_overrides_);
             }
           }
         }

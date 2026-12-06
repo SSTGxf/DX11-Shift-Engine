@@ -1,3 +1,4 @@
+#include "showroom_car_material.h"
 #include "showroom_internal.h"
 
 #include "cars/bake.h"
@@ -301,14 +302,13 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         } else if (klass == MaterialClass::kInterior || klass == MaterialClass::kGauge || is_cockpit_chrome) {
           slot1 = "car:interior_lod0.xds";
         } else if (klass == MaterialClass::kLamp ||
-                   (klass == MaterialClass::kGlass && technique.rfind("detail_glass_", 0) == 0)) {
+                   (klass == MaterialClass::kGlass && is_lamp_glass_slot1_technique(technique))) {
           slot1 = (s.lod == 0) ? "car:lights_lod0.xds" : "car:lights.xds";
         } else if (klass == MaterialClass::kCarbon) {
           slot1 = "shared:carbonfiber.xds";
-        } else if (klass == MaterialClass::kOpaque &&
-                   (technique == "undercarriage" || technique == "underbody" ||
-                    pname_l.find("undercarriage") != std::string::npos ||
-                    pname_l.find("underbody") != std::string::npos)) {
+        } else if (klass == MaterialClass::kOpaque && (technique == "undercarriage" || technique == "underbody" ||
+                                                       pname_l.find("undercarriage") != std::string::npos ||
+                                                       pname_l.find("underbody") != std::string::npos)) {
           slot1 = "shared:undercarriage.xds";
         }
       } else if (klass == MaterialClass::kGauge && technique == "gauge_emissive") {
@@ -472,34 +472,10 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         else if (pname == "boost_min") d.cockpit_role = 4;
         else if (pname == "power_min") d.cockpit_role = 5;
       }
-      // Lamp covers (detail_glass_red, _amber, _clear, plus bare "glass" lens bevels on lamp
-      // cover parts such as glassLHL/glassRHL, lens*, foglight*, indicator*, sidemarker*):
-      // passive clear or tinted optical covers (covers never emit). Rendered in two passes
-      // (multiply + add) instead of the dark-tinted cabin window shader.
+      // Lamp covers (detail_glass_*, lights_gls_*, lights_glass, light_glass, red_glass,
+      // and lamp cover parts): two-pass multiply + additive rendering.
       if (klass == MaterialClass::kGlass && !is_defrost && technique.rfind("mirror", 0) != 0) {
-        const bool is_detail_glass = (technique.rfind("detail_glass_", 0) == 0);
-        const std::string pname_l = lower(part.name);
-        const bool is_lamp_glass_part =
-            (pname_l == "glasslhl" || pname_l == "glassrhl" || pname_l == "glassltl" || pname_l == "glassrtl" ||
-             pname_l == "lexanlhl" || pname_l == "lexanrhl" || pname_l == "lexanltl" || pname_l == "lexanrtl" ||
-             pname_l.rfind("headlight", 0) == 0 || pname_l.rfind("taillight", 0) == 0 ||
-             pname_l.rfind("lens", 0) == 0 || pname_l.rfind("foglight", 0) == 0 ||
-             pname_l.rfind("indicator", 0) == 0 || pname_l.rfind("sidemarker", 0) == 0 ||
-             technique == "lights_glass" || technique == "light_glass" || technique == "red_glass" ||
-             technique == "lights_gls_noemit");
-        if (is_detail_glass || is_lamp_glass_part) {
-          float c[3] = {0.55f, 0.58f, 0.6f};
-          if (is_detail_glass) {
-            const std::string hue = technique.substr(13);
-            if (hue.rfind("red", 0) == 0) c[0] = 0.22f, c[1] = 0.006f, c[2] = 0.005f;
-            else if (hue.rfind("amber", 0) == 0) c[0] = 0.6f, c[1] = 0.22f, c[2] = 0.01f;
-          } else if (technique == "red_glass") {
-            c[0] = 0.22f, c[1] = 0.006f, c[2] = 0.005f;
-          }
-          flags |= kFlagCover;
-          d.is_cover = true;
-          std::memcpy(d.push.tint, c, sizeof c);
-        }
+        configure_lamp_cover_draw(technique, part_name_l, car_shader_overrides_, flags, d.is_cover, d.push);
       }
       // Resolve per-draw normal map (slot 3, linear srgb=false) and damage atlas (slot 4).
       // Probe optional per-car overrides silently before falling back to Shared.zip so
@@ -586,7 +562,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           (ends_with(technique, "_alpha") || technique.find("alpha") != std::string::npos)) {
         flags |= kFlagCutout;
       }
-      d.push.tint[3] = 1.0f;
+      if (!d.is_cover) d.push.tint[3] = 1.0f;
       if (klass == MaterialClass::kPaint) {
         const cars::ShaderFinishParams* sp = nullptr;
         if (colour) {
@@ -744,58 +720,9 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           submat_id = 25.0f;
         }
       } else if (klass == MaterialClass::kInterior) {
-        std::string base_name = technique;
-        if (base_name.rfind("cockpit_", 0) == 0) base_name = base_name.substr(8);
-        while (!base_name.empty() && std::isdigit(static_cast<unsigned char>(base_name.back()))) base_name.pop_back();
-        if (base_name == "metal" || base_name == "smooth_metal" || base_name == "brushed_metal" ||
-            technique == "reflector") {
-          submat_id = 5.0f;
-        } else if (base_name == "wood") {
-          submat_id = 19.0f;
-        } else if (base_name == "cloth" || base_name == "suede" || base_name == "headliner" ||
-                   base_name == "solid" || base_name == "mottled" || base_name == "rubber") {
-          // Matte cabin fabrics/rubber (retail Normal.xml: zero specular & zero env reflection).
-          submat_id = 23.0f;
-        }
-        // FORMAT-CARS interior technique albedo scales (ShaderSettings defaults):
-        // mottled 0.35, bump_plastic 0.30, wood 0.62, metal 0.85, plastic/cloth/leather/solid 0.50.
-        float k = base_name == "mottled" ? 0.35f :
-                  base_name == "bump_plastic" ? 0.30f :
-                  base_name == "wood" ? 0.62f :
-                  (base_name == "metal" || base_name == "smooth_metal" || base_name == "brushed_metal") ? 0.85f :
-                  (technique == "badge" || technique == "reflector") ? 0.72f : 0.50f;
-        if (car_shader_overrides_.has_interior_final_scale) {
-          k *= std::clamp(car_shader_overrides_.interior_final_scale, 0.55f, 1.35f);
-        }
-        d.push.tint[0] = d.push.tint[1] = d.push.tint[2] = k;
+        configure_interior_draw(technique, car_shader_overrides_, submat_id, d.push);
       } else if (klass == MaterialClass::kOpaque) {
-        // Retail `badge` and `liveryBadge` techniques store transparent surround texels with
-        // alpha == 0 on the body DXT5 atlas; alpha-test cleanly via kFlagCutout.
-        if (technique == "badge" || technique == "liverybadge" ||
-            (technique.size() > 6 && technique.compare(technique.size() - 6, 6, "_alpha") == 0)) {
-          flags |= kFlagCutout;
-        }
-        const std::string pname_l = lower(part.name);
-        if (technique == "race_kit_red" || technique == "racekit_red") {
-          submat_id = 29.0f;
-        } else if (technique == "emblem" || technique.rfind("emblem", 0) == 0) {
-          submat_id = 26.0f;
-        } else if (technique == "misc" || technique == "misc2" || technique == "misc_no_env") {
-          submat_id = 27.0f;
-        } else if (technique == "matte_colors" || technique == "matte" || technique == "dullplastic" ||
-                   technique == "dull_plastic" || technique == "matte_plastic") {
-          submat_id = 28.0f;
-        } else if (technique == "undercarriage" || technique == "underbody" || technique == "chassis" ||
-                   technique == "frame" || technique == "black" || technique == "black_noocclude" ||
-                   technique == "black_no_env" || technique == "rubber_trim" || technique == "weatherstrip" ||
-                   pname_l.find("undercarriage") != std::string::npos || pname_l.find("underbody") != std::string::npos ||
-                   pname_l.find("bumper_frame") != std::string::npos || pname_l.find("radiator") != std::string::npos ||
-                   pname_l.find("chassis") != std::string::npos || pname_l.find("engine_bay") != std::string::npos) {
-          // Underbody / chassis / frame / black trim / rubber trim techniques sample @atlas AO
-          // (often bright grey/white canvas) or have no slot0 texture; tag submat 18 so showroom.frag
-          // shades them as dark matte underbody charcoal instead of bright white.
-          submat_id = 18.0f;
-        }
+        configure_opaque_draw(technique, part_name_l, car_shader_overrides_, flags, submat_id, d.push);
       }
       d.push.params[0] = float(uint32_t(klass));
       d.push.params[1] = float(flags);

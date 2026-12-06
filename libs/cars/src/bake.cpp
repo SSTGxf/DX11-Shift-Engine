@@ -195,16 +195,16 @@ void assign_slots(bake::Subsection& s, Role role, const std::set<std::string>& o
       s.slots[1] = shared_ref("carbonfiber.xds");
       break;
     case MaterialClass::kGlass:
-      if (starts_with(t, "detail_glass_")) s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
+      if (starts_with(t, "detail_glass_") || starts_with(t, "lights_gls_") || t == "lights_glass" ||
+          t == "light_glass") {
+        s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
+      }
       break;
     default:
       if (t == "numplate") s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
       if (t == "bumper_frame") s.slots[1] = shared_ref("bumper_frame.xds");
-      // The grilles: FORMAT-CARS gives grille1 the Shared grille1_alpha in
-      // slot 1 (frame dump). Ours: grille1_alpha, grille2 and grille2_alpha
-      // take their family's alpha texture the same way, since every grille
-      // section's UV0 tiles (4 to 77 times), which fits the 64 x 64 Shared
-      // tile and not the atlas.
+      // Grilles take their Shared alpha tile in slot 1 (FORMAT-CARS: UV0 tiles
+      // 4-77x, fitting the 64x64 Shared tile rather than the exterior atlas).
       if (t == "grille1" || t == "grille1_alpha") s.slots[1] = shared_ref("grille1_alpha.xds");
       if (t == "grille2" || t == "grille2_alpha") s.slots[1] = shared_ref("grille2_alpha.xds");
       break;

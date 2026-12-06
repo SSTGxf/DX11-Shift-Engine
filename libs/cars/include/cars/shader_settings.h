@@ -72,6 +72,12 @@ struct BrakeShaderParams {
   bool has_override = false;
 };
 
+struct LampGlassParams {
+  float glass_max_opacity = 0.85f;
+  float paint_scale = 0.70f;
+  bool has_override = false;
+};
+
 // Per-car shader overrides loaded from ColorShaderSettings1..17.xml,
 // RimShaderSettings.xml, BrakeShaderSettings.xml, and ShaderSettings.xml.
 struct CarShaderOverrides {
@@ -82,6 +88,20 @@ struct CarShaderOverrides {
   float gauge_emissive_scale = 3.0f;
   bool has_interior_final_scale = false;
   float interior_final_scale = 1.0f;
+  bool has_matte_paint_scale = false;
+  float matte_paint_scale = 1.0f;
+  bool has_cockpit_leather_scale = false;
+  float cockpit_leather_scale = 0.50f;
+  bool has_cockpit_plastic_scale = false;
+  float cockpit_plastic_scale = 0.50f;
+  bool has_cockpit_bump_leather_scale = false;
+  float cockpit_bump_leather_scale = 0.50f;
+  bool has_cockpit_bump_plastic_scale = false;
+  float cockpit_bump_plastic_scale = 0.30f;
+  LampGlassParams lights_gls_noemit;
+  LampGlassParams lights_gls_taillight2s;
+  LampGlassParams lights_gls_tail_light;
+  LampGlassParams lights_gls_reverse_light;
   bool loaded_any = false;
 
   // Resolves a color override across sparse ColorShaderSettings<N>.xml sequences:
@@ -133,8 +153,13 @@ bool parse_shader_settings_xml_technique(std::string_view xml, std::string_view 
 // Parses RimShaderSettings.xml (<rim_V2>, <rim>, <outer_rim>, or root).
 bool parse_rim_shader_settings_xml(std::string_view xml, RimShaderParams& out);
 
-// Parses optional <interior><FinalScale value="..."/> from per-car ShaderSettings.xml.
+// Parses optional <interior><FinalScale r="..." g="..." b="..."/> (or value="...")
+// from per-car ShaderSettings.xml.
 bool parse_interior_final_scale_xml(std::string_view xml, float& out);
+
+// Parses per-car ShaderSettings.xml technique overrides (gauge emissive, interior FinalScale,
+// matte_colors, cockpit_* PaintScale, and lights_gls_* GlassMaxOpacity / PaintScale).
+bool parse_car_shader_settings_xml(std::string_view xml, CarShaderOverrides& out);
 
 // Loads Normal.xml, Metallic.xml, and Matte.xml from media/cars/Shared.zip (or unpacked dir).
 bool load_shader_settings(const std::filesystem::path& shared_zip, ShaderSettingsSet& out,

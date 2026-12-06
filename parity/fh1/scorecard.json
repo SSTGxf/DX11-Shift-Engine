@@ -2,17 +2,16 @@
   "game": "fh1",
   "name": "Forza Horizon (2012)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-06T00:59:07.284462+00:00",
-  "overall_archival_pct": 27.47,
-  "overall_measured_pct": 27.47,
+  "generated_at": "2026-12-06T01:44:36.131002+00:00",
+  "overall_archival_pct": 30.36,
+  "overall_measured_pct": 30.36,
   "overall_gates_passed": false,
   "failed_gates": [
     "p1_coverage (46.93% >= 100.0%)",
     "p2_code_trace (0.50% >= 99.0% (invalid_entries=0))",
-    "p3_physics_gameplay (30.72% >= 99.5%)",
-    "p4_visual_render (mean_ssim=0.1663 >= 0.960)",
-    "p5_ui_ux (mean=0.1423>=0.990, min=0.1269>=0.975, anchor=0.00px<=1.0px)",
-    "p6_audio_mix (max_lufs_delta=4.27dB <= 1.5dB)"
+    "p3_physics_gameplay (35.52% >= 99.5%)",
+    "p4_visual_render (mean_ssim=0.1991 >= 0.960)",
+    "p5_ui_ux (mean=0.1653>=0.990, min=0.1447>=0.975, anchor=0.00px<=1.0px)"
   ],
   "weights": {
     "p1_coverage": 0.15,
@@ -111,38 +110,38 @@
     },
     "p3_physics_gameplay": {
       "status": "measured",
-      "score_pct": 30.72,
-      "physics_score_pct": 17.25,
+      "score_pct": 35.52,
+      "physics_score_pct": 25.26,
       "gameplay_score_pct": 50.92,
       "gate_passed": false,
-      "gate_detail": "30.72% >= 99.5%"
+      "gate_detail": "35.52% >= 99.5%"
     },
     "p4_visual_render": {
       "status": "measured",
-      "score_pct": 16.63,
-      "mean_ssim": 0.1663,
-      "min_ssim": 0.1654,
+      "score_pct": 19.91,
+      "mean_ssim": 0.1991,
+      "min_ssim": 0.1978,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "mean_ssim=0.1663 >= 0.960"
+      "gate_detail": "mean_ssim=0.1991 >= 0.960"
     },
     "p5_ui_ux": {
       "status": "measured",
-      "score_pct": 14.23,
-      "mean_ssim": 0.1423,
-      "min_ssim": 0.1269,
+      "score_pct": 16.53,
+      "mean_ssim": 0.1653,
+      "min_ssim": 0.1447,
       "median_anchor_px": 0.0,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "mean=0.1423>=0.990, min=0.1269>=0.975, anchor=0.00px<=1.0px"
+      "gate_detail": "mean=0.1653>=0.990, min=0.1447>=0.975, anchor=0.00px<=1.0px"
     },
     "p6_audio_mix": {
       "status": "measured",
-      "score_pct": 72.15,
-      "max_lufs_delta_db": 4.274,
-      "passed": false,
-      "gate_passed": false,
-      "gate_detail": "max_lufs_delta=4.27dB <= 1.5dB"
+      "score_pct": 79.05,
+      "max_lufs_delta_db": 0.778,
+      "passed": true,
+      "gate_passed": true,
+      "gate_detail": "max_lufs_delta=0.78dB <= 1.5dB"
     }
   }
 }

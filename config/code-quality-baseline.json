@@ -72,8 +72,8 @@
       "duplicate_helpers": 1
     },
     "apps/carview/drive_cli.cpp": {
-      "max_loc": 1260,
-      "max_func_loc": 904
+      "max_loc": 1259,
+      "max_func_loc": 903
     },
     "apps/carview/drive_cli.h": {
       "max_includes": 17
@@ -96,7 +96,7 @@
       "empty_catches": 1
     },
     "apps/carview/drive_headless_runner.cpp": {
-      "max_loc": 1180,
+      "max_loc": 1134,
       "max_func_loc": 598,
       "max_capture_lambda_loc": 39,
       "max_nesting": 6
@@ -195,9 +195,6 @@
     },
     "apps/carview/engine_overlay_ui.cpp": {
       "max_func_loc": 194
-    },
-    "apps/carview/fh1test_runner.cpp": {
-      "duplicate_helpers": 1
     },
     "apps/carview/fh2_retail_ui.cpp": {
       "max_loc": 4678,
@@ -480,19 +477,19 @@
       "max_capture_lambda_loc": 92
     },
     "apps/carview/showroom_car_load.cpp": {
-      "max_loc": 2276,
-      "max_func_loc": 1346,
+      "max_loc": 2264,
+      "max_func_loc": 1334,
       "max_capture_lambda_loc": 66,
       "max_nesting": 7
     },
     "apps/carview/showroom_car_state.cpp": {
-      "max_loc": 2090,
-      "max_func_loc": 849,
+      "max_loc": 2017,
+      "max_func_loc": 775,
       "max_capture_lambda_loc": 75,
       "max_nesting": 8
     },
     "apps/carview/showroom_draw.cpp": {
-      "max_loc": 2099,
+      "max_loc": 2093,
       "max_func_loc": 496,
       "max_capture_lambda_loc": 147,
       "max_nesting": 7
@@ -920,7 +917,7 @@
       "duplicate_helpers": 1
     },
     "libs/cars/src/shader_settings.cpp": {
-      "max_capture_lambda_loc": 64
+      "max_capture_lambda_loc": 53
     },
     "libs/cars/src/sources.cpp": {
       "max_func_loc": 257,
@@ -976,7 +973,7 @@
       "max_capture_lambda_loc": 268
     },
     "libs/drive/src/cameras.cpp": {
-      "max_loc": 1190,
+      "max_loc": 1189,
       "max_func_loc": 225,
       "max_nesting": 6
     },

@@ -576,33 +576,28 @@ DriveCamera::LayerOut DriveCamera::step_layers(double dt, const CameraInput& in)
   return out;
 }
 
+double DriveCamera::compute_start_c(const CameraInput& in) const {
+  const int i = mode_ == CameraMode::kFollowLow ? 0 : 1;
+  const auto& t = tuning_.chase[size_t(i)];
+  const std::string p = i == 0 ? "CamFollowLow" : "CamFollowHigh";
+  const double h_over = car_.override(p + "HeightOffset");
+  if (h_over != 0 || car_.override(p + "RadiusOffset") != 0 || car_.override(p + "TargetYOffset") != 0) return 0.0;
+  const double s = car_.box_max[1] - in.wheel_ground_y[2] + kEyeLift[i] + t.height;
+  return s < t.height_min ? t.height_min - s : (s > t.height_max ? t.height_max - s : 0.0);
+}
+
 void DriveCamera::start(const CameraInput& in) {
   started_ = true;
   has_started_once_ = true;
   layer_state_.clear();
-  imm_g_long_ = 0;
-  imm_g_lat_ = 0;
+  imm_g_long_ = imm_g_lat_ = imm_jolt_ = imm_jolt_v_ = 0;
   imm_prev_g_long_ = in.g_longitudinal;
-  imm_jolt_ = 0;
-  imm_jolt_v_ = 0;
   look_ = std::remainder(look_target_, 2.0 * kPi);
   look_returning_from_back_ = false;
   if (mode_ == CameraMode::kFollowLow || mode_ == CameraMode::kFollowHigh) {
     const int i = mode_ == CameraMode::kFollowLow ? 0 : 1;
-    const auto& t = tuning_.chase[size_t(i)];
-    const std::string p = i == 0 ? "CamFollowLow" : "CamFollowHigh";
-    const double h_over = car_.override(p + "HeightOffset");
-    const double height = h_over != 0 ? h_over : t.height;
-    // The start correction: the eye into the band above the ground under
-    // the physics wheel 2 (LR here), only for a car with no override for
-    // this camera (any non-zero height, radius or target skips it).
-    const bool any_override = h_over != 0 || car_.override(p + "RadiusOffset") != 0 ||
-                              car_.override(p + "TargetYOffset") != 0;
-    const double start = car_.box_max[1] - in.wheel_ground_y[2] + kEyeLift[i] + height;
-    c_ = any_override ? 0
-         : start < t.height_min ? t.height_min - start
-         : start > t.height_max ? t.height_max - start
-                                : 0;
+    c_locked_ = in.contact >= 0.75;
+    c_ = c_locked_ ? compute_start_c(in) : 0.0;
     theta_ = in.heading;
     omega_ = 0;
     h_ = car_.box_max[1] - car_.com[1] + kEyeLift[i];
@@ -736,9 +731,13 @@ CameraView DriveCamera::special_view(const CameraInput& in, const LayerOut& l) {
 
 CameraView DriveCamera::update(double dt, const CameraInput& in) {
   dt = std::fabs(dt);
+  const bool is_chase = mode_ == CameraMode::kFollowLow || mode_ == CameraMode::kFollowHigh;
   if (!started_) {
     start(in);
     dt = kSettle;  // a new camera starts settled
+  } else if (!c_locked_ && is_chase && in.contact >= 0.75) {
+    c_ = compute_start_c(in);
+    c_locked_ = true;
   }
   const double target_norm = std::remainder(look_target_, 2.0 * kPi);
   const double cur_norm = std::remainder(look_, 2.0 * kPi);

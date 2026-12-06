@@ -1,3 +1,4 @@
+#include "showroom_car_material.h"
 #include "showroom_internal.h"
 
 #include "world/world_anim.h"
@@ -469,15 +470,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
                               &material_sets_[d.descriptor], 0, nullptr);
     }
     ShowroomPush push = d.push;
-    if (d.lamp_channel != drive::LampChannel::kNone && opaque != glass) {
-      const auto rgb = drive::evaluate_lamp_emission(d.lamp_channel, lamp_vectors_, lamp_colors_);
-      if (rgb[0] > 1e-4f || rgb[1] > 1e-4f || rgb[2] > 1e-4f) {
-        push.tint[0] = rgb[0];
-        push.tint[1] = rgb[1];
-        push.tint[2] = rgb[2];
-        push.params[1] = float(uint32_t(std::lround(push.params[1])) | kFlagLampEmissive);
-      }
-    }
+    if (opaque != glass) apply_lamp_emission(d.lamp_channel, lamp_vectors_, lamp_colors_, push);
     vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof(ShowroomPush), &push);
     vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
@@ -657,6 +650,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
 
       if (bound_glass != glass_add_) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_glass = glass_add_);
       push.params[2] = 8.0f;
+      apply_lamp_emission(d->lamp_channel, lamp_vectors_, lamp_colors_, push);
       vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof(ShowroomPush), &push);
       vkCmdDrawIndexed(cmd, d->index_count, 1, d->first_index, d->vertex_offset, 0);
@@ -745,13 +739,13 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
   vkCmdSetDepthBias(cmd, sign * 120.0f, 0.0f, sign * 2.0f);
   const float night_amt = tod_active_ ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f) : 0.0f;
   // Keep cars grounded cleanly across bright sun, shade, overcast, and night on all 4 hardware tiers.
-  const float min_dark = 0.14f + 0.10f * night_amt;
+  const float min_dark = 0.03f + 0.08f * night_amt;
   const drive::Ground* active_ground = world_ground_ ? world_ground_ : world::AnimatedWorldSystem::last_ground();
 
   auto draw_one = [&](const Showroom* car_sr, const float* car_model, const std::array<float, 3>& bmin,
                       const std::array<float, 3>& bmax, float strength) {
     const float hx = std::max(0.75f, 0.5f * (bmax[0] - bmin[0])) * 1.18f;
-    const float hz = std::max(1.65f, 0.5f * (bmax[2] - bmin[2])) * 1.10f;
+    const float hz = std::max(1.65f, 0.5f * (bmax[2] - bmin[2])) * 1.13f;
     const float cx = 0.5f * (bmin[0] + bmax[0]);
     const float cz = 0.5f * (bmin[2] + bmax[2]);
     float cy = bmin[1] + 0.03f;
@@ -858,7 +852,7 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
   };
 
   if (draw_car_ && !cockpit_camera_active_ && have_bounds_) {
-    draw_one(this, nullptr, bounds_min_, bounds_max_, 0.92f);
+    draw_one(this, nullptr, bounds_min_, bounds_max_, 0.98f);
   }
   for (const auto& in : instances_) {
     if (!in.car || !in.car->have_bounds_) continue;

@@ -18,20 +18,20 @@ float rounded_box_sdf(vec2 p, vec2 b, float r) {
 
 void main() {
   float strength = clamp(v_params.x, 0.0, 1.0);
-  float min_dark = clamp(v_params.y, 0.05, 0.95);
+  float min_dark = clamp(v_params.y, 0.02, 0.95);
   float corner_r = max(v_params.z, 0.15);
   float clearance = clamp(v_params.w, 0.0, 1.0);
 
   // Suspension clearance softens penumbra spread and gently lifts under-chassis core darkness.
-  float spread = mix(0.20, 0.34, clearance);
-  float core_w = mix(0.50, 0.34, clearance);
-  float outer_w = mix(0.54, 0.44, clearance);
+  float spread = mix(0.18, 0.30, clearance);
+  float core_w = mix(0.60, 0.42, clearance);
+  float outer_w = mix(0.62, 0.50, clearance);
 
-  // Soft outer body AO + tight dark core directly under the chassis sill.
-  float sd_outer = rounded_box_sdf(v_uv, vec2(0.75, 0.80), corner_r);
-  float body_outer = 1.0 - smoothstep(-0.08, spread, sd_outer);
-  float sd_core = rounded_box_sdf(v_uv, vec2(0.54, 0.64), corner_r * 0.82);
-  float body_core = 1.0 - smoothstep(-0.18, spread * 0.72, sd_core);
+  // Soft outer body AO + tight dark core directly under the chassis sill & bumper overhangs.
+  float d_body = rounded_box_sdf(v_uv, vec2(0.78, 0.84), corner_r);
+  float body_edge = 1.0 - smoothstep(-0.08, 0.18, d_body);
+  float sd_core = rounded_box_sdf(v_uv, vec2(0.58, 0.72), corner_r * 0.82);
+  float body_core = 1.0 - smoothstep(-0.16, spread * 0.72, sd_core);
 
   // Four per-car wheel contact patch darkenings aligned to actual LF/RF & LR/RR track/wheelbase.
   vec2 wf = vec2(abs(v_uv.x) - v_wheels.x, v_uv.y - v_wheels.y);
@@ -41,12 +41,12 @@ void main() {
   float rear_tires = exp(-dot(wr * vec2(tire_sharp, tire_sharp * 0.82), wr * vec2(tire_sharp, tire_sharp * 0.82)));
   float wheel_ao = max(front_tires, rear_tires);
 
-  float ao = clamp(body_outer * outer_w + body_core * core_w + wheel_ao * 0.42, 0.0, 1.0);
+  float ao = clamp(body_edge * outer_w + body_core * core_w + wheel_ao * 0.52, 0.0, 1.0);
   // Smooth fade to zero strictly inside quad bounds so edges never show hard clipping.
   // CAR-20: Airborne height fades `strength` to 0 on CPU over 0.05..0.85 m, while suspension
-  // clearance softens remaining ground contact AO down to 0.45x instead of locking at 0.76x.
-  float edge_fade = 1.0 - smoothstep(0.82, 1.0, max(abs(v_uv.x), abs(v_uv.y)));
-  ao *= edge_fade * strength * mix(1.0, 0.45, clearance);
+  // clearance softens remaining ground contact AO down to 0.55x.
+  float edge_fade = 1.0 - smoothstep(0.84, 1.0, max(abs(v_uv.x), abs(v_uv.y)));
+  ao *= edge_fade * strength * mix(1.0, 0.55, clearance);
 
   float mul = mix(1.0, min_dark, ao);
   out_color = vec4(vec3(mul), 1.0);

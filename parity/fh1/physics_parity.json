@@ -1,14 +1,14 @@
 {
   "game": "fh1",
   "status": "measured",
-  "generated_at": "2026-12-06T00:52:08.220189+00:00",
+  "generated_at": "2026-12-06T01:44:24.368331+00:00",
   "scenarios_measured": 1,
   "canonical_maneuvers_total": 10,
-  "score_pct": 17.25,
+  "score_pct": 25.26,
   "scenarios": {
     "accel": {
       "scenario": "accel",
-      "measured_at": "2026-12-06T00:52:08.219189+00:00",
+      "measured_at": "2026-12-06T01:44:24.368331+00:00",
       "oracle_file": ".local\\truth\\fh1\\oracles\\physics\\accel\\physics_trace.jsonl",
       "shift_file": ".local\\truth\\fh1\\candidates\\physics\\accel\\physics.jsonl",
       "position_tracked": false,
@@ -17,18 +17,18 @@
       "overlap_end_s": 30.45,
       "overlap_duration_s": 20.0833,
       "pos_rms_m": null,
-      "speed_rms_mps": 9.5885,
-      "speed_rel_err_pct": 114.92,
+      "speed_rms_mps": 12.7859,
+      "speed_rel_err_pct": 153.242,
       "yaw_rms_deg": null,
-      "rpm_rel_err_pct": 42.997,
-      "gear_match_pct": 80.51,
+      "rpm_rel_err_pct": 23.425,
+      "gear_match_pct": 73.96,
       "window_s": 2.0,
       "window_count": 10,
       "window_2s_pos_rms_m": null,
       "window_2s_max_pos_err_m": null,
-      "window_2s_speed_rms_mps": 9.4819,
+      "window_2s_speed_rms_mps": 12.653,
       "window_2s_yaw_rms_deg": null,
-      "score_pct": 17.25
+      "score_pct": 25.26
     }
   }
 }

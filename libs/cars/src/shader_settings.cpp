@@ -113,6 +113,53 @@ bool find_tag_rgb(std::string_view block, std::string_view block_low, std::strin
   return ok;
 }
 
+bool find_tag_scalar(std::string_view block, std::string_view block_low, std::string_view tag, float& out) {
+  if (find_tag_value(block, block_low, tag, out)) return std::isfinite(out);
+  std::array<float, 3> rgb{out, out, out};
+  if (find_tag_rgb(block, block_low, tag, rgb)) {
+    const float avg = (rgb[0] + rgb[1] + rgb[2]) / 3.0f;
+    if (std::isfinite(avg)) {
+      out = avg;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool parse_technique_scalar(std::string_view xml, std::string_view xml_low, std::string_view technique,
+                            std::initializer_list<std::string_view> tags, float& out) {
+  const std::string_view blk = find_technique_block(xml, xml_low, technique);
+  if (blk.empty()) return false;
+  const std::string blk_low = lower_copy(blk);
+  for (std::string_view tag : tags) {
+    float val = out;
+    if (find_tag_scalar(blk, blk_low, tag, val) && std::isfinite(val) && val > 0.0f) {
+      out = val;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool parse_lamp_glass_block(std::string_view xml, std::string_view xml_low, std::string_view technique,
+                            LampGlassParams& out) {
+  const std::string_view blk = find_technique_block(xml, xml_low, technique);
+  if (blk.empty()) return false;
+  const std::string blk_low = lower_copy(blk);
+  bool any = false;
+  float val = 0.0f;
+  if (find_tag_scalar(blk, blk_low, "GlassMaxOpacity", val) && std::isfinite(val) && val > 0.0f) {
+    out.glass_max_opacity = val;
+    any = true;
+  }
+  if (find_tag_scalar(blk, blk_low, "PaintScale", val) && std::isfinite(val) && val > 0.0f) {
+    out.paint_scale = val;
+    any = true;
+  }
+  if (any) out.has_override = true;
+  return any;
+}
+
 bool parse_finish_block(std::string_view scope, ShaderFinishParams& out) {
   const std::string scope_low = lower_copy(scope);
   bool any = false;
@@ -217,10 +264,64 @@ bool parse_interior_final_scale_xml(std::string_view xml, float& out) {
   if (blk.empty()) return false;
   const std::string blk_low = lower_copy(blk);
   float val = out;
-  if (!find_tag_value(blk, blk_low, "FinalScale", val)) return false;
+  std::array<float, 3> rgb{out, out, out};
+  if (find_tag_rgb(blk, blk_low, "FinalScale", rgb)) {
+    val = (rgb[0] + rgb[1] + rgb[2]) / 3.0f;
+  } else if (!find_tag_value(blk, blk_low, "FinalScale", val)) {
+    return false;
+  }
   if (!std::isfinite(val) || val <= 0.0f) return false;
   out = val;
   return true;
+}
+
+bool parse_car_shader_settings_xml(std::string_view xml, CarShaderOverrides& out) {
+  const std::string xml_low = lower_copy(xml);
+  bool any = false;
+  float val = out.gauge_emissive_scale;
+  if (parse_gauge_emissive_scale(xml, val)) {
+    out.gauge_emissive_scale = val;
+    out.has_gauge_emissive_override = true;
+    any = true;
+  }
+  val = out.interior_final_scale;
+  if (parse_interior_final_scale_xml(xml, val)) {
+    out.interior_final_scale = val;
+    out.has_interior_final_scale = true;
+    any = true;
+  }
+  if (parse_technique_scalar(xml, xml_low, "matte_colors", {"PaintScale"}, out.matte_paint_scale)) {
+    out.has_matte_paint_scale = true;
+    any = true;
+  }
+  if (parse_technique_scalar(xml, xml_low, "cockpit_leather", {"PaintScale", "CockpitPaintScale"},
+                             out.cockpit_leather_scale)) {
+    out.has_cockpit_leather_scale = true;
+    any = true;
+  }
+  if (parse_technique_scalar(xml, xml_low, "cockpit_plastic",
+                             {"CockpitPlasticPaintScale", "PaintScale", "CockpitPaintScale"},
+                             out.cockpit_plastic_scale)) {
+    out.has_cockpit_plastic_scale = true;
+    any = true;
+  }
+  if (parse_technique_scalar(xml, xml_low, "cockpit_bump_leather", {"CockpitPaintScale", "PaintScale"},
+                             out.cockpit_bump_leather_scale)) {
+    out.has_cockpit_bump_leather_scale = true;
+    any = true;
+  }
+  if (parse_technique_scalar(xml, xml_low, "cockpit_bump_plastic",
+                             {"CockpitPaintScale", "CockpitPlasticPaintScale", "PaintScale"},
+                             out.cockpit_bump_plastic_scale)) {
+    out.has_cockpit_bump_plastic_scale = true;
+    any = true;
+  }
+  any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_noemit", out.lights_gls_noemit);
+  any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_taillight2S", out.lights_gls_taillight2s);
+  any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_tail_light", out.lights_gls_tail_light);
+  any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_reverse_light", out.lights_gls_reverse_light);
+  if (any) out.loaded_any = true;
+  return any;
 }
 
 bool load_shader_settings(const std::filesystem::path& shared_zip, ShaderSettingsSet& out, std::string* error) {
@@ -351,18 +452,7 @@ bool load_car_shader_overrides(const std::filesystem::path& car_archive_or_dir, 
 
   auto process_xml = [&](const std::string& filename_lower, std::string_view xml) {
     if (filename_lower == "shadersettings.xml") {
-      float ge = out.gauge_emissive_scale;
-      if (parse_gauge_emissive_scale(xml, ge)) {
-        out.gauge_emissive_scale = ge;
-        out.has_gauge_emissive_override = true;
-        out.loaded_any = true;
-      }
-      float ifs = out.interior_final_scale;
-      if (parse_interior_final_scale_xml(xml, ifs)) {
-        out.interior_final_scale = ifs;
-        out.has_interior_final_scale = true;
-        out.loaded_any = true;
-      }
+      (void)parse_car_shader_settings_xml(xml, out);
       return;
     }
     if (filename_lower == "rimshadersettings.xml") {

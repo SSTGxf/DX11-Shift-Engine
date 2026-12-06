@@ -316,6 +316,7 @@ class DriveCamera {
   CameraView chase(double dt, const CameraInput& in, const LayerOut& l);
   CameraView on_car(const CameraInput& in, const LayerOut& l);
   CameraView special_view(const CameraInput& in, const LayerOut& l);
+  double compute_start_c(const CameraInput& in) const;
   void start(const CameraInput& in);
 
   CameraTuning tuning_;
@@ -342,6 +343,8 @@ class DriveCamera {
   double bumper_ground_ = 0;
   // True while releasing Look Back to center so Hood/Bumper do not detour via fender.
   bool look_returning_from_back_ = false;
+  // False when start() ran airborne (< 3 wheels grounded) so c_ locks on first settled tick.
+  bool c_locked_ = false;
 };
 
 }  // namespace drive

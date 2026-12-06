@@ -1,7 +1,7 @@
 {
   "game": "fh1",
   "status": "measured",
-  "generated_at": "2026-12-06T00:51:07.404842+00:00",
+  "generated_at": "2026-12-06T01:44:24.866882+00:00",
   "score_pct": 50.92,
   "profile": {
     "mode": "json_summary_vs_binary_oracle",

@@ -118,6 +118,7 @@ add_library(carview_render STATIC
   renderer_ui.cpp
   renderer_swapchain.cpp
   showroom_car_load.cpp
+  showroom_car_material.cpp
   showroom_car_state.cpp
   showroom_pipelines.cpp
   showroom_upload.cpp

@@ -1243,16 +1243,16 @@ void DriveSession::place_world() {
                   std::clamp(base_scatter * (1.0f - lr_w) + tod.light_rays_color[k] * lr_w, 0.05f, 2.0f);
             }
             constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
-            const float vt_span = std::clamp(vt.max_intensity - vt.min_intensity, 0.0f, 1.0f);
-            const float vb_span = std::clamp(vb.max_intensity - vb.min_intensity, 0.0f, 1.0f);
-            ps.vig_top_opacity = std::clamp(vt.color[3], 0.0f, 1.0f) * vt_span;
+            const float vt_fb = std::min(vt.min_intensity, vt.max_intensity) >= 0.95f ? vt.min_intensity : 0.0f;
+            const float vb_fb = std::min(vb.min_intensity, vb.max_intensity) >= 0.95f ? vb.min_intensity : 0.0f;
+            ps.vig_top_opacity = std::clamp(vt.color[3] > 0.001f ? vt.color[3] : vt_fb, 0.0f, 1.0f);
             ps.vig_top_center[0] = 0.5f + vt.pos_x * 0.5f;
             ps.vig_top_center[1] = 0.5f - vt.pos_y * 0.5f;
             ps.vig_top_radius[0] = std::max(vt.scale_x, 0.005f);
             ps.vig_top_radius[1] = std::max(vt.scale_y, 0.005f);
             ps.vig_top_rot = vt.angle_deg * kDegToRad;
             ps.vig_top_feather = std::clamp(vt.power, 0.25f, 8.0f);
-            ps.vig_bot_opacity = std::clamp(vb.color[3], 0.0f, 1.0f) * vb_span;
+            ps.vig_bot_opacity = std::clamp(vb.color[3] > 0.001f ? vb.color[3] : vb_fb, 0.0f, 1.0f);
             ps.vig_bot_center[0] = 0.5f + vb.pos_x * 0.5f;
             ps.vig_bot_center[1] = 0.5f - vb.pos_y * 0.5f;
             ps.vig_bot_radius[0] = std::max(vb.scale_x, 0.005f);

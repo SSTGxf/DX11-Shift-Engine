@@ -347,7 +347,9 @@ bool load_camera_rig(const std::filesystem::path& game_root, const std::filesyst
       return false;
     }
   }
-  const double shift = physics.get("Data_CarBody.BottomCenterWheelbasePosZ");
+  const double shift = physics.has("Data_CarBody.BottomCenterWheelbasePosZ")
+                           ? physics.get("Data_CarBody.BottomCenterWheelbasePosZ")
+                           : physics.get("MAXData.BottomCenterWheelbasePos.z");
   drive::CameraCar car;
   cars::CarCameraRow row;
   std::string row_error;
@@ -772,7 +774,5 @@ WorldTriangles scenery(const world::Mesh& mesh, double origin_x, double origin_z
   }
   return w;
 }
-
-// The world textures decoded so far, by texture record. Only the gathers'
 
 }  // namespace carview
