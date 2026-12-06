@@ -254,6 +254,53 @@ void test_pgeo_header_layout() {
   CHECK(has_rt && routes.size() == 2u && routes[0] == 0u && routes[1] == 12u);
 }
 
+void test_profile_display_metrics() {
+  const fs::path tmp = fs::temp_directory_path() / "shift_fh2_display_metrics_test";
+  std::error_code ec;
+  fs::remove_all(tmp, ec);
+  fs::create_directories(tmp, ec);
+
+  profile::Body body{};
+  profile::set_field_int(body.fields, "Main/Credits", 510551);
+  profile::set_field_int(body.fields, "Main/XP", 341575);
+  profile::set_field_int(body.fields, "Main/Level", 0);
+  profile::set_field_int(body.fields, "Main/Wristband", 0);
+  profile::set_field_int(body.fields, "Main/CareerCar", 7);
+  profile::set_field_int(body.fields, "Main/ChampionshipsCompleted", 9);
+  profile::set_field_int(body.fields, "CompareStats/CarChampionshipEventsWon", 33);
+  profile::set_field_int(body.fields, "CompareStats/ShowcasesWon", 4);
+  const auto body_bytes = profile::serialize_body(body);
+  {
+    std::ofstream ofs(tmp / "ForzaProfile.body", std::ios::binary | std::ios::trunc);
+    ofs.write(reinterpret_cast<const char*>(body_bytes.data()), static_cast<std::streamsize>(body_bytes.size()));
+  }
+  sqlite3* db = nullptr;
+  CHECK(sqlite3_open((tmp / "PlayerDatabase.sqlite").string().c_str(), &db) == SQLITE_OK);
+  if (db) {
+    const char* sql =
+        "CREATE TABLE Career_Garage (Id INTEGER PRIMARY KEY, CarId INTEGER, PerformanceIndex REAL, ClassID INTEGER, "
+        "DefaultManufacturerColorIndex INTEGER, CurbWeight REAL, SimPeakPower REAL, SimPeakTorque REAL, "
+        "SimRedlineAngVel REAL, TireCompound INTEGER, Transmission INTEGER, Clutch INTEGER, OriginalOwner TEXT);"
+        "INSERT INTO Career_Garage VALUES (7, 2010, 0.931891441345, 5, 1, 14.5, 4200.0, 5.4, 911.0, 1002, 1003, 1002, "
+        "'User');"
+        "CREATE TABLE PerkUnlock (UnlockId INTEGER);"
+        "INSERT INTO PerkUnlock VALUES (1),(2),(3),(4);";
+    CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(db);
+  }
+  shift::games::fh2::Fh2RetailProfileMirror mirror{};
+  std::string err;
+  CHECK(shift::games::fh2::import_fh2_retail_profile(tmp, mirror, &err));
+  CHECK(mirror.display_driver_level == 35);
+  CHECK(mirror.display_wristband_tier == 4);
+  CHECK(mirror.player_name == "User");
+  CHECK(mirror.active_car_upgrades.valid);
+  CHECK(mirror.active_car_upgrades.class_id == 5);
+  CHECK(mirror.active_car_upgrades.display_pi == 956);
+  CHECK(mirror.overall_completion_pct == 26);
+  fs::remove_all(tmp, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -262,6 +309,7 @@ int main() {
   test_audio_master_bus();
   test_xml_schemas_and_world_lod();
   test_pgeo_header_layout();
+  test_profile_display_metrics();
   if (g_failed == 0) {
     std::printf("fh2_profile_parity_tests: ALL PASSED\n");
     return 0;

@@ -259,17 +259,53 @@ bool create_fresh_fh2_database(const fs::path& db_path, const Fh2RetailProfileMi
   return true;
 }
 
+int fh2_display_pi_from_norm(double pi_norm) {
+  // Exact FH2 gamedb.slt CarClasses breakpoints (MaxPerformanceIndex -> MaxDisplayPerformanceIndex).
+  static constexpr double kNorm[] = {0.0, 0.525628, 0.584622, 0.659986, 0.748432, 0.848113, 0.997086, 1.0};
+  static constexpr int kDisp[] = {100, 500, 600, 700, 800, 900, 998, 999};
+  if (pi_norm <= 0.0) return 100;
+  if (pi_norm >= 0.997086) return 999;
+  for (int i = 1; i < 7; ++i) {
+    if (pi_norm <= kNorm[i]) {
+      const double lo_n = kNorm[i - 1];
+      const double hi_n = kNorm[i];
+      const double t = (hi_n > lo_n) ? std::clamp((pi_norm - lo_n) / (hi_n - lo_n), 0.0, 1.0) : 0.0;
+      const double lo_d = double(kDisp[i - 1] + (i > 1 ? 1 : 0));
+      const double hi_d = double(kDisp[i]);
+      return std::clamp(int(std::lround(lo_d + t * (hi_d - lo_d))), 100, 999);
+    }
+  }
+  return 998;
+}
+
+int fh2_wristband_tier_for_level(int level) {
+  static constexpr int kLevels[] = {0, 5, 10, 20, 35, 50, 75, 100, 150, 250, 500};
+  int tier = 0;
+  for (int i = 0; i < 11; ++i) {
+    if (level >= kLevels[i]) tier = i;
+  }
+  return tier;
+}
+
 void read_fh2_garage_rows(sqlite3* db, Fh2RetailProfileMirror& out) {
   if (!table_exists(db, "Career_Garage")) return;
   SqlStmtGuard st;
   if (sqlite3_prepare_v2(
           db,
           "SELECT Id, CarId, PerformanceIndex, ClassID, DefaultManufacturerColorIndex, "
-          "CurbWeight, SimPeakPower, SimPeakTorque, SimRedlineAngVel, TireCompound, Transmission, Clutch "
-          "FROM Career_Garage ORDER BY Id",
+          "CurbWeight, SimPeakPower, SimPeakTorque, SimRedlineAngVel, TireCompound, Transmission, Clutch, "
+          "OriginalOwner FROM Career_Garage ORDER BY Id",
           -1, &st.st, nullptr) != SQLITE_OK) {
-    return;
+    if (sqlite3_prepare_v2(
+            db,
+            "SELECT Id, CarId, PerformanceIndex, ClassID, DefaultManufacturerColorIndex, "
+            "CurbWeight, SimPeakPower, SimPeakTorque, SimRedlineAngVel, TireCompound, Transmission, Clutch "
+            "FROM Career_Garage ORDER BY Id",
+            -1, &st.st, nullptr) != SQLITE_OK) {
+      return;
+    }
   }
+  const int ncols = sqlite3_column_count(st.st);
   while (sqlite3_step(st.st) == SQLITE_ROW) {
     garage::Car car{};
     car.id = sqlite3_column_int64(st.st, 0);
@@ -277,6 +313,10 @@ void read_fh2_garage_rows(sqlite3* db, Fh2RetailProfileMirror& out) {
     car.performance_index = sqlite3_column_double(st.st, 2);
     car.class_id = static_cast<int>(sqlite3_column_int64(st.st, 3));
     car.colour = static_cast<int>(sqlite3_column_int64(st.st, 4));
+    if (ncols >= 13 && out.player_name.empty()) {
+      const unsigned char* own = sqlite3_column_text(st.st, 12);
+      if (own && own[0] != '\0') out.player_name = reinterpret_cast<const char*>(own);
+    }
     out.save.garage.last_id = std::max(out.save.garage.last_id, car.id);
     out.save.garage.cars.push_back(car);
     if (car.id != out.career_car_garage_id && out.career_car_garage_id != 0) continue;
@@ -290,6 +330,8 @@ void read_fh2_garage_rows(sqlite3* db, Fh2RetailProfileMirror& out) {
     out.active_car_upgrades.garage_id = car.id;
     out.active_car_upgrades.car_id = car.car_id;
     out.active_car_upgrades.performance_index = car.performance_index;
+    out.active_car_upgrades.class_id = car.class_id;
+    out.active_car_upgrades.display_pi = fh2_display_pi_from_norm(car.performance_index);
     out.active_car_upgrades.curb_weight_kg = cw * 100.0;
     out.active_car_upgrades.sim_peak_power_hp = (sp * 100.0) / 745.699872;
     out.active_car_upgrades.sim_peak_torque_nm = sqlite3_column_double(st.st, 7) * 100.0;
@@ -332,6 +374,9 @@ bool import_fh2_retail_profile(const fs::path& export_dir, Fh2RetailProfileMirro
   }
   out.save.driver_level = static_cast<int>(body_int_or(out.raw_body, "Main/Level", 0)) + 1;
   out.save.wristband_tier = static_cast<int>(body_int_or(out.raw_body, "Main/Wristband", 0));
+  out.display_driver_level = std::max(out.save.driver_level, 1 + std::max(0, out.save.driver_xp) / 10000);
+  out.display_wristband_tier =
+      std::max(out.save.wristband_tier, fh2_wristband_tier_for_level(out.display_driver_level));
   out.save.skill_points = static_cast<int>(body_int_or(out.raw_body, "Main/NumSkillTokens", 0));
   out.save.total_distance_m = body_double_or(out.raw_body, "Main/TotalDistanceDriven", 0.0);
 
@@ -361,6 +406,13 @@ bool import_fh2_retail_profile(const fs::path& export_dir, Fh2RetailProfileMirro
   if (out.save.garage.selected == 0 && out.career_car_garage_id > 0) {
     out.save.garage.selected = out.career_car_garage_id;
   }
+  const int64_t ev_won = body_int_or(out.raw_body, "CompareStats/CarChampionshipEventsWon", 0);
+  const int64_t sc_won = body_int_or(out.raw_body, "CompareStats/ShowcasesWon", 0);
+  const double prog_frac =
+      std::clamp(double(ev_won) / 168.0 * 0.42 + double(out.championships_completed) / 28.0 * 0.25 +
+                     double(sc_won) / 5.0 * 0.10 + double(out.unlocked_perks.size()) / 25.0 * 0.10,
+                 0.0, 1.0);
+  out.overall_completion_pct = std::clamp(int(std::lround(prog_frac * 100.0)), 0, 100);
   return true;
 }
 

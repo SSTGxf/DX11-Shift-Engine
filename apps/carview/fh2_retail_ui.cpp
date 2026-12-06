@@ -17,6 +17,7 @@
 #include "audio/xml.h"
 #include "fh1data/ui_scene.h"
 #include "fh1data/xds.h"
+#include "fh2_retail_ui_tiles.h"
 #include "game_hud.h"
 #include "hud_scene.h"
 #include "scene_screen.h"
@@ -817,7 +818,7 @@ void bind_anthem_player_bar(SceneScreen& sc, int player_bar, const Fh2RetailMenu
       const int cr_ico = child(sd, cr, "CreditIcon_38px");
       sc.text(cr_txt, cr_str);
       const float cr_w = (cr_txt >= 0) ? sd.measure(cr_txt, cr_str) : 64.0f;
-      const float target_cr_x = 1234.0f - cr_w;
+      const float target_cr_x = 1200.0f - cr_w;
       const float orig_cr_x = (cr_txt >= 0) ? sd.at(cr_txt)[0] : 1205.0f;
       const float shift_cr = target_cr_x - orig_cr_x;
       sc.at(cr).dx = shift_cr;
@@ -838,9 +839,13 @@ void bind_anthem_player_bar(SceneScreen& sc, int player_bar, const Fh2RetailMenu
       sc.at(pi).dx = target_p_x - orig_p_x;
       if (const int wb = child(sd, pi, "Wristband"); wb >= 0) {
         sc.show(wb, 1.0f);
-        if (const int lv = sd.find("Text", wb); lv >= 0) {
-          sc.text(lv, std::to_string(std::max(1, ctx.driver_level)));
-        }
+        const std::string wb_tex = fh2_wristband_pb_texture(ctx.driver_level);
+        std::function<void(int)> set_wb = [&](int n) {
+          if (sd.object_name(n) != "Text" && !sd.texture_key_of(n).empty()) sc.at(n).texture = wb_tex;
+          for (int c : sd.children_of(n)) set_wb(c);
+        };
+        set_wb(wb);
+        if (const int lv = sd.find("Text", wb); lv >= 0) sc.text(lv, std::to_string(std::max(1, ctx.driver_level)));
       }
     }
     sc.hide(child(sd, bot, "TokenInfo"));
@@ -984,9 +989,7 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
       sc.at(dn).dy = 1.0f;
     }
   }
-  if (const int rpm_mph = child(sd, elements, "RPM_and_MPH"); rpm_mph >= 0) {
-    sc.hide(child(sd, rpm_mph, "Redline"));
-  }
+  clean_fh2_gauge_redline_nodes(sc, gauge, in.rpm, in.redline_rpm);
 
   // Speed: 3 digits, dimmed leading zeros.
   const double shown = in.metric_units ? std::fabs(in.speed_kmh) : std::fabs(in.speed_kmh) * 0.62137119;
@@ -1038,11 +1041,18 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
       return;
     }
     sc.show(a, 1.0f);
-    sc.hide(child(sd, a, off_name));
-    sc.hide(child(sd, a, "Rectangle_OFF"));
-    if (const int on = child(sd, a, "Rectangle_ON"); on >= 0) {
-      sc.show(on, active ? 1.0f : 0.35f);
-      sc.at(on).tint = active ? kFh2White : ui::rgba(136, 142, 152, 255);
+    const int off_n = child(sd, a, off_name);
+    const int on_n = child(sd, a, "Rectangle_ON");
+    if (active) {
+      sc.hide(off_n);
+      sc.hide(child(sd, a, "Rectangle_OFF"));
+      if (on_n >= 0) sc.show(on_n, 1.0f);
+    } else {
+      sc.hide(on_n);
+      if (off_n >= 0)
+        sc.show(off_n, 0.85f);
+      else
+        sc.show(child(sd, a, "Rectangle_OFF"), 0.85f);
     }
     if (const int glow = child(sd, a, "Glow"); glow >= 0) {
       if (active) sc.show(glow, 0.85f);
@@ -1780,13 +1790,13 @@ void raster_minimap_capsule(std::vector<uint8_t>& buf, uint32_t sz, float ax, fl
 
 void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
   (void)fw;
-  const float rad = 101.0f * sc_val;
-  const float cx = 165.0f * sc_val;
-  const float cy = 591.0f * sc_val;
+  const float rad = 104.0f * sc_val;
+  const float cx = 178.0f * sc_val;
+  const float cy = 594.0f * sc_val;
 
   constexpr uint32_t kSz = Fh2RetailUiBridge::kMinimapSize;
   const float half_sz = 0.5f * float(kSz);
-  const double range_m = in.in_race ? 235.0 : 275.0;
+  const double range_m = in.in_race ? 210.0 : 215.0;
   const float px_per_m = (half_sz - 6.0f) / float(range_m);
 
   // Heading-up basis: forward=(sin h, cos h), right=(cos h, -sin h) in ForzaTech (+X right, +Z north).
@@ -1939,18 +1949,7 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
     }
   }
 
-  // Player directional chevron at radar center (pointing UP).
-  if (bridge && bridge->has_icon_sheet_small) {
-    const auto cell = resolve_profile_icon_cell(bridge->mini_profile, "player_local", 2, 3);
-    const float ir = 11.0f * sc_val;
-    l.image(cx - ir, cy - ir, cx + ir, cy + ir, map_icon_cell_uv(bridge->icon_sheet_small_uv, cell.first, cell.second),
-            ui::rgba(255, 224, 96, 255));
-  } else {
-    const float a = 7.5f * sc_val;
-    l.line(cx, cy - a, cx - a * 0.72f, cy + a * 0.75f, 2.6f * sc_val, ui::rgba(255, 162, 20, 255));
-    l.line(cx, cy - a, cx + a * 0.72f, cy + a * 0.75f, 2.6f * sc_val, ui::rgba(255, 162, 20, 255));
-    l.circle(cx, cy, 3.2f * sc_val, ui::rgba(255, 224, 80, 255));
-  }
+  draw_fh2_hud_minimap_overlays(l, in, cx, cy, rad, range_m, fw, fh, sc_val);
 }
 
 // --- Retail FH2 Overlay & Menu Scenes -------------------------------------
@@ -2295,7 +2294,7 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
   if (const int tc = sc.node("ANTH_TabControl_New"); tc >= 0) {
     sc.show(tc, 1.0f);
     const int items = child(sd, tc, "GROUP_ITEMS");
-    float cur_x = 176.0f;
+    float cur_x = 248.0f;
     for (int i = 0; i < 6; ++i) {
       const int tab = child(sd, items, "Tab_" + std::to_string(i + 1));
       if (tab < 0) continue;
@@ -2316,7 +2315,7 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
       const bool sel = (i == active_tab);
       sc.text(txt, tab_labels[size_t(i)]);
       const float tw = (txt >= 0) ? sd.measure(txt, tab_labels[size_t(i)]) : 64.0f;
-      const float tab_w = std::max(96.0f, tw + 40.0f);
+      const float tab_w = std::max(80.0f, tw + 28.0f);
       const auto bg_r = (bg >= 0) ? sd.rect(bg) : std::array<float, 4>{250.0f, 0.0f, 330.0f, 40.0f};
       const float orig_bg_w = std::max(24.0f, bg_r[2] - bg_r[0]);
       const float orig_bg_cx = 0.5f * (bg_r[0] + bg_r[2]);
@@ -2325,8 +2324,8 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
       const float bg_sx = tab_w / orig_bg_w;
       sc.at(tab).dx = tab_dx;
       if (bg >= 0) {
-        sc.at(bg).tint = sel ? ui::rgba(245, 226, 23, 255) : ui::rgba(20, 24, 30, 180);
-        sc.at(bg).alpha = sel ? 0.98f : 0.72f;
+        sc.at(bg).tint = sel ? ui::rgba(255, 241, 57, 255) : ui::rgba(20, 24, 30, 180);
+        sc.at(bg).alpha = sel ? 0.99f : 0.72f;
         sc.at(bg).stretch_x = bg_sx;
         hits.push_back({bg, ui::kHitTab, i, tab_dx, 0.0f, bg_sx});
       } else {
@@ -2338,11 +2337,11 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
         sc.at(txt).dx = target_txt_x - (sd.at(txt)[0] + tab_dx);
       }
       if (div >= 0) sc.hide(div);
-      cur_x += tab_w + 6.0f;
+      cur_x += tab_w + 4.0f;
     }
     if (const int lb = child(sd, tc, "GROUP_LB"); lb >= 0) {
       sc.show(lb, 0.92f);
-      sc.at(lb).dx = -54.0f;
+      sc.at(lb).dx = 0.0f;
     }
     if (const int rb = child(sd, tc, "Component_RB"); rb >= 0) {
       sc.hide(rb);
@@ -2395,8 +2394,8 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
       const bool yellow_card = (active_tab == 0 && (i == 2u || i == 3u));
       const bool dark_photo_card = (active_tab == 0 && i == 0u);
       const uint32_t card_bg = yellow_card
-                                   ? ui::rgba(245, 226, 23, 250)
-                                   : (dark_photo_card ? ui::rgba(46, 52, 48, 242) : ui::rgba(245, 247, 250, 248));
+                                   ? ui::rgba(255, 241, 57, 255)
+                                   : (dark_photo_card ? ui::rgba(46, 52, 48, 242) : ui::rgba(255, 255, 255, 255));
       const uint32_t title_ink = dark_photo_card ? ui::rgba(248, 250, 252, 255) : ui::rgba(18, 20, 24, 255);
       const uint32_t desc_ink = dark_photo_card ? ui::rgba(205, 212, 218, 220) : ui::rgba(58, 62, 70, 230);
       const PauseTileSpec& sp = tiles[i];
@@ -2440,10 +2439,15 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
     }
   }
 
+  bind_fh2_pause_home_tiles(sc, gm1, active_tab,
+                            std::clamp(ctx.pause_tile, 0, int(std::max<size_t>(1, tiles.size())) - 1), ctx);
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
 
   const int drawn = sc.draw(out_ui, f);
+  draw_fh2_pause_home_overlays(out_ui, sd, f, gm1, sc.node("ANTH_TabControl_New"), active_tab,
+                               std::clamp(ctx.pause_tile, 0, int(std::max<size_t>(1, tiles.size())) - 1), pending_ws,
+                               ctx);
   for (const auto& h : hits) {
     (void)emit_node_hit(out_ui, sd, f, h.node, h.group, h.index, h.dx, h.dy, h.stretch_x);
   }
@@ -2480,7 +2484,6 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
 
   const auto& mstate = ui4_host.fh2_map_state();
   const int sel_idx = std::clamp(mstate.selected_hub_idx, 0, 5);
-  const float zoom = std::clamp((mstate.zoom <= 1.01f) ? 1.28f : mstate.zoom, 1.0f, 2.6f);
   const float pan_u = std::clamp(mstate.pan_u, -0.35f, 0.35f);
   const float pan_v = std::clamp(mstate.pan_v, -0.35f, 0.35f);
   const int filter_mode = std::clamp(mstate.filter_mode, 0, 2);
@@ -2506,11 +2509,11 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
     hub_uv[i] = {std::clamp(hu, 0.02f, 0.98f), std::clamp(hv, 0.02f, 0.98f)};
   }
 
-  // Retail H_MAP default framing (Sisteron TL -> Nice bottom-center -> Horizon Festival BR).
-  const float half_u = 0.5f / zoom;
-  const float half_v = 0.5f / zoom;
-  const float center_u = std::clamp(0.41f + pan_u, half_u, 1.0f - half_u);
-  const float center_v = std::clamp(0.48f + pan_v, half_v, 1.0f - half_v);
+  const auto mf = fh2_default_map_framing(mstate.zoom, pan_u, pan_v);
+  const float center_u = mf[0];
+  const float center_v = mf[1];
+  const float half_u = mf[2];
+  const float half_v = mf[3];
   const float vis_u0 = center_u - half_u;
   const float vis_u1 = center_u + half_u;
   const float vis_v0 = center_v - half_v;
@@ -2548,6 +2551,7 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
   }
 
   // Subtle top/bottom vignette so H_MAP's PlayerBar and ButtonBar stay legible.
+  draw_fh2_map_roads_and_player(out_ui, ctx, vis_u0, vis_v0, vis_u1, vis_v1, fw, fh, sc_val);
   out_ui.fullscreen_band(0.0f, 0.0f, fw, 92.0f * sc_val, ui::rgba(8, 12, 20, 185), ui::rgba(8, 12, 20, 0));
   out_ui.fullscreen_band(0.0f, fh - 96.0f * sc_val, fw, fh, ui::rgba(8, 12, 20, 0), ui::rgba(8, 12, 20, 200));
 
@@ -2659,28 +2663,13 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
     if (p[0] < 16.0f * sc_val || p[0] > fw - 16.0f * sc_val || p[1] < 64.0f * sc_val || p[1] > fh - 64.0f * sc_val) {
       continue;
     }
-    const float icon_r = (sel ? 21.0f : 16.5f) * sc_val;
-    if (sel) {
-      out_ui.arc(p[0], p[1], icon_r + 5.0f * sc_val, 2.4f * sc_val, 0.0f, 6.2831853f, ui::rgba(255, 198, 48, 245),
-                 false);
-    }
+    const float icon_r = 18.0f * sc_val;
     const int icx = kHubDefs[size_t(i)].festival ? 4 : 5;
     const int icy = kHubDefs[size_t(i)].festival ? 2 : 0;
     if (!draw_sheet_icon(p[0], p[1], icon_r, icx, icy, ui::rgba(255, 255, 255, 255))) {
-      const float r = (sel ? 12.0f : 8.5f) * sc_val;
-      const uint32_t col = sel ? ui::rgba(255, 136, 14, 255) : ui::rgba(244, 62, 98, 240);
-      out_ui.circle(p[0], p[1], r + 2.5f * sc_val, ui::rgba(10, 14, 22, 220));
-      out_ui.circle(p[0], p[1], r, col);
+      out_ui.circle(p[0], p[1], 8.5f * sc_val, ui::rgba(244, 62, 98, 240));
     }
-    const float tw = ui::List::measure(kHubDefs[size_t(i)].name, pin_st);
-    const float pill_y0 = p[1] + icon_r + 2.0f * sc_val;
-    out_ui.rect(p[0] - 0.5f * tw - 7.0f * sc_val, pill_y0, p[0] + 0.5f * tw + 7.0f * sc_val, pill_y0 + 18.0f * sc_val,
-                sel ? ui::rgba(246, 134, 18, 232) : ui::rgba(12, 16, 24, 212), 3.0f * sc_val);
-    out_ui.text(p[0], pill_y0 + 3.0f * sc_val, kHubDefs[size_t(i)].name, pin_st);
-
-    const float hit_r = std::max(icon_r + 6.0f * sc_val, 0.5f * tw + 8.0f * sc_val);
-    out_ui.add_hit(p[0] - hit_r, p[1] - icon_r - 4.0f * sc_val, p[0] + hit_r, pill_y0 + 20.0f * sc_val, kFh2HitMapHub,
-                   i);
+    out_ui.add_hit(p[0] - icon_r, p[1] - icon_r, p[0] + icon_r, p[1] + icon_r, kFh2HitMapHub, i);
   }
 
   // Real player chevron at fh2_map_world_to_uv(ctx.map_player_x, ctx.map_player_z).
@@ -2753,19 +2742,10 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
   sc.hide(sc.node("Tip"));
 
   const int drawn = sc.draw(out_ui, f);
-  const std::string ft_cost_btn = ctx.fast_travel_free ? loc_upper(ctx.loc, "Main", "IDS_Free", "FREE")
-                                                       : (format_credits(ctx.fast_travel_cost_cr) + " CR");
-  std::string ft_prompt = loc_table_raw(ctx.loc, "HelpButtons", "IDS_FastTravel");
-  if (!ft_prompt.empty() && ft_prompt.find("{0}") != std::string::npos) {
-    ft_prompt = upper_ascii(loc_format_1(ft_prompt, ft_cost_btn));
-  } else {
-    ft_prompt = loc_upper(ctx.loc, "PauseMenu", "IDS_FastTravel", "FAST TRAVEL") + " (" + ft_cost_btn + ")";
-  }
   draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", ft_prompt},
-                     {"X", loc_upper(ctx.loc, "HelpButtons", "IDS_SetDestination", "SET GPS")},
-                     {"Y", loc_upper(ctx.loc, "Map", "IDS_Filter", "FILTER")},
-                     {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "CLOSE MAP")}});
+                    {{"A", loc_table(ctx.loc, "HelpButtons", "IDS_SetDestination", "Set Route")},
+                     {"B", loc_table(ctx.loc, "Map", "IDS_ExitMap", "Exit Map")},
+                     {"LB", loc_table(ctx.loc, "Map", "IDS_Filter", "Filter")}});
   return drew_bg || (drawn > 0);
 }
 

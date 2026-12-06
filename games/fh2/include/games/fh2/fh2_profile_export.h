@@ -31,6 +31,8 @@ struct Fh2ActiveCarUpgrades {
   int64_t garage_id = 0;
   int64_t car_id = 0;
   double performance_index = 0.0;
+  int class_id = 0;
+  int display_pi = 0;
   double curb_weight_kg = 0.0;
   double sim_peak_power_hp = 0.0;
   double sim_peak_torque_nm = 0.0;
@@ -58,6 +60,10 @@ struct Fh2RetailProfileMirror {
   int64_t current_road_trip_order = 0;
   int64_t current_road_trip_state = 0;
   int64_t last_discovered_location_id = 0;
+  int display_driver_level = 1;
+  int display_wristband_tier = 0;
+  int overall_completion_pct = 0;
+  std::string player_name;
   std::vector<int64_t> unlocked_perks;
   std::vector<Fh2RoadTripVisitRow> destination_visits;
   std::vector<int64_t> destination_event_set_unlocks;

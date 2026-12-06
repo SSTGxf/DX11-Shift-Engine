@@ -497,7 +497,7 @@ void append_fh2_ui_anchor_nodes(MultiGameUiScreen screen, uint32_t fb_w, uint32_
     out_nodes.push_back(
         {"pause/tabs", "HOME", box(174.0f, 114.0f, 690.0f, 156.0f), true, "anth_925_pause_menu_firstpass"});
     out_nodes.push_back(
-        {"pause/tile_grid", hub_name, box(160.0f, 168.0f, 1104.0f, 546.0f), true, "anth_925_pause_menu_firstpass"});
+        {"pause/tile_grid", "WORLD MAP", box(160.0f, 168.0f, 1104.0f, 546.0f), true, "anth_925_pause_menu_firstpass"});
     out_nodes.push_back(
         {"pause/footer", "Select / Resume", box(64.0f, 654.0f, 250.0f, 684.0f), true, "anth_925_pause_menu_firstpass"});
   } else if (screen == MultiGameUiScreen::kMapOrSeason) {
@@ -505,8 +505,9 @@ void append_fh2_ui_anchor_nodes(MultiGameUiScreen screen, uint32_t fb_w, uint32_
     out_nodes.push_back({"map/viewport", hub_name, box(0.0f, 0.0f, 1280.0f, 720.0f), true, "h_map"});
     out_nodes.push_back({"map/footer", "Set Route / Exit Map", box(64.0f, 654.0f, 360.0f, 684.0f), true, "h_map"});
   } else {
-    out_nodes.push_back({"hud/tachometer", std::to_string(int(std::lround(speed_disp))),
-                         box(1018.0f, 522.0f, 1212.0f, 704.0f), true, "947_hud"});
+    char spd_buf[16];
+    std::snprintf(spd_buf, sizeof(spd_buf), "%03d", std::clamp(int(std::lround(speed_disp)), 0, 999));
+    out_nodes.push_back({"hud/tachometer", spd_buf, box(1018.0f, 522.0f, 1212.0f, 704.0f), true, "947_hud"});
     out_nodes.push_back(
         {"hud/gear", std::to_string(std::max(1, gear)), box(1072.0f, 588.0f, 1094.0f, 626.0f), true, "947_hud"});
     out_nodes.push_back({"hud/minimap", hub_name, box(64.0f, 488.0f, 266.0f, 694.0f), true, "947_hud"});

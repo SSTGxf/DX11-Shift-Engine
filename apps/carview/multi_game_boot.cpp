@@ -26,6 +26,7 @@
 #include "drive/surface_types.h"
 #include "drive/vehicle.h"
 #include "fh2_retail_ui.h"
+#include "fh2_retail_ui_tiles.h"
 #include "fh2_road_gameplay.h"
 #include "fm4_autovista.h"
 #include "games/demo_arcade/demo_arcade_module.h"
@@ -7627,12 +7628,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     mctx.car_pi = game_shell.active_car_pi();
     mctx.car_class = MultiGameShell::class_letter_for_pi(game_id, mctx.car_pi);
     mctx.player_name = "HORIZON DRIVER";
-    mctx.credits = have_fh2_retail_mirror
-                       ? fh2_retail_mirror.save.credits
-                       : (fh2_session ? fh2_session->progression().credits() : int64_t(game_shell.credits()));
-    mctx.driver_level = have_fh2_retail_mirror ? std::max(1, fh2_retail_mirror.save.driver_level)
-                                               : (fh2_session ? fh2_session->progression().driver_level()
-                                                              : int(game_shell.driver_level()));
+    mctx.credits = fh2_session ? fh2_session->progression().credits() : int64_t(game_shell.credits());
+    mctx.driver_level = fh2_session ? fh2_session->progression().driver_level() : int(game_shell.driver_level());
+    const auto* cc = catalog ? catalog->find_car_by_media(car_stats.media_name) : nullptr;
+    const drive::Vec3 vp0 = vehicles.empty() ? drive::Vec3{} : vehicles[0]->position();
+    apply_fh2_mirror_to_menu_ctx(fh2_retail_mirror, have_fh2_retail_mirror, cc ? cc->year : 0, vp0.x, vp0.z, mctx);
     mctx.anim_time = anim_time_sec;
     mctx.lang = canonical_lang;
     mctx.vfs = &vfs;
@@ -7645,12 +7645,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
     mctx.speed_traps_cleared = 0;
     mctx.speed_traps_total = int(fh2_speed_traps.size());
-
-    if (!vehicles.empty()) {
-      const drive::Vec3 vp = vehicles[0]->position();
-      mctx.map_player_x = float(vp.x);
-      mctx.map_player_z = float(vp.z);
-    }
+    mctx.map_player_x = float(vp0.x);
+    mctx.map_player_z = float(vp0.z);
     if (fh2_session) {
       const auto hs = fh2_session->hud_summary();
       const auto& cat = fh2_session->catalog();
@@ -10427,8 +10423,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                   display_track_label, gpu_label, cam.cam_name, radio_line, audio_host.active_vo_subtitle(),
                   career_line, mode_ov, fb_w, fb_h, cfg.metric_units, out_ui, is_fh2 ? &fh2_mctx : nullptr);
     const double spd_disp = std::fabs(vehicles[0]->speed()) * (cfg.metric_units ? 3.6 : 2.236936);
-    append_fh2_ui_anchor_nodes(ui4_host.active_screen(), fb_w, fb_h, spd_disp, vehicles[0]->gear(), active_car_label,
-                               active_fh2_hub_name(), out_nodes);
+    append_fh2_ui_anchor_nodes(ui4_host.active_screen(), fb_w, fb_h, spd_disp, vehicles[0]->gear(),
+                               is_fh2 ? fh2_mctx.car_name : active_car_label,
+                               is_fh2 ? fh2_mctx.hub_name : active_fh2_hub_name(), out_nodes);
   };
   parity_cb.render_frame = [&](int step, const MultiGameParityFrame& cam, const ui::List& ui_items,
                                std::vector<uint8_t>& out_rgba, std::string& rerr) -> bool {
