@@ -1406,17 +1406,13 @@ constexpr double kMiniAheadMid = 560.0, kMiniGather = 960.0;  // the roads' gath
 constexpr double kMiniReach = 1500.0;     // m: the panel's top corners
 // An icon's cell, px per DynamicSize unit at the car: the event ring (45)
 // is 47 px across at the car and the gas station's H 28 px at 460 m.
-constexpr double kMiniIconGain = 1.5;
+constexpr double kMiniIconGain = 1.65;
 }  // namespace
 
 HudImage MapView::minimap(const MapScene& scene, int size) const {
-  // SPEC-UI-LAYOUTS a (out/oracle/ui/hud-freeroam.png): authentic frameless
-  // transparent circular FH1 radar with crisp road ribbons, dark road outlines,
-  // player arrow, and smooth outer edge fade (zero dark backdrop disc!).
-  // Reuse thread-local float scratch buffers to eliminate 1.15 MiB alloc/free at 30 Hz.
   static thread_local Canvas cv;
   cv.reset(size, size, {0, 0, 0, 0});
-  cv.edge_fade = 0.34f;
+  cv.edge_fade = 0.36f;
   // The original's camera, fitted on its icons (Q89, first30j roam-map):
   // a pitched pinhole over flat ground, turned with the car and fixed with
   // speed, maps a point a m ahead and c m right to the 180 px panel as
@@ -1428,8 +1424,8 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
   const double map_heading = scene.north_up ? 0.0 : scene.heading;
   const double fx = std::sin(map_heading), fz = std::cos(map_heading);
   const double rx = fz, rz = -fx;  // right of the heading (+X when facing +Z)
-  const double u = size / 180.0;   // panel pixels per 720-line pixel
-  const double cxp = size / 2.0, cyp = u * (kMiniHorizonY + kMiniT / kMiniR);  // the car
+  const double u = size / 216.0;   // panel pixels per 720-line pixel (216 px padded radar)
+  const double cxp = size / 2.0, cyp = u * (18.0 + kMiniHorizonY + kMiniT / kMiniR);  // the car
   struct P {
     double x, y, depth;  // depth: a + R, metres
   };
@@ -1437,7 +1433,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
     const double dx = x - scene.x, dz = z - scene.z;
     const double depth = dx * fx + dz * fz + kMiniR, c = dx * rx + dz * rz;
     if (depth < 1) return P{0, 0, -1};
-    return P{cxp + u * kMiniS * c / depth, u * (kMiniHorizonY + kMiniT / depth), depth};
+    return P{cxp + u * kMiniS * c / depth, u * (18.0 + kMiniHorizonY + kMiniT / depth), depth};
   };
   // The perspective scale of a line or icon at `depth` (1 at the car).
   auto persp = [](double depth) { return kMiniR / std::max(depth, 1.0); };
@@ -1540,8 +1536,8 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
         // The profile's line Size is its width in px at the car (b roads 14).
         const double road_world_w = 12.6 * double(ls.line_size) / 14.0;
         const bool is_dirt = (style == 0);
-        const Rgba shadow_vis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 78.0f)};
-        const Rgba shadow_unvis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 78.0f) * 0.65f};
+        const Rgba shadow_vis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 128.0f)};
+        const Rgba shadow_unvis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 128.0f) * 0.65f};
         const Rgba core_vis = is_dirt ? Rgba{196.0f, 178.0f, 156.0f, 234.0f}
                                       : Rgba{ls.core.r, ls.core.g, ls.core.b, 248.0f};
         const Rgba core_unvis = is_dirt ? Rgba{126.0f, 118.0f, 108.0f, 142.0f}
@@ -1562,7 +1558,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
             const auto& a = roads_[r].points[s];
             const auto& b = roads_[r].points[s + 1];
             if (pass == 0) {
-              draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 1.6, 2.4, road_mask);
+              draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 2.4, 2.8, road_mask);
             } else {
               draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 0.0, 2.0, road_mask);
             }
@@ -1647,8 +1643,8 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
   // Icons, standing up, shrinking with depth as the roads do (R / (a + R)).
   // Off-panel GPS destination and nearby target icons clamp to the minimap rim
   // instead of disappearing.
-  const double unit = size / 300.0;
-  const double rim_r = size * 0.41;
+  const double unit = u * 0.6;
+  const double rim_r = u * 74.0;
   auto clamp_to_rim = [&](double wx, double wz, P& out_p) -> bool {
     const double dx = wx - scene.x;
     const double dz = wz - scene.z;
@@ -1682,6 +1678,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
   };
   std::vector<MiniMark> mini_marks;
   for (const auto& m : marks(scene, false)) {
+    if (m.key == "speed_camera_completed" || m.key == "average_speed_camera_completed") continue;
     const double dist = std::hypot(m.x - scene.x, m.z - scene.z);
     auto it = active_mini.icons.find(m.key);
     if (it == active_mini.icons.end()) it = active_mini.icons.find("gas_station");
@@ -1824,11 +1821,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
     for (const auto& ic : it->second)
       cv.icon(active_icons, ic.cell_x, ic.cell_y, p.x, p.y, 1.08 * ic.size * u, player_angle, ic.colour);
   }
-  // No frame (SPEC-UI-LAYOUTS a).
-  HudImage img = cv.image();
-
-  // No compass: the original's minimap turns with the car and shows no "N".
-  return img;
+  return cv.image();
 }
 
 std::array<int, 2> MapView::pause_internal_size(int width, int height) {
@@ -2083,11 +2076,10 @@ void MapView::render_pause_base(std::vector<uint8_t>& rgba, int width, int heigh
       const auto st = full_.roads.find(kRoadTypes[style]);
       if (st == full_.roads.end()) continue;
       const LineStyle& ls = st->second;
-      const double line = std::clamp(ls.line_size * 0.9 * inv_scale, 1.2, 5.5);
-      const Rgba driven_col{std::max(238.0f, ls.core.r), std::max(232.0f, ls.core.g), std::max(210.0f, ls.core.b),
-                            252.0f};
-      const Rgba undriven_col{106, 110, 120, 236};
-      const Rgba outline_col{14, 16, 20, 155};
+      const double line = std::clamp(ls.line_size * 1.8 * inv_scale, 1.8, 7.5);
+      const Rgba driven_col{ls.core.r, ls.core.g, ls.core.b, 255.0f};
+      const Rgba undriven_col{ls.edge.r, ls.edge.g, ls.edge.b, 236.0f};
+      const Rgba outline_col{ls.under.r, ls.under.g, ls.under.b, 210.0f};
       for (const auto& road : roads_) {
         if (road.style != style) continue;
         if (road.max_x < view_min_x || road.min_x > view_max_x || road.max_z < view_min_z || road.min_z > view_max_z)
@@ -2112,7 +2104,7 @@ void MapView::render_pause_base(std::vector<uint8_t>& rgba, int width, int heigh
                            (py < -8 && cury < -8) || (py > height + 8 && cury > height + 8);
           if (!off) {
             if (pass == 0) {
-              cv.line(px, py, curx, cury, line + 1.8, outline_col);
+              cv.line(px, py, curx, cury, line + 2.2, outline_col);
             } else {
               bool driven = true;
               if (has_disc && k < road.nodes.size()) {

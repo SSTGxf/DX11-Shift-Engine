@@ -77,7 +77,7 @@ constexpr float kRowAboveDy = -7.0f, kRowBelowDy = 6.0f;  // BLURREDABOVE / BLUR
 // starts a few pixels left of its right-aligned text.
 constexpr float kObjectiveRight = 1030.0f;
 constexpr float kPillPad = 10.0f;
-constexpr float kTopNextDx = 29.0f, kTopPtsDx = 26.0f, kTopPillDx = 33.0f, kMidRowDx = 4.0f, kBandPadX = 48.0f;
+constexpr float kTopNextDx = 25.0f, kTopPtsDx = 26.0f, kTopPillDx = 29.0f, kMidRowDx = 4.0f, kBandPadX = 48.0f;
 
 // Moves a pill left of right-aligned `text` and optionally crops its right edge.
 void fit_pill(SceneScreen& sc, int pill, int text, const std::string& s, float text_dx = 0.0f,

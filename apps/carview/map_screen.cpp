@@ -17,7 +17,7 @@ constexpr uint32_t kGrey = ui::rgba(190, 190, 190);
 // The popup's box: one translucent black panel behind its rows
 // (map_popup_outpost_orig.png).
 constexpr uint32_t kBox = ui::rgba(0, 0, 0, 190);
-constexpr float kBoxPad = 12.0f;
+constexpr float kBoxPad = 8.5f;
 // The rows sit a little higher than the scene's (map_popup_outpost_orig.png).
 constexpr float kRowsDy = -7.0f;
 // The lock-on ring: a faint white ring about 54 px across round the icon
@@ -243,7 +243,7 @@ void bind_popup(SceneScreen& sc, const MapPopupHud& p) {
           sc.at(label).dx = lx - sd.at(label)[0];
           sc.at(label).tint = kGrey;
         }
-        const float vx = lx + sd.measure(label, p.discount_label) + 8.0f;
+        const float vx = lx + sd.measure(label, p.discount_label) + 4.5f;
         if (value >= 0) {
           sc.show(value);
           sc.at(value).dx = vx - sd.at(value)[0];
@@ -304,7 +304,7 @@ void bind_popup(SceneScreen& sc, const MapPopupHud& p) {
     if (last_pill >= 0) {
       const auto pin_r = sd.rect(pin);
       const float gap = pin_r[1] - max_y;
-      if (std::fabs(gap) < 40.0f) rows_dy = std::clamp(gap - 2.0f, -24.0f, 8.0f);
+      if (std::fabs(gap) < 40.0f) rows_dy = std::clamp(gap - 3.1f, -24.0f, 8.0f);
     }
   }
   sc.at(group).dx = 640.0f - mid;

@@ -1162,21 +1162,16 @@ void draw_info_tip(ui::List& l, const std::string& text, float w, float h) {
 
 void button_glyph(ui::List& l, float cx, float cy, float r, const char* button, float alpha) {
   const std::string b = button ? std::string(button) : std::string("A");
-  if (active_glyph_set() == GlyphSet::kKeyboard && draw_keyboard_glyph(l, cx, cy, r, b, alpha)) {
-    return;
-  }
-  if (active_glyph_set() == GlyphSet::kPlayStation && draw_playstation_glyph(l, cx, cy, r, b, alpha)) {
-    return;
-  }
-  if (active_glyph_set() == GlyphSet::kSwitch && draw_switch_glyph(l, cx, cy, r, b, alpha)) {
-    return;
-  }
+  if (active_glyph_set() == GlyphSet::kKeyboard && draw_keyboard_glyph(l, cx, cy, r, b, alpha)) return;
+  if (active_glyph_set() == GlyphSet::kPlayStation && draw_playstation_glyph(l, cx, cy, r, b, alpha)) return;
+  if (active_glyph_set() == GlyphSet::kSwitch && draw_switch_glyph(l, cx, cy, r, b, alpha)) return;
   const std::string tex = controller_texture_name(b);
   std::array<float, 4> uv{};
   if (!tex.empty() && texture(tex, uv)) {
-    const bool wide = (tex.find("BUMPER") != std::string::npos || tex.find("TRIGGER") != std::string::npos);
-    const float rx = wide ? r * 1.45f : r;
-    const float ry = wide ? r * 0.95f : r;
+    const bool bumper = tex.find("BUMPER") != std::string::npos;
+    const bool trig = tex.find("TRIGGER") != std::string::npos;
+    const float rx = trig ? r * 1.15f : (bumper ? r * 1.02f : r);
+    const float ry = (bumper || trig) ? r * 0.95f : r;
     l.image(cx - rx, cy - ry, cx + rx, cy + ry, uv, ui::fade(kWhite, alpha));
     return;
   }
@@ -1250,13 +1245,15 @@ void set_button_bar_drawer(ButtonBarDrawer drawer) { g_button_bar_drawer = drawe
 float button_glyph_half_width(const char* button, float r) {
   const std::string btn = button ? std::string(button) : std::string("A");
   const std::string eff_lbl = glyph_label_for(btn);
-  if (active_glyph_set() == GlyphSet::kKeyboard) {
+  const GlyphSet gs = active_glyph_set();
+  if (gs == GlyphSet::kKeyboard) {
     const float char_w = r * (eff_lbl.size() > 3 ? 0.50f : 0.62f);
     return std::max(r * 1.08f, float(eff_lbl.size()) * char_w * 0.56f + r * 0.45f);
   }
-  if (btn == "LB" || btn == "RB" || btn == "LT" || btn == "RT" || btn.size() > 2 ||
-      (active_glyph_set() == GlyphSet::kPlayStation && (eff_lbl == "OPT" || eff_lbl == "SHARE")) ||
-      (active_glyph_set() == GlyphSet::kSwitch && (eff_lbl == "ZL" || eff_lbl == "ZR")))
+  const bool shoulder = btn == "LB" || btn == "RB" || btn == "LT" || btn == "RT";
+  if (gs == GlyphSet::kXbox && (shoulder || btn.size() <= 2)) return r * (shoulder ? 0.95f : 0.91f);
+  if (shoulder || btn.size() > 2 || (gs == GlyphSet::kPlayStation && (eff_lbl == "OPT" || eff_lbl == "SHARE")) ||
+      (gs == GlyphSet::kSwitch && (eff_lbl == "ZL" || eff_lbl == "ZR")))
     return std::max(r * 1.45f, float(eff_lbl.size()) * r * 0.42f + 4.0f);
   return r;
 }

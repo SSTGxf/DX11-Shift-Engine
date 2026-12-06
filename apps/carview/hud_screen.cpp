@@ -362,13 +362,13 @@ constexpr float kDiscFillStart = -2.356f, kDiscFillSweep = 4.712f;
 // GO!: its place and size on 15b_countdown_go_orig.png, and the fade out.
 constexpr float kGoDx = -6.0f, kGoDy = -1.0f, kGoScale = 1.26f;
 constexpr double kGoFade = 0.35;
-constexpr float kPromptTitleDx = -61.0f, kPromptTitleDy = 3.0f;
-constexpr float kPromptNameDx = -53.0f, kPromptNameDy = 3.0f;
+constexpr float kPromptTitleDx = -64.8f, kPromptTitleDy = 3.0f;
+constexpr float kPromptNameDx = -64.85f, kPromptNameDy = 3.75f;
 // The name line matches its authored 1:1 scale on the retail HUD prompt.
 constexpr float kPromptLineScale = 1.00f;
-// The type icon sits lower and larger than laid out.
-constexpr float kPromptIconDx = 3.0f, kPromptIconDy = 7.0f, kPromptIconScale = 1.15f;
-constexpr float kPromptCtaDx = 73.0f, kPromptCtaDy = 54.0f;
+// The type icon sits at the left edge of the name tape.
+constexpr float kPromptIconDx = 4.35f, kPromptIconDy = 0.35f, kPromptIconScale = 1.15f;
+constexpr float kPromptCtaDx = 73.0f, kPromptCtaDy = 53.4f;
 constexpr float kPromptTapePad = 10.0f, kPromptPillLead = 4.0f, kPromptPillTail = 36.0f;
 
 void bind_end_condition(SceneScreen& sc, const RaceHud& r) {
@@ -1140,7 +1140,7 @@ bool draw_hud_prompt(ui::List& l, const WorldMarkerHud& wm, float w, float h, fl
     const float name_anchor_x = sd.at(name_group)[0];
     const float tape_right_drawn = name_anchor_x + kPromptNameDx + (name_right - name_anchor_x) * kPromptLineScale;
     const float pill_right_rest = sd.at(cta_text)[0] + pill_tail;
-    cta_dx = tape_right_drawn - pill_right_rest - 28.0f;
+    cta_dx = tape_right_drawn - pill_right_rest - 23.0f;
   }
   sc.at(cta).dx = cta_dx;
   sc.at(cta).dy = kPromptCtaDy;
