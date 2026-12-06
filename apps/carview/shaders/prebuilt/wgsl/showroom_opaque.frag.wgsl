@@ -4932,7 +4932,7 @@ fn main_1() {
             let _e3715 = ext_cabin;
             if _e3715 {
                 let _e3716 = ndl;
-                ndl = (_e3716 * 0.34f);
+                ndl = (_e3716 * 0.26f);
             }
             let _e3735 = occlusion;
             occ_refl = _e3735;
@@ -5025,7 +5025,7 @@ fn main_1() {
                     let _e3891 = local_127;
                     raw_lit = _e3891;
                     let _e3895 = ndl;
-                    term_w = smoothstep(0.02f, 0.18f, _e3895);
+                    term_w = smoothstep(0.01f, 0.1f, _e3895);
                     let _e3900 = raw_lit;
                     let _e3901 = term_w;
                     let _e3903 = shadow_scale;
@@ -5619,7 +5619,7 @@ fn main_1() {
                         let _e4977 = frame;
                         if (kDriveMode || (_e4977.drive.w > 0.5f)) {
                             let _e4985 = up_coat;
-                            local_141 = mix(0.56f, 1.24f, _e4985);
+                            local_141 = mix(0.38f, 1.32f, _e4985);
                         } else {
                             local_141 = 0.72f;
                         }

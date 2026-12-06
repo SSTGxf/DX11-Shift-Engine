@@ -1588,7 +1588,7 @@ void main() {
   mediump float shade = mix(1.0, raw_shade, shadow_scale);
   mediump float ibl_amb = frame.sun_color.w >= 0.0 ? max(frame.car_light_top.w, 0.01) : 1.0;
   // Q110 daylight/night luma parity: pure hemisphere ambient (props use 0.7*sky + 0.3*ground;
-  // terrain/roads interpolate ground->sky by normal up-dot) without AmbientColour or shadow dimming.
+  // terrain/roads interpolate ground->sky by normal up-dot) with cast-shadow grounding.
   bool is_prop_pix = (flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && (flags & kFlagBillboard) == 0u;
   mediump float day_bounce = (frame.ground_color.w >= -0.5 ? 1.0 : 0.0) * smoothstep(-0.02, 0.18, dot(up, sun)) *
                              (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
@@ -1612,7 +1612,10 @@ void main() {
                             ((flags & (kFlagVertexFade | kFlagBillboard | kFlagWater | kFlagVertexLit | kFlagAnimFlag)) == 0u);
   float vcol_a_dark = (is_terrain_or_road && v_colour.a < 0.995) ? (v_colour.a * v_colour.a) : 1.0;
   mediump vec3 albedo_shaded = t.rgb * vcol_a_dark;
-  mediump vec3 light = (sun_col * mix(1.0, 1.36, day_bounce) * ndl * shade + hemi_amb) * ao + lm_irrad;
+  mediump vec3 sh_amb_mod = (!is_prop_pix && !is_fol_soft && shadow_scale > 0.001)
+                                ? (shadow_ambient_tint((1.0 - shade) * shadow_scale) * mix(0.86, 1.0, shade))
+                                : vec3(1.0);
+  mediump vec3 light = (sun_col * mix(1.0, 1.36, day_bounce) * ndl * shade + hemi_amb * sh_amb_mod) * ao + lm_irrad;
   mediump vec3 colour = albedo_shaded * light * draw.up.w;
 
   // Soft view-dependent backlit subsurface translucency on tree billboards, grass, and animated 3D tree foliage.
@@ -1663,13 +1666,13 @@ void main() {
       mediump float rs_dot = max(dot(road_refl_dir, sun), 0.0);
       mediump float rs2 = rs_dot * rs_dot;
       mediump float road_sun_align = kMobileFast ? (rs2 * rs2) : pow(rs_dot, 4.5);
-      mediump vec3 road_env_col = mix(sky_col * ibl_amb * 1.15 + frame.fog_color.rgb * 0.35,
-                                      max(frame.fog_scatter.rgb * 1.45, sun_col * 0.85),
+      mediump vec3 road_env_col = mix(mix(gnd_col, sky_col, 0.58) * ibl_amb * 1.05 + frame.fog_color.rgb * 0.20,
+                                      max(frame.fog_scatter.rgb * 1.35, sun_col * 0.85),
                                       road_sun_align);
       mediump float omv_rd = 1.0 - nv_road;
       mediump float omv_rd2 = omv_rd * omv_rd;
-      mediump float road_env_fres = (0.04 + 0.28 * (omv_rd2 * omv_rd2)) * road_layer_spec * road_spec_mod *
-                                    mix(0.45, 1.0, shade) * ao * road_day;
+      mediump float road_env_fres = (0.02 + 0.13 * (omv_rd2 * omv_rd2)) * road_layer_spec * road_spec_mod *
+                                    mix(0.20, 1.0, shade) * ao * road_day;
       colour += road_env_col * road_env_fres * draw.up.w;
     }
   }

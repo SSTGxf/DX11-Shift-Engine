@@ -970,11 +970,13 @@ void main() {
       gloss = 0.98;
       alpha = 1.0;
     } else if (submat == 6u) {
-      // Rear-window defroster heater lines (defrost_lines, 69 base cars): thin translucent amber wires.
-      base = vec3(0.24, 0.08, 0.02);
+      // Rear-window defroster heater lines (defrost_lines, 69 base cars): mask by slot1 alpha when textured,
+      // and keep untextured quads ultra-subtle neutral dark so full-pane meshes never wash windows orange.
+      base = vec3(0.04, 0.028, 0.018);
       reflectivity = 0.02;
       gloss = 0.35;
-      alpha = 0.24;
+      alpha = ((flags & kFlagSlot1) != 0u) ? (t1.a * 0.18) : 0.025;
+      if (alpha <= 0.005) discard;
     } else if ((flags & kFlagCover) != 0u) {
       bool is_red = draw_tint.r > 0.15 && draw_tint.g < 0.05;
       bool is_amber = draw_tint.r > 0.35 && draw_tint.g > 0.10 && draw_tint.b < 0.05;
@@ -1010,7 +1012,7 @@ void main() {
       base = mix(vec3(0.0, 0.01, 0.0072), vec3(0.001, 0.003, 0.0025), wtint);
       reflectivity = cockpit_interior_glass ? 0.018 : 0.047;
       gloss = 0.97;
-      alpha = is_instrument_glass ? 0.10 : (is_windshield ? mix(0.14, 0.22, raw_wtint) : mix(0.36, 0.88, wtint));
+      alpha = is_instrument_glass ? 0.10 : (is_windshield ? mix(0.14, 0.22, raw_wtint) : mix(0.40, 0.88, wtint));
       if (cockpit_interior_glass) {
         alpha *= (is_windshield ? 0.35 : 0.45);
       }
@@ -1498,7 +1500,7 @@ void main() {
   vec3 h = safe_half_vec(view, key);
   float nh = clamp(dot(n, h), 0.0, 1.0);
   float ndl = clamp(dot(n, key), 0.0, 1.0);
-  if (ext_cabin) ndl *= 0.34;
+  if (ext_cabin) ndl *= 0.26;
 
   vec3 diffuse_light = vec3(0.0);
   vec3 direct_col = vec3(0.0);
@@ -1526,7 +1528,7 @@ void main() {
     float raw_lit = (shadow_scale > 0.001 && ndl > 0.0) ? drive_shadow(v_position, n_geom, fast_car_sh) : 1.0;
     // Smooth grazing transition across the ndl=0 terminator avoids harsh clearcoat reflection
     // seams or curved-panel self-shadowing bands on bumpers, fenders, and decklids.
-    float term_w = smoothstep(0.02, 0.18, ndl);
+    float term_w = smoothstep(0.01, 0.10, ndl);
     lit = mix(1.0, mix(1.0, raw_lit, term_w), shadow_scale);
     // Self-shadowing hemisphere falloff on vertical panels turned away from the directional sun.
     sun_hemi = mix(1.0, mix(0.56, 1.0, smoothstep(-0.25, 0.25, dot(n, key))), shadow_scale);
@@ -1680,18 +1682,18 @@ void main() {
     } else {
       bool cockpit_interior_glass = (frame.shadow_bias.y > 0.5) && ((flags & kFlagInstanced) == 0u);
       bool drive_ext_glass = !cockpit_interior_glass && (kDriveMode || frame.drive.w > 0.5);
-      // Physical automotive safety glass Fresnel (IOR ~1.52, F0=0.045) so sloped rear hatches
-      // and windshields keep clean cabin seat visibility without washing out into sky glare.
+      // Dual-surface automotive safety glass Fresnel (front + internal reflection, F0~0.115) so
+      // sloped rear hatches and windshields show crisp sky reflection while preserving cabin visibility.
       float F_glass = cockpit_interior_glass
                           ? clamp(0.047 + 0.70 * pow(1.0 - nv, 4.35), 0.047, 0.92)
-                          : clamp(0.045 + 0.76 * pow(1.0 - nv, 4.35), 0.045, 0.86);
+                          : clamp(0.115 + 0.78 * pow(1.0 - nv, 3.20), 0.115, 0.88);
       // CAR-19: Damp exterior sky reflection & Fresnel glare when viewing through interior cabin glass.
-      float glass_refl_damp = cockpit_interior_glass ? 0.18 : (drive_ext_glass ? 0.56 : 0.78);
+      float glass_refl_damp = cockpit_interior_glass ? 0.18 : (drive_ext_glass ? 0.92 : 0.82);
       vec3 raw_glass_env = env(r, 0.0);
       if (drive_ext_glass) {
-        raw_glass_env = raw_glass_env / (vec3(1.0) + raw_glass_env * 0.10);
+        raw_glass_env = raw_glass_env / (vec3(1.0) + raw_glass_env * 0.08);
       }
-      float glass_occ = mix(0.72, 1.0, occlusion) * mix(0.75, 1.0, lit);
+      float glass_occ = mix(0.80, 1.0, occlusion) * mix(0.82, 1.0, lit);
       vec3 glass_refl = raw_glass_env * frame.reflect_tint.rgb * glass_occ * (1.0 - glass_crack_vein * 0.55) * glass_refl_damp;
       vec3 sun_glass_spec = direct_col * float(safe_spec_pow(nh, 280.0)) * 0.45 * ndl * lit * (1.0 - glass_crack_vein * 0.60) *
                             (cockpit_interior_glass ? 0.35 : 1.0);
@@ -1753,7 +1755,7 @@ void main() {
     // p_cube scales ONLY the metallic basecoat cube below. Weight upward-facing roofs/hoods
     // toward crisp sky shine while keeping shadowed vertical rear/side panels free of grey wash.
     float up_coat = smoothstep(0.0, 0.60, dot(n_coat, up));
-    float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? mix(0.56, 1.24, up_coat) : 0.72) *
+    float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? mix(0.38, 1.32, up_coat) : 0.72) *
                            (is_factory_matte ? mix(0.18, 0.65, clamp(p_fscl / 0.30, 0.0, 1.0)) : 1.0);
     float coat_env_lod = is_factory_matte ? 3.8 : ((klass == kCarbon && submat == 25u) ? 2.2 : 0.20);
     vec3 coat_refl = env(r_coat, coat_env_lod) * frame.reflect_tint.rgb * occ_refl * coat_env_scale;
