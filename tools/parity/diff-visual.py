@@ -654,6 +654,180 @@ def diff_ui_semantic_tree(oracle_ui_json: Path, shift_ui_json: Path) -> tuple[di
     return sem, o_boxes, s_boxes
 
 
+def _ncc_locate_patch(
+    ref_luma: Any,
+    cand_luma: Any,
+    box: list[float],
+    mask_bool: Any | None = None,
+    rx: int = 96,
+    ry: int = 64,
+) -> tuple[float, float, float] | None:
+    """Locate a candidate UI patch inside a pixel-only oracle image via 2D FFT normalized cross-correlation."""
+    h, w = ref_luma.shape
+    x0 = max(0, int(math.floor(box[0])))
+    y0 = max(0, int(math.floor(box[1])))
+    x1 = min(w, int(math.ceil(box[2])))
+    y1 = min(h, int(math.ceil(box[3])))
+    tw, th = x1 - x0, y1 - y0
+    if tw < 12 or th < 10 or tw > int(0.85 * w) or th > int(0.85 * h):
+        return None
+    tpl = cand_luma[y0:y1, x0:x1]
+    if mask_bool is not None:
+        m = mask_bool[y0:y1, x0:x1]
+        wt = m.astype(np.float64) if int(m.sum()) >= max(24, int(0.15 * tw * th)) else np.ones((th, tw), dtype=np.float64)
+    else:
+        wt = np.ones((th, tw), dtype=np.float64)
+    wsum = float(wt.sum())
+    tmean = float((tpl * wt).sum() / wsum)
+    tz = (tpl - tmean) * wt
+    tnorm = math.sqrt(float((tz * tz).sum()))
+    if tnorm / math.sqrt(wsum) < 4.0:
+        return None
+
+    sx0, sy0 = max(0, x0 - rx), max(0, y0 - ry)
+    sx1, sy1 = min(w, x1 + rx), min(h, y1 + ry)
+    srch = ref_luma[sy0:sy1, sx0:sx1]
+    sh, sw = srch.shape
+    out_h, out_w = sh - th + 1, sw - tw + 1
+    if out_h <= 0 or out_w <= 0:
+        return None
+
+    fh = 1 << (sh + th - 1).bit_length()
+    fw = 1 << (sw + tw - 1).bit_length()
+    f_s = np.fft.rfft2(srch, s=(fh, fw))
+    f_s2 = np.fft.rfft2(srch * srch, s=(fh, fw))
+    f_tz = np.fft.rfft2(tz[::-1, ::-1], s=(fh, fw))
+    f_w = np.fft.rfft2(wt[::-1, ::-1], s=(fh, fw))
+
+    num = np.fft.irfft2(f_s * f_tz, s=(fh, fw))[th - 1 : th - 1 + out_h, tw - 1 : tw - 1 + out_w]
+    sum_r = np.fft.irfft2(f_s * f_w, s=(fh, fw))[th - 1 : th - 1 + out_h, tw - 1 : tw - 1 + out_w]
+    sum_r2 = np.fft.irfft2(f_s2 * f_w, s=(fh, fw))[th - 1 : th - 1 + out_h, tw - 1 : tw - 1 + out_w]
+    var_r = np.maximum(0.0, sum_r2 - (sum_r * sum_r) / wsum)
+    ncc = num / (np.sqrt(var_r) * tnorm + 1e-9)
+
+    py, px = divmod(int(np.argmax(ncc)), out_w)
+    peak = float(ncc[py, px])
+    sub_x = 0.0
+    if 0 < px < out_w - 1:
+        a, b, c = float(ncc[py, px - 1]), peak, float(ncc[py, px + 1])
+        denom = a - 2.0 * b + c
+        if abs(denom) > 1e-9:
+            sub_x = max(-0.5, min(0.5, 0.5 * (a - c) / denom))
+    sub_y = 0.0
+    if 0 < py < out_h - 1:
+        a, b, c = float(ncc[py - 1, px]), peak, float(ncc[py + 1, px])
+        denom = a - 2.0 * b + c
+        if abs(denom) > 1e-9:
+            sub_y = max(-0.5, min(0.5, 0.5 * (a - c) / denom))
+    return peak, (sx0 + px + sub_x) - x0, (sy0 + py + sub_y) - y0
+
+
+def _cluster_draw_widgets(nodes: list[dict[str, Any]], w: int, h: int, pad: float = 18.0) -> dict[str, list[float]]:
+    raw: list[list[float]] = []
+    for n in nodes:
+        if n.get("visible") is False:
+            continue
+        b = n.get("screen_bbox") or n.get("bbox") or n.get("rect")
+        if not isinstance(b, list) or len(b) != 4:
+            continue
+        x0, x1 = max(0.0, min(float(w), float(b[0]))), max(0.0, min(float(w), float(b[2])))
+        y0, y1 = max(0.0, min(float(h), float(b[1]))), max(0.0, min(float(h), float(b[3])))
+        if (x1 - x0) < 4.0 or (y1 - y0) < 4.0 or (x1 - x0) * (y1 - y0) > 0.70 * w * h:
+            continue
+        raw.append([x0, y0, x1, y1])
+    clusters: list[list[float]] = []
+    for b in raw:
+        merged = [b]
+        keep: list[list[float]] = []
+        for c in clusters:
+            if not (b[2] + pad < c[0] or c[2] + pad < b[0] or b[3] + pad < c[1] or c[3] + pad < b[1]):
+                merged.append(c)
+            else:
+                keep.append(c)
+        keep.append([min(m[0] for m in merged), min(m[1] for m in merged), max(m[2] for m in merged), max(m[3] for m in merged)])
+        clusters = keep
+    out: dict[str, list[float]] = {}
+    for idx, c in enumerate(sorted(clusters, key=lambda r: (round(r[1] / 40.0), r[0]))):
+        if (c[2] - c[0]) >= 20.0 and (c[3] - c[1]) >= 14.0:
+            out[f"widget_{idx}"] = c
+    return out
+
+
+def extract_visual_anchor_boxes(
+    ref_png: Path,
+    cand_png: Path,
+    shift_ui_json: Path,
+    mask_path: Path | None = None,
+    min_ncc: float = 0.35,
+) -> tuple[dict[str, list[float]], dict[str, list[float]]]:
+    """Measure pixel anchor displacement for Shift `.ui.json` elements against a pixel-only oracle screenshot."""
+    if not HAS_NUMPY or not shift_ui_json.is_file():
+        return {}, {}
+    ow, oh, o_arr = load_image_array(ref_png)
+    cw, ch, c_arr = load_image_array(cand_png)
+    if (ow, oh) != (cw, ch):
+        return {}, {}
+    ref_l = 0.2126 * o_arr[..., 0] + 0.7152 * o_arr[..., 1] + 0.0722 * o_arr[..., 2]
+    cand_l = 0.2126 * c_arr[..., 0] + 0.7152 * c_arr[..., 1] + 0.0722 * c_arr[..., 2]
+    mask_b = None
+    if mask_path and mask_path.is_file():
+        mw, mh, m_arr = load_image_array(mask_path)
+        if (mw, mh) == (ow, oh):
+            mask_b = m_arr[..., 0] >= 128.0
+
+    doc = json.loads(shift_ui_json.read_text(encoding="utf-8"))
+    raw_nodes = doc.get("nodes") if isinstance(doc, dict) and isinstance(doc.get("nodes"), list) else (
+        doc.get("items") if isinstance(doc, dict) and isinstance(doc.get("items"), list) else (doc if isinstance(doc, list) else [])
+    )
+    cand_boxes: dict[str, list[float]] = {}
+    draw_nodes: list[dict[str, Any]] = []
+    for idx, n in enumerate(raw_nodes):
+        if not isinstance(n, dict) or n.get("visible") is False:
+            continue
+        path = str(n.get("path") or n.get("name") or f"node_{idx}")
+        if path.startswith("draw/"):
+            draw_nodes.append(n)
+            continue
+        b = n.get("screen_bbox") or n.get("bbox") or n.get("rect")
+        if not isinstance(b, list) or len(b) != 4:
+            continue
+        x0, y0, x1, y1 = [float(v) for v in b]
+        if x1 <= 0.0 or x0 >= float(ow) or y1 <= 0.0 or y0 >= float(oh):
+            continue
+        cx0, cy0 = max(0.0, x0), max(0.0, y0)
+        cx1, cy1 = min(float(ow), x1), min(float(oh), y1)
+        if (cx1 - cx0) >= 12.0 and (cy1 - cy0) >= 10.0:
+            cand_boxes[path] = [cx0, cy0, cx1, cy1]
+
+    # Include any drawn widget cluster not already covered by semantic nodes (e.g. HUD/Minimap, ActivationPrompt).
+    if draw_nodes:
+        for wname, wb in _cluster_draw_widgets(draw_nodes, ow, oh).items():
+            wa = max(1.0, (wb[2] - wb[0]) * (wb[3] - wb[1]))
+            covered = False
+            for sb in cand_boxes.values():
+                ix0, iy0 = max(wb[0], sb[0]), max(wb[1], sb[1])
+                ix1, iy1 = min(wb[2], sb[2]), min(wb[3], sb[3])
+                if max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0) / wa >= 0.40:
+                    covered = True
+                    break
+            if not covered:
+                cand_boxes[wname] = wb
+
+    o_boxes: dict[str, list[float]] = {}
+    s_boxes: dict[str, list[float]] = {}
+    for name, cb in cand_boxes.items():
+        loc = _ncc_locate_patch(ref_l, cand_l, cb, mask_b)
+        if loc is None:
+            continue
+        peak, dx, dy = loc
+        if peak >= min_ncc:
+            o_boxes[name] = [cb[0] + dx, cb[1] + dy, cb[2] + dx, cb[3] + dy]
+            s_boxes[name] = cb
+        else:
+            o_boxes[name] = cb
+    return o_boxes, s_boxes
+
+
 def _discover_images(directory: Path, recursive: bool = True) -> dict[str, Path]:
     """Discover `.png` and `.ppm` files recursively (excluding `*.mask.png` and `*_diff.png`), preferring `.png`.
 
@@ -822,6 +996,11 @@ def run_ui_suite(
             elif (odir / f"{stem}.boxes.json").is_file() and (sdir / f"{stem}.boxes.json").is_file():
                 item["boxes_ref"] = str(odir / f"{stem}.boxes.json")
                 item["boxes_cand"] = str(sdir / f"{stem}.boxes.json")
+            elif s_ui.is_file() and HAS_NUMPY:
+                ob, sb = extract_visual_anchor_boxes(ref_png, cand_png, s_ui, mask_path)
+                if ob and sb:
+                    item["boxes_ref"] = ob
+                    item["boxes_cand"] = sb
 
             screens_spec.append(item)
 
@@ -1119,6 +1298,41 @@ def run_self_test() -> int:
             and ui_nobox["shots"][0]["mean_iou"] is None
             and not ui_nobox["passed"]
         ), ui_nobox
+
+        # 3c. Visual NCC anchor extraction against pixel-only oracle (candidate-only `.ui.json`):
+        #     exact match passes with ~0px error; shifted element (+7, +4 px) is honestly detected & fails anchor_ok!
+        va_o, va_s = tmp / "vis_anch_o", tmp / "vis_anch_s"
+        va_o.mkdir()
+        va_s.mkdir()
+        Image.fromarray(ref_img, "RGB").save(va_o / "hud.png")
+        Image.fromarray(ref_img, "RGB").save(va_s / "hud.png")
+        (va_s / "hud.ui.json").write_text(
+            json.dumps({"nodes": [{"path": "HUD/Speedo", "visible": True, "screen_bbox": [1040, 620, 1200, 680]}]}),
+            encoding="utf-8",
+        )
+        ui_va_ok = run_ui_suite("fh1", va_o, va_s, ["hud"], {"hud": va_o / "hud.png"}, {"hud": va_s / "hud.png"}, None)
+        assert (
+            ui_va_ok["anchor_measured"]
+            and ui_va_ok["anchor_ok"]
+            and ui_va_ok["median_anchor_px"] is not None
+            and ui_va_ok["median_anchor_px"] < 0.5
+        ), ui_va_ok
+
+        cand_shift = sky.copy()
+        cand_shift[624:684, 1047:1207] = ref_img[620:680, 1040:1200]
+        Image.fromarray(cand_shift, "RGB").save(va_s / "hud.png")
+        (va_s / "hud.ui.json").write_text(
+            json.dumps({"nodes": [{"path": "HUD/Speedo", "visible": True, "screen_bbox": [1047, 624, 1207, 684]}]}),
+            encoding="utf-8",
+        )
+        ui_va_bad = run_ui_suite("fh1", va_o, va_s, ["hud"], {"hud": va_o / "hud.png"}, {"hud": va_s / "hud.png"}, None)
+        assert (
+            ui_va_bad["anchor_measured"]
+            and not ui_va_bad["anchor_ok"]
+            and not ui_va_bad["passed"]
+            and ui_va_bad["median_anchor_px"] is not None
+            and 7.0 <= ui_va_bad["median_anchor_px"] <= 9.0
+        ), ui_va_bad
 
         # 4. Enhancement overrides: `exempt` skips gate failure on redesigned settings screen while preserving raw SSIM,
         #    and `mask_regions` masks ONLY the declared extra-button rect while still catching bugs outside it!

@@ -1695,10 +1695,6 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
                           p.y >= -12 * unit && p.y <= size + 12 * unit;
     if (on_panel) {
       mini_marks.push_back({m, p, dist, false});
-    } else if (dist <= reach * 1.15 && (m.key == "race" || m.key == "exhibition" || m.key == "nemesisrace" ||
-                                        m.key == "streetrace" || m.key == "festival" || m.key == "gas_station" ||
-                                        m.key == "race_encounter_finish")) {
-      if (clamp_to_rim(m.x, m.z, p)) mini_marks.push_back({m, p, dist, true});
     }
   }
   std::stable_sort(mini_marks.begin(), mini_marks.end(),

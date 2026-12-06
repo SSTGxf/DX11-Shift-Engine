@@ -77,14 +77,37 @@ constexpr float kRowAboveDy = -7.0f, kRowBelowDy = 6.0f;  // BLURREDABOVE / BLUR
 // starts a few pixels left of its right-aligned text.
 constexpr float kObjectiveRight = 1030.0f;
 constexpr float kPillPad = 10.0f;
+constexpr float kTopNextDx = 29.0f, kTopPtsDx = 26.0f, kTopPillDx = 33.0f, kMidRowDx = 4.0f, kBandPadX = 48.0f;
 
-// Moves a pill that runs off the right edge so it starts `kPillPad` left of
-// the right-aligned `text`.
-void fit_pill(SceneScreen& sc, int pill, int text, const std::string& s) {
+// Moves a pill left of right-aligned `text` and optionally crops its right edge.
+void fit_pill(SceneScreen& sc, int pill, int text, const std::string& s, float text_dx = 0.0f,
+              float right_edge = 0.0f) {
   const SceneDraw& sd = sc.scene();
   if (pill < 0 || text < 0) return;
-  const float left = sd.at(text)[0] - sd.measure(text, s) - kPillPad;
+  const float left = sd.at(text)[0] + text_dx - sd.measure(text, s) - kPillPad;
   sc.at(pill).dx = left - sd.rect(pill)[0];
+  if (right_edge > left + 40.0f) sc.at(pill).visible_width = right_edge - left;
+}
+
+void fit_left_pill(SceneScreen& sc, int pill, float right, float min_w, uint32_t tint) {
+  if (pill < 0) return;
+  sc.at(pill).visible_width = std::max(min_w, right - sc.scene().rect(pill)[0]);
+  sc.at(pill).tint = tint;
+}
+
+void fit_right_top_row(SceneScreen& sc, int bar, int next, int points, int band, int top_pill) {
+  const SceneDraw& sd = sc.scene();
+  const int sp = sc.node("TopRow/SP", bar);
+  for (const char* tape : {"Smudge_Tape", "Crisp_Tape", "Dirt_Tile"}) sc.hide(child(sd, sp, tape));
+  if (next >= 0) sc.at(next).dx += kTopNextDx;
+  if (points >= 0) sc.at(points).dx += kTopPtsDx;
+  const int rp = child(sd, sp, "top_pill") >= 0 ? child(sd, sp, "top_pill") : top_pill;
+  if (rp >= 0) {
+    const float rp_left = sd.rect(rp)[0] + kTopPillDx;
+    const float rp_right = (band >= 0) ? (sd.rect(band)[0] + kBandPadX + 1.0f) : 1049.0f;
+    sc.at(rp).dx = kTopPillDx;
+    if (rp_right > rp_left + 40.0f) sc.at(rp).visible_width = rp_right - rp_left;
+  }
 }
 
 }  // namespace
@@ -109,20 +132,10 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
     }
   }
   const int car = sc.node("MiddleRow/TEXT_CAR", bar);
-  // Left-aligned PlayerBar (108_C_BUY_CARSELECT, 115_C_BUY_MFRSELECT,
-  // 527_C_UPG_UPGRADES) sits top-left with left-aligned texts and pills that
-  // crop on the right; right-aligned PlayerBar (925_PAUSE_MENU, H_MAP,
-  // H_EVENT_SUMMARY) sits top-right with right-aligned texts.
   const bool left_bar = (car >= 0) && (sd.at(car)[0] < 640.0f);
-  // Top row: the wristband objective and the wristband (or RallyFinalEvent / DirtSplat in Rally mode).
   const int next = sc.node("TopRow/SP/Next_Level", bar), points = sc.node("TopRow/SP/Points", bar);
-  const int band = sc.node("TopRow/SP/Wristband", bar);
-  const int rally_final = sc.node("TopRow/SP/RallyFinalEvent", bar);
-  const int dirt_splat = sc.node("TopRow/SP/DirtSplat", bar);
-  const int top_pill = sc.node("TopRow/SP/Pill01", bar);
-  // A band waiting to be collected shows that band, its objective in its
-  // colour with no tape behind on the right-aligned pause bar, or on its dark
-  // pill next to the wristband on the left-aligned car-select bar (outpost-a1.png).
+  const int band = sc.node("TopRow/SP/Wristband", bar), rally_final = sc.node("TopRow/SP/RallyFinalEvent", bar);
+  const int dirt_splat = sc.node("TopRow/SP/DirtSplat", bar), top_pill = sc.node("TopRow/SP/Pill01", bar);
   const bool collect = !st.band_next.empty() && st.band_collect_ready;
   const bool no_top = band_texture == kNoPlayerBarTopRow;
   if (no_top) {
@@ -136,11 +149,9 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
         sc.at(next).tint = ui4::wristband_colour(st.band_next);
         if (!left_bar) {
           sc.at(next).dx = kObjectiveRight - sd.measure(next, objective) - sd.at(next)[0];
-        } else if (top_pill >= 0) {
-          const auto pr = sd.rect(top_pill);
-          const float right = sd.at(next)[0] + sd.measure(next, objective) + kPillPad;
-          sc.at(top_pill).visible_width = std::max(120.0f, right - pr[0]);
-          sc.at(top_pill).tint = ui::rgba(14, 14, 16, 240);
+        } else {
+          fit_left_pill(sc, top_pill, sd.at(next)[0] + sd.measure(next, objective) + kPillPad, 120.0f,
+                        ui::rgba(14, 14, 16, 240));
         }
       }
       sc.hide(points);
@@ -154,13 +165,13 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
           st.band_hi > 0 ? (thousands(std::max(0, st.band_hi - st.band_points)) + " PTS") : std::string{};
       if (!pts_str.empty()) sc.text(points, pts_str);
       if (left_bar && top_pill >= 0) {
-        const auto pr = sd.rect(top_pill);
-        float right = pr[0] + 180.0f;
+        float right = sd.rect(top_pill)[0] + 180.0f;
         if (next >= 0) right = std::max(right, sd.at(next)[0] + sd.measure(next, "Nxt Lvl") + kPillPad);
         if (points >= 0 && !pts_str.empty())
           right = std::max(right, sd.at(points)[0] + sd.measure(points, pts_str) + kPillPad);
-        sc.at(top_pill).visible_width = std::max(140.0f, right - pr[0]);
-        sc.at(top_pill).tint = ui::rgba(14, 14, 16, 240);
+        fit_left_pill(sc, top_pill, right, 140.0f, ui::rgba(14, 14, 16, 240));
+      } else if (!left_bar) {
+        fit_right_top_row(sc, bar, next, points, band, top_pill);
       }
     }
   } else {
@@ -182,20 +193,18 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
     sc.hide(rally_final);
     if (band >= 0 && !band_tex.empty() && !no_top) sc.at(band).texture = band_tex;
   }
-  // Middle row: the car and its class / PI.
-  const int pi = sc.node("MiddleRow/CLASS_SM/Group/TEXT_PI", bar);
-  const int cls = sc.node("MiddleRow/CLASS_SM/Group/CLASS_A", bar);
+  const float bar_right = (band >= 0) ? (sd.rect(band)[2] - kBandPadX) : 1208.0f;
+  const int pi = sc.node("MiddleRow/CLASS_SM/Group/TEXT_PI", bar),
+            cls = sc.node("MiddleRow/CLASS_SM/Group/CLASS_A", bar);
   std::string name = st.club_tag.empty() ? st.car_name : "[" + st.club_tag + "] " + st.car_name;
   sc.text(car, name);
   if (left_bar) {
-    if (const int mp = sc.node("MiddleRow/pill_middle", bar); mp >= 0) {
-      const auto pr = sd.rect(mp);
-      const float right = sd.at(car)[0] + sd.measure(car, name) + kPillPad;
-      sc.at(mp).visible_width = std::max(120.0f, right - pr[0]);
-      sc.at(mp).tint = ui::rgba(14, 14, 16, 244);
-    }
+    fit_left_pill(sc, sc.node("MiddleRow/pill_middle", bar), sd.at(car)[0] + sd.measure(car, name) + kPillPad, 120.0f,
+                  ui::rgba(14, 14, 16, 244));
   } else {
-    fit_pill(sc, sc.node("middle_Pill", bar), car, name);
+    if (car >= 0) sc.at(car).dx += kMidRowDx;
+    if (const int cls_sm = sc.node("MiddleRow/CLASS_SM", bar); cls_sm >= 0) sc.at(cls_sm).dx += kMidRowDx;
+    fit_pill(sc, sc.node("middle_Pill", bar), car, name, kMidRowDx, bar_right);
   }
   if (!st.car_class.empty()) {
     sc.text(pi, std::to_string(st.car_pi));
@@ -204,21 +213,16 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
   } else {
     sc.hide(sc.node("MiddleRow/CLASS_SM", bar));
   }
-  // Bottom row: credits.
   if (st.credits >= 0) {
-    const int cr = sc.node("BottomRow/TEXT_CR", bar);
-    const int cr_pill = sc.node("BottomRow/Pill01", bar);
+    const int cr = sc.node("BottomRow/TEXT_CR", bar), cr_pill = sc.node("BottomRow/Pill01", bar);
     const std::string credits = format1(text_of(pause_text::kCredits), thousands(st.credits));
     sc.text(cr, credits);
     if (left_bar) {
-      if (cr_pill >= 0 && cr >= 0) {
-        const auto pr = sd.rect(cr_pill);
-        const float right = sd.at(cr)[0] + sd.measure(cr, credits) + kPillPad + 4.0f;
-        sc.at(cr_pill).visible_width = std::max(96.0f, right - pr[0]);
-        sc.at(cr_pill).tint = ui::rgba(236, 236, 236, 248);
-      }
+      if (cr >= 0)
+        fit_left_pill(sc, cr_pill, sd.at(cr)[0] + sd.measure(cr, credits) + kPillPad + 4.0f, 96.0f,
+                      ui::rgba(236, 236, 236, 248));
     } else {
-      fit_pill(sc, cr_pill, cr, credits);
+      fit_pill(sc, cr_pill, cr, credits, 0.0f, bar_right);
     }
     if (cr >= 0) sc.at(cr).tint = kInk;
   } else {
@@ -293,6 +297,28 @@ bool pause_rows_anim(SceneScreen& sc, const PauseScreenHud& ps, int first, int s
   return true;
 }
 
+void crop_pause_row_tapes(SceneScreen& sc, int body, int text, float tw, uint32_t tape, bool timeline, float sel) {
+  const SceneDraw& sd = sc.scene();
+  const float tape_right = (text >= 0 ? sd.at(text)[0] : 0.0f) + tw + 18.0f;
+  for (const char* name : {"Dirt_Tile", "Crisp_Tape", "Smudge_Tape"}) {
+    const int t = child(sd, body, name);
+    if (t < 0) continue;
+    if (!timeline) sc.at(t).tint = tape;
+    const auto r = sd.rect(t);
+    if (std::string_view(name) == "Dirt_Tile") {
+      const float want = std::max(0.0f, tape_right - r[0]), orig = std::max(1.0f, r[2] - r[0]);
+      if (want < orig)
+        sc.at(t).stretch_x = want / orig, sc.at(t).dx = 0.5f * (r[0] + tape_right) - 0.5f * (r[0] + r[2]);
+    } else {
+      sc.at(t).visible_width = std::max(1.0f, tape_right - r[0]);
+    }
+  }
+  if (const int clip = child(sd, body, "Clipon"); clip >= 0) {
+    if (!timeline && sel > 0.0f) sc.show(clip, sel);
+    sc.at(clip).visible_width = std::max(1.0f, tape_right - sd.rect(clip)[0]);
+  }
+}
+
 void draw_list(ui::List& l, const DriveHud& st, const PauseScreenHud& ps, float w, float h, bool help = true) {
   SceneScreen sc(kPauseScene);
   const SceneDraw& sd = sc.scene();
@@ -344,15 +370,8 @@ void draw_list(ui::List& l, const DriveHud& st, const PauseScreenHud& ps, float 
     if (i == ps.selected) sel = float(ps.fade);
     else if (i == ps.from) sel = 1.0f - float(ps.fade);
     const uint32_t tape = mix(kRowBlack, kRowPink, sel);
-    // The tapes end a little past the text (their crop follows its width).
     const float tw = sd.measure(text, ps.rows[size_t(i)]);
-    for (const char* name : {"Dirt_Tile", "Crisp_Tape", "Smudge_Tape"}) {
-      const int t = child(sd, body, name);
-      if (t < 0) continue;
-      if (!timeline) sc.at(t).tint = tape;
-      if (std::string_view(name) != "Dirt_Tile") sc.at(t).visible_width = tw + 64.0f;
-    }
-    if (const int clip = child(sd, body, "Clipon"); !timeline && clip >= 0 && sel > 0.0f) sc.show(clip, sel);
+    crop_pause_row_tapes(sc, body, text, tw, tape, timeline, sel);
     float row_dy = 0.0f;
     if (!timeline) {
       row_dy = i == ps.selected ? kFocusDy : 0.0f;

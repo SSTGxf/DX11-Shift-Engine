@@ -61,17 +61,28 @@ bool write_solid_mask_png(const std::filesystem::path& path, uint32_t width, uin
   return true;
 }
 
-std::array<float, 4> scene_node_screen_bbox(const SceneScreen& sc, int node, const SceneFrame& f) {
-  const auto r = sc.scene().rect(node);
-  return {f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3])};
+std::array<float, 4> scene_text_screen_bbox(const SceneScreen& sc, int node, const SceneFrame& f,
+                                            const std::string& text, float dx = 0.0f) {
+  const SceneDraw& sd = sc.scene();
+  auto r = sd.rect(node);
+  if (r[2] - r[0] < 4.0f || r[3] - r[1] < 4.0f) {
+    const auto c = sd.at(node);
+    const float tw = std::max(24.0f, sd.measure(node, text));
+    const float half_h = 14.0f;
+    r = (c[0] > 640.0f) ? std::array<float, 4>{c[0] - tw, c[1] - half_h, c[0], c[1] + half_h}
+                        : std::array<float, 4>{c[0], c[1] - half_h, c[0] + tw, c[1] + half_h};
+  }
+  return {f.x(r[0] + dx), f.y(r[1]), f.x(r[2] + dx), f.y(r[3])};
 }
 
 void push_scene_text_node(std::vector<Fh1UiTextNode>& out, const SceneScreen& sc, const SceneFrame& f,
-                          std::string_view path, int under, std::string text) {
+                          std::string_view full_path, std::string_view rel_path, int under, std::string text,
+                          float dx = 0.0f) {
   if (text.empty()) return;
-  const int n = sc.node(path, under);
+  const int n = sc.node(rel_path, under);
   if (n < 0) return;
-  out.push_back({std::string(path), std::move(text), scene_node_screen_bbox(sc, n, f), true, {}});
+  const auto bbox = scene_text_screen_bbox(sc, n, f, text, dx);
+  out.push_back({std::string(full_path), std::move(text), bbox, true, {}});
 }
 
 void collect_player_bar_nodes(const DriveHud& d, std::string_view scene_name, float w, float h,
@@ -81,25 +92,45 @@ void collect_player_bar_nodes(const DriveHud& d, std::string_view scene_name, fl
   const int bar = sc.node("PlayerBar");
   if (bar < 0) return;
   const SceneFrame f = SceneScreen::frame(w, h);
-  push_scene_text_node(out, sc, f, "PlayerBar/MiddleRow/TEXT_CAR", bar, d.car_name);
+  const int car = sc.node("MiddleRow/TEXT_CAR", bar);
+  const bool left_bar = (car >= 0) && (sc.scene().at(car)[0] < 640.0f);
+  const float mid_dx = left_bar ? 0.0f : 4.0f;
+  push_scene_text_node(out, sc, f, "PlayerBar/MiddleRow/TEXT_CAR", "MiddleRow/TEXT_CAR", bar, d.car_name, mid_dx);
   if (!d.car_class.empty()) {
-    push_scene_text_node(out, sc, f, "PlayerBar/MiddleRow/CLASS_SM/Group/TEXT_PI", bar, std::to_string(d.car_pi));
+    push_scene_text_node(out, sc, f, "PlayerBar/MiddleRow/CLASS_SM/Group/TEXT_PI", "MiddleRow/CLASS_SM/Group/TEXT_PI",
+                         bar, std::to_string(d.car_pi), mid_dx);
   }
   if (d.credits >= 0) {
-    push_scene_text_node(out, sc, f, "PlayerBar/BottomRow/TEXT_CR", bar,
+    push_scene_text_node(out, sc, f, "PlayerBar/BottomRow/TEXT_CR", "BottomRow/TEXT_CR", bar,
                          format1(text_of(pause_text::kCredits), thousands(d.credits)));
+  }
+  if (const int band = sc.node("TopRow/SP/Wristband", bar); band >= 0 && !d.band_name.empty()) {
+    const auto br = sc.scene().rect(band);
+    out.push_back({"PlayerBar/TopRow/SP/Wristband",
+                   d.band_name,
+                   {f.x(br[0] + 45.0f), f.y(br[1] + 16.0f), f.x(br[2] - 48.0f), f.y(br[3] - 18.0f)},
+                   true,
+                   {}});
   }
   if (!d.band_next.empty()) {
     if (d.band_collect_ready) {
-      push_scene_text_node(out, sc, f, "PlayerBar/TopRow/SP/Next_Level", bar,
+      push_scene_text_node(out, sc, f, "PlayerBar/TopRow/SP/Next_Level", "TopRow/SP/Next_Level", bar,
                            format1(text_of(pause_text::kCollectWristband), shift::core::upper_ascii(d.band_next)));
     } else {
-      push_scene_text_node(out, sc, f, "PlayerBar/TopRow/SP/Next_Level", bar, "Nxt Lvl");
+      push_scene_text_node(out, sc, f, "PlayerBar/TopRow/SP/Next_Level", "TopRow/SP/Next_Level", bar, "Nxt Lvl",
+                           left_bar ? 0.0f : 29.0f);
       if (d.band_hi > 0) {
-        push_scene_text_node(out, sc, f, "PlayerBar/TopRow/SP/Points", bar,
-                             thousands(std::max(0, d.band_hi - d.band_points)) + " PTS");
+        push_scene_text_node(out, sc, f, "PlayerBar/TopRow/SP/Points", "TopRow/SP/Points", bar,
+                             thousands(std::max(0, d.band_hi - d.band_points)) + " PTS", left_bar ? 0.0f : 26.0f);
       }
     }
+  }
+}
+
+void collect_button_bar_nodes(const ui::List& ui_list, std::vector<Fh1UiTextNode>& out) {
+  for (const auto& hz : ui_list.hits()) {
+    if (hz.group != ui4::kHitButton || hz.index < 0) continue;
+    out.push_back({"ButtonBar/Prompt" + std::to_string(hz.index), "", {hz.x0, hz.y0, hz.x1, hz.y1}, true, {}});
   }
 }
 
@@ -117,6 +148,7 @@ void collect_pause_text_nodes(const DriveHud& d, const PauseScreenHud& ps, const
                    slide});
   }
   collect_player_bar_nodes(d, kPauseScene, w, h, out);
+  collect_button_bar_nodes(ui_list, out);
   std::string title, message;
   std::vector<std::pair<std::string, std::string>> prompts;
   if (pause_popup_text(ps, title, message, prompts)) {
@@ -125,8 +157,30 @@ void collect_pause_text_nodes(const DriveHud& d, const PauseScreenHud& ps, const
   }
 }
 
-void collect_driving_text_nodes(const DriveSession& s, const DriveHud& d, float w, float h,
+void collect_map_text_nodes(const DriveSession& s, const DriveHud& d, const ui::List& ui_list, float w, float h,
+                            std::vector<Fh1UiTextNode>& out) {
+  collect_player_bar_nodes(d, "H_MAP", w, h, out);
+  collect_button_bar_nodes(ui_list, out);
+  const MapPopupHud& p = s.map_screen_hud.popup;
+  if (p.kind != MapPopupKind::kNone && !p.title.empty()) {
+    const SceneFrame f = SceneScreen::frame(w, h);
+    out.push_back({"Map/Popup/Title",
+                   p.title,
+                   {f.x(p.x - 95.0f), f.y(p.y - 135.0f), f.x(p.x + 95.0f), f.y(p.y - 45.0f)},
+                   true,
+                   {}});
+  }
+}
+
+void collect_driving_text_nodes(const DriveSession& s, const DriveHud& d, const ui::List& ui_list, float w, float h,
                                 std::vector<Fh1UiTextNode>& out) {
+  if (d.minimap_visible && d.minimap_size > 0.0f) {
+    out.push_back({"HUD/Minimap",
+                   "",
+                   {d.minimap_x, d.minimap_y, d.minimap_x + d.minimap_size, d.minimap_y + d.minimap_size},
+                   true,
+                   {}});
+  }
   const double disp_speed = d.metric_units ? d.kmh : (d.kmh * 0.621371192);
   const std::string gear_str = (d.gear < 0) ? "R" : (d.gear == 0 ? "N" : std::to_string(d.gear));
   out.push_back({"HUD/Speedometer/Speed",
@@ -135,15 +189,34 @@ void collect_driving_text_nodes(const DriveSession& s, const DriveHud& d, float 
                  true,
                  {}});
   out.push_back({"HUD/Speedometer/Gear", gear_str, {0.88f * w, 0.80f * h, 0.94f * w, 0.88f * h}, true, {}});
-  if (s.world_marker.visible && !s.app.race) {
-    const float mx = s.world_marker.screen_x;
-    const float my = s.world_marker.screen_y;
-    if (!s.world_marker.title.empty()) {
-      out.push_back({"WorldMarker/Title", s.world_marker.title, {mx - 140.0f, my - 40.0f, mx + 140.0f, my}, true, {}});
+  if (s.world_marker.visible && s.world_marker.in_range && !s.app.race) {
+    float tx0 = w, ty0 = h, tx1 = 0.0f, ty1 = 0.0f;
+    float px0 = w, py0 = h, px1 = 0.0f, py1 = 0.0f;
+    for (const auto& it : ui_list.items()) {
+      if (it.kind != ui::kImage || ((it.color >> 24) & 0xFFu) == 0u) continue;
+      if (it.rect[1] < 0.15f * h || it.rect[3] > 0.45f * h) continue;
+      if (it.rect[0] < 0.20f * w || it.rect[2] > 0.90f * w) continue;
+      if (it.rect[1] >= 0.33f * h) {
+        px0 = std::min(px0, it.rect[0]), py0 = std::min(py0, it.rect[1]);
+        px1 = std::max(px1, it.rect[2]), py1 = std::max(py1, it.rect[3]);
+      } else {
+        tx0 = std::min(tx0, it.rect[0]), ty0 = std::min(ty0, it.rect[1]);
+        tx1 = std::max(tx1, it.rect[2]), ty1 = std::max(ty1, it.rect[3]);
+      }
     }
-    if (!s.world_marker.prompt.empty() && s.world_marker.in_range) {
-      out.push_back(
-          {"WorldMarker/Prompt", s.world_marker.prompt, {mx - 100.0f, my, mx + 100.0f, my + 28.0f}, true, {}});
+    if (tx1 <= tx0) {
+      tx0 = s.world_marker.screen_x - 140.0f, ty0 = s.world_marker.screen_y - 40.0f;
+      tx1 = s.world_marker.screen_x + 140.0f, ty1 = s.world_marker.screen_y;
+    }
+    if (px1 <= px0) {
+      px0 = s.world_marker.screen_x - 100.0f, py0 = s.world_marker.screen_y;
+      px1 = s.world_marker.screen_x + 100.0f, py1 = s.world_marker.screen_y + 28.0f;
+    }
+    if (!s.world_marker.title.empty()) {
+      out.push_back({"WorldMarker/Title", s.world_marker.title, {tx0, ty0, tx1, ty1}, true, {}});
+    }
+    if (!s.world_marker.prompt.empty()) {
+      out.push_back({"WorldMarker/Prompt", s.world_marker.prompt, {px0, py0, px1, py1}, true, {}});
     }
   }
 }
@@ -297,9 +370,9 @@ void build_fh1test_ui_dump_list(DriveSession& s, double sim_now_s, ui::List& out
   if (d.pause && d.pause_screen) {
     collect_pause_text_nodes(d, ps, out_ui, w, h, out_text_nodes);
   } else if (s.map_open && s.map_overlay.active) {
-    collect_player_bar_nodes(d, "H_MAP", w, h, out_text_nodes);
+    collect_map_text_nodes(s, d, out_ui, w, h, out_text_nodes);
   } else if (d.driving) {
-    collect_driving_text_nodes(s, d, w, h, out_text_nodes);
+    collect_driving_text_nodes(s, d, out_ui, w, h, out_text_nodes);
   }
 }
 

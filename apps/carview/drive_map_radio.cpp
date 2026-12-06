@@ -504,7 +504,7 @@ void DriveSession::set_minimap(int height, bool force, int width_override) {
             mm_x = mm_safe.x0 * eff_w;
             mm_y = mm_safe.y1 * eff_h - mm_size;
           } else {
-            mm_x = float(90 * k), mm_y = eff_h - float(120 * k) - mm_size;
+            mm_x = float(83 * k), mm_y = eff_h - float(112 * k) - mm_size;
           }
         } else {
           mm_size = 0;
