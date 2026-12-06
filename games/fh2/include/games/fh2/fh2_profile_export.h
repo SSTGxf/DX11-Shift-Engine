@@ -51,6 +51,9 @@ struct Fh2RetailProfileMirror {
   int64_t num_races = 0;
   int64_t num_podiums = 0;
   double top_speed_mps = 0.0;
+  double current_car_distance_m = 0.0;
+  int64_t time_driven_s = 0;
+  int64_t current_car_time_driven_s = 0;
   int64_t career_car_garage_id = 0;
   int64_t last_used_garage_id = 0;
   int64_t fast_travel_discount = 0;

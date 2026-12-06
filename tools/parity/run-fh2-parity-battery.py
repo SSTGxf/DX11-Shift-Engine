@@ -292,7 +292,8 @@ def run_all_differs(out_root: Path) -> None:
             check=False,
         )
 
-    # Honest P3 Gameplay diff against distinct `savetest` oracle (no self-comparison passthrough!)
+    # Honest P3 Gameplay diff against matched-seed live post-drive autosave from lavender_shift.exe
+    # (`freeroam_post_drive` started from `seeds/freeroam`, drove `accel_brake`, and triggered an in-game autosave).
     _run(
         [
             py,
@@ -300,7 +301,7 @@ def run_all_differs(out_root: Path) -> None:
             "--game",
             "fh2",
             "--oracle-dir",
-            str(ORACLES / "gameplay" / "savetest"),
+            str(ORACLES / "gameplay" / "freeroam_post_drive"),
             "--shift-dir",
             str(out_root / "gameplay"),
         ],

@@ -1,132 +1,54 @@
 {
   "game": "fh2",
   "status": "measured",
-  "generated_at": "2026-12-06T15:54:05.772682+00:00",
-  "score_pct": 98.95,
+  "generated_at": "2026-12-06T16:43:22.613887+00:00",
+  "score_pct": 99.72,
   "profile": {
     "fields_total": 879,
-    "fields_matched": 861,
-    "fields_diff": 18,
-    "score_pct": 97.95,
+    "fields_matched": 874,
+    "fields_diff": 5,
+    "score_pct": 99.43,
     "diffs": [
       {
-        "field": "Main/Credits",
+        "field": "Main/CurrentCarDistanceDriven",
         "kind": "mismatch",
-        "oracle": 505551,
-        "shift": 510551
+        "oracle": 20,
+        "shift": 69
       },
       {
-        "field": "Main/NumPerfectTurn180s",
+        "field": "Main/CurrentCarTimeDriven",
         "kind": "mismatch",
-        "oracle": 15,
-        "shift": 17
-      },
-      {
-        "field": "Main/NumSkillTokens",
-        "kind": "mismatch",
-        "oracle": 12,
-        "shift": 13
+        "oracle": 20,
+        "shift": 0
       },
       {
         "field": "Main/TimeDriven",
         "kind": "mismatch",
-        "oracle": 15360,
+        "oracle": 15678,
         "shift": 15658
-      },
-      {
-        "field": "Main/TopSpeed",
-        "kind": "mismatch",
-        "oracle": 86.10331726074219,
-        "shift": 87.43424224853516
       },
       {
         "field": "Main/TotalDistanceDriven",
         "kind": "mismatch",
-        "oracle": 498661,
+        "oracle": 513222,
         "shift": 513272
-      },
-      {
-        "field": "Main/UpTime",
-        "kind": "mismatch",
-        "oracle": 22920855,
-        "shift": 23161054
-      },
-      {
-        "field": "tail/Anthem/AverageSpeed/SPEEDCAMERAZONE_004/bytes_hex",
-        "kind": "mismatch",
-        "oracle": "01014207007e",
-        "shift": "010000000000"
-      },
-      {
-        "field": "tail/Anthem/Flyer/DISCOUNT_BOARD_CREDITS_A_001/found",
-        "kind": "mismatch",
-        "oracle": 0,
-        "shift": 1
-      },
-      {
-        "field": "tail/Anthem/RoadDiscovery/RoadDiscovery/discovered_bits",
-        "kind": "mismatch",
-        "oracle": 10429,
-        "shift": 10872
-      },
-      {
-        "field": "tail/Anthem/RoadDiscovery/RoadDiscovery/sha256",
-        "kind": "mismatch",
-        "oracle": "f652e1319ffbd5d2",
-        "shift": "77c84b05cf50b6f1"
-      },
-      {
-        "field": "tail/Anthem/SpeedCamera/SPEEDCAMERA_005/bytes_hex",
-        "kind": "mismatch",
-        "oracle": "010000000000",
-        "shift": "01014278ebf4"
-      },
-      {
-        "field": "tail/Anthem/SpeedCamera/SPEEDCAMERA_024/bytes_hex",
-        "kind": "mismatch",
-        "oracle": "01014294eee2",
-        "shift": "0101427124ae"
-      },
-      {
-        "field": "tail/Anthem/SpeedCamera/SPEEDCAMERA_026/bytes_hex",
-        "kind": "mismatch",
-        "oracle": "0101419507e2",
-        "shift": "010141c0c36b"
-      },
-      {
-        "field": "tail/Anthem/signs_found",
-        "kind": "mismatch",
-        "oracle": 47,
-        "shift": 48
       },
       {
         "field": "tail/block0/DialoguesState/CHorizonDialoguesState/sha256",
         "kind": "mismatch",
         "oracle": "fe40d96423d6c1dc",
         "shift": "849810a61468b840"
-      },
-      {
-        "field": "tail/block0/Player0/CPlayerState/sha256",
-        "kind": "mismatch",
-        "oracle": "7f554fb7deb5493b",
-        "shift": "24a24652ff9388f9"
-      },
-      {
-        "field": "tail/block0/SkillsState/SkillsState/sha256",
-        "kind": "mismatch",
-        "oracle": "6fd3addef33b6b19",
-        "shift": "9fb749044b9b07a6"
       }
     ]
   },
   "database": {
     "tables_total": 24,
-    "tables_exact": 23,
+    "tables_exact": 24,
     "cells_total": 5358,
-    "cells_matched": 5356,
-    "table_avg_score_pct": 99.98,
-    "cell_weighted_score_pct": 99.96,
-    "score_pct": 99.96,
+    "cells_matched": 5358,
+    "table_avg_score_pct": 100.0,
+    "cell_weighted_score_pct": 100.0,
+    "score_pct": 100.0,
     "tables": {
       "BadgeTitleProgress": {
         "status": "match",
@@ -297,21 +219,18 @@
         "score_pct": 100.0
       },
       "Career_Garage": {
-        "status": "diff",
+        "status": "match",
         "align_mode": "pk:Id",
         "columns_match": true,
         "oracle_rows": 7,
         "shift_rows": 7,
-        "exact_rows": 6,
-        "matched_rows": 6,
+        "exact_rows": 7,
+        "matched_rows": 7,
         "cells_total": 847,
-        "cells_matched": 845,
-        "cell_score_pct": 99.76,
-        "differing_columns": [
-          "DistanceDriven",
-          "TimeDriven"
-        ],
-        "score_pct": 99.76
+        "cells_matched": 847,
+        "cell_score_pct": 100.0,
+        "differing_columns": [],
+        "score_pct": 100.0
       },
       "Career_PurchasedParts": {
         "status": "match",
@@ -468,44 +387,6 @@
         "score_pct": 100.0
       }
     },
-    "diffs": [
-      {
-        "table": "Career_Garage",
-        "kind": "cell_diff",
-        "align_mode": "pk:Id",
-        "oracle_rows": 7,
-        "shift_rows": 7,
-        "exact_rows": 6,
-        "cells_total": 847,
-        "cells_matched": 845,
-        "cell_score_pct": 99.76,
-        "differing_columns": [
-          "DistanceDriven",
-          "TimeDriven"
-        ],
-        "differing_column_samples": [
-          {
-            "column": "DistanceDriven",
-            "key": [
-              7
-            ],
-            "oracle": 69950,
-            "shift": 84475,
-            "mismatched_rows": 1
-          },
-          {
-            "column": "TimeDriven",
-            "key": [
-              7
-            ],
-            "oracle": 3528,
-            "shift": 3826,
-            "mismatched_rows": 1
-          }
-        ],
-        "missing_row_keys_sample": [],
-        "extra_row_keys_sample": []
-      }
-    ]
+    "diffs": []
   }
 }

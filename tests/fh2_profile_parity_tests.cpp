@@ -50,6 +50,9 @@ void test_active_save_mutation_roundtrip() {
   seed.save.wristband_tier = 4;
   seed.save.skill_points = 12;
   seed.save.total_distance_m = 498661.0;
+  seed.current_car_distance_m = 0.0;
+  seed.time_driven_s = 15658;
+  seed.current_car_time_driven_s = 0;
   seed.total_winnings = 420000;
   seed.num_races = 42;
   seed.num_podiums = 40;
@@ -86,6 +89,9 @@ void test_active_save_mutation_roundtrip() {
   live.save.driver_level += 1;
   live.save.skill_points += 1;
   live.save.total_distance_m += 14542.0;
+  live.current_car_distance_m += 69.0;
+  live.time_driven_s += 5;
+  live.current_car_time_driven_s += 5;
   live.top_speed_mps = 87.4342;
   live.championships_completed += 1;
   live.unlocked_perks.push_back(12);
@@ -107,6 +113,9 @@ void test_active_save_mutation_roundtrip() {
   CHECK(verify.save.driver_level == 36);
   CHECK(verify.save.skill_points == 13);
   CHECK(std::fabs(verify.save.total_distance_m - 513203.0) < 1.5);
+  CHECK(std::fabs(verify.current_car_distance_m - 69.0) < 1.5);
+  CHECK(verify.time_driven_s == 15663);
+  CHECK(verify.current_car_time_driven_s == 5);
   CHECK(std::fabs(verify.top_speed_mps - 87.4342) < 1e-3);
   CHECK(verify.championships_completed == 10);
   CHECK(verify.unlocked_perks.size() == 5u);

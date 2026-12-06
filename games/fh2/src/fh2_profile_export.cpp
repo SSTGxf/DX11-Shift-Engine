@@ -379,6 +379,9 @@ bool import_fh2_retail_profile(const fs::path& export_dir, Fh2RetailProfileMirro
       std::max(out.save.wristband_tier, fh2_wristband_tier_for_level(out.display_driver_level));
   out.save.skill_points = static_cast<int>(body_int_or(out.raw_body, "Main/NumSkillTokens", 0));
   out.save.total_distance_m = body_double_or(out.raw_body, "Main/TotalDistanceDriven", 0.0);
+  out.current_car_distance_m = body_double_or(out.raw_body, "Main/CurrentCarDistanceDriven", 0.0);
+  out.time_driven_s = body_int_or(out.raw_body, "Main/TimeDriven", 0);
+  out.current_car_time_driven_s = body_int_or(out.raw_body, "Main/CurrentCarTimeDriven", 0);
 
   out.total_winnings = body_int_or(out.raw_body, "Main/TotalWinnings", 0);
   out.num_races = body_int_or(out.raw_body, "Main/NumRaces", 0);
@@ -444,6 +447,10 @@ bool export_fh2_retail_profile(const Fh2RetailProfileMirror& mirror, const fs::p
   profile::set_field_int(body.fields, "Main/NumSkillTokens", mirror.save.skill_points);
   profile::set_field_int(body.fields, "Main/TotalDistanceDriven",
                          static_cast<int64_t>(std::llround(mirror.save.total_distance_m)));
+  profile::set_field_int(body.fields, "Main/CurrentCarDistanceDriven",
+                         static_cast<int64_t>(std::llround(mirror.current_car_distance_m)));
+  profile::set_field_int(body.fields, "Main/TimeDriven", mirror.time_driven_s);
+  profile::set_field_int(body.fields, "Main/CurrentCarTimeDriven", mirror.current_car_time_driven_s);
   profile::set_field_int(body.fields, "Main/TotalWinnings", mirror.total_winnings);
   profile::set_field_int(body.fields, "Main/NumRaces", mirror.num_races);
   profile::set_field_int(body.fields, "Main/NumPodiums", mirror.num_podiums);

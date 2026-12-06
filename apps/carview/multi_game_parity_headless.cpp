@@ -476,6 +476,7 @@ void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirr
     mirror.save.credits = 25000;
   }
   mirror.save.total_distance_m += driven_m;
+  mirror.current_car_distance_m += driven_m;
   mirror.top_speed_mps = std::max(mirror.top_speed_mps, peak_spd_mps);
   std::string eerr;
   if (!shift::games::fh2::export_fh2_retail_profile(mirror, out_dir, import_dir, &eerr)) {
