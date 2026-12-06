@@ -349,6 +349,126 @@ void test_standing_launch_tcs_no_low_speed_slip_spike() {
   CHECK(tcs_low > 0);
 }
 
+void test_rev_cut_forward_spin_uses_accel_scale() {
+  // During a 1st-gear burnout on the rev limiter, fuel cuts drop engine torque
+  // negative while rear wheels still spin forward (omega * R > vx). Rear Fx
+  // must stay bounded by the accel scale rather than spiking to brake_friction_scale.
+  drive::CarParams p = make_rwd_roadster();
+  p.brake_friction_scale = 2.0;
+  p.accel_scale0 = 1.2;
+  p.accel_scale1 = 1.2;
+  p.redline_rpm = 6500.0;
+  p.torque_curve_max_rpm = 7000.0;
+  drive::Vehicle v(p);
+  const drive::FlatGround flat;
+  v.reset({0, 0, 0}, 0);
+  double peak_ratio = 0.0;
+  for (int i = 0; i < 150; ++i) {
+    v.step({0, 1.0, 0, false}, flat);
+    const auto& rl = v.wheels()[2];
+    if (rl.load > 1000.0 && rl.slip_ratio > 2.0) {
+      peak_ratio = std::max(peak_ratio, rl.fx / rl.load);
+    }
+  }
+  // With accel_scale = 1.2 (mu_tail ~ 0.95), Fx/N stays ~1.15; a braking-scale
+  // spike (brake_friction_scale = 2.0) would exceed 1.75.
+  CHECK(peak_ratio > 0.5 && peak_ratio < 1.55);
+}
+
+void test_surface_baseline_drag_subtracted() {
+  // Retail surfaceTypes.xml sets rigid-body air damping (0.03 / 0.10) on every
+  // drivable surface including Asphalt; those baseline values must not add extra
+  // surface drag to a rolling car, while deep mud (2.0 / 3.0) still slows it.
+  class DragGround : public drive::Ground {
+   public:
+    DragGround(double lin, double ang) : lin_(lin), ang_(ang) {}
+    bool raycast(const drive::Vec3& o, const drive::Vec3& d, double max_d, drive::Hit& hit) const override {
+      if (d.y >= -1e-9) return false;
+      const double t = -o.y / d.y;
+      if (t < 0 || t > max_d) return false;
+      hit.distance = t;
+      hit.normal = {0, 1, 0};
+      hit.grip = 1.0;
+      hit.tyre.linear_drag = lin_;
+      hit.tyre.angular_drag = ang_;
+      return true;
+    }
+
+   private:
+    double lin_, ang_;
+  };
+  auto coast_speed = [](double lin, double ang) {
+    drive::Vehicle v(make_rwd_roadster());
+    const DragGround g(lin, ang);
+    v.launch({0, 0, 0}, 0, 25.0);
+    for (int i = 0; i < 120; ++i) v.step({0, 0, 0, false}, g);
+    return v.speed();
+  };
+  const double v_zero = coast_speed(0.0, 0.0);
+  const double v_asphalt = coast_speed(0.03, 0.10);
+  const double v_mud = coast_speed(2.0, 3.0);
+  CHECK(std::fabs(v_asphalt - v_zero) < 1e-6);
+  CHECK(v_mud < v_zero * 0.5);
+}
+
+void test_mesh_ground_smooth_road_normals() {
+  // Two gently banked road triangles sharing a seam (x = 0) smooth their shared
+  // vertex normal continuously, while an adjoining vertical wall keeps a sharp crease.
+  drive::MeshGround g(
+      {
+          // Left road quad (flat, y = 0)
+          {-10.0f, 0.0f, -10.0f},
+          {0.0f, 0.0f, 10.0f},
+          {0.0f, 0.0f, -10.0f},
+          {-10.0f, 0.0f, -10.0f},
+          {-10.0f, 0.0f, 10.0f},
+          {0.0f, 0.0f, 10.0f},
+          // Right road quad (6% bank down in +x: y = -0.06 * x)
+          {0.0f, 0.0f, -10.0f},
+          {10.0f, -0.6f, 10.0f},
+          {10.0f, -0.6f, -10.0f},
+          {0.0f, 0.0f, -10.0f},
+          {0.0f, 0.0f, 10.0f},
+          {10.0f, -0.6f, 10.0f},
+          // Vertical wall along x = -10 (must not pollute flat road normals)
+          {-10.0f, 0.0f, -10.0f},
+          {-10.0f, 5.0f, 10.0f},
+          {-10.0f, 5.0f, -10.0f},
+      },
+      {}, {0, 0, 0, 0, 1});
+  drive::Hit h_left{}, h_right{}, h_wall_edge{};
+  CHECK(g.raycast({-0.05, 2.0, 0.0}, {0, -1, 0}, 5.0, h_left));
+  CHECK(g.raycast({+0.05, 2.0, 0.0}, {0, -1, 0}, 5.0, h_right));
+  CHECK(g.raycast({-9.95, 2.0, 0.0}, {0, -1, 0}, 5.0, h_wall_edge));
+  // Seam is smoothly averaged (~3% slope instead of jumping 0% -> 6%).
+  CHECK(h_left.normal.x > 0.015 && h_left.normal.x < 0.045);
+  CHECK(std::fabs(h_left.normal.x - h_right.normal.x) < 0.005);
+  // Road next to vertical wall keeps its flat normal (crease preserved; wall pollution would give |x| > 0.2).
+  CHECK(std::fabs(h_wall_edge.normal.x) < 5e-4 && h_wall_edge.normal.y > 0.9999);
+}
+
+void test_torque_free_planar_yaw_scaling() {
+  // On a real-physics car (aero_drag_long > 0), TorqueFreeLatFrictionScale scales
+  // linear cornering force without scaling the planar (yaw) torque lever.
+  auto turn_yaw_rate = [](double lat_compound_scale, double lat_scale_comp) {
+    drive::CarParams p = make_rwd_roadster();
+    p.aero_drag_long = 0.35;
+    p.lat_compound_scale = lat_compound_scale;
+    p.lat_scale = {lat_scale_comp, lat_scale_comp};
+    drive::Vehicle v(p);
+    const drive::FlatGround flat;
+    v.launch({0, 0, 0}, 0, 12.0);
+    for (int i = 0; i < 15; ++i) v.step({-1.0, 0, 0, false}, flat);
+    return std::fabs(v.angular_velocity().y);
+  };
+  // Same total lateral grip (1.73 * 1.0 == 1.0 * 1.73), but TorqueFreeLat = 1.73
+  // produces ~1/1.73 of the planar yaw acceleration.
+  const double wy_tf = turn_yaw_rate(1.73, 1.0);
+  const double wy_raw = turn_yaw_rate(1.0, 1.73);
+  CHECK(wy_tf > 0.05 && wy_raw > 0.05);
+  CHECK(wy_tf < wy_raw * 0.72);
+}
+
 }  // namespace
 
 int main() {
@@ -360,6 +480,10 @@ int main() {
   test_guardrail_high_speed_glance_parity();
   test_steep_bank_no_catapult_negative_elasticity();
   test_standing_launch_tcs_no_low_speed_slip_spike();
+  test_rev_cut_forward_spin_uses_accel_scale();
+  test_surface_baseline_drag_subtracted();
+  test_mesh_ground_smooth_road_normals();
+  test_torque_free_planar_yaw_scaling();
   if (g_failures > 0) {
     std::fprintf(stderr, "vehicle_parity_tests: %d failure(s)\n", g_failures);
     return 1;

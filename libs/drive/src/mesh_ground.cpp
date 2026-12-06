@@ -8,6 +8,7 @@
 #include <limits>
 
 #include "fh1data/cpu_features.h"
+#include "mesh_smooth_normals.h"
 
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
 #define SHIFT_BVH_SSE 1
@@ -331,6 +332,7 @@ MeshGround::MeshGround(std::vector<std::array<float, 3>> positions, std::vector<
 }
 
 void MeshGround::build_bvh8() {
+  detail::build_smooth_vertex_normals(positions_, vertex_normals_);
   bvh8_.clear();
   packets8_.clear();
   if (bvh4_.empty()) return;
@@ -534,7 +536,7 @@ bool MeshGround::raycast(const Vec3& origin, const Vec3& dir, double max_distanc
     Vec3 n = best_n * (1.0 / len);
     if (dot(n, dir) > 0.0) n = n * -1.0;
     hit.distance = best;
-    hit.normal = n;
+    hit.normal = detail::interpolate_smooth_normal(positions_, vertex_normals_, best_t, origin + dir * best, n, dir);
     hit.grip = grip_[size_t(best_t)];
     hit.surface = surface_.size() == grip_.size() ? int(surface_[size_t(best_t)]) : -1;
     hit.triangle = best_t;
@@ -752,7 +754,7 @@ bool MeshGround::raycast(const Vec3& origin, const Vec3& dir, double max_distanc
   Vec3 n = best_n * (1.0 / len);
   if (dot(n, dir) > 0.0) n = n * -1.0;
   hit.distance = best;
-  hit.normal = n;
+  hit.normal = detail::interpolate_smooth_normal(positions_, vertex_normals_, best_t, origin + dir * best, n, dir);
   hit.grip = grip_[size_t(best_t)];
   hit.surface = surface_.size() == grip_.size() ? int(surface_[size_t(best_t)]) : -1;
   hit.triangle = best_t;
@@ -1062,12 +1064,10 @@ std::unique_ptr<MeshGround> MeshGround::deserialize_bvh4(std::span<const uint8_t
   read_chunk(g->packets_.data(), pkt_bytes);
 
   // Reject non-finite floats in positions, grip, BVH bounds, and triangle packets.
-  for (const auto& p : g->positions_) {
+  for (const auto& p : g->positions_)
     if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return nullptr;
-  }
-  for (float gr : g->grip_) {
+  for (float gr : g->grip_)
     if (!std::isfinite(gr)) return nullptr;
-  }
 
   // Validate all BVH4 child/leaf indices, finite bounds, and triangle packet references.
   for (const Bvh4Node& node : g->bvh4_) {

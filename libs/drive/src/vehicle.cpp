@@ -2300,8 +2300,8 @@ void Vehicle::substep(double dt, const Ground& ground) {
         rate_sum += surf[i].steering_rate_mult;
         cam_sum += (surf[i].chase_cam_spring_mult > 0.0 ? surf[i].chase_cam_spring_mult : 1.0);
         torque_sum += (surf[i].steer_torque_scale > 0.0 ? surf[i].steer_torque_scale : 1.0);
-        lin_sum += std::max(0.0, surf[i].linear_drag);
-        ang_sum += std::max(0.0, surf[i].angular_drag);
+        lin_sum += std::max(0.0, surf[i].linear_drag - 0.05);
+        ang_sum += std::max(0.0, surf[i].angular_drag - 0.15);
         ++gcount;
       }
     }
@@ -2517,7 +2517,9 @@ void Vehicle::substep(double dt, const Ground& ground) {
     // curve is still read at the road's (SPEC-CAR-PHYSICS, Off-road surfaces).
     const double alpha_norm = alpha_pk + surf[i].off_roadness * (surf[i].off_road_peak_sa - alpha_pk);
     const double denom = std::max(std::fabs(vx[i]), p.slip_speed_floor);
-    const double sigma = (omega * p.tyre_radius[i] - vx[i]) / slip_denom(denom, slowing[i] || rest_hold_, p);
+    const double slip_v = omega * p.tyre_radius[i] - vx[i];
+    const bool brk_slip = std::fabs(vx[i]) > 1e-4 ? (slip_v * vx[i] < 0.0) : (brake[i] > 0.0 || slowing[i]);
+    const double sigma = slip_v / slip_denom(denom, brk_slip || rest_hold_, p);
     // Below the floor speed the angle becomes the linear term v_y / v_min.
     const double alpha = std::atan2(vy[i], denom) * 180 / kPi;
     double sx = sigma / sig_pk;
@@ -2537,18 +2539,14 @@ void Vehicle::substep(double dt, const Ground& ground) {
     // HandbrakeGripMultiplier while the handbrake is held.
     const double hb_grip =
         (a == 1 && handbrake_shaped_ > 0.0) ? lerp(1.0, surf[i].handbrake_grip, handbrake_shaped_) : 1.0;
-    // The AI's grip factor on dirt (an off-road surface): the rear's
-    // excess over 1 is 1.1 x the front's.
-    // The terms add up (the steering-saturation term arrives in
-    // ai_grip_), and the sum is clamped to [0, 2].
+    // AI dirt grip excess (rear 1.1x front), added to ai_grip_ and clamped [0, 2].
     const double dirt = ai_ && dirt_rule_ ? (a == 0 ? 0.5 : 0.55) * dirt_k_ : 0.0;
     const double ai = std::clamp(ai_grip_[a] + dirt, 0.0, 2.0);
-    // Braking friction on a slowed wheel, else the speed-blended accel
-    // scale (SPEC-CAR-PHYSICS, Brakes: Braking friction).
+    // Braking scale only when slip opposes motion (not forward wheelspin during rev cuts).
     double kx = grip[i] * rear * hb_grip * ai * p.long_scale[a] * p.long_misc_scale * p.tire_mod_friction_scale *
                 damage_.tyre_grip[size_t(i)];
-    kx *= slowing[i] ? (p.brake_friction_scale * (abs_off_boost ? p.abs_off_braking_friction_scale : 1.0))
-                     : lerp(p.accel_scale0, p.accel_scale1, ramp(std::fabs(vx[i]), p.accel_speed0, p.accel_speed1));
+    kx *= brk_slip ? (p.brake_friction_scale * (abs_off_boost ? p.abs_off_braking_friction_scale : 1.0))
+                   : lerp(p.accel_scale0, p.accel_scale1, ramp(std::fabs(vx[i]), p.accel_speed0, p.accel_speed1));
     double ky = grip[i] * rear * hb_grip * ai * p.lat_scale[a] * p.lat_compound_scale * p.long_misc_scale *
                 p.tire_mod_friction_scale * damage_.tyre_grip[size_t(i)];
     // No thermal grip factor (FEEL-02): the original's tyre temperature model
@@ -2913,29 +2911,33 @@ void Vehicle::substep(double dt, const Ground& ground) {
       const Vec3 f = normal[i] * w.load + fwd[i] * fx + lat[i] * fy_new;
       w.fx = fx;
       force = force + f;
-      // The suspension force's torque goes straight to the body; only the
-      // friction forces' torque is the tyres' (the FrictionTorqueMod input).
+      // Suspension normal torque goes straight to body; tyre friction torque
+      // strips TorqueFree* scales from the planar (yaw) lever (Q68/compound).
       torque = torque + cross(contact[i] - pos_, normal[i] * w.load);
-      tyre_torque = tyre_torque + cross(contact[i] - pos_, fwd[i] * fx + lat[i] * fy_new);
-      // Project the contact lever along ground normal[i] to keep pitch/roll arms bounded.
       const double below_n = dot(pos_ - contact[i], normal[i]);
+      const Vec3 r_planar = (contact[i] - pos_) + normal[i] * below_n;
+      const bool brk_n = std::fabs(vx[i]) > 1e-4 ? ((omega_new[i] * p.tyre_radius[i] - vx[i]) * vx[i] < 0.0)
+                                                 : (brake[i] > 0.0 || slowing[i]);
+      const double k_long_tf = p.aero_drag_long > 0.0
+                                   ? std::max(1.0, brk_n ? p.brake_friction_scale
+                                                         : lerp(p.accel_scale0, p.accel_scale1,
+                                                                ramp(std::fabs(vx[i]), p.accel_speed0, p.accel_speed1)))
+                                   : 1.0;
+      const double k_lat_tf = std::max(1.0, p.lat_compound_scale);
       const double pitch_arm =
           fx > 0.0 ? std::max(p.longitudinal_pitch_arm, 0.84 * com_local_.y) : p.longitudinal_pitch_arm;
-      if (p.longitudinal_pitch_arm > 0 && below_n > pitch_arm)
-        tyre_torque = tyre_torque + cross(normal[i] * (below_n - pitch_arm), fwd[i] * fx);
-      if (p.lateral_roll_arm > 0 && below_n > p.lateral_roll_arm)
-        tyre_torque = tyre_torque + cross(normal[i] * (below_n - p.lateral_roll_arm), lat[i] * fy_new);
+      const double arm_x = (p.longitudinal_pitch_arm > 0 && below_n > pitch_arm) ? pitch_arm : below_n;
+      const double arm_y = (p.lateral_roll_arm > 0 && below_n > p.lateral_roll_arm) ? p.lateral_roll_arm : below_n;
+      tyre_torque = tyre_torque + cross(r_planar, fwd[i] * (fx / k_long_tf) + lat[i] * (fy_new / k_lat_tf)) +
+                    cross(normal[i] * -arm_x, fwd[i] * fx) + cross(normal[i] * -arm_y, lat[i] * fy_new);
     } else if (p.aero_drag_long > 0) {
-      // Decay surface velocity-dependent drag smoothly while airborne so mud/gravel
-      // drag never freezes across jumps.
       vel_dep_long_[i] = approach(vel_dep_long_[i], 0.0, p.max_vel_dep_coeff_vel, dt);
       vel_dep_lat_[i] = approach(vel_dep_lat_[i], 0.0, p.max_vel_dep_coeff_vel, dt);
     }
     if (!w.contact || w.load <= 0) w.fx = 0;
     w.omega = omega_new[i];
     w.spin = std::fmod(w.spin + w.omega * dt, 2 * kPi);
-    // A tyre temperature estimate (ours) for telemetry and replays only; it
-    // no longer changes grip (FEEL-02).
+    // Telemetry-only tyre temperature estimate (does not alter grip, FEEL-02).
     const double slip_mag = std::hypot(w.slip_ratio, w.slip_angle * 0.12);
     const double heat_in =
         (w.contact && slip_mag > 0.35)
@@ -2945,11 +2947,7 @@ void Vehicle::substep(double dt, const Ground& ground) {
     const double cool_rate = (0.04 + 0.002 * std::fabs(vx[i])) * (tyre_temp_c_[size_t(i)] - cool_target);
     tyre_temp_c_[size_t(i)] = std::clamp(tyre_temp_c_[size_t(i)] + (heat_in - cool_rate) * dt, 25.0, 175.0);
   }
-  // FrictionTorqueMod (SPEC-CAR-PHYSICS, Steering assist modes; SPEC_QUESTIONS
-  // Q68): the tyres' summed yaw torque about the body's up axis is rescaled
-  // and clamped by the car's slip-angle cosine and speed. Blend off-road
-  // modifiers continuously across grounded wheels and select table by steering
-  // assist mode (0 Assisted, 1 Normal, 2 Simulation).
+  // FrictionTorqueMod (Q68): rescale and clamp tyres' yaw torque by slip cosine, speed, and off-road blend.
   {
     const double t_yaw = dot(tyre_torque, up);
     const Vec3 fwd_w = rotate(rot_, {0, 0, 1});

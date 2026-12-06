@@ -103,6 +103,7 @@ class MeshGround : public Ground {
   void build_bvh8();
 
   std::vector<std::array<float, 3>> positions_;
+  std::vector<std::array<float, 3>> vertex_normals_;
   std::vector<float> grip_;
   std::vector<uint8_t> surface_;
   std::vector<SurfaceTyre> tyres_;

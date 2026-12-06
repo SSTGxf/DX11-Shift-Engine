@@ -98,9 +98,10 @@ void solve_body_contacts(const CarParams& p, double dt, double step_dt, const Gr
       std::max(0.0, bc.world_torque_scale.y),
       std::max(0.0, bc.world_torque_scale.z),
   };
+  const Vec3 wall_t_scale = t_scale * std::max(0.0, bc.car_world_torque_scale);
   const Vec3 unit_scale{1.0, 1.0, 1.0};
   const double inv_mass = 1.0 / p.mass;
-  Vec3 sum_p{}, sum_l{};
+  Vec3 sum_p{}, sum_dw{};
   int closing_n = 0;
   double closing = 0.0;
   Vec3 closing_normal = hits[order[0]].normal;
@@ -116,25 +117,29 @@ void solve_body_contacts(const CarParams& p, double dt, double step_dt, const Gr
       closing = -vn;
       closing_normal = h.normal;
     }
+    const bool is_wall = std::fabs(h.normal.y) < 0.25;
+    const Vec3& c_scale = is_wall ? wall_t_scale : t_scale;
+    const double eff_e = is_wall ? std::max(0.0, h.tyre.coll_elasticity) : h.tyre.coll_elasticity;
     const Vec3 rot_n = apply_scaled_inv_inertia(s.rot, s.inertia, unit_scale, cross(arm, h.normal));
     const double k_n = inv_mass + dot(h.normal, cross(rot_n, arm));
-    const double j = k_n > 1e-12 ? std::max(0.0, -(1.0 + h.tyre.coll_elasticity) * vn / k_n) : 0.0;
-    const double mu = blend_contact_friction(h.tyre, bc, vec_length(u));
-    const Vec3 vt = u - h.normal * vn;
+    const double j = k_n > 1e-12 ? std::max(0.0, -(1.0 + eff_e) * vn / k_n) : 0.0;
+    const double mu = blend_contact_friction(h.tyre, bc, vec_length(is_wall ? s.vel : u));
+    const Vec3 v_ref = is_wall ? s.vel : u;
+    const Vec3 vt = v_ref - h.normal * dot(v_ref, h.normal);
     const double vt2 = dot(vt, vt);
-    const Vec3 dir = vt2 > 25.0 ? vt * (-1.0 / std::sqrt(vt2)) : vt * -0.2;
-    const double jt = mu * std::min(j, p.mass * 7.0 * kMphToMps);
+    const double vt_len = std::sqrt(vt2);
+    const Vec3 dir = vt2 > 25.0 ? vt * (-1.0 / vt_len) : vt * -0.2;
+    const double jt = std::min(mu * std::min(j, p.mass * 7.0 * kMphToMps), p.mass * vt_len);
     const Vec3 imp = h.normal * j + dir * jt;
     sum_p = sum_p + imp;
-    sum_l = sum_l + cross(arm, imp);
+    sum_dw = sum_dw + apply_scaled_inv_inertia(s.rot, s.inertia, c_scale, cross(arm, imp));
     ++closing_n;
   }
 
   if (closing_n > 0) {
     const Vec3 imp = sum_p * (1.0 / closing_n);
-    const Vec3 avg_l = sum_l * (1.0 / closing_n);
     s.vel = s.vel + imp * inv_mass;
-    s.ang = s.ang + apply_scaled_inv_inertia(s.rot, s.inertia, t_scale, avg_l);
+    s.ang = s.ang + sum_dw * (1.0 / closing_n);
     s.body_force = vec_length(imp) / dt;
   }
 

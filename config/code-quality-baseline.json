@@ -283,8 +283,8 @@
       "max_capture_lambda_loc": 33
     },
     "apps/carview/map_view.cpp": {
-      "max_loc": 2675,
-      "max_func_loc": 421,
+      "max_loc": 2667,
+      "max_func_loc": 414,
       "max_capture_lambda_loc": 103,
       "max_nesting": 7,
       "duplicate_helpers": 1
@@ -572,7 +572,7 @@
       "max_nesting": 7
     },
     "apps/carview/ui4_chrome.cpp": {
-      "max_loc": 2296,
+      "max_loc": 2293,
       "max_func_loc": 392,
       "max_capture_lambda_loc": 37
     },
@@ -1014,9 +1014,9 @@
       "duplicate_helpers": 1
     },
     "libs/drive/src/vehicle.cpp": {
-      "max_loc": 3254,
-      "max_func_loc": 969,
-      "max_capture_lambda_loc": 60
+      "max_loc": 3252,
+      "max_func_loc": 967,
+      "max_capture_lambda_loc": 58
     },
     "libs/drive/src/wheel_ffb.cpp": {
       "max_loc": 985,
