@@ -44,13 +44,13 @@ inline double safe_clamp_d(double v, double lo, double hi, double fallback = 0.0
   return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
 }
 
-void sanitize_engine_update(EnginePlayer::Update& u) {
+void sanitize_engine_update(EnginePlayer::Update& u, const VehicleAudioState& vst) {
   u.rpm = safe_clamp_d(u.rpm, 0.0, 32000.0, 0.0);
   u.throttle = safe_clamp_d(u.throttle, 0.0, 1.0, 0.0);
   u.pos_torque = safe_clamp_d(u.pos_torque, 0.0, 1.0, 0.0);
   u.neg_torque = safe_clamp_d(u.neg_torque, -1.0, 1.0, 0.0);
+  reconcile_shift_fuel_cut(u.throttle, u.pos_torque, u.neg_torque, vst.shifting, vst.throttle);
 }
-
 void sanitize_vec3(Vec3f& v, float limit = 20000.0f) {
   v.x = safe_clamp_f(v.x, -limit, limit, 0.0f);
   v.y = safe_clamp_f(v.y, -limit, limit, 0.0f);
@@ -1637,7 +1637,7 @@ void AudioEngine::render_block(float* out, int frames) {
 
   EnginePlayer::Update u{};
   if (engine_in_.read(u)) {
-    sanitize_engine_update(u);
+    sanitize_engine_update(u, last_veh_state_);
     last_engine_in_ = u;
     have_engine_in_ = true;
     if (engine_) engine_->set(last_engine_in_);
@@ -2165,8 +2165,7 @@ void AudioEngine::render_block(float* out, int frames) {
     const float backfire_lfe_g =
         (matrix_bus_smooth_[int(Bus::kEngine)] > 1e-4f) ? matrix_bus_smooth_[int(Bus::kBackfire)] : 0.0f;
     const float lfe_bus_g = std::max(matrix_bus_smooth_[int(Bus::kCollision)], backfire_lfe_g);
-    const float lfe_gate =
-        (on_title || last_veh_state_.sim_paused) ? 0.0f : std::clamp(lfe_bus_g * 0.12f, 0.0f, 0.25f);
+    const float lfe_gate = (on_title || last_veh_state_.sim_paused) ? 0.0f : std::clamp(lfe_bus_g * 0.24f, 0.0f, 0.38f);
     for (int i = 0; i < frames; ++i) {
       matrix_master_smooth_ += (m_target - matrix_master_smooth_) * a;
       matrix_mute_smooth_ += (mute_target - matrix_mute_smooth_) * a;

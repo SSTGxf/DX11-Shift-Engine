@@ -207,6 +207,9 @@ struct Group {
   double idle_gain_reset = 0;  // audio_rpm_idle_gain_reset (ExhaustL PEQ blend)
   std::array<double, kViews> view_level{1, 1, 1, 1};
   std::array<double, kViews> pan_left{1, 1, 1, 1}, pan_right{1, 1, 1, 1};  // folded 5.1 (FMOD 0.707 matrix)
+  std::array<std::array<double, 5>, kViews> pan_51{
+      {{{1, 1, 0, 0, 0}}, {{1, 1, 0, 0, 0}}, {{1, 1, 0, 0, 0}}, {{1, 1, 0, 0, 0}}}};  // FL, FR, C, RL, RR
+  std::array<bool, kViews> has_pan_51{false, false, false, false};
   std::array<double, kViews> pan_3d{0.0, 0.0, 0.0, 0.0};                   // 0 = pure 2D speaker mix, 1 = full 3D
   ChassisEmitterConfig chassis{};
 };

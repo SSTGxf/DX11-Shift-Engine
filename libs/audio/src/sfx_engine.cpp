@@ -3732,11 +3732,11 @@ void SfxEngine::mix_tyre_lod2(const TyreLod2Def& def, std::array<LoopVoice, 4>& 
 namespace {
 // The game scales its tyre events by tunables and per-car values it reads at
 // run time (in its tyre audio level setup); this one level stands for their product (Q331).
-constexpr float kTyreEventLevel = 0.83f;  // -1.6 dB: wheelspin on tarmac -0.8, on dirt -2.4
-// Q331: OffRoad Skid (group 1, kind 1) reads +2.1 dB loud on dirt slides and +1.0 dB
-// on dirt wheelspin; trimming OffRoad Skid by -1.8 dB brings both within 0.8 dB of the
-// original without shifting tarmac or rolling levels.
-constexpr float kOffRoadSkidScale = 0.81f;
+constexpr float kTyreEventLevel = 1.35f;  // calibrated tarmac/roll/brake tyre level
+// Q331: OffRoad Skid (group 1, kind 1) reads loud on dirt slides/wheelspin;
+// trimming OffRoad Skid keeps dirt slides matched to retail without dimming
+// tarmac, grass, or rolling levels.
+constexpr float kOffRoadSkidScale = 0.60f;
 }  // namespace
 
 float SfxEngine::mix_event(EventLoop& el, const std::array<float, int(EvParam::kCount)>& in, float gain, float pitch,

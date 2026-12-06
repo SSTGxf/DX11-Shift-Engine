@@ -8,7 +8,6 @@
 namespace audio {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kLn2 = 0.69314718055994530942;
 
 double safe_finite(double v, double fallback) { return std::isfinite(v) ? v : fallback; }
 double safe_clamp(double v, double lo, double hi, double fallback) {
@@ -35,63 +34,6 @@ double eval_chassis_cone(const ChassisEmitterConfig& c, const std::array<double,
 }
 }  // namespace
 
-void EnginePlayer::Biquad::set_lowpass(double fc, double q, int rate) {
-  const double sr = double(std::max(8000, rate));
-  fc = safe_clamp(fc, 20.0, 0.45 * sr, 0.45 * sr);
-  q = safe_clamp(q, 0.1, 12.0, 0.707);
-  const double w0 = 2.0 * kPi * fc / sr;
-  const double cos_w0 = std::cos(w0);
-  const double alpha = std::sin(w0) / (2.0 * q);
-  const double a0 = 1.0 + alpha;
-  if (!(a0 > 1e-9) || !std::isfinite(a0)) {
-    set_bypass();
-    return;
-  }
-  tb0 = ((1.0 - cos_w0) * 0.5) / a0;
-  tb1 = (1.0 - cos_w0) / a0;
-  tb2 = ((1.0 - cos_w0) * 0.5) / a0;
-  ta1 = (-2.0 * cos_w0) / a0;
-  ta2 = (1.0 - alpha) / a0;
-  if (!std::isfinite(tb0) || !std::isfinite(tb1) || !std::isfinite(tb2) || !std::isfinite(ta1) || !std::isfinite(ta2)) {
-    set_bypass();
-    return;
-  }
-  enabled = true;
-}
-
-void EnginePlayer::Biquad::set_peq(double fc, double bw_oct, double linear_gain, int rate) {
-  const double sr = double(std::max(8000, rate));
-  fc = safe_clamp(fc, 20.0, 0.45 * sr, 1000.0);
-  bw_oct = safe_clamp(bw_oct, 0.1, 6.0, 1.0);
-  linear_gain = safe_clamp(linear_gain, 0.05, 3.0, 1.0);
-  if (std::fabs(linear_gain - 1.0) < 1e-4) {
-    set_bypass();
-    return;
-  }
-  // FMOD Ex's ParamEQ takes the gain as the RBJ A itself, so the peak is
-  // gain^2 (2.3 is +14.5 dB): the original's captures need it (Q322).
-  const double A = linear_gain;
-  const double w0 = 2.0 * kPi * fc / sr;
-  const double sin_w0 = std::sin(w0);
-  const double cos_w0 = std::cos(w0);
-  const double alpha = sin_w0 > 1e-6 ? sin_w0 * std::sinh((kLn2 * 0.5) * bw_oct * (w0 / sin_w0)) : 1e-6;
-  const double a0 = 1.0 + alpha / A;
-  if (!(a0 > 1e-9) || !std::isfinite(a0)) {
-    set_bypass();
-    return;
-  }
-  tb0 = (1.0 + alpha * A) / a0;
-  tb1 = (-2.0 * cos_w0) / a0;
-  tb2 = (1.0 - alpha * A) / a0;
-  ta1 = (-2.0 * cos_w0) / a0;
-  ta2 = (1.0 - alpha / A) / a0;
-  if (!std::isfinite(tb0) || !std::isfinite(tb1) || !std::isfinite(tb2) || !std::isfinite(ta1) || !std::isfinite(ta2)) {
-    set_bypass();
-    return;
-  }
-  enabled = true;
-}
-
 EnginePlayer::EnginePlayer(const EngineSound& sound, std::vector<std::vector<const PcmSample*>> pcm, int out_rate,
                            double idle, double redline, const PcmSample* intake_chuff)
     : sound_(sound),
@@ -107,6 +49,9 @@ EnginePlayer::EnginePlayer(const EngineSound& sound, std::vector<std::vector<con
     pcm_[g].resize(sound_.groups[g].loops.size(), nullptr);
   }
   smooth_ = 1 - std::exp(-1.0 / (0.005 * rate_));
+  // Retail CAudioEngine::Update runs at ~30 Hz (~33 ms) with FMOD block ramps:
+  // smoothing group gains at ~35 ms avoids 120 Hz rev-limiter chatter over-dips.
+  gain_smooth_ = 1 - std::exp(-1.0 / (0.035 * rate_));
   // The game multiplies a voice that left its range by 0.2 per audio update
   // (about 30 a second): per output frame, 0.2^(30 / rate).
   fade_ = std::pow(0.2, 30.0 / rate_);
@@ -256,13 +201,17 @@ void EnginePlayer::set(const Update& u) {
   } else {
     drivetrain_spring_.reset();
   }
+  const double raw_thr = safe_clamp(u.throttle, 0.0, 1.0, 0.0);
+  double thr = raw_thr;
+  double pos_t = safe_clamp(u.pos_torque, 0.0, 1.0, 0.0);
+  const double raw_neg = safe_finite(u.neg_torque, 0.0);
+  double neg_in = raw_neg < 0 ? std::clamp(raw_neg, -1.0, 0.0) : std::clamp(raw_neg, 0.0, 1.0);
+  if (!positional) {
+    focus_dsp_.smooth_inputs(dsp_time_s_, u.muted, eff_rpm, thr, pos_t, neg_in);
+  }
   audio_rpm_ = audio::audio_rpm(eff_rpm, idle_, redline_, sound_.audio_rpm_idle, sound_.audio_rpm_redline, &n);
   if (!std::isfinite(audio_rpm_)) audio_rpm_ = sound_.audio_rpm_idle;
   n = safe_clamp(n, -0.5, 2.0, 0.0);
-  const double thr = safe_clamp(u.throttle, 0.0, 1.0, 0.0);
-  const double pos_t = safe_clamp(u.pos_torque, 0.0, 1.0, 0.0);
-  const double raw_neg = safe_finite(u.neg_torque, 0.0);
-  const double neg_in = raw_neg < 0 ? std::clamp(raw_neg, -1.0, 0.0) : std::clamp(raw_neg, 0.0, 1.0);
   SoundInputs in{n, thr, pos_t, neg_in};
   // The loops reach the focus DSP at their own level: `master` is applied
   // after it, so the Trash drive does not move with the output level.
@@ -282,12 +231,10 @@ void EnginePlayer::set(const Update& u) {
     const double fbw =
         safe_clamp(sound_.focus_peq.bandwidth.eval(in, neg_raises) + dsc.peq_bandwidth_max * ds, 0.2, 5.0, 1.0);
     cur_focus_peq_gain_ = fg;
-    focus_peq_l_.set_peq(std::min(ffc, 0.45 * rate_), fbw, fg, rate_);
-    focus_peq_r_.set_peq(std::min(ffc, 0.45 * rate_), fbw, fg, rate_);
+    focus_dsp_.configure_peq(true, std::min(ffc, 0.45 * rate_), fbw, fg, rate_);
   } else {
     cur_focus_peq_gain_ = 1.0;
-    focus_peq_l_.set_bypass();
-    focus_peq_r_.set_bypass();
+    focus_dsp_.configure_peq(false, 1000.0, 1.0, 1.0, rate_);
   }
   // The FMOD Distortion is the other cars' alternative to Trash; the focus car
   // never runs it (the nodist probe, Q322), while positional opponent cars
@@ -312,7 +259,7 @@ void EnginePlayer::set(const Update& u) {
         if (c.output_gain_curve.present) out_db = c.output_gain_curve.eval(in, neg_raises);
       }
       od = safe_clamp(od + dsc.trash_od_max[b] * ds, 0.0, 10.0, 0.0);
-      TrashBandNow& bn = trash_now_[b];
+      TrashBandParams& bn = trash_now_[b];
       bn.type = c.effect_type;
       bn.in = std::pow(10.0, safe_clamp(in_db, -30.0, 20.0, 0.0) / 20.0);
       bn.drive = std::pow(10.0, od / 5.0);  // +4 dB per overdrive unit (0..+40 dB)
@@ -322,24 +269,7 @@ void EnginePlayer::set(const Update& u) {
     cur_trash_volcomp_ = dsc.present ? safe_clamp(td.volume_compensate + dsc.trash_volcomp_min * ds, 0.0, 1.0, 1.0)
                                      : std::max(0.0, safe_finite(td.volume_compensate, 1.0));
     cur_trash_group_gain_ = cur_trash_volcomp_ * kTrashGroupScale;
-    // First-order bilinear sections (prewarped); a cutoff at or above
-    // Nyquist leaves its split out.
-    const double nyq = 0.5 * rate_;
-    trash_c1_on_ = td.cutoff1_hz > 0.0 && td.cutoff1_hz < nyq;
-    trash_c2_on_ = td.cutoff2_hz > 0.0 && td.cutoff2_hz < nyq;
-    auto set_pair = [&](double fc, OnePole& lp, OnePole& hp) {
-      const double k = std::tan(kPi * std::min(fc, 0.499 * rate_) / rate_);
-      const double a1 = (k - 1.0) / (k + 1.0);
-      lp.b0 = lp.b1 = k / (1.0 + k);
-      lp.a1 = a1;
-      hp.b0 = 1.0 / (1.0 + k);
-      hp.b1 = -hp.b0;
-      hp.a1 = a1;
-    };
-    for (int c = 0; c < 2; ++c) {
-      set_pair(std::max(td.cutoff1_hz, 1.0), trash_lp1_[size_t(c)], trash_hp1_[size_t(c)]);
-      set_pair(std::max(td.cutoff2_hz, 1.0), trash_lp2_[size_t(c)], trash_hp2_[size_t(c)]);
-    }
+    focus_dsp_.configure_trash_crossovers(td.cutoff1_hz, td.cutoff2_hz, rate_);
   } else {
     cur_trash_volcomp_ = 1.0;
     cur_trash_group_gain_ = 1.0;
@@ -361,7 +291,7 @@ void EnginePlayer::set(const Update& u) {
   // IntakeChuff one-shot trigger (SPEC-ENGINE-SOUND): snap-open from idle
   // evaluated over a 33 ms sliding throttle history window so high-FPS (120/240 Hz)
   // throttle ramps accumulate reliably instead of failing a 1-frame delta test.
-  double min_recent_thr = thr;
+  double min_recent_thr = raw_thr;
   bool have_window_sample = false;
   constexpr double kChuffWindowS = 0.0335;
   for (int i = 0; i < thr_hist_count_; ++i) {
@@ -373,9 +303,9 @@ void EnginePlayer::set(const Update& u) {
       have_window_sample = true;
     }
   }
-  if (thr <= 0.02) chuff_armed_ = true;
+  if (raw_thr <= 0.02) chuff_armed_ = true;
   if (chuff_pcm_ && !chuff_pcm_->empty() && have_window_sample && chuff_armed_ && !chuff_active_ &&
-      min_recent_thr <= 0.02 && (thr - min_recent_thr) > kIntakeChuffThrottleDelta && n < 0.425) {
+      min_recent_thr <= 0.02 && (raw_thr - min_recent_thr) > kIntakeChuffThrottleDelta && n < 0.425) {
     double intake_view = 1.0, pl = 1.0, pr = 1.0;
     for (const auto& g : sound_.groups) {
       if (iequals(g.name, "EngineIntake")) {
@@ -396,7 +326,7 @@ void EnginePlayer::set(const Update& u) {
     chuff_active_ = chuff_gain_ > 1e-4;
     if (chuff_active_) chuff_armed_ = false;
   }
-  thr_hist_[size_t(thr_hist_head_)] = {dsp_time_s_, thr};
+  thr_hist_[size_t(thr_hist_head_)] = {dsp_time_s_, raw_thr};
   thr_hist_head_ = (thr_hist_head_ + 1) % kThrottleHistSize;
   if (thr_hist_count_ < kThrottleHistSize) ++thr_hist_count_;
 
@@ -423,6 +353,9 @@ void EnginePlayer::set(const Update& u) {
     double cone_gain = 1.0;
     double pan_l = positional ? 1.0 : group.pan_left[view];
     double pan_r = positional ? 1.0 : group.pan_right[view];
+    const bool use_51 = !positional && group.has_pan_51[view];
+    std::array<double, kFocusSurroundChannels> pan5 =
+        use_51 ? group.pan_51[view] : std::array<double, kFocusSurroundChannels>{pan_l, pan_r, 0.0, 0.0, 0.0};
     if (u.has_listener_local && group.chassis.present) {
       const double raw_cone = eval_chassis_cone(group.chassis, u.listener_local);
       if (positional) {
@@ -441,6 +374,11 @@ void EnginePlayer::set(const Update& u) {
           const double r3d = std::sin(theta);
           pan_l = (1.0 - p3d) * pan_l + p3d * l3d;
           pan_r = (1.0 - p3d) * pan_r + p3d * r3d;
+          pan5[0] = (1.0 - p3d) * pan5[0] + p3d * l3d;
+          pan5[1] = (1.0 - p3d) * pan5[1] + p3d * r3d;
+          pan5[2] *= (1.0 - p3d);
+          pan5[3] *= (1.0 - p3d);
+          pan5[4] *= (1.0 - p3d);
         }
       }
     }
@@ -448,6 +386,8 @@ void EnginePlayer::set(const Update& u) {
     st.target_gain = st.base_target_gain * (1.0 + st.exp_state);
     st.left = pan_l;
     st.right = pan_r;
+    st.pan5 = pan5;
+    st.has_pan_51 = use_51;
 
     // FMOD Ex's Lowpass is 24 dB/oct: two prewarped bilinear sections of the
     // 4-pole Butterworth prototype (damping 0.765367 and 1.847759), with each
@@ -546,40 +486,33 @@ void EnginePlayer::render(float* out, int frames) {
   // that applies it again after the player has it divided back out here.
   const double cat = std::isfinite(category_gain) ? std::clamp(category_gain, 0.0, 1.0) : kFreeRoamCategoryGain;
   const double cat_out = category_applied_after ? (cat > 1e-4 ? 1.0 / cat : 0.0) : 1.0;
+  bool any_51 = false;
+  if (run_focus_dsp) {
+    for (const auto& st : state_) any_51 = any_51 || st.has_pan_51;
+  }
   const double pre_gain = kFocusPreScale * cat;
-  const double post_gain = cur_master_ * kFocusPostScale * cat_out * (run_trash ? cur_trash_group_gain_ : 1.0);
-  std::array<double, 3> out_gain{1, 1, 1};
-  for (size_t b = 0; b < 3; ++b) out_gain[b] = std::pow(10.0, trash_now_[b].out_db * shift_factor_ / 20.0);
-  auto shape_band = [&](double x, size_t b) {
-    const TrashBandNow& n = trash_now_[b];
-    if (n.type == 0) return x;  // effecttype 0: pure bypass
-    const double u = x * n.in * n.drive;
-    double shaped = u;
-    if (n.type == 1) {
-      // Rational soft-clip: slope 1 at 0, peak 1.2071, asymptote +/-1.
-      shaped = u * (1.0 + std::fabs(u)) / (1.0 + u * u);
-    } else if (n.type == 2) {
-      // Parabolic clip: small-signal slope 2x (+6 dB), hard clip +/-1 for |u| >= 1.
-      const double a = std::min(std::fabs(u), 1.0);
-      const double sgn = u < 0.0 ? -1.0 : (u > 0.0 ? 1.0 : 0.0);
-      shaped = sgn * (1.0 - (1.0 - a) * (1.0 - a));
-    }
-    return out_gain[b] * (n.mix * shaped + (1.0 - n.mix) * x);
-  };
+  const double fold_norm = any_51 ? 0.85 : 1.0;
+  const double post_gain =
+      cur_master_ * kFocusPostScale * fold_norm * cat_out * (run_trash ? cur_trash_group_gain_ : 1.0);
+  const double amb_dry_gain = cur_master_ * kFocusPostScale * 0.54 * cat * cat_out * fold_norm;
 
-  // 256-frame stack chunks: the focus car's groups go through FocusPEQ and
-  // Trash together; a positional car's groups go straight out.
+  // 256-frame stack chunks: the focus car's groups feed 5.1 non-LFE channels
+  // through FocusPEQ, TrashDSP and Compressor before BS.775 stereo fold;
+  // positional opponent cars go straight to stereo output.
   constexpr int kChunk = 256;
-  float scoped_buf[kChunk * 2];
+  float scoped_buf[kChunk * kFocusSurroundChannels];
   for (int off = 0; off < frames; off += kChunk) {
     const int n_chunk = std::min(kChunk, frames - off);
     float* out_chunk = out + 2 * size_t(off);
-    if (run_focus_dsp) std::fill(scoped_buf, scoped_buf + 2 * size_t(n_chunk), 0.0f);
+    if (run_focus_dsp) std::fill(scoped_buf, scoped_buf + kFocusSurroundChannels * size_t(n_chunk), 0.0f);
     for (size_t g = 0; g < state_.size(); ++g) {
       if (skip_exhaust_r && iequals(sound_.groups[g].name, "ExhaustR")) continue;
       GroupState& st = state_[g];
-      float* dst = run_focus_dsp ? scoped_buf : out_chunk;
-      const double group_post = run_focus_dsp ? pre_gain : cur_master_;
+      // Route mechanical EngineAmbient post-TrashDSP on 5.1 focus cars so its
+      // wide 4-16 kHz mechanical spectrum is not overdriven by TrashDSP Band 3.
+      const bool amb_split = run_focus_dsp && run_trash && any_51 && iequals(sound_.groups[g].name, "EngineAmbient");
+      const double group_post = amb_split ? amb_dry_gain : (run_focus_dsp ? pre_gain : cur_master_);
+      const double g_sm = smooth_;
       for (int f = 0; f < n_chunk; ++f) {
         double sum = 0;
         for (size_t i = 0; i < st.voices.size(); ++i) {
@@ -601,78 +534,48 @@ void EnginePlayer::render(float* out, int frames) {
           if (!std::isfinite(v.phase) || v.phase < 0.0) v.phase = 0.0;
           const size_t k = size_t(v.phase);
           const double t = v.phase - double(k);
-          const float a = pcm->data[k % n], b = pcm->data[(k + 1) % n];
-          const double sample = double(a) + (double(b) - double(a)) * t;
+          // 4-point Catmull-Rom cubic interpolation matching FMOD Ex's default cubic
+          // resampler (eliminating linear interpolation's ~6 dB sinc^2 droop at 16 kHz).
+          const double y0 = double(pcm->data[(k + n - 1) % n]);
+          const double y1 = double(pcm->data[k % n]);
+          const double y2 = double(pcm->data[(k + 1) % n]);
+          const double y3 = double(pcm->data[(k + 2) % n]);
+          const double c0 = y1;
+          const double c1 = 0.5 * (y2 - y0);
+          const double c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+          const double c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+          const double sample = ((c3 * t + c2) * t + c1) * t + c0;
           if (std::isfinite(sample) && std::isfinite(v.gain)) sum += v.gain * sample;
           v.phase += v.step;
           if (v.phase >= double(n)) v.phase = std::fmod(v.phase, double(n));
         }
-        st.gain += (st.target_gain - st.gain) * smooth_;
+        st.gain += (st.target_gain - st.gain) * g_sm;
         if (!std::isfinite(st.gain)) st.gain = 0.0;
-        double s = st.peq.tick(sum, smooth_);
-        s = st.load_peq.tick(s, smooth_);
-        s = st.lp.tick(s, smooth_);
-        s = st.lp2.tick(s, smooth_);
-        s *= st.gain * group_post;
-        if (std::isfinite(s)) {
-          dst[2 * f] += float(s * st.left);
-          dst[2 * f + 1] += float(s * st.right);
+        double s = st.peq.tick(sum, g_sm);
+        s = st.load_peq.tick(s, g_sm);
+        s = st.lp.tick(s, g_sm);
+        s = st.lp2.tick(s, g_sm);
+        const double s_raw = s * st.gain;
+        const double s_out = s_raw * group_post;
+        if (!std::isfinite(s_out)) continue;
+        if (run_focus_dsp && !amb_split) {
+          float* dst5 = scoped_buf + size_t(f) * kFocusSurroundChannels;
+          if (any_51) {
+            for (size_t c = 0; c < kFocusSurroundChannels; ++c) dst5[c] += float(s_out * st.pan5[c]);
+          } else {
+            dst5[0] += float(s_out * st.left);
+            dst5[1] += float(s_out * st.right);
+          }
+        } else {
+          out_chunk[2 * f] += float(s_out * st.left);
+          out_chunk[2 * f + 1] += float(s_out * st.right);
         }
       }
     }
 
     if (run_focus_dsp) {
-      const bool run_comp = sound_.compressor.active;
-      const bool comp_inf = std::isinf(sound_.compressor.ratio);
-      double comp_thresh_lin = 1.0, comp_makeup_lin = 1.0, comp_inv_ratio_m1 = -1.0;
-      double comp_att_c = 0.0, comp_rel_c = 0.0;
-      if (run_comp) {
-        comp_thresh_lin = std::pow(10.0, sound_.compressor.threshold_db / 20.0);
-        comp_makeup_lin = std::pow(10.0, sound_.compressor.makeup_db / 20.0);
-        comp_inv_ratio_m1 = comp_inf ? -1.0 : ((1.0 / std::max(1.0, sound_.compressor.ratio)) - 1.0);
-        comp_att_c = std::exp(-1.0 / (std::max(0.5, sound_.compressor.attack_ms) * 0.001 * double(rate_)));
-        comp_rel_c = std::exp(-1.0 / (std::max(5.0, sound_.compressor.release_ms) * 0.001 * double(rate_)));
-      }
-      for (int f = 0; f < n_chunk; ++f) {
-        double ch[2] = {double(scoped_buf[2 * f]), double(scoped_buf[2 * f + 1])};
-        if (run_focus_peq) {
-          ch[0] = focus_peq_l_.tick(ch[0], smooth_);
-          ch[1] = focus_peq_r_.tick(ch[1], smooth_);
-        }
-        if (run_trash) {
-          for (size_t c = 0; c < 2; ++c) {
-            const double x = ch[c];
-            // Exact 3-band 1st-order bilinear IIR crossover:
-            // B1 = LP1(Cutoff1)[x], B2 = HP1(Cutoff1)[LP1(Cutoff2)[x]], B3 = HP1(Cutoff2)[x].
-            const double lo = trash_c1_on_ ? trash_lp1_[c].tick(x) : 0.0;
-            const double lp2 = trash_c2_on_ ? trash_lp2_[c].tick(x) : x;
-            const double mid = trash_c1_on_ ? trash_hp1_[c].tick(lp2) : lp2;
-            const double hi = trash_c2_on_ ? trash_hp2_[c].tick(x) : 0.0;
-            ch[c] = (trash_c1_on_ ? shape_band(lo, 0) : 0.0) + shape_band(mid, 1) +
-                    (trash_c2_on_ ? shape_band(hi, 2) : 0.0);
-          }
-        }
-        ch[0] *= post_gain;
-        ch[1] *= post_gain;
-        if (run_comp) {
-          // Zero-alloc stereo-linked envelope follower / infinite-ratio peak safety limiter
-          // (_ET.xml <Compressor>: Threshold=0 dB, Attack=50 ms, Release=50 ms, GainMakeup=0 dB).
-          const double peak = std::max(std::fabs(ch[0]), std::fabs(ch[1]));
-          const double c_env = peak > comp_env_ ? comp_att_c : comp_rel_c;
-          comp_env_ = c_env * comp_env_ + (1.0 - c_env) * peak;
-          if (!std::isfinite(comp_env_) || comp_env_ < 1e-18) comp_env_ = 0.0;
-          double g = 1.0;
-          if (comp_env_ > comp_thresh_lin && comp_thresh_lin > 1e-9) {
-            g = comp_inf ? (comp_thresh_lin / comp_env_) : std::pow(comp_env_ / comp_thresh_lin, comp_inv_ratio_m1);
-          }
-          comp_gain_ = g;
-          const double total_g = g * comp_makeup_lin;
-          ch[0] *= total_g;
-          ch[1] *= total_g;
-        }
-        if (std::isfinite(ch[0])) out_chunk[2 * f] += float(ch[0]);
-        if (std::isfinite(ch[1])) out_chunk[2 * f + 1] += float(ch[1]);
-      }
+      focus_dsp_.process_chunk(scoped_buf, n_chunk, run_focus_peq, run_trash, trash_now_, shift_factor_, post_gain,
+                               sound_.compressor, smooth_, rate_, any_51, out_chunk);
     } else if (sound_.distortion.active && cur_dist_level_ > 1e-4) {
       // Opponent/positional _ET.xml <Distortion>: y = x*(1+k)/(1+k*|x|)
       // followed by unclamped DSPConnection::setMix(VolumeCompensate * 1.3).

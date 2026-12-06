@@ -15,6 +15,7 @@
 #include <memory>
 #include <vector>
 
+#include "audio/engine_focus_dsp.h"
 #include "audio/engine_sound.h"
 
 namespace audio {
@@ -118,8 +119,9 @@ class EnginePlayer {
   double load_peq_gain(size_t group) const;
   double focus_peq_gain() const { return cur_focus_peq_gain_; }
   double distortion_level() const { return cur_dist_level_; }
-  double compressor_gain() const { return comp_gain_; }
+  double compressor_gain() const { return focus_dsp_.compressor_gain(); }
   double shift_factor() const { return shift_factor_; }
+  double burble_volume() const { return sound_.burble_volume; }
   // The DSPScalar s (DSPMaxScalar x the car descriptor's value, Q322).
   double dsp_scalar() const;
   // The focus engine group's volume after the Trash DSP (1 while it is off).
@@ -155,62 +157,12 @@ class EnginePlayer {
   static constexpr double kFreeRoamCategoryGain = 0.35;
   static constexpr double kFocusPreScale = 0.1 / kFreeRoamCategoryGain;
   static constexpr double kFocusPostScale = 2.24;   // +7 dB
+  // Loudness-preserving BS.775 stereo fold scale when FocusPEQ/TrashDSP run on true 5.1
+  // non-LFE channels (compensates coherent FL/FR + 0.707*C + 0.707*RL/RR downmix sum).
+  static constexpr double kFocus51FoldScale = 0.74;
   bool intake_chuff_active() const { return chuff_active_; }
 
  private:
-  struct Biquad {
-    bool enabled = false;
-    bool primed = false;
-    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
-    double tb0 = 1, tb1 = 0, tb2 = 0, ta1 = 0, ta2 = 0;
-    double z1 = 0, z2 = 0;
-    void set_lowpass(double fc, double q, int rate);
-    void set_peq(double fc, double bw_oct, double linear_gain, int rate);
-    void set_bypass() {
-      enabled = false;
-      primed = false;
-      b0 = tb0 = 1.0;
-      b1 = b2 = a1 = a2 = 0.0;
-      tb1 = tb2 = ta1 = ta2 = 0.0;
-      z1 = z2 = 0.0;
-    }
-    double tick(double x, double smooth) {
-      if (!std::isfinite(x)) x = 0.0;
-      if (!enabled) {
-        z1 = 0.0;
-        z2 = 0.0;
-        primed = false;
-        return x;
-      }
-      if (!primed) {
-        b0 = tb0;
-        b1 = tb1;
-        b2 = tb2;
-        a1 = ta1;
-        a2 = ta2;
-        primed = true;
-      } else {
-        // Convex pole interpolation inside the Schur-Cohn stability triangle:
-        // guaranteed stable and click-free across abrupt RPM/throttle jumps.
-        b0 += (tb0 - b0) * smooth;
-        b1 += (tb1 - b1) * smooth;
-        b2 += (tb2 - b2) * smooth;
-        a1 += (ta1 - a1) * smooth;
-        a2 += (ta2 - a2) * smooth;
-      }
-      const double y = b0 * x + z1;
-      z1 = b1 * x - a1 * y + z2;
-      z2 = b2 * x - a2 * y;
-      if (!std::isfinite(y) || !std::isfinite(z1) || !std::isfinite(z2) || std::fabs(y) > 1e4) {
-        z1 = 0.0;
-        z2 = 0.0;
-        return 0.0;
-      }
-      if (std::fabs(z1) < 1e-18) z1 = 0.0;
-      if (std::fabs(z2) < 1e-18) z2 = 0.0;
-      return y;
-    }
-  };
   struct Voice {
     bool active = false;
     double phase = 0, gain = 0, step = 0;
@@ -221,7 +173,9 @@ class EnginePlayer {
     double gain = 0, target_gain = 0;
     double base_target_gain = 0;
     double left = 1, right = 1;
-    Biquad lp, lp2, peq, load_peq;
+    std::array<double, kFocusSurroundChannels> pan5{1.0, 1.0, 0.0, 0.0, 0.0};
+    bool has_pan_51 = false;
+    FocusBiquad lp, lp2, peq, load_peq;
     double cur_lp_cutoff = 20000.0;
     double cur_peq_gain = 1.0, cur_load_peq_gain = 1.0;
     // Expander state (ms).
@@ -238,7 +192,7 @@ class EnginePlayer {
   int rate_;
   double idle_, redline_;
   double audio_rpm_ = 0;
-  double smooth_, fade_;
+  double smooth_, gain_smooth_, fade_;
 
   // IntakeChuff one-shot state (33 ms sliding throttle history window).
   const PcmSample* chuff_pcm_ = nullptr;
@@ -265,34 +219,14 @@ class EnginePlayer {
   double shift_elapsed_s_ = 0.0;
   double shift_dur_s_ = 0.0;
 
-  // Focus _ET.xml DSP state (FocusPEQ, Distortion, 3-band TrashDSP).
-  Biquad focus_peq_l_, focus_peq_r_;
+  // Focus _ET.xml DSP state (5.1 FocusPEQ, TrashDSP, safety Compressor) + opponent Distortion.
+  EngineFocusDsp focus_dsp_{};
   double cur_focus_peq_gain_ = 1.0;
   double cur_dist_level_ = 0.0;
-  // Trash: the bands' values for this update, and per channel the states of the
-  // first-order sections LP(c1), HP(c1) then LP(c2), and HP(c2).
-  struct TrashBandNow {
-    int type = 0;
-    double in = 1, drive = 1, mix = 0, out_db = 0;
-  };
-  std::array<TrashBandNow, 3> trash_now_{};
+  std::array<TrashBandParams, 3> trash_now_{};
   double cur_trash_volcomp_ = 1.0;
   double cur_trash_group_gain_ = 1.0;
-  struct OnePole {
-    double b0 = 1, b1 = 0, a1 = 0, x1 = 0, y1 = 0;
-    double tick(double x) {
-      const double y = b0 * x + b1 * x1 - a1 * y1;
-      x1 = x;
-      y1 = std::isfinite(y) ? y : 0.0;
-      if (std::fabs(y1) < 1e-20) y1 = 0.0;
-      return y1;
-    }
-  };
-  std::array<OnePole, 2> trash_lp1_{}, trash_hp1_{}, trash_lp2_{}, trash_hp2_{};
-  bool trash_c1_on_ = true, trash_c2_on_ = true;
   double cur_master_ = 1.0;
-  double comp_env_ = 0.0;
-  double comp_gain_ = 1.0;
   DrivetrainSpring drivetrain_spring_{};
 
   // Optional pinned owner (e.g. BakedSound) released on main thread after audio-thread retirement.

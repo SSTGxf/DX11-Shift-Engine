@@ -567,11 +567,17 @@ void read_model_tuning(const XmlNode& model, EngineSound& out) {
         // Confirmed FMOD Ex 5.1 -> stereo matrix (SPEC-ENGINE-SOUND):
         // L = FL + 0.707*C + 0.707*RL, R = FR + 0.707*C + 0.707*RR (LFE omitted).
         if (const XmlNode* pan = view->child("SurroundPan" + g.name)) {
-          const double c = pan->number("Center");
-          const double l = pan->number("Left") + 0.70710678 * c + 0.70710678 * pan->number("LeftRear");
-          const double r = pan->number("Right") + 0.70710678 * c + 0.70710678 * pan->number("RightRear");
+          const double fl = std::clamp(pan->number("Left"), 0.0, 2.0);
+          const double fr = std::clamp(pan->number("Right"), 0.0, 2.0);
+          const double c = std::clamp(pan->number("Center"), 0.0, 2.0);
+          const double rl = std::clamp(pan->number("LeftRear"), 0.0, 2.0);
+          const double rr = std::clamp(pan->number("RightRear"), 0.0, 2.0);
+          const double l = fl + 0.70710678 * c + 0.70710678 * rl;
+          const double r = fr + 0.70710678 * c + 0.70710678 * rr;
           g.pan_left[size_t(v)] = std::clamp(l, 0.0, 2.0);
           g.pan_right[size_t(v)] = std::clamp(r, 0.0, 2.0);
+          g.pan_51[size_t(v)] = {fl, fr, c, rl, rr};
+          g.has_pan_51[size_t(v)] = (fl + fr + c + rl + rr) > 1e-6;
           if (pan->has("Pan3d")) {
             g.pan_3d[size_t(v)] = std::clamp(pan->number("Pan3d", 0.0), 0.0, 1.0);
           }

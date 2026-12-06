@@ -3,6 +3,7 @@ add_library(shift_audio STATIC
   src/engine_sound.cpp
   src/fsb4.cpp
   src/sources.cpp
+  src/engine_focus_dsp.cpp
   src/engine_player.cpp
   src/bake.cpp
   src/radio.cpp

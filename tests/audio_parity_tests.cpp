@@ -421,25 +421,28 @@ void test_focus_top_rolloff_and_downshift_boost() {
   grp.loops = {{0, 500, 3000, 9000, 1.0, 1.0, 1.0, 1.0, 0, 0}};
   es.groups.push_back(grp);
 
-  auto measure_db = [&](double hz) {
+  auto measure_db = [&](double hz, double rpm = 3000.0) {
     audio::PcmSample tone = make_tone(hz, 4800, 48000, 0.5f);
     audio::EnginePlayer ep(es, {{&tone}}, 48000, 800.0, 7000.0);
     std::vector<float> buf(4800 * 2, 0.0f);
     for (int b = 0; b < 3; ++b) {
-      ep.set({3000.0, 1.0, 1.0, 0.0, audio::View::kFollow});
+      ep.set({rpm, 1.0, 1.0, 0.0, audio::View::kFollow});
       ep.render(buf.data(), 4800);
     }
     return 20.0 * std::log10(std::max(1e-12, rms(buf)));
   };
   const double db_1k = measure_db(1000.0);
   const double db_16k = measure_db(16000.0);
-  std::printf("focus top-end response: 1 kHz %.2f dB, 16 kHz %.2f dB (delta %.2f dB)\n", db_1k, db_16k, db_16k - db_1k);
-  CHECK(std::fabs(db_16k - db_1k) < 0.5);
+  const double db_14k_frac = measure_db(12000.0, 3500.0);  // fractional Catmull-Rom cubic step (14 kHz)
+  std::printf("focus top-end response: 1 kHz %.2f dB, 16 kHz %.2f dB, 14 kHz frac %.2f dB\n", db_1k, db_16k,
+              db_14k_frac);
+  CHECK(std::fabs(db_16k - db_1k) < 0.5 && (db_14k_frac - db_1k) > -1.5);
 
   audio::XmlNode cmt;
   CHECK(audio::parse_xml(
       R"(<Car><Chassis><ExhaustL><OriginPosition x="0.54" y="-0.2" z="-2.04"/><OriginOrientation i="0" j="0" k="-1"/>)"
       R"(<Cone innerAngle="75" outerAngle="210" outerVolume="0.85"/></ExhaustL></Chassis><Listener><Basic><Follow>)"
+      R"(<SurroundPanExhaustL Left="0.6" Right="0.4" Center="0.5" LeftRear="0.3" RightRear="0.2"/>)"
       R"(<OtherVolumes TireVolume="0.6" CarWindVolume="0.69" AmbientVolume="0.6"/></Follow></Basic></Listener></Car>)",
       cmt, nullptr));
   audio::read_model_tuning(cmt, es);
@@ -447,6 +450,25 @@ void test_focus_top_rolloff_and_downshift_boost() {
   CHECK(std::fabs(es.other_volumes[size_t(audio::View::kFollow)].reflections - 0.60) < 1e-4);
   CHECK(es.groups[0].chassis.present && std::fabs(es.groups[0].chassis.pos[0] - 0.54) < 1e-4 &&
         std::fabs(es.groups[0].chassis.orientation[2] - (-1.0)) < 1e-4);
+  CHECK(es.groups[0].has_pan_51[size_t(audio::View::kFollow)] &&
+        std::fabs(es.groups[0].pan_51[size_t(audio::View::kFollow)][0] - 0.6) < 1e-4 &&
+        std::fabs(es.groups[0].pan_51[size_t(audio::View::kFollow)][2] - 0.5) < 1e-4);
+
+  // Shift fuel-cut reconciliation & causal asymmetric focus input smoothing.
+  double cut_thr = 0.75, cut_pos = 0.80, cut_neg = 0.0;
+  audio::reconcile_shift_fuel_cut(cut_thr, cut_pos, cut_neg, true, 0.0f);
+  CHECK(cut_thr < 1e-4 && cut_pos < 1e-4 && cut_neg >= 0.40);
+  double keep_thr = 0.75, keep_pos = 0.80, keep_neg = 0.0;
+  audio::reconcile_shift_fuel_cut(keep_thr, keep_pos, keep_neg, false, 0.0f);
+  CHECK(std::fabs(keep_thr - 0.75) < 1e-6 && std::fabs(keep_pos - 0.80) < 1e-6);
+  audio::EngineFocusDsp fdsp;
+  double sm_rpm = 4000.0, sm_thr = 0.0, sm_pos = 0.0, sm_neg = 0.0;
+  fdsp.smooth_inputs(0.0, false, sm_rpm, sm_thr, sm_pos, sm_neg);
+  sm_rpm = 4500.0;
+  sm_thr = 1.0;
+  sm_pos = 1.0;
+  fdsp.smooth_inputs(0.016, false, sm_rpm, sm_thr, sm_pos, sm_neg);
+  CHECK(std::fabs(sm_rpm - 4500.0) < 1e-9 && sm_thr > 0.05 && sm_thr < 0.85 && sm_pos > 0.05 && sm_pos < 0.85);
 
   audio::PcmSample tone = make_tone(200.0, 4800, 48000, 0.5f);
   audio::EnginePlayer ep(es, {{&tone}}, 48000, 800.0, 7000.0);
@@ -469,12 +491,7 @@ void test_focus_top_rolloff_and_downshift_boost() {
   CHECK(ep.shift_factor() < 0.75);  // boost_down_pct = 0.5
 }
 
-// WP-5 audio parity:
-// 1. P1-16 CarBusEq: FMOD Ex ParamEQ A = gain_ gives -20.9 dB at Gain=0.30 and -40.0 dB at Gain=0.10.
-// 2. P1-16 IMPACT_LFE: chase camera > 5 m behind focus car still fires focus-car LFE, while distant
-//    and AIOnlyCollision hits suppress LFE and attenuate 3D impact by -10 dB.
-// 3. P2-6 EnginePlayer: non-focus positional cars apply Lowpass distance cutoff cap
-//    min(curve_cutoff, max(min_cutoff, dist_cutoff)) without affecting focus cars.
+// WP-5: CarBusEq ParamEQ A=gain_, IMPACT_LFE chase-cam & AIOnlyCollision, positional Lowpass distance cap.
 void test_wp5_audio_parity() {
   // 1. CarBusEq exact FMOD Ex ParamEQ attenuation (-20.9 dB @ 0.30, -40.0 dB @ 0.10).
   {
@@ -1404,21 +1421,17 @@ void corpus_ambience_events(const std::filesystem::path& game) {
     return (xx > 0 && yy > 0) ? xy / std::sqrt(xx * yy) : 1.0;
   };
 
-  // The region bed alone: CarSpeed's curve (1 to 5 mph, 0 by 35 mph).
+  // Region bed: CarSpeed curve (1..5 mph -> 0 by 35 mph).
   audio::AmbienceParams fast = p0;
   fast.car_speed_mph = fast.speed = 60.0f;
   const double bed_still = energy(quiet, p0, nullptr), bed_fast = energy(quiet, fast, nullptr);
   std::printf("  region bed (Default_Quad_Plain): %.4f at 0 mph, %.6f at 60 mph\n", bed_still, bed_fast);
   CHECK(bed_still > 1e-3 && bed_fast < 0.01 * bed_still);
-
-  // The emitters at 40 mph, where the quad bed is out (0 by 35 mph) and the
-  // emitters' own CarSpeed curves are not (crickets 0.5, race crowd 0.75).
+  // Emitters at 40 mph (quad bed out, emitters' CarSpeed curves still active).
   audio::AmbienceParams noon = p0;
   noon.car_speed_mph = noon.speed = 40.0f;
   CHECK(energy(quiet, noon, nullptr) < 0.01 * bed_still);
-
-  // Time of day on a placed Default_Crickets_Bed (1,783 on the map):
-  // Crickets_Day at noon, Crickets_Night at 23:00.
+  // Default_Crickets_Bed: Crickets_Day at noon, Crickets_Night at 23:00.
   const auto crickets = emitter("Default_Crickets_Bed", 10.0f);
   audio::AmbienceParams night = noon;
   noon.current_time_s = 12.0f * 3600.0f;
@@ -1435,27 +1448,21 @@ void corpus_ambience_events(const std::filesystem::path& game) {
   CHECK(e_noon > 1e-3 && e_night > 1e-3 && std::fabs(c_tod) < 0.9);
   CHECK(e_pre < 0.05 * e_noon);
   CHECK(e_far < 0.05 * e_noon);
-
-  // Race state on a placed Default_Race_Crowd_Amb_A (InRace window 0.4..1).
+  // Race state on Default_Race_Crowd_Amb_A (InRace window 0.4..1).
   const auto crowd = emitter("Default_Race_Crowd_Amb_A", 5.0f);
   audio::AmbienceParams racing = noon;
   racing.in_race = 1.0f;
   const double c_free = energy(crowd, noon, nullptr), c_race = energy(crowd, racing, nullptr);
   std::printf("  race crowd at 5 m: free roam %.5f, in race %.4f\n", c_free, c_race);
   CHECK(c_race > 1e-3 && c_free < 0.05 * c_race);
-
-  // Default_Crowd_Grandstand (620 placed): InRace gates it, PreRaceAmbience
-  // ducks it to 0.063.
+  // Default_Crowd_Grandstand: InRace gates it, PreRaceAmbience ducks it to 0.063.
   const auto stand = emitter("Default_Crowd_Grandstand", 5.0f);
   audio::AmbienceParams racing_pre = racing;
   racing_pre.pre_race_ambience = 1.0f;
   const double g_race = energy(stand, racing, nullptr), g_pre = energy(stand, racing_pre, nullptr);
   std::printf("  grandstand at 5 m in race: %.4f, PreRaceAmbience 1 %.5f\n", g_race, g_pre);
   CHECK(g_race > 1e-3 && g_pre < 0.05 * g_race);
-
-  // The path the game takes: the placements, the pool
-  // WorldAcousticsData::evaluate draws from them on each event's own reach,
-  // and the player rendering that sample.
+  // Placement census & WorldAcousticsData::evaluate pool checks.
   std::map<std::string, std::array<int, 3>> census;  // placements, resolved, playable
   int n_place = 0, n_resolved = 0, n_playable = 0;
   for (const auto& em : world.emitters()) {
@@ -1495,17 +1502,14 @@ void corpus_ambience_events(const std::filesystem::path& game) {
   std::printf("  10 m from a Default_Crickets_Bed: in the pool at %d of %d placements\n", pooled, tried);
   CHECK(tried > 0 && pooled * 10 >= tried * 9);
 
-  // That sample through the player: the crickets at 23:00 over the region
-  // bed (40 mph, where the quad bed is out).
+  // Evaluate 23:00 crickets over region bed at 40 mph.
   const auto& c0 = *beds[0];
   const auto at_bed = audio::RtAcousticsSample::from_sample(world.evaluate(c0.pos1[0] + 10.0f, c0.pos1[1], c0.pos1[2]));
   const double w_night = energy(at_bed, night, nullptr);
   std::printf("  evaluated sample at a crickets bed, 23:00: %.4f (no emitter %.6f)\n", w_night,
               energy(quiet, night, nullptr));
   CHECK(w_night > 1e-3);
-
-  // The festival: its ribbon placements (stage music, stage crowd) and the
-  // tiles' festival events, at the stage, through the same path.
+  // Festival ribbon placements & tile events at stage.
   const audio::AmbientEmitter3D* stage = nullptr;
   int fest = 0, fest_resolved = 0;
   for (const auto& em : world.emitters()) {
@@ -1551,11 +1555,7 @@ void corpus_ambience_events(const std::filesystem::path& game) {
   CHECK(worst < 0.25);
 }
 
-// FE-01: the title's music. ui4audio.xml's SplashScreen plays
-// UIInGame/UI/FrontEnd/FE_Ambience (looping), a music-category event of one
-// sound, PressStart_Music.wav in UIInGame_Streams (sub-sound 22, 338.353 s).
-// The engine's title bed (AudioEngine::UiMusicMode::kTitle) is the first
-// sub-sound named like "pressstart_music": that one.
+// FE-01: FE_Ambience maps to PressStart_Music.wav (sub-sound 22 in UIInGame_Streams).
 void corpus_title_music(const std::filesystem::path& game) {
   const auto dir = game / "media" / "audio" / "UI" / "UIInGame";
   audio::FevProject proj;
@@ -1598,15 +1598,15 @@ void corpus_title_music(const std::filesystem::path& game) {
     for (char& c : nm) c = char(std::tolower(static_cast<unsigned char>(c)));
     if (nm.find("pressstart_music") != std::string::npos) first = int(i);
   }
-  std::printf("  title music: FE_Ambience -> %s, sub-sound %u; the engine's sample %d\n", sd.name.c_str(),
-              en.subsound_index, first);
+  std::printf("  title music: FE_Ambience -> %s, sub-sound %u; engine sample %d\n", sd.name.c_str(), en.subsound_index,
+              first);
   CHECK(first == int(en.subsound_index));
 }
 
 int run_corpus() {
   const char* game = std::getenv("SHIFT_GAME_ROOT");
   if (!game || !*game || !std::filesystem::exists(game)) {
-    std::printf("audio parity corpus: skipped (no SHIFT_GAME_ROOT)\n");
+    std::printf("audio parity corpus: skipped\n");
     return 77;
   }
   const std::filesystem::path root(game);
@@ -1619,13 +1619,11 @@ int run_corpus() {
   corpus_ambience_events(root);
   return failures;
 }
-
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps what was printed
-  const bool corpus = argc > 1 && std::strcmp(argv[1], "--corpus") == 0;
-  const int rc = corpus ? run_corpus() : run_unit();
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  const int rc = (argc > 1 && std::strcmp(argv[1], "--corpus") == 0) ? run_corpus() : run_unit();
   if (rc == 77) return 77;
   if (failures) {
     std::printf("audio_parity_tests: %d failure(s)\n", failures);
