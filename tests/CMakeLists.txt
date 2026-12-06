@@ -560,6 +560,17 @@ if(SHIFT_BUILD_LAUNCHER)
   add_executable(launcher_tests launcher_tests.cpp)
   target_link_libraries(launcher_tests PRIVATE shift_launcher_core)
   add_test(NAME launcher_tests COMMAND launcher_tests)
+
+  add_executable(launcher_game_context_tests launcher_game_context_tests.cpp
+    ../apps/launcher/launcher_state_sync.cpp)
+  target_include_directories(launcher_game_context_tests PRIVATE ../apps/carview)
+  target_link_libraries(launcher_game_context_tests PRIVATE shift_launcher_core)
+  if(MSVC)
+    target_compile_options(launcher_game_context_tests PRIVATE /W4)
+  else()
+    target_compile_options(launcher_game_context_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME launcher_game_context_tests COMMAND launcher_game_context_tests)
 endif()
 
 add_executable(rhi_tests rhi_tests.cpp)

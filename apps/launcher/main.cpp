@@ -41,6 +41,8 @@
 #include "launcher_brand_icon.h"
 #include "launcher_core.h"
 #include "launcher_font.h"
+#include "launcher_game_context.h"
+#include "launcher_state_sync.h"
 #include "launcher_ui.h"
 #include "renderer.h"
 #include "ui.h"
@@ -182,6 +184,8 @@ enum class DialogKind {
   kBrowseFolder,
   kScanLibrary,
   kBrowseStateRoot,
+  kBrowseCompanionFile,
+  kBrowseCompanionFolder,
   kBrowseSaveFile,
   kBrowseSaveFolder,
   kBrowsePinyonFolder,
@@ -380,6 +384,20 @@ void SDLCALL on_file_dialog_complete(void* userdata, const char* const* filelist
   ctx->queue->items.push_back(std::move(res));
 }
 
+DialogContext* alloc_dialog_ctx(DialogQueue* queue, DialogKind kind) {
+  return std::make_unique<DialogContext>(DialogContext{queue, kind}).release();
+}
+
+void open_file_picker(DialogQueue& q, DialogKind k, SDL_Window* win, const SDL_DialogFileFilter* filters, int nfilters,
+                      const char* def_loc = nullptr, bool many = false) {
+  SDL_ShowOpenFileDialog(on_file_dialog_complete, alloc_dialog_ctx(&q, k), win, filters, nfilters, def_loc, many);
+}
+
+void open_folder_picker(DialogQueue& q, DialogKind k, SDL_Window* win, const char* def_loc = nullptr,
+                        bool many = false) {
+  SDL_ShowOpenFolderDialog(on_file_dialog_complete, alloc_dialog_ctx(&q, k), win, def_loc, many);
+}
+
 void load_synced_settings(launcher::LauncherUiState& st) {
   st.wheel_cfg = launcher::load_wheel_settings(st.paths.settings_file);
   st.selected_resolution = launcher::load_resolution_setting(st.paths.settings_file);
@@ -451,6 +469,7 @@ void refresh_all(launcher::LauncherUiState& st, const std::vector<std::filesyste
     }
   }
   st.game_library.refresh_profile_import_statuses(st.paths, st.save_profiles);
+  launcher::sync_ui_state_for_active_game(st);
   const auto ips = launcher::discover_local_lan_ips();
   if (!ips.empty()) st.sync_lan_ip = ips.front();
   st.sync_manifest = launcher::build_wifi_sync_manifest(
@@ -688,15 +707,13 @@ int main(int argc, char** argv) {
     state.banner_notice = rep.summary;
   }
   if (!game_root_override.empty()) {
-    state.disc_path_input = game_root_override.string();
-    const auto extract_dir =
-        launcher::resolve_iso_extract_dir(state.paths, state.paths.play_dir, state.paths.state_dir);
-    state.disc_check = launcher::verify_disc_folder(game_root_override, extract_dir);
-    if (!state.game_library.configure_source("", game_root_override).empty() && !demo_mode &&
-        !state.paths.data_root.empty()) {
-      (void)state.game_library.save(state.paths.data_root / "games_library.ini");
+    std::error_code goc;
+    const std::string arg_str = game_root_override.string();
+    if (!std::filesystem::exists(game_root_override, goc) && state.game_library.select_game(arg_str)) {
+      launcher::sync_ui_state_for_active_game(state);
+    } else {
+      launcher::handle_disc_source_selected(state, game_root_override, false);
     }
-    state.banner_notice = state.disc_check.summary;
   }
 
   // Initialize native system TrueType fonts first; fall back to FH1 Fonts.zip if unavailable.
@@ -899,6 +916,7 @@ int main(int argc, char** argv) {
     if (state.active_tab == launcher::LauncherTab::kSetup) {
       if (state.focused_id == "setup:path") return &state.disc_path_input;
       if (state.focused_id == "setup:state_path") return &state.state_path_input;
+      if (state.focused_id == "setup:companion_path") return &state.companion_path_input;
       if (state.focused_id == "setup:save_path") return &state.save_import_path;
     } else if (state.active_tab == launcher::LauncherTab::kSaves) {
       if (state.focused_id == "saves:new_tag") return &state.new_profile_gamertag;
@@ -920,72 +938,16 @@ int main(int argc, char** argv) {
   };
 
   auto apply_disc_source = [&](const std::filesystem::path& p) {
-    state.disc_path_input = clean_pasted_path(p.string());
-    const auto extract_dir =
-        launcher::resolve_iso_extract_dir(state.paths, state.paths.play_dir, state.paths.state_dir);
-    state.disc_check = launcher::verify_disc_folder(state.disc_path_input, extract_dir);
-    const std::string matched = state.game_library.configure_source("", state.disc_path_input);
-    if (!matched.empty()) {
-      state.game_library.select_game(matched);
-      if (!state.paths.data_root.empty()) {
-        (void)state.game_library.save(state.paths.data_root / "games_library.ini");
-      }
-      if (const auto* ge = state.game_library.find(matched); ge && !ge->detected_summary.empty()) {
-        state.banner_notice = ge->detected_summary;
-      } else {
-        state.banner_notice = state.disc_check.summary;
-      }
-    } else {
-      state.banner_notice = state.disc_check.summary;
-    }
-    state.active_tab = launcher::LauncherTab::kSetup;
+    launcher::handle_disc_source_selected(state, p, /*switch_to_setup=*/true);
   };
 
   auto apply_state_root = [&](const std::filesystem::path& p, bool switch_to_setup = true) {
-    const std::string cleaned = clean_pasted_path(p.string());
-    const std::filesystem::path default_state =
-        state.paths.data_root.empty() ? std::filesystem::path{} : (state.paths.data_root / "state");
-    if (!cleaned.empty()) {
-      const std::filesystem::path chosen(cleaned);
-      const bool is_default = (!default_state.empty() && chosen == default_state);
-      state.state_path_input = cleaned;
-      state.paths.state_dir = chosen;
-      launcher::save_state_root_setting(state.paths.settings_file,
-                                        is_default ? std::filesystem::path{} : state.paths.state_dir);
-      record_sync_mtimes();
-      if (!state.play_cfg.game_root.empty()) {
-        launcher::write_play_config(state.paths.play_dir, state.play_cfg.game_root, state.paths.state_dir);
-        state.play_cfg.state_root = state.paths.state_dir;
-      }
-      state.content_status = launcher::scan_content_packages(state.paths.state_dir, state.paths.mods_dir, state.paths.play_dir);
-      state.banner_notice = "State folder set to " + state.paths.state_dir.string();
-    } else {
-      state.paths.state_dir = default_state;
-      state.state_path_input = state.paths.state_dir.string();
-      launcher::save_state_root_setting(state.paths.settings_file, {});
-      record_sync_mtimes();
-      if (!state.play_cfg.game_root.empty()) {
-        launcher::write_play_config(state.paths.play_dir, state.play_cfg.game_root, {});
-        state.play_cfg.state_root.clear();
-      }
-      state.content_status = launcher::scan_content_packages(state.paths.state_dir, state.paths.mods_dir, state.paths.play_dir);
-      state.banner_notice = state.paths.state_dir.empty()
-                                ? "State folder cleared (will use default)."
-                                : ("State folder reset to default: " + state.paths.state_dir.string());
-    }
-    if (!state.disc_path_input.empty()) {
-      const auto extract_dir =
-          launcher::resolve_iso_extract_dir(state.paths, state.paths.play_dir, state.paths.state_dir);
-      state.disc_check = launcher::verify_disc_folder(state.disc_path_input, extract_dir);
-    }
-    if (switch_to_setup) state.active_tab = launcher::LauncherTab::kSetup;
+    launcher::handle_state_root_selected(state, p, switch_to_setup);
+    record_sync_mtimes();
   };
 
-  auto commit_state_path_if_dirty = [&]() {
-    const std::string cleaned = clean_pasted_path(state.state_path_input);
-    if (cleaned != state.paths.state_dir.string()) {
-      apply_state_root(cleaned, /*switch_to_setup=*/false);
-    }
+  auto apply_companion_path = [&](const std::filesystem::path& p) {
+    launcher::handle_companion_path_selected(state, p, /*switch_to_setup=*/true);
   };
 
   auto apply_save_import_path = [&](const std::filesystem::path& p) {
@@ -1071,6 +1033,7 @@ int main(int argc, char** argv) {
     } else if (id.rfind("game_career:", 0) == 0) {
       const std::string gid = id.substr(12);
       if (state.game_library.select_game(gid)) {
+        launcher::sync_ui_state_for_active_game(state);
         if (!state.paths.data_root.empty()) {
           (void)state.game_library.save(state.paths.data_root / "games_library.ini");
         }
@@ -1079,6 +1042,7 @@ int main(int argc, char** argv) {
     } else if (id.rfind("game_race:", 0) == 0) {
       const std::string gid = id.substr(10);
       if (state.game_library.select_game(gid)) {
+        launcher::sync_ui_state_for_active_game(state);
         if (!state.paths.data_root.empty()) {
           (void)state.game_library.save(state.paths.data_root / "games_library.ini");
         }
@@ -1087,8 +1051,8 @@ int main(int argc, char** argv) {
     } else if (id.rfind("game:", 0) == 0) {
       const std::string gid = id.substr(5);
       if (state.game_library.select_game(gid)) {
+        launcher::sync_ui_state_for_active_game(state);
         if (const auto* ge = state.game_library.active_entry()) {
-          if (!ge->default_car.empty()) state.launch_car = ge->default_car;
           state.banner_notice = "Active game: " + ge->display_name + " (" + ge->world_mode_label + ").";
         }
         if (!state.paths.data_root.empty()) {
@@ -1096,8 +1060,7 @@ int main(int argc, char** argv) {
         }
       }
     } else if (id == "act:scan_library") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kScanLibrary};
-      SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, nullptr, false);
+      open_folder_picker(dialog_queue, DialogKind::kScanLibrary, window);
     } else if (id.rfind("vsync:", 0) == 0) {
       state.selected_vsync = std::clamp(std::atoi(id.c_str() + 6), 0, launcher::kVsyncChoiceCount - 1);
       const auto& vc = launcher::kVsyncChoices[state.selected_vsync];
@@ -1312,11 +1275,9 @@ int main(int argc, char** argv) {
       state.saves_status = "Found " + std::to_string(state.pinyon_sources.size()) + " PinyonShift save source(s).";
       state.banner_notice = state.saves_status;
     } else if (id == "saves:browse_folder") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowsePinyonFolder};
-      SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, nullptr, false);
+      open_folder_picker(dialog_queue, DialogKind::kBrowsePinyonFolder, window);
     } else if (id == "saves:browse_zip") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowsePinyonZip};
-      SDL_ShowOpenFileDialog(on_file_dialog_complete, ctx, window, kModZipFilters, 2, nullptr, false);
+      open_file_picker(dialog_queue, DialogKind::kBrowsePinyonZip, window, kModZipFilters, 2);
     } else if (id == "saves:import_sel" || id == "saves:import_new") {
       state.pending_delete_profile.clear();
       if (state.selected_pinyon_source < 0 || size_t(state.selected_pinyon_source) >= state.pinyon_sources.size()) {
@@ -1347,16 +1308,14 @@ int main(int argc, char** argv) {
           state.banner_notice = state.saves_status;
         }
       }
-    } else if (id == "setup:path" || id == "setup:state_path" || id == "setup:save_path") {
+    } else if (id == "setup:path" || id == "setup:state_path" || id == "setup:companion_path" ||
+               id == "setup:save_path") {
       state.focused_id = id;
     } else if (id == "setup:browse_iso") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowseIso};
-      SDL_ShowOpenFileDialog(on_file_dialog_complete, ctx, window, kIsoFilters, 2, nullptr, false);
+      open_file_picker(dialog_queue, DialogKind::kBrowseIso, window, kIsoFilters, 2);
     } else if (id == "setup:browse_folder") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowseFolder};
-      SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, nullptr, false);
+      open_folder_picker(dialog_queue, DialogKind::kBrowseFolder, window);
     } else if (id == "setup:browse_state") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowseStateRoot};
 #ifdef _WIN32
       // SDL3's Win32 SHBrowseForFolderW passes default_location as UTF-8 char* to
       // SendMessageW(BFFM_SETSELECTIONW); pass nullptr so the picker opens cleanly.
@@ -1368,22 +1327,19 @@ int main(int argc, char** argv) {
               ? state.state_path_input.c_str()
               : nullptr;
 #endif
-      SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, def_loc, false);
+      open_folder_picker(dialog_queue, DialogKind::kBrowseStateRoot, window, def_loc);
+    } else if (id == "setup:browse_companion_file") {
+      open_file_picker(dialog_queue, DialogKind::kBrowseCompanionFile, window, kIsoFilters, 2);
+    } else if (id == "setup:browse_companion_folder") {
+      open_folder_picker(dialog_queue, DialogKind::kBrowseCompanionFolder, window);
     } else if (id == "setup:browse_save_file") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowseSaveFile};
       const char* def_loc = state.save_import_path.empty() ? nullptr : state.save_import_path.c_str();
-      SDL_ShowOpenFileDialog(on_file_dialog_complete, ctx, window, kSaveFilters, 2, def_loc, false);
+      open_file_picker(dialog_queue, DialogKind::kBrowseSaveFile, window, kSaveFilters, 2, def_loc);
     } else if (id == "setup:browse_save_folder") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowseSaveFolder};
       const char* def_loc = state.save_import_path.empty() ? nullptr : state.save_import_path.c_str();
-      SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, def_loc, false);
+      open_folder_picker(dialog_queue, DialogKind::kBrowseSaveFolder, window, def_loc);
     } else if (id == "setup:verify") {
-      state.disc_path_input = clean_pasted_path(state.disc_path_input);
-      commit_state_path_if_dirty();
-      const auto extract_dir =
-          launcher::resolve_iso_extract_dir(state.paths, state.paths.play_dir, state.paths.state_dir);
-      state.disc_check = launcher::verify_disc_folder(state.disc_path_input, extract_dir);
-      state.banner_notice = state.disc_check.summary;
+      launcher::handle_setup_verify(state);
     } else if (id == "setup:toggle_sounds") {
       state.launcher_sounds_enabled = !state.launcher_sounds_enabled;
       launcher::save_launcher_sounds_setting(state.paths.settings_file, state.launcher_sounds_enabled);
@@ -1402,38 +1358,28 @@ int main(int argc, char** argv) {
       setup_runner.cancel();
       state.banner_notice = "Cancelling setup...";
     } else if (id == "setup:run") {
-      state.disc_path_input = clean_pasted_path(state.disc_path_input);
-      commit_state_path_if_dirty();
-      launcher::SetupOptions sopts;
-      sopts.game_root = state.disc_path_input;
-      sopts.state_root = state.paths.state_dir;
-      sopts.play_dir = state.paths.play_dir;
-      sopts.all_sounds = state.setup_all_sounds;
-      sopts.build_index = state.setup_build_index;
-      if (!setup_runner.start(state.paths, sopts)) state.banner_notice = "Setup is already running.";
+      if (launcher::handle_setup_run(state, setup_runner)) was_setup_running = true;
     } else if (id == "dlc:open_state") {
-      open_folder_in_shell(state.paths.state_dir, state.banner_notice);
+      open_folder_in_shell(
+          state.state_path_input.empty() ? state.paths.state_dir : std::filesystem::path(state.state_path_input),
+          state.banner_notice);
     } else if (id == "dlc:rescan") {
-      state.content_status = launcher::scan_content_packages(state.paths.state_dir, state.paths.mods_dir, state.paths.play_dir);
+      state.content_status = launcher::scan_game_content_status(state.game_library.active_entry(), state.paths);
       state.banner_notice = "Rescanned content packages.";
     } else if (id == "dlc:import") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kImportStfs};
-      SDL_ShowOpenFileDialog(on_file_dialog_complete, ctx, window, kStfsFilters, 1, nullptr, true);
+      open_file_picker(dialog_queue, DialogKind::kImportStfs, window, kStfsFilters, 1, nullptr, true);
     } else if (id == "dlc:import_folder") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kImportContentFolder};
-      SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, nullptr, true);
+      open_folder_picker(dialog_queue, DialogKind::kImportContentFolder, window, nullptr, true);
     } else if (id == "dlc:cancel") {
       content_runner.cancel();
       state.banner_notice = "Cancelling content installation...";
     } else if (id == "mods:rescan") {
-      state.mods = launcher::scan_mods(state.paths.mods_dir);
+      state.mods = launcher::scan_mods(launcher::active_mods_dir(state));
       state.save_iso = launcher::evaluate_save_isolation(state.mods);
     } else if (id == "mods:install") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kInstallModZip};
-      SDL_ShowOpenFileDialog(on_file_dialog_complete, ctx, window, kModZipFilters, 2, nullptr, true);
+      open_file_picker(dialog_queue, DialogKind::kInstallModZip, window, kModZipFilters, 2, nullptr, true);
     } else if (id == "mods:install_folder") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kInstallModFolder};
-      SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, nullptr, true);
+      open_folder_picker(dialog_queue, DialogKind::kInstallModFolder, window, nullptr, true);
     } else if (id.rfind("mod:sel:", 0) == 0) {
       state.selected_mod = std::atoi(id.c_str() + 8);
     } else if (id.rfind("mod:tog:", 0) == 0) {
@@ -1470,13 +1416,15 @@ int main(int argc, char** argv) {
     } else if (id == "radio:station_name") {
       state.focused_id = id;
     } else if (id == "radio:browse_music") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowseRadioMusic};
-      SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, nullptr, false);
+      open_folder_picker(dialog_queue, DialogKind::kBrowseRadioMusic, window);
     } else if (id == "radio:browse_logo") {
-      auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowseRadioLogo};
-      SDL_ShowOpenFileDialog(on_file_dialog_complete, ctx, window, kPngFilters, 2, nullptr, false);
+      open_file_picker(dialog_queue, DialogKind::kBrowseRadioLogo, window, kPngFilters, 2);
     } else if (id == "radio:build") {
-      if (radio_async.start(state.radio_cfg, state.play_cfg.game_root, state.paths.mods_dir, state.paths.ffmpeg_bin)) {
+      if (state.game_library.active_game_id() != "fh1") {
+        state.radio_status = "Custom Radio Builder currently targets Forza Horizon (FH1) banks.";
+        state.banner_notice = state.radio_status;
+      } else if (radio_async.start(state.radio_cfg, state.play_cfg.game_root, state.paths.mods_dir,
+                                   state.paths.ffmpeg_bin)) {
         state.radio_building = true;
         state.radio_status = "Building custom radio mod...";
         state.banner_notice = state.radio_status;
@@ -1701,7 +1649,9 @@ int main(int argc, char** argv) {
 
   auto process_event = [&](const SDL_Event& e, float scale_x, float scale_y) {
     if (e.type == SDL_EVENT_QUIT) {
-      if (state.focused_id == "setup:state_path") commit_state_path_if_dirty();
+      if (state.focused_id == "setup:state_path" || state.focused_id == "setup:companion_path") {
+        launcher::commit_dirty_setup_fields(state);
+      }
       running = false;
     } else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
       window_focused = true;
@@ -1755,6 +1705,8 @@ int main(int argc, char** argv) {
           SDL_free(clip);
           if (!pasted.empty()) {
             if (state.focused_id == "setup:state_path") apply_state_root(pasted);
+            else if (state.focused_id == "setup:companion_path")
+              apply_companion_path(pasted);
             else if (state.focused_id == "setup:save_path") apply_save_import_path(pasted);
             else apply_disc_source(pasted);
           }
@@ -1783,6 +1735,8 @@ int main(int argc, char** argv) {
                                      : ("Station display name set to '" + state.radio_cfg.custom_station_name + "'.");
           } else if (state.focused_id == "setup:state_path") {
             apply_state_root(state.state_path_input);
+          } else if (state.focused_id == "setup:companion_path") {
+            apply_companion_path(state.companion_path_input);
           } else if (state.focused_id == "setup:save_path") {
             apply_save_import_path(state.save_import_path);
           } else {
@@ -1790,7 +1744,9 @@ int main(int argc, char** argv) {
           }
           state.focused_id.clear();
         } else if (e.key.key == SDLK_TAB) {
-          if (state.focused_id == "setup:state_path") commit_state_path_if_dirty();
+          if (state.focused_id == "setup:state_path" || state.focused_id == "setup:companion_path") {
+            launcher::commit_dirty_setup_fields(state);
+          }
           cycle_focus(state, hitboxes, shift ? -1 : 1);
         }
       } else if (e.key.key == SDLK_ESCAPE) {
@@ -1895,8 +1851,9 @@ int main(int argc, char** argv) {
         }
       }
       if (!hit_any) state.focused_id.clear();
-      if (prev_focus == "setup:state_path" && state.focused_id != "setup:state_path") {
-        commit_state_path_if_dirty();
+      if ((prev_focus == "setup:state_path" && state.focused_id != "setup:state_path") ||
+          (prev_focus == "setup:companion_path" && state.focused_id != "setup:companion_path")) {
+        launcher::commit_dirty_setup_fields(state);
       }
       dirty = true;
     } else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) {
@@ -1928,8 +1885,9 @@ int main(int argc, char** argv) {
       } else if (is_file && launcher::is_iso_image_path(dropped)) {
         apply_disc_source(dropped);
       } else if (state.active_tab == launcher::LauncherTab::kMods) {
-        launcher::install_mod_source(dropped, state.paths.mods_dir, state.banner_notice);
-        state.mods = launcher::scan_mods(state.paths.mods_dir);
+        const auto mdir = launcher::active_mods_dir(state);
+        launcher::install_mod_source(dropped, mdir, state.banner_notice);
+        state.mods = launcher::scan_mods(mdir);
         state.save_iso = launcher::evaluate_save_isolation(state.mods);
       } else if (state.active_tab == launcher::LauncherTab::kDlc) {
         start_content_import({dropped});
@@ -1996,9 +1954,12 @@ int main(int argc, char** argv) {
         if (!state.paths.data_root.empty()) {
           (void)state.game_library.save(state.paths.data_root / "games_library.ini");
         }
+        launcher::sync_ui_state_for_active_game(state);
         state.banner_notice = rep.summary;
       } else if (dr.kind == DialogKind::kBrowseStateRoot) {
         apply_state_root(dr.paths.front());
+      } else if (dr.kind == DialogKind::kBrowseCompanionFile || dr.kind == DialogKind::kBrowseCompanionFolder) {
+        apply_companion_path(dr.paths.front());
       } else if (dr.kind == DialogKind::kBrowseSaveFile || dr.kind == DialogKind::kBrowseSaveFolder) {
         apply_save_import_path(dr.paths.front());
       } else if (dr.kind == DialogKind::kBrowsePinyonFolder || dr.kind == DialogKind::kBrowsePinyonZip) {
@@ -2006,10 +1967,11 @@ int main(int argc, char** argv) {
       } else if (dr.kind == DialogKind::kImportStfs || dr.kind == DialogKind::kImportContentFolder) {
         start_content_import(dr.paths);
       } else if (dr.kind == DialogKind::kInstallModZip || dr.kind == DialogKind::kInstallModFolder) {
+        const auto mdir = launcher::active_mods_dir(state);
         for (const auto& mp : dr.paths) {
-          launcher::install_mod_source(mp, state.paths.mods_dir, state.banner_notice);
+          launcher::install_mod_source(mp, mdir, state.banner_notice);
         }
-        state.mods = launcher::scan_mods(state.paths.mods_dir);
+        state.mods = launcher::scan_mods(mdir);
         state.save_iso = launcher::evaluate_save_isolation(state.mods);
         state.active_tab = launcher::LauncherTab::kMods;
       } else if (dr.kind == DialogKind::kBrowseRadioMusic) {
@@ -2025,7 +1987,10 @@ int main(int argc, char** argv) {
     }
 
     // Poll async setup runner, content STFS installer & Wi-Fi sync activity + live wheel axes
-    state.setup_progress = setup_runner.snapshot();
+    const auto setup_snap = setup_runner.snapshot();
+    if (setup_snap.running || was_setup_running) {
+      state.setup_progress = setup_snap;
+    }
     if (state.setup_progress.running || state.setup_progress.log_lines.size() != last_setup_logs ||
         state.setup_progress.fraction != last_setup_frac || state.setup_progress.stage_label != last_setup_stage) {
       last_setup_logs = state.setup_progress.log_lines.size();
@@ -2033,18 +1998,23 @@ int main(int argc, char** argv) {
       last_setup_stage = state.setup_progress.stage_label;
       dirty = true;
     }
-    if (was_setup_running && !state.setup_progress.running && state.setup_progress.finished) {
-      if (state.setup_progress.success) {
+    if (was_setup_running && !setup_snap.running && setup_snap.finished) {
+      if (setup_snap.success) {
         launcher::read_play_config(state.paths.play_dir, state.play_cfg);
-        state.content_status =
-            launcher::scan_content_packages(state.paths.state_dir, state.paths.mods_dir, state.paths.play_dir);
+        if (!state.play_cfg.game_root.empty()) {
+          state.game_library.configure_source("fh1", state.play_cfg.game_root);
+          if (!state.paths.data_root.empty()) {
+            (void)state.game_library.save(state.paths.data_root / "games_library.ini");
+          }
+        }
+        state.content_status = launcher::scan_game_content_status(state.game_library.active_entry(), state.paths);
         state.banner_notice = "Setup complete.";
-      } else if (!state.setup_progress.error_text.empty()) {
-        state.banner_notice = state.setup_progress.error_text;
+      } else if (!setup_snap.error_text.empty()) {
+        state.banner_notice = setup_snap.error_text;
       }
       dirty = true;
     }
-    was_setup_running = state.setup_progress.running;
+    was_setup_running = setup_snap.running;
 
     state.content_install = content_runner.snapshot();
     if (state.content_install.running || state.content_install.fraction != last_content_frac ||
@@ -2054,7 +2024,7 @@ int main(int argc, char** argv) {
       dirty = true;
     }
     if (was_content_running && !state.content_install.running && state.content_install.finished) {
-      state.content_status = launcher::scan_content_packages(state.paths.state_dir, state.paths.mods_dir, state.paths.play_dir);
+      state.content_status = launcher::scan_game_content_status(state.game_library.active_entry(), state.paths);
       if (!state.content_install.summary.empty()) state.banner_notice = state.content_install.summary;
       dirty = true;
     }

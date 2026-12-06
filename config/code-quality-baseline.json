@@ -648,15 +648,14 @@
       "max_loc": 919
     },
     "apps/launcher/launcher_ui.cpp": {
-      "max_loc": 2311,
+      "max_loc": 2297,
       "max_func_loc": 216
     },
     "apps/launcher/main.cpp": {
-      "max_loc": 2270,
-      "max_func_loc": 1645,
-      "max_capture_lambda_loc": 609,
-      "max_nesting": 7,
-      "raw_new_delete": 14
+      "max_loc": 2240,
+      "max_func_loc": 1596,
+      "max_capture_lambda_loc": 595,
+      "max_nesting": 7
     },
     "apps/launcher/wifi_sync.cpp": {
       "max_loc": 909,

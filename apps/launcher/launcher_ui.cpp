@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "launcher_font.h"
+#include "launcher_game_context.h"
 
 namespace launcher {
 namespace {
@@ -732,11 +733,14 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
 void draw_setup_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, float x1, float y1, float d,
                     std::vector<HitBox>& hits) {
   const float cw = x1 - x0;
-  draw_page_header(l, x0, x1, y0, "Setup", d);
+  const std::string& active_gid = st.game_library.active_game_id();
+  const std::string comp_lbl = game_companion_label(active_gid);
+  const bool has_comp_row = !comp_lbl.empty();
+  draw_page_header(l, x0, x1, y0, game_page_header(st.game_library, "Setup"), d);
   const float top_y = y0 + 50.0f * d;
 
-  // Step 1: Disc Source (.iso or Extracted Folder), State Root & Save Import
-  const float c1_h = 206.0f * d;
+  // Step 1: Disc Source (.iso or Extracted Folder), State Root, Optional TU/Disc 2 & Save Import
+  const float c1_h = (has_comp_row ? 244.0f : 206.0f) * d;
   draw_card(l, x0, top_y, x1, top_y + c1_h, d);
   draw_text(l, x0 + 20.0f * d, top_y + 14.0f * d, "1. Game Disc & Data Paths", FontFace::kSemiBold, 14.0f * d,
             kTextPrimary);
@@ -750,30 +754,31 @@ void draw_setup_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
 
   const float row_y = top_y + 42.0f * d;
   const float row_h = 30.0f * d;
-  const float lbl_col = 86.0f * d;
+  const float lbl_col = 92.0f * d;
   const float btn_run_w = 112.0f * d;
   const float btn_ver_w = 82.0f * d;
   const float box_x0 = x0 + 20.0f * d + lbl_col;
   const float box_x1 = x1 - 20.0f * d - btn_run_w - btn_ver_w - 16.0f * d;
 
-  draw_text(l, x0 + 20.0f * d, text_y_center(row_y, row_y + row_h, 12.0f * d), "Game root", FontFace::kRegular,
-            12.0f * d, kTextSecondary);
-  const bool path_focused = st.focused_id == "setup:path";
-  hits.push_back({"setup:path", box_x0, row_y, box_x1, row_y + row_h, true});
-  const uint32_t box_border =
-      path_focused ? kAccent : (st.disc_check.valid ? kGreen : (st.hovered_id == "setup:path" ? kBorderHover : kBorderSubtle));
-  draw_inset_box(l, box_x0, row_y, box_x1, row_y + row_h, d, box_border);
+  auto draw_input_field = [&](float ry, const char* lbl, const char* fid, float bx1, const std::string& val,
+                              std::string_view placeholder, uint32_t idle_border) {
+    draw_text(l, x0 + 20.0f * d, text_y_center(ry, ry + row_h, 12.0f * d), lbl, FontFace::kRegular, 12.0f * d,
+              kTextSecondary);
+    const bool foc = st.focused_id == fid;
+    hits.push_back({fid, box_x0, ry, bx1, ry + row_h, true});
+    draw_inset_box(l, box_x0, ry, bx1, ry + row_h, d,
+                   foc ? kAccent : (st.hovered_id == fid ? kBorderHover : idle_border));
+    const bool empty = val.empty() && !foc;
+    const float max_w = std::max(40.0f, bx1 - box_x0 - 20.0f * d);
+    draw_text(l, box_x0 + 10.0f * d, text_y_center(ry, ry + row_h, 12.0f * d),
+              empty ? placeholder : std::string_view(val), empty ? FontFace::kRegular : FontFace::kMono, 12.0f * d,
+              empty ? kTextMuted : kTextPrimary, ui::Align::kLeft, max_w);
+    if (foc) draw_input_caret(l, box_x0 + 10.0f * d, ry, ry + row_h, val, FontFace::kMono, 12.0f * d, max_w, d);
+  };
 
-  const std::string& path_disp = st.disc_path_input;
-  const bool empty_disp = st.disc_path_input.empty() && !path_focused;
-  const float path_max_w = std::max(40.0f, box_x1 - box_x0 - 20.0f * d);
-  draw_text(l, box_x0 + 10.0f * d, text_y_center(row_y, row_y + row_h, 12.0f * d),
-            empty_disp ? "Drop .iso / disc folder, click Browse, or paste path..." : path_disp,
-            empty_disp ? FontFace::kRegular : FontFace::kMono, 12.0f * d,
-            empty_disp ? kTextMuted : kTextPrimary,
-            ui::Align::kLeft, path_max_w);
-  if (path_focused) draw_input_caret(l, box_x0 + 10.0f * d, row_y, row_y + row_h, path_disp, FontFace::kMono, 12.0f * d, path_max_w, d);
-
+  draw_input_field(row_y, "Game root", "setup:path", box_x1, st.disc_path_input,
+                   "Drop .iso / disc folder, click Browse, or paste path...",
+                   st.disc_check.valid ? kGreen : kBorderSubtle);
   draw_button(l, hits, st, "setup:verify", box_x1 + 8.0f * d, row_y, box_x1 + 8.0f * d + btn_ver_w, row_y + row_h,
               "Verify", d);
   if (st.setup_progress.running) {
@@ -784,52 +789,38 @@ void draw_setup_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
                 "Run Setup", d, {.primary = true});
   }
 
-  // State root row with native folder picker + text/clipboard input fallback
+  // State root row (isolated per game)
   const float st_row_y = row_y + row_h + 8.0f * d;
   const float br_state_w = 104.0f * d;
   const float st_box_x1 = x1 - 20.0f * d - br_state_w - 8.0f * d;
-  draw_text(l, x0 + 20.0f * d, text_y_center(st_row_y, st_row_y + row_h, 12.0f * d), "State root", FontFace::kRegular,
-            12.0f * d, kTextSecondary);
-  const bool st_focused = st.focused_id == "setup:state_path";
-  hits.push_back({"setup:state_path", box_x0, st_row_y, st_box_x1, st_row_y + row_h, true});
-  draw_inset_box(l, box_x0, st_row_y, st_box_x1, st_row_y + row_h, d,
-                 st_focused ? kAccent : (st.hovered_id == "setup:state_path" ? kBorderHover : kBorderSubtle));
-  const std::string& st_disp = st.state_path_input;
-  const bool st_empty = st.state_path_input.empty() && !st_focused;
-  const float st_max_w = std::max(40.0f, st_box_x1 - box_x0 - 20.0f * d);
-  draw_text(l, box_x0 + 10.0f * d, text_y_center(st_row_y, st_row_y + row_h, 12.0f * d),
-            st_empty ? "Default state folder for ISO extract / v4 / DLC / music (Browse... or type path)" : st_disp,
-            st_empty ? FontFace::kRegular : FontFace::kMono, 12.0f * d,
-            st_empty ? kTextMuted : kTextPrimary,
-            ui::Align::kLeft, st_max_w);
-  if (st_focused) draw_input_caret(l, box_x0 + 10.0f * d, st_row_y, st_row_y + row_h, st_disp, FontFace::kMono, 12.0f * d, st_max_w, d);
+  draw_input_field(st_row_y, "State root", "setup:state_path", st_box_x1, st.state_path_input,
+                   "Isolated per-game state folder (Browse... or type path)", kBorderSubtle);
   draw_button(l, hits, st, "setup:browse_state", st_box_x1 + 8.0f * d, st_row_y, x1 - 20.0f * d, st_row_y + row_h,
               "Browse...", d);
 
-  // Save import row with native file & folder pickers + text/clipboard input fallback
-  const float sv_row_y = st_row_y + row_h + 8.0f * d;
-  const float br_sv_file_w = 104.0f * d;
-  const float br_sv_fold_w = 104.0f * d;
-  const float sv_box_x1 = x1 - 20.0f * d - br_sv_file_w - br_sv_fold_w - 16.0f * d;
-  draw_text(l, x0 + 20.0f * d, text_y_center(sv_row_y, sv_row_y + row_h, 12.0f * d), "Save import", FontFace::kRegular,
-            12.0f * d, kTextSecondary);
-  const bool sv_focused = st.focused_id == "setup:save_path";
-  hits.push_back({"setup:save_path", box_x0, sv_row_y, sv_box_x1, sv_row_y + row_h, true});
-  draw_inset_box(l, box_x0, sv_row_y, sv_box_x1, sv_row_y + row_h, d,
-                 sv_focused ? kAccent : (st.hovered_id == "setup:save_path" ? kBorderHover : kBorderSubtle));
-  const std::string& sv_disp = st.save_import_path;
-  const bool sv_empty = st.save_import_path.empty() && !sv_focused;
-  const float sv_max_w = std::max(40.0f, sv_box_x1 - box_x0 - 20.0f * d);
-  draw_text(l, box_x0 + 10.0f * d, text_y_center(sv_row_y, sv_row_y + row_h, 12.0f * d),
-            sv_empty ? "Optional: save file or profile export folder to pass on launch..." : sv_disp,
-            sv_empty ? FontFace::kRegular : FontFace::kMono, 12.0f * d,
-            sv_empty ? kTextMuted : kTextPrimary,
-            ui::Align::kLeft, sv_max_w);
-  if (sv_focused) draw_input_caret(l, box_x0 + 10.0f * d, sv_row_y, sv_row_y + row_h, sv_disp, FontFace::kMono, 12.0f * d, sv_max_w, d);
-  draw_button(l, hits, st, "setup:browse_save_file", sv_box_x1 + 8.0f * d, sv_row_y,
-              sv_box_x1 + 8.0f * d + br_sv_file_w, sv_row_y + row_h, "Browse...", d);
-  draw_button(l, hits, st, "setup:browse_save_folder", sv_box_x1 + 16.0f * d + br_sv_file_w, sv_row_y,
-              x1 - 20.0f * d, sv_row_y + row_h, "Folder...", d);
+  const float br_pair_w = 104.0f * d;
+  const float pair_box_x1 = x1 - 20.0f * d - 2.0f * br_pair_w - 16.0f * d;
+  float next_row_y = st_row_y + row_h + 8.0f * d;
+
+  // Companion row (FH2 Title Update / FM3-FM4 Install Disc 2)
+  if (has_comp_row) {
+    draw_input_field(next_row_y, comp_lbl.c_str(), "setup:companion_path", pair_box_x1, st.companion_path_input,
+                     game_companion_placeholder(active_gid), kBorderSubtle);
+    draw_button(l, hits, st, "setup:browse_companion_file", pair_box_x1 + 8.0f * d, next_row_y,
+                pair_box_x1 + 8.0f * d + br_pair_w, next_row_y + row_h, "Browse...", d);
+    draw_button(l, hits, st, "setup:browse_companion_folder", pair_box_x1 + 16.0f * d + br_pair_w, next_row_y,
+                x1 - 20.0f * d, next_row_y + row_h, "Folder...", d);
+    next_row_y += row_h + 8.0f * d;
+  }
+
+  // Save import row
+  const float sv_row_y = next_row_y;
+  draw_input_field(sv_row_y, "Save import", "setup:save_path", pair_box_x1, st.save_import_path,
+                   "Optional: save file or profile export folder to pass on launch...", kBorderSubtle);
+  draw_button(l, hits, st, "setup:browse_save_file", pair_box_x1 + 8.0f * d, sv_row_y,
+              pair_box_x1 + 8.0f * d + br_pair_w, sv_row_y + row_h, "Browse...", d);
+  draw_button(l, hits, st, "setup:browse_save_folder", pair_box_x1 + 16.0f * d + br_pair_w, sv_row_y, x1 - 20.0f * d,
+              sv_row_y + row_h, "Folder...", d);
 
   const uint32_t sum_col = st.disc_check.valid ? (st.disc_check.sufficient_space ? kGreen : kAmber) : kAmber;
   l.circle(x0 + 26.0f * d, sv_row_y + row_h + 15.5f * d, 3.8f * d, sum_col);
@@ -899,9 +890,8 @@ void draw_setup_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
 
   const float mode_y = c3_y + 42.0f * d;
   l.circle(x0 + 26.0f * d, mode_y + 7.5f * d, 3.6f * d, kGreen);
-  draw_text(l, x0 + 38.0f * d, mode_y,
-            "Direct-from-disc streaming \xE2\x80\x94 no 5.6 GB car bake required",
-            FontFace::kRegular, 12.0f * d, kTextSecondary, ui::Align::kLeft, cw - 58.0f * d);
+  draw_text(l, x0 + 38.0f * d, mode_y, game_setup_mode_summary(active_gid, st.disc_check), FontFace::kRegular,
+            12.0f * d, kTextSecondary, ui::Align::kLeft, cw - 58.0f * d);
 
   const float prog_y = c3_y + 66.0f * d;
   const std::string stg = st.setup_progress.stage_label.empty() ? "Idle" : st.setup_progress.stage_label;
@@ -943,7 +933,7 @@ void draw_setup_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
 void draw_saves_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, float x1, float y1, float d,
                     std::vector<HitBox>& hits) {
   const float cw = x1 - x0;
-  draw_page_header(l, x0, x1, y0, "Saves", d);
+  draw_page_header(l, x0, x1, y0, game_page_header(st.game_library, "Saves"), d);
 
   const float top_y = y0 + 48.0f * d;
   const float total_h = std::max(360.0f * d, y1 - top_y);
@@ -1067,8 +1057,8 @@ void draw_saves_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
 
   // ---- Card 2: Import from PinyonShift / Horizon 1 ----
   draw_card(l, x0, c2_y, x1, c2_y + c2_h, d);
-  draw_text(l, x0 + 20.0f * d, c2_y + 14.0f * d, "Import from PinyonShift / Horizon 1", FontFace::kSemiBold,
-            14.0f * d, kTextPrimary);
+  draw_text(l, x0 + 20.0f * d, c2_y + 14.0f * d, game_saves_import_heading(st.game_library.active_game_id()),
+            FontFace::kSemiBold, 14.0f * d, kTextPrimary);
 
   const float rsc_w = 80.0f * d;
   const float brf_w = 148.0f * d;
@@ -1155,7 +1145,7 @@ void draw_saves_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
 void draw_dlc_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, float x1, float y1, float d,
                   std::vector<HitBox>& hits) {
   const float cw = x1 - x0;
-  draw_page_header(l, x0, x1, y0, "Content", d);
+  draw_page_header(l, x0, x1, y0, game_page_header(st.game_library, "Content"), d);
   const float btn_stfs_w = 116.0f * d;
   const float btn_fold_w = 116.0f * d;
   const float btn_scan_w = 84.0f * d;
@@ -1193,7 +1183,7 @@ void draw_dlc_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, fl
     draw_text(l, x0 + 18.0f * d, top_y + 11.0f * d, st.content_status.notice,
               FontFace::kRegular, 13.0f * d, kTextPrimary, ui::Align::kLeft, cw - 36.0f * d);
     const std::string state_line =
-        "State folder: " + (st.paths.state_dir.empty() ? std::string("(default)") : st.paths.state_dir.string());
+        "State folder: " + (st.state_path_input.empty() ? std::string("(default)") : st.state_path_input);
     draw_text(l, x0 + 18.0f * d, top_y + 34.0f * d, state_line, FontFace::kMono, 11.0f * d, kTextMuted,
               ui::Align::kLeft, cw - 36.0f * d);
   }
@@ -1232,7 +1222,7 @@ void draw_dlc_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, fl
     draw_text(l, x0 + 42.0f * d, text_y_center(ry, ry + row_h, 13.5f * d), pkg.title, FontFace::kSemiBold,
               13.5f * d, pkg.installed ? kTextPrimary : kTextSecondary, ui::Align::kLeft, col2_x - x0 - 54.0f * d);
     draw_text(l, col2_x, text_y_center(ry, ry + row_h, 12.5f * d),
-              pkg.installed ? pkg.detail : "Drop STFS container or extracted folder", FontFace::kRegular,
+              !pkg.detail.empty() ? pkg.detail : "Drop STFS container or extracted folder", FontFace::kRegular,
               12.5f * d, pkg.installed ? kTextSecondary : kTextMuted, ui::Align::kLeft, col3_x - col2_x - 104.0f * d);
     const char* status_lbl = pkg.installed ? (pkg.enabled ? "Mounted" : "Disabled") : "Not installed";
     draw_text(l, col3_x, text_y_center(ry, ry + row_h, 12.5f * d), status_lbl, FontFace::kSemiBold, 12.5f * d,
@@ -1242,8 +1232,8 @@ void draw_dlc_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, fl
 
   draw_divider(l, x0 + 1.0f * d, rows_y1 + 2.0f * d, x1 - 1.0f * d, d);
   draw_text(l, x0 + 20.0f * d, text_y_center(rows_y1 + 2.0f * d, tbl_y + tbl_h, 12.0f * d),
-            "Drag and drop Xbox 360 STFS packages (CON / LIVE / PIRS) for Title Update v4, Rally, 1000 Club, or DLC — or click Import STFS.",
-            FontFace::kRegular, 12.0f * d, kTextMuted, ui::Align::kLeft, cw - 40.0f * d);
+            game_content_footer_hint(st.game_library.active_game_id()), FontFace::kRegular, 12.0f * d, kTextMuted,
+            ui::Align::kLeft, cw - 40.0f * d);
 }
 
 // ---- Tab 4: Mods -----------------------------------------------------------
@@ -1251,7 +1241,7 @@ void draw_dlc_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, fl
 void draw_mods_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, float x1, float y1, float d,
                    std::vector<HitBox>& hits) {
   const float cw = x1 - x0;
-  draw_page_header(l, x0, x1, y0, "Mods", d);
+  draw_page_header(l, x0, x1, y0, game_page_header(st.game_library, "Mods"), d);
   draw_button(l, hits, st, "mods:rescan", x1 - 332.0f * d, y0 - 2.0f * d, x1 - 246.0f * d, y0 + 28.0f * d, "Rescan", d);
   draw_button(l, hits, st, "mods:install_folder", x1 - 238.0f * d, y0 - 2.0f * d, x1 - 122.0f * d, y0 + 28.0f * d,
               "Browse Folder", d);
@@ -1436,7 +1426,7 @@ void draw_mods_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
 void draw_radio_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, float x1, float y1, float d,
                     std::vector<HitBox>& hits) {
   const float cw = x1 - x0;
-  draw_page_header(l, x0, x1, y0, "Radio", d);
+  draw_page_header(l, x0, x1, y0, game_page_header(st.game_library, "Radio"), d);
   const float top_y = y0 + 50.0f * d;
   const float h = std::max(260.0f * d, y1 - top_y);
   const float left_w = std::floor((cw - 16.0f * d) * 0.49f);
@@ -2259,21 +2249,17 @@ void build_launcher_ui(ui::List& l, const LauncherUiState& st, float width, floa
               active ? kTextPrimary : (hov ? kTextPrimary : kTextSecondary));
   }
 
-  // Quiet Sidebar Bottom Status
+  // Quiet Sidebar Bottom Status (reflects active selected title + overall ready count)
   const float sb_foot_y = height - 62.0f * d;
   draw_divider(l, 16.0f * d, sb_foot_y - 10.0f * d, sidebar_w - 16.0f * d, d);
-  int ready_titles = 0;
-  for (int gi = 0; gi < show_games; ++gi) {
-    if (lib_entries[size_t(gi)].installed) ++ready_titles;
-  }
-  const bool ready = st.play_cfg.is_ready() || ready_titles > 0;
-  const std::string ready_lbl =
-      ready_titles > 1 ? (std::to_string(ready_titles) + " titles ready") : (ready ? "Game ready" : "Setup required");
+  bool ready = false;
+  std::string ready_lbl, sub_lbl;
+  summarize_active_game_sidebar_status(st.game_library, st.play_cfg, ready, ready_lbl, sub_lbl);
   l.circle(24.0f * d, sb_foot_y + 9.0f * d, 3.8f * d, ready ? kGreen : kAmber);
   draw_text(l, 34.0f * d, sb_foot_y + 1.0f * d, ready_lbl, FontFace::kSemiBold, 12.0f * d, kTextPrimary,
             ui::Align::kLeft, sidebar_w - 44.0f * d);
-  draw_text(l, 34.0f * d, sb_foot_y + 20.0f * d, st.paths.portable ? "Portable mode" : "Standard install",
-            FontFace::kRegular, 11.5f * d, kTextMuted, ui::Align::kLeft, sidebar_w - 44.0f * d);
+  draw_text(l, 34.0f * d, sb_foot_y + 20.0f * d, sub_lbl, FontFace::kRegular, 11.5f * d, kTextMuted, ui::Align::kLeft,
+            sidebar_w - 44.0f * d);
 
   // Main Canvas Area
   const float pad_x = 24.0f * d;
