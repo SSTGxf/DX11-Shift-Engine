@@ -40,8 +40,13 @@ std::array<float, 4> fh2_default_map_framing(float state_zoom, float pan_u, floa
 void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext& ctx, float vis_u0, float vis_v0,
                                    float vis_u1, float vis_v1, float fw, float fh, float sc_val);
 
-// Hides stray Anark redline/shift-glow sprites under RPM_ANALOG when below redline.
-void clean_fh2_gauge_redline_nodes(SceneScreen& sc, int rpm_root, double rpm, double redline_rpm);
+// Returns the 256-entry Xbox 360 map gamma lift LUT for H_MAP satellite tiles.
+const std::array<uint8_t, 256>& fh2_map_gamma_lut();
+
+// Hides stray Anark redline/shift-glow sprites under RPM_ANALOG when below redline,
+// and binds needle swooshes only during high-RPM rapid transients.
+void clean_fh2_gauge_redline_nodes(SceneScreen& sc, int rpm_root, int needle, double rpm, double redline_rpm,
+                                   double rpm_rate);
 
 // Draws retail HUD minimap hub/event icons, crisp white player arrow, and proximity event
 // entry prompt (`SISTERON / CITADEL CIRCUIT / (X) Enter Race`) when parked at an event.

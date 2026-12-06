@@ -23,7 +23,7 @@ struct HubCoord {
 };
 
 constexpr std::array<HubCoord, 6> kSouthernEuropeHubs = {{
-    {"SISTERON", -4150.0, -1727.4, false},
+    {"SISTERON", -4275.0, -1725.0, false},
     {"SAINT-MARTIN", 1965.0, -3075.0, false},
     {"NICE", -344.9, -5813.2, false},
     {"CASTELLETTO", 9544.5, -7944.3, true},
@@ -315,12 +315,15 @@ void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext&
         const std::string tlo = shift::core::lower_ascii(rd.type);
         const bool is_hwy = tlo.find("freeway") != std::string::npos || tlo.find("highway") != std::string::npos;
         const bool is_dirt = tlo.find("dirt") != std::string::npos || tlo.find("offroad") != std::string::npos;
-        const float w = (pass == 0) ? ((is_hwy ? 3.8f : (is_dirt ? 2.0f : 2.6f)) * sc_val)
-                                    : ((is_hwy ? 2.0f : (is_dirt ? 0.9f : 1.35f)) * sc_val);
+        const bool in_aerodrome = (!is_hwy && rd.points[0].x > -1500.0 && rd.points[0].x < 1100.0 &&
+                                   rd.points[0].z > -1900.0 && rd.points[0].z < 400.0);
+        if (in_aerodrome) continue;
+        const float w = (pass == 0) ? ((is_hwy ? 3.4f : (is_dirt ? 1.8f : 2.3f)) * sc_val)
+                                    : ((is_hwy ? 1.8f : (is_dirt ? 0.8f : 1.2f)) * sc_val);
         const uint32_t col = (pass == 0)
-                                 ? ui::rgba(22, 26, 32, 155)
-                                 : (is_hwy ? ui::rgba(220, 206, 118, 220)
-                                           : (is_dirt ? ui::rgba(182, 146, 112, 185) : ui::rgba(218, 222, 228, 220)));
+                                 ? ui::rgba(22, 26, 32, 145)
+                                 : (is_hwy ? ui::rgba(220, 206, 118, 215)
+                                           : (is_dirt ? ui::rgba(176, 142, 108, 170) : ui::rgba(220, 224, 230, 215)));
         const size_t step = (rd.points.size() > 60u) ? 2u : 1u;
         float pu0 = 0.0f, pv0 = 0.0f;
         if (!fh2_map_world_to_uv(rd.points[0].x, rd.points[0].z, pu0, pv0)) continue;
@@ -386,11 +389,43 @@ void draw_blue_circuit_badge(ui::List& l, float cx, float cy, float r) {
   }
 }
 
-void clean_fh2_gauge_redline_nodes(SceneScreen& sc, int rpm_root, double rpm, double redline_rpm) {
+const std::array<uint8_t, 256>& fh2_map_gamma_lut() {
+  static const std::array<uint8_t, 256> kLut = [] {
+    std::array<uint8_t, 256> t{};
+    for (int i = 0; i < 256; ++i) {
+      t[size_t(i)] = uint8_t(std::clamp(int(std::pow(float(i) / 255.0f, 0.82f) * 255.0f + 0.5f), 0, 255));
+    }
+    return t;
+  }();
+  return kLut;
+}
+
+void clean_fh2_gauge_redline_nodes(SceneScreen& sc, int rpm_root, int needle, double rpm, double redline_rpm,
+                                   double rpm_rate) {
   if (rpm_root < 0) return;
   const SceneDraw& sd = sc.scene();
   const fh1::UiScene* raw = sd.scene();
   const bool near_redline = (redline_rpm > 1000.0 && rpm >= redline_rpm * 0.94);
+  if (needle >= 0) {
+    const int grp = child_named(sd, needle, "Group");
+    const int sw = child_named(sd, grp, "Swooshes");
+    const float rate =
+        (rpm >= 1500.0 && std::fabs(rpm_rate) >= 900.0) ? float(std::clamp(rpm_rate / 6000.0, -1.0, 1.0)) : 0.0f;
+    if (sw >= 0 && rate == 0.0f) {
+      sc.hide(sw);
+    } else if (sw >= 0) {
+      if (const int up = child_named(sd, child_named(sd, sw, "Up"), "Uptrail"); up >= 0) {
+        sc.at(up).alpha = std::max(0.0f, rate);
+        sc.at(up).dx = 18.0f;
+        sc.at(up).dy = 1.0f;
+      }
+      if (const int dn = child_named(sd, child_named(sd, sw, "Down"), "DownTrail"); dn >= 0) {
+        sc.at(dn).alpha = std::max(0.0f, -rate);
+        sc.at(dn).dx = -18.0f;
+        sc.at(dn).dy = 1.0f;
+      }
+    }
+  }
   std::function<void(int)> walk = [&](int n) {
     const std::string nm = shift::core::lower_ascii(sd.object_name(n));
     const std::string tk = shift::core::lower_ascii(sd.texture_key_of(n));

@@ -753,6 +753,7 @@ bool update_map_viewport_composite(Fh2RetailUiBridge& bridge, const shift::vfs::
   const float du = (vis_u1 - vis_u0) / float(W);
   const float dv = (vis_v1 - vis_v0) / float(H);
 
+  const auto& map_gamma = fh2_map_gamma_lut();
   for (uint32_t y = 0; y < H; ++y) {
     const float v = vis_v0 + (float(y) + 0.5f) * dv;
     uint8_t* row = &bridge.viewport_rgba[size_t(y) * size_t(W) * 4u];
@@ -761,9 +762,9 @@ bool update_map_viewport_composite(Fh2RetailUiBridge& bridge, const shift::vfs::
       uint8_t rgb[3];
       (void)sample_map_uv_rgb(bridge, u, v, rgb);
       uint8_t* dst = row + size_t(x) * 4u;
-      dst[0] = rgb[0];
-      dst[1] = rgb[1];
-      dst[2] = rgb[2];
+      dst[0] = map_gamma[rgb[0]];
+      dst[1] = map_gamma[rgb[1]];
+      dst[2] = map_gamma[rgb[2]];
       dst[3] = 255u;
     }
   }
@@ -976,20 +977,8 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     if (const int bar = child_path(sd, needle, "Group/Rectangle"); bar >= 0) {
       sc.at(bar).dy = -14.0f;
     }
-    const int swooshes = child_path(sd, needle, "Group/Swooshes");
-    const float rate = float(std::clamp(in.rpm_rate / 6000.0, -1.0, 1.0));
-    if (const int up = child_path(sd, swooshes, "Up/Uptrail"); up >= 0) {
-      sc.at(up).alpha = std::max(0.0f, rate);
-      sc.at(up).dx = 18.0f;
-      sc.at(up).dy = 1.0f;
-    }
-    if (const int dn = child_path(sd, swooshes, "Down/DownTrail"); dn >= 0) {
-      sc.at(dn).alpha = std::max(0.0f, -rate);
-      sc.at(dn).dx = -18.0f;
-      sc.at(dn).dy = 1.0f;
-    }
   }
-  clean_fh2_gauge_redline_nodes(sc, gauge, in.rpm, in.redline_rpm);
+  clean_fh2_gauge_redline_nodes(sc, gauge, needle, in.rpm, in.redline_rpm, in.rpm_rate);
 
   // Speed: 3 digits, dimmed leading zeros.
   const double shown = in.metric_units ? std::fabs(in.speed_kmh) : std::fabs(in.speed_kmh) * 0.62137119;
@@ -1796,7 +1785,7 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
 
   constexpr uint32_t kSz = Fh2RetailUiBridge::kMinimapSize;
   const float half_sz = 0.5f * float(kSz);
-  const double range_m = in.in_race ? 210.0 : 215.0;
+  const double range_m = in.in_race ? 160.0 : 155.0;
   const float px_per_m = (half_sz - 6.0f) / float(range_m);
 
   // Heading-up basis: forward=(sin h, cos h), right=(cos h, -sin h) in ForzaTech (+X right, +Z north).

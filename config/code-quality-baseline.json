@@ -197,7 +197,7 @@
       "max_func_loc": 194
     },
     "apps/carview/fh2_retail_ui.cpp": {
-      "max_loc": 4538,
+      "max_loc": 4527,
       "max_func_loc": 276,
       "duplicate_helpers": 3
     },
