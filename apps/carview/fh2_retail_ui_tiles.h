@@ -48,6 +48,10 @@ const std::array<uint8_t, 256>& fh2_map_gamma_lut();
 void clean_fh2_gauge_redline_nodes(SceneScreen& sc, int rpm_root, int needle, double rpm, double redline_rpm,
                                    double rpm_rate);
 
+// Projects local minimap (right_m, fwd_m) with retail 3D tilted radar perspective.
+void fh2_minimap_project_persp(double local_r, double local_f, double range_m, float half_sz, float& out_x,
+                               float& out_y);
+
 // Draws retail HUD minimap hub/event icons, crisp white player arrow, and proximity event
 // entry prompt (`SISTERON / CITADEL CIRCUIT / (X) Enter Race`) when parked at an event.
 void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in, float cx, float cy, float rad,

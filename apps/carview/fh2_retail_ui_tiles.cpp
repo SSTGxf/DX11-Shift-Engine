@@ -23,13 +23,26 @@ struct HubCoord {
 };
 
 constexpr std::array<HubCoord, 6> kSouthernEuropeHubs = {{
-    {"SISTERON", -4275.0, -1725.0, false},
+    {"SISTERON", -4254.5, -1727.4, false},
     {"SAINT-MARTIN", 1965.0, -3075.0, false},
     {"NICE", -344.9, -5813.2, false},
     {"CASTELLETTO", 9544.5, -7944.3, true},
     {"SAN GIOVANNI", 5221.8, -3423.0, false},
     {"MONTELLINO", 8845.0, -2810.0, false},
 }};
+
+void draw_player_chevron(ui::List& l, float cx, float cy, float r) {
+  const uint32_t dark = ui::rgba(14, 24, 38, 165);
+  const uint32_t white = ui::rgba(255, 255, 255, 255);
+  for (int i = 0; i < 6; ++i) {
+    const float t = float(i) / 5.0f;
+    const float y_tip = cy - r * (0.78f - 0.14f * t);
+    const float y_base = cy + r * (0.56f - 0.18f * t);
+    const float w = r * (1.05f * (1.0f - 0.68f * t));
+    l.line(cx, y_tip, cx - w, y_base, std::max(2.0f, r * 0.22f), (i == 0) ? dark : white);
+    l.line(cx, y_tip, cx + w, y_base, std::max(2.0f, r * 0.22f), (i == 0) ? dark : white);
+  }
+}
 
 int child_named(const SceneDraw& sd, int parent, std::string_view name) {
   if (parent < 0) return -1;
@@ -96,8 +109,8 @@ void draw_tex_box(ui::List& l, std::string_view key, float x0, float y0, float x
 void draw_completion_tile(ui::List& out_ui, const SceneFrame& f, const std::array<float, 4>& r, int pct) {
   const float cx = f.x(0.5f * (r[0] + r[2]));
   const float cy = f.y(r[1] + 0.56f * (r[3] - r[1]));
-  const float rad = std::min(r[2] - r[0], r[3] - r[1]) * 0.255f * f.s;
-  const float thick = 11.5f * f.s;
+  const float rad = std::min(r[2] - r[0], r[3] - r[1]) * 0.275f * f.s;
+  const float thick = 14.0f * f.s;
   constexpr float kPi = 3.14159265f;
   const float frac = std::clamp(float(pct) / 100.0f, 0.0f, 1.0f);
   out_ui.arc(cx, cy, rad, thick, 0.0f, 2.0f * kPi, ui::rgba(232, 188, 22, 255), false);
@@ -114,8 +127,8 @@ void draw_completion_tile(ui::List& out_ui, const SceneFrame& f, const std::arra
 
 void draw_barn_finds_tile(ui::List& out_ui, const SceneFrame& f, const std::array<float, 4>& r, int found, int total) {
   const float cx = f.x(0.5f * (r[0] + r[2]));
-  const float cy = f.y(r[1] + 0.52f * (r[3] - r[1]));
-  const float half = 46.0f * f.s;
+  const float cy = f.y(r[1] + 0.50f * (r[3] - r[1]));
+  const float half = 66.0f * f.s;
   std::array<float, 4> uv{};
   if (carview::ui_texture("T:UI4/Anthem/Infographics/Barn_Find", uv)) {
     out_ui.image(cx - half, cy - half, cx + half, cy + half, uv, ui::rgba(238, 198, 28, 255));
@@ -228,7 +241,10 @@ void bind_fh2_pause_home_tiles(SceneScreen& sc, int gm1, int active_tab, int sel
         sc.at(n).tint = ui::rgba(255, 255, 255, 255);
       } else if (nm == "Button_Text") {
         sc.at(n).tint = title_ink;
-        if (i == 0u) sc.text(n, "WORLD MAP");
+        if (i == 0u) {
+          sc.text(n, "WORLD MAP");
+          sc.at(n).dx = -16.0f;
+        }
       } else if (nm == "Desc_Text") {
         sc.hide(n);
       }
@@ -245,10 +261,11 @@ void draw_fh2_pause_home_overlays(ui::List& out_ui, const SceneDraw& sd, const S
     const int tab4 = child_named(sd, items, "Tab_4");
     std::array<float, 4> tr{};
     if (find_node_rect(sd, tab4, "TabBg", tr)) {
-      const float rb_x = f.x(666.0f);
+      const float rb_x = f.x(664.0f);
       const float rb_y = f.y(0.5f * (tr[1] + tr[3]));
+      out_ui.rect(f.x(634.0f), f.y(tr[1]), f.x(694.0f), f.y(tr[3]), ui::rgba(20, 24, 30, 185));
       ui4::button_glyph(out_ui, rb_x, rb_y, 12.5f * f.s, "RB");
-      if (pending_ws > 0 || ctx.skill_points_avail > 0) {
+      if (pending_ws > 0 || ctx.skill_points_avail > 0 || ctx.championships_won > 0) {
         const float cx = f.x(604.0f);
         const float cy = f.y(tr[1] - 4.0f);
         out_ui.circle(cx, cy, 10.5f * f.s, ui::rgba(244, 72, 24, 255));
@@ -280,10 +297,10 @@ void draw_fh2_pause_home_overlays(ui::List& out_ui, const SceneDraw& sd, const S
       st_bc.font = ui::Font::kE;
       st_bc.size = 24.0f * f.s;
       st_bc.color = ui::rgba(252, 253, 255, 255);
-      out_ui.text(f.x(r[0] + 18.0f), f.y(r[1] + 20.0f), "BUY CARS", st_bc);
+      out_ui.text(f.x(r[0] + 15.0f), f.y(r[1] + 18.0f), "BUY CARS", st_bc);
     } else if (i == 5u) {
-      const float x0 = f.x(r[0] + 0.36f * (r[2] - r[0]));
-      const float y0 = f.y(r[1] + 0.45f * (r[3] - r[1]));
+      const float x0 = f.x(r[0] + 0.09f * (r[2] - r[0]));
+      const float y0 = f.y(r[1] + 0.17f * (r[3] - r[1]));
       draw_tex_box(out_ui, "T:UI4/Anthem/PauseMenu/Backgrounds/Photomode", x0, y0, f.x(r[2] - 2.0f), f.y(r[3] - 2.0f),
                    ui::rgba(255, 255, 255, 255));
     }
@@ -293,9 +310,10 @@ void draw_fh2_pause_home_overlays(ui::List& out_ui, const SceneDraw& sd, const S
 std::array<float, 4> fh2_default_map_framing(float state_zoom, float pan_u, float pan_v) {
   const float zoom = std::clamp((state_zoom <= 1.01f) ? 1.51f : state_zoom, 1.0f, 2.6f);
   const float half_u = 0.5f / zoom;
-  const float half_v = half_u * 0.9804f;
+  // Exact 5120x3072 (5:3) onto 1280x720 (16:9) square-pixel vertical ratio = 45/48 = 0.9375.
+  const float half_v = half_u * 0.9375f;
   const float cu = std::clamp(0.4210f + pan_u, half_u, 1.0f - half_u);
-  const float cv = std::clamp(0.3779f + pan_v, half_v, 1.0f - half_v);
+  const float cv = std::clamp(0.3812f + pan_v, half_v, 1.0f - half_v);
   return {cu, cv, half_u, half_v};
 }
 
@@ -341,10 +359,23 @@ void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext&
     }
   }
 
+  // Retail FH2 teardrop Hub pins on world map.
+  for (const auto& h : kSouthernEuropeHubs) {
+    float hu = 0.0f, hv = 0.0f;
+    if (!fh2_map_world_to_uv(h.wx, h.wz, hu, hv)) continue;
+    const auto hp = uv_to_scr(hu, hv);
+    if (hp[0] < -24.0f || hp[0] > fw + 24.0f || hp[1] < 50.0f || hp[1] > fh - 40.0f) continue;
+    const float pw = 13.5f * sc_val;
+    const float ph = 18.0f * sc_val;
+    draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", hp[0] - pw, hp[1] - ph * 1.9f, hp[0] + pw,
+                 hp[1] + ph * 0.1f);
+  }
+
   float pu = 0.0f, pv = 0.0f;
   if ((std::fabs(ctx.map_player_x) > 1e-2f || std::fabs(ctx.map_player_z) > 1e-2f) &&
       fh2_map_world_to_uv(double(ctx.map_player_x), double(ctx.map_player_z), pu, pv)) {
     const auto pp = uv_to_scr(pu, pv);
+    draw_player_chevron(out_ui, pp[0], pp[1], 16.0f * sc_val);
     const std::string lv = std::to_string(std::max(1, ctx.driver_level));
     const std::string nm = ctx.player_name.empty() ? "User" : ctx.player_name;
     ui::TextStyle st_lv{};
@@ -369,21 +400,22 @@ void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext&
 }
 
 void draw_blue_circuit_badge(ui::List& l, float cx, float cy, float r) {
-  l.circle(cx, cy, r, ui::rgba(16, 154, 244, 252));
+  l.circle(cx, cy, r, ui::rgba(14, 152, 244, 252));
   const uint32_t w = ui::rgba(255, 255, 255, 252);
-  const uint32_t b = ui::rgba(16, 154, 244, 252);
-  // Sweeping road band across lower half of badge.
-  l.arc(cx - r * 0.08f, cy + r * 0.92f, r * 0.82f, r * 0.24f, -0.82f, 0.72f, w, false);
-  // Checkered flag pole + 3x2 flag checks in upper half.
-  const float fx = cx - r * 0.28f;
-  const float fy = cy - r * 0.50f;
-  const float cw = r * 0.21f;
-  const float ch = r * 0.19f;
-  l.line(fx, fy, fx - r * 0.14f, fy + r * 0.72f, std::max(1.5f, r * 0.07f), w);
-  for (int row = 0; row < 2; ++row) {
-    for (int col = 0; col < 3; ++col) {
-      const float x0 = fx + float(col) * cw;
-      const float y0 = fy + float(row) * ch;
+  const uint32_t b = ui::rgba(14, 152, 244, 252);
+  // Sweeping S-curve horizon road in lower half of badge.
+  l.arc(cx - r * 0.14f, cy + r * 0.72f, r * 0.74f, r * 0.24f, -0.70f, 0.95f, w, false);
+  l.line(cx - r * 0.78f, cy + r * 0.18f, cx + r * 0.62f, cy + r * 0.28f, std::max(1.5f, r * 0.15f), w);
+  // Angled checkered flag pole + 4x3 flag grid in upper half.
+  const float fx = cx - r * 0.36f;
+  const float fy = cy - r * 0.54f;
+  const float cw = r * 0.17f;
+  const float ch = r * 0.15f;
+  l.line(fx, fy - r * 0.04f, fx + r * 0.14f, fy + r * 0.68f, std::max(1.6f, r * 0.075f), w);
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 4; ++col) {
+      const float x0 = fx + float(col) * cw + float(row) * r * 0.03f;
+      const float y0 = fy + float(row) * ch - float(col) * r * 0.035f;
       l.rect(x0, y0, x0 + cw, y0 + ch, ((row + col) % 2 == 0) ? w : b);
     }
   }
@@ -393,7 +425,7 @@ const std::array<uint8_t, 256>& fh2_map_gamma_lut() {
   static const std::array<uint8_t, 256> kLut = [] {
     std::array<uint8_t, 256> t{};
     for (int i = 0; i < 256; ++i) {
-      t[size_t(i)] = uint8_t(std::clamp(int(std::pow(float(i) / 255.0f, 0.82f) * 255.0f + 0.5f), 0, 255));
+      t[size_t(i)] = uint8_t(std::clamp(int(std::pow(float(i) / 255.0f, 0.89f) * 255.0f + 0.5f), 0, 255));
     }
     return t;
   }();
@@ -445,6 +477,17 @@ void clean_fh2_gauge_redline_nodes(SceneScreen& sc, int rpm_root, int needle, do
   walk(rpm_root);
 }
 
+void fh2_minimap_project_persp(double local_r, double local_f, double range_m, float half_sz, float& out_x,
+                               float& out_y) {
+  // 3D tilted radar homography (~46 deg pitch): matches retail foreshortening where
+  // landmarks 124m ahead project ~40px above the player center instead of 76px flat 2D.
+  const double cam_d = range_m * 1.95;
+  const double z_cam = std::max(range_m * 0.45, cam_d + local_f * 0.695);
+  const double scale = (double(half_sz - 6.0f) * cam_d) / (range_m * z_cam);
+  out_x = half_sz + float(local_r * scale);
+  out_y = half_sz - float(local_f * 0.64 * scale);
+}
+
 void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in, float cx, float cy, float rad,
                                    double range_m, float fw, float fh, float sc_val) {
   (void)fw;
@@ -453,63 +496,66 @@ void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in
   const double fwd_z = std::cos(in.player_heading_rad);
   const double right_x = fwd_z;
   const double right_z = -fwd_x;
-  const float scale_scr = (rad - 6.0f * sc_val) / float(range_m);
-  const float max_r2 = (rad + 22.0f * sc_val) * (rad + 22.0f * sc_val);
+  const float max_r2 = (rad + 28.0f * sc_val) * (rad + 28.0f * sc_val);
 
   auto world_to_mm = [&](double wx, double wz, float& sx, float& sy) -> bool {
     const double dx = wx - in.player_x;
     const double dz = wz - in.player_z;
     const double lr = dx * right_x + dz * right_z;
     const double lf = dx * fwd_x + dz * fwd_z;
-    sx = cx + float(lr) * scale_scr;
-    sy = cy - float(lf) * scale_scr;
+    float ox = 0.0f, oy = 0.0f;
+    fh2_minimap_project_persp(lr, lf, range_m, rad, ox, oy);
+    sx = (cx - rad) + ox;
+    sy = (cy - rad) + oy;
     return (sx - cx) * (sx - cx) + (sy - cy) * (sy - cy) <= max_r2;
   };
 
   for (const auto& h : kSouthernEuropeHubs) {
     float sx = 0.0f, sy = 0.0f;
     if (!world_to_mm(h.wx, h.wz, sx, sy)) continue;
-    const float pw = 23.0f * sc_val;
-    const float ph = 31.0f * sc_val;
-    draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", sx - pw, sy - ph * 1.75f, sx + pw, sy + ph * 0.2f);
+    const float pw = 28.0f * sc_val;
+    const float ph = 33.5f * sc_val;
+    draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", sx - pw, sy - ph * 1.95f, sx + pw, sy + ph * 0.05f);
   }
 
   const double ds_x = in.player_x - (-4150.0);
   const double ds_z = in.player_z - (-1727.4);
   if (!in.in_race && std::hypot(ds_x, ds_z) < 220.0) {
+    float e2x = 0.0f, e2y = 0.0f;
+    if (world_to_mm(-4365.5, -1858.1, e2x, e2y)) {
+      draw_blue_circuit_badge(out_ui, e2x, e2y, 18.0f * sc_val);
+    }
     float ex = 0.0f, ey = 0.0f;
     if (world_to_mm(in.player_x, in.player_z, ex, ey)) {
-      draw_blue_circuit_badge(out_ui, ex, ey, 21.0f * sc_val);
+      draw_blue_circuit_badge(out_ui, ex, ey, 23.0f * sc_val);
     }
-    const float lx = 66.0f * sc_val;
+    const float lx = 70.0f * sc_val;
     const float ly = 148.0f * sc_val;
-    const float ic = 76.0f * sc_val;
-    draw_blue_circuit_badge(out_ui, lx + 0.5f * ic, ly + 0.5f * ic, 0.49f * ic);
+    const float ic = 72.0f * sc_val;
+    draw_blue_circuit_badge(out_ui, lx + 0.5f * ic, ly + 0.5f * ic, 0.50f * ic);
 
     ui::TextStyle st_hub{};
-    st_hub.font = ui::Font::kE;
+    st_hub.font = ui::Font::kD;
     st_hub.size = 21.0f * sc_val;
     st_hub.color = ui::rgba(250, 236, 46, 255);
-    out_ui.text(lx + 4.0f * sc_val, ly + ic + 12.0f * sc_val, "SISTERON", st_hub);
+    out_ui.text(lx, 234.0f * sc_val, "SISTERON", st_hub);
 
     ui::TextStyle st_ev{};
     st_ev.font = ui::Font::kE;
-    st_ev.size = 35.0f * sc_val;
+    st_ev.size = 36.5f * sc_val;
     st_ev.color = ui::rgba(252, 253, 255, 255);
-    out_ui.text(lx + 1.0f * sc_val, ly + ic + 42.0f * sc_val, "CITADEL CIRCUIT", st_ev);
+    out_ui.text(68.0f * sc_val, 266.0f * sc_val, "CITADEL CIRCUIT", st_ev);
 
-    const float gy = ly + ic + 96.0f * sc_val;
-    ui4::button_glyph(out_ui, lx + 12.0f * sc_val, gy, 11.0f * sc_val, "X");
+    const float gy = 325.0f * sc_val;
+    ui4::button_glyph(out_ui, 82.0f * sc_val, gy, 10.5f * sc_val, "X");
     ui::TextStyle st_act{};
-    st_act.font = ui::Font::kB;
-    st_act.size = 19.0f * sc_val;
+    st_act.font = ui::Font::kD;
+    st_act.size = 21.0f * sc_val;
     st_act.color = ui::rgba(248, 250, 252, 252);
     st_act.keep_case = true;
-    out_ui.text(lx + 29.0f * sc_val, gy - 9.5f * sc_val, "Enter Race", st_act);
+    out_ui.text(97.0f * sc_val, 314.0f * sc_val, "Enter Race", st_act);
   }
-  const float a = 9.0f * sc_val;
-  out_ui.line(cx, cy - a, cx - a * 0.72f, cy + a * 0.65f, 3.0f * sc_val, ui::rgba(255, 255, 255, 252));
-  out_ui.line(cx, cy - a, cx + a * 0.72f, cy + a * 0.65f, 3.0f * sc_val, ui::rgba(255, 255, 255, 252));
+  draw_player_chevron(out_ui, cx, cy, 17.0f * sc_val);
 }
 
 }  // namespace carview

@@ -754,17 +754,24 @@ bool update_map_viewport_composite(Fh2RetailUiBridge& bridge, const shift::vfs::
   const float dv = (vis_v1 - vis_v0) / float(H);
 
   const auto& map_gamma = fh2_map_gamma_lut();
+  static constexpr float kTap[4][2] = {{-0.25f, -0.25f}, {0.25f, -0.25f}, {-0.25f, 0.25f}, {0.25f, 0.25f}};
   for (uint32_t y = 0; y < H; ++y) {
     const float v = vis_v0 + (float(y) + 0.5f) * dv;
     uint8_t* row = &bridge.viewport_rgba[size_t(y) * size_t(W) * 4u];
     for (uint32_t x = 0; x < W; ++x) {
       const float u = vis_u0 + (float(x) + 0.5f) * du;
-      uint8_t rgb[3];
-      (void)sample_map_uv_rgb(bridge, u, v, rgb);
+      int acc[3] = {0, 0, 0};
+      for (const auto& t : kTap) {
+        uint8_t rgb[3];
+        (void)sample_map_uv_rgb(bridge, u + t[0] * du, v + t[1] * dv, rgb);
+        acc[0] += rgb[0];
+        acc[1] += rgb[1];
+        acc[2] += rgb[2];
+      }
       uint8_t* dst = row + size_t(x) * 4u;
-      dst[0] = map_gamma[rgb[0]];
-      dst[1] = map_gamma[rgb[1]];
-      dst[2] = map_gamma[rgb[2]];
+      dst[0] = map_gamma[acc[0] >> 2];
+      dst[1] = map_gamma[acc[1] >> 2];
+      dst[2] = map_gamma[acc[2] >> 2];
       dst[3] = 255u;
     }
   }
@@ -870,43 +877,37 @@ void draw_fh2_help_bar(ui::List& out_ui, float fw, float fh,
   const float s = fh / 720.0f;
   const SceneFrame f = hud_frame(HudAnchor::kBottomLeft, fw, fh, s);
   const float cy = 668.0f;
-  const float r = 11.0f;
+  const float r = 9.5f;
   float x = 76.0f;
 
   ui::TextStyle st{};
-  st.font = ui::Font::kE;
-  st.size = 13.5f * s;
+  st.font = ui::Font::kB;
+  st.size = 13.8f * s;
   st.color = ui::rgba(246, 248, 252, 248);
+  st.keep_case = true;
 
   int hit_idx = 0;
   for (const auto& [btn, label] : prompts) {
     if (label.empty()) continue;
     const float hw = ui4::button_glyph_half_width(btn.c_str(), r);
-    const float gcx = x + hw;
-    const float lbl_x = gcx + hw + 8.0f;
-    const float tw_px = ui::List::measure(label, st);
-    const float tw_c = tw_px / std::max(0.1f, s);
-
-    const float px0 = f.x(x - 6.0f);
-    const float py0 = f.y(cy - 14.0f);
-    const float px1 = f.x(lbl_x + tw_c + 12.0f);
-    const float py1 = f.y(cy + 14.0f);
-    out_ui.rect(px0, py0, px1, py1, ui::rgba(10, 14, 22, 170), 4.0f * s);
-    out_ui.add_hit(px0, py0, px1, py1, kFh2HitHelpBtn, hit_idx++);
+    const float gcx = x + hw, lbl_x = gcx + hw + 8.0f;
+    const float tw_c = ui::List::measure(label, st) / std::max(0.1f, s);
+    out_ui.add_hit(f.x(x - 6.0f), f.y(cy - 14.0f), f.x(lbl_x + tw_c + 12.0f), f.y(cy + 14.0f), kFh2HitHelpBtn,
+                   hit_idx++);
     ui4::button_glyph(out_ui, f.x(gcx), f.y(cy), r * s, btn.c_str());
-    out_ui.text(f.x(lbl_x), f.y(cy - 6.5f), label, st);
+    out_ui.text(f.x(lbl_x), f.y(cy - 7.5f), label, st);
     x = lbl_x + tw_c + 24.0f;
   }
 }
 
 // --- 947_HUD GAUGE_ANALOG (FH2 Anthem) ------------------------------------
 
-constexpr float kFh2DialZero = 2.34f;
-constexpr float kFh2BandInner = 59.0f;
-constexpr float kFh2BandOuter = 84.0f;
+constexpr float kFh2DialZero = 2.20f;
+constexpr float kFh2BandInner = 73.6f;
+constexpr float kFh2BandOuter = 86.4f;
 constexpr int kFh2BandSteps = 8;
 constexpr uint32_t kFh2Orange = ui::rgba(255, 138, 0, 255);
-constexpr uint32_t kFh2RedZone = ui::rgba(255, 42, 42, 255);
+constexpr uint32_t kFh2RedZone = ui::rgba(235, 83, 37, 255);
 constexpr uint32_t kFh2LeadingZero = ui::rgba(215, 215, 220, 82);
 constexpr uint32_t kFh2White = ui::rgba(255, 255, 255, 255);
 
@@ -949,8 +950,8 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     small.push_back(fh2_dial_angle((i + 0.75) * ds.step, ds));
   }
   fh2_place_slots(sc, child(sd, elements, "Large_Hatches"), large);
-  fh2_place_slots(sc, child(sd, elements, "Mid_Hatches"), mid);
-  fh2_place_slots(sc, child(sd, elements, "Small_Hatches"), small);
+  sc.hide(child(sd, elements, "Mid_Hatches"));
+  sc.hide(child(sd, elements, "Small_Hatches"));
 
   const int numbers = child(sd, elements, "Numbers");
   const std::vector<int> num_slots = sd.children_of(numbers);
@@ -973,7 +974,7 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     sc.hide(child(sd, needle, "rotation"));
     sc.hide(child(sd, needle, "rotation2"));
     sc.hide(child(sd, needle, "Redline"));
-    sc.at(needle).turn = fh2_dial_angle(in.rpm / 1000.0, ds);
+    sc.at(needle).turn = (fh2_dial_angle(in.rpm / 1000.0, ds) - kFh2DialZero) - sd.angle(needle);
     if (const int bar = child_path(sd, needle, "Group/Rectangle"); bar >= 0) {
       sc.at(bar).dy = -14.0f;
     }
@@ -1007,9 +1008,13 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
   std::function<void(int)> bind_gear_sprites = [&](int n) {
     const std::string tk = lower_ascii(sd.texture_key_of(n));
     if (tk.find("hud_dial_digital_gear_") != std::string::npos) {
-      sc.show(n, 1.0f);
-      sc.at(n).texture = gear_tex;
-      bound_gear_sprite = true;
+      if (!bound_gear_sprite) {
+        sc.show(n, 1.0f);
+        sc.at(n).texture = gear_tex;
+        bound_gear_sprite = true;
+      } else {
+        sc.hide(n);
+      }
     }
     for (int c : sd.children_of(n)) bind_gear_sprites(c);
   };
@@ -1075,21 +1080,13 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     for (int i = 0; i < kFh2BandSteps; ++i) {
       const float k = float(i) / float(kFh2BandSteps - 1);
       const float r = kFh2BandInner + (kFh2BandOuter - kFh2BandInner) * (float(i) + 0.5f) / float(kFh2BandSteps);
-      const float a = 0.14f + 0.44f * k;
       l.arc(hx, hy, r * f.s, ((kFh2BandOuter - kFh2BandInner) / float(kFh2BandSteps)) * f.s + 0.5f, a_start, fill_end,
-            ui::fade(kFh2White, a), true);
+            ui::fade(kFh2White, 0.55f + 0.42f * k), true);
     }
-    l.arc(hx, hy, (kFh2BandOuter + 1.25f) * f.s, 2.5f * f.s, a_start, fill_end, ui::fade(kFh2White, 0.92f), true);
+    l.arc(hx, hy, (kFh2BandOuter + 1.25f) * f.s, 2.5f * f.s, a_start, fill_end, ui::fade(kFh2White, 0.96f), true);
   }
   if (a_end > a_red0 + 0.02f) {
-    for (int i = 0; i < kFh2BandSteps; ++i) {
-      const float k = float(i) / float(kFh2BandSteps - 1);
-      const float r = kFh2BandInner + (kFh2BandOuter - kFh2BandInner) * (float(i) + 0.5f) / float(kFh2BandSteps);
-      const float a = 0.28f + 0.56f * k;
-      l.arc(hx, hy, r * f.s, ((kFh2BandOuter - kFh2BandInner) / float(kFh2BandSteps)) * f.s + 0.5f, a_red0, a_end,
-            ui::fade(kFh2RedZone, a), true);
-    }
-    l.arc(hx, hy, (kFh2BandOuter + 1.25f) * f.s, 2.5f * f.s, a_red0, a_end, ui::fade(kFh2RedZone, 0.98f), true);
+    l.arc(hx, hy, 80.0f * f.s, 12.8f * f.s, a_red0, a_end, ui::fade(kFh2RedZone, 0.96f), true);
   }
 
   for (int n : over) {
@@ -1780,13 +1777,12 @@ void raster_minimap_capsule(std::vector<uint8_t>& buf, uint32_t sz, float ax, fl
 void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
   (void)fw;
   const float rad = 104.0f * sc_val;
-  const float cx = 178.0f * sc_val;
-  const float cy = 594.0f * sc_val;
+  const float cx = 179.0f * sc_val;
+  const float cy = 537.0f * sc_val;
 
   constexpr uint32_t kSz = Fh2RetailUiBridge::kMinimapSize;
   const float half_sz = 0.5f * float(kSz);
   const double range_m = in.in_race ? 160.0 : 155.0;
-  const float px_per_m = (half_sz - 6.0f) / float(range_m);
 
   // Heading-up basis: forward=(sin h, cos h), right=(cos h, -sin h) in ForzaTech (+X right, +Z north).
   const double fwd_x = std::sin(in.player_heading_rad);
@@ -1797,10 +1793,7 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
   auto world_to_buf = [&](double wx, double wz, float& bx, float& by) {
     const double dx = wx - in.player_x;
     const double dz = wz - in.player_z;
-    const double local_r = dx * right_x + dz * right_z;
-    const double local_f = dx * fwd_x + dz * fwd_z;
-    bx = half_sz + float(local_r) * px_per_m;
-    by = half_sz - float(local_f) * px_per_m;
+    fh2_minimap_project_persp(dx * right_x + dz * right_z, dx * fwd_x + dz * fwd_z, range_m, half_sz, bx, by);
   };
 
   auto bridge = g_active_bridge.lock();
@@ -1842,7 +1835,7 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
         world_to_buf(rd.points[size_t(si + 1)].x, rd.points[size_t(si + 1)].z, bx, by);
         const bool is_dirt = lower_ascii(rd.type).find("dirt") != std::string::npos;
         const bool is_hwy = lower_ascii(rd.type).find("freeway") != std::string::npos;
-        float w = is_hwy ? 12.5f : (is_dirt ? 8.0f : 10.5f);
+        float w = is_hwy ? 18.0f : (is_dirt ? 11.5f : 15.5f);
         ProfileColor col = (pass == 0)
                                ? ProfileColor{14, 18, 26, 200}
                                : (is_dirt ? ProfileColor{215, 198, 174, 248} : ProfileColor{246, 248, 252, 252});
@@ -2325,7 +2318,7 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
         const float target_txt_x = cur_x + 0.5f * (tab_w - tw);
         sc.at(txt).dx = target_txt_x - (sd.at(txt)[0] + tab_dx);
       }
-      if (div >= 0) sc.hide(div);
+      if (div >= 0) sc.show(div, 0.55f);
       cur_x += tab_w + 4.0f;
     }
     if (const int lb = child(sd, tc, "GROUP_LB"); lb >= 0) {
@@ -2456,8 +2449,8 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
   }
 
   draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", loc_upper(ctx.loc, "HelpButtons", "IDS_Select", "SELECT")},
-                     {"B", loc_upper(ctx.loc, "PauseMenu", "IDS_Resume", "RESUME")}});
+                    {{"A", loc_table(ctx.loc, "HelpButtons", "IDS_Select", "Select")},
+                     {"B", loc_table(ctx.loc, "PauseMenu", "IDS_Resume", "Resume")}});
   return drawn > 0;
 }
 
