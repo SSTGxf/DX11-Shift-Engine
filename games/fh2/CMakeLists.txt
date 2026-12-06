@@ -15,6 +15,7 @@ add_library(shift_game_fh2 STATIC
   src/fh2_retail_audio_session.cpp
   src/fh2_xml_world_track.cpp
   src/fh2_xml_gameplay_ui.cpp
+  src/fh2_flow_controller.cpp
   src/fh2_session.cpp
   src/fh2_showcases.cpp
 )

@@ -1,0 +1,375 @@
+#include "games/fh2/fh2_flow_controller.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+#include "shift/core/string_utils.h"
+
+namespace shift::games::fh2 {
+namespace {
+
+const char* ui_screen_name_for(Fh2FlowUiScreen s) {
+  switch (s) {
+    case Fh2FlowUiScreen::kHud:
+      return "hud";
+    case Fh2FlowUiScreen::kPause:
+      return "pause";
+    case Fh2FlowUiScreen::kMap:
+      return "map";
+    case Fh2FlowUiScreen::kPreRace:
+      return "prerace";
+    case Fh2FlowUiScreen::kPostRace:
+      return "postrace";
+    case Fh2FlowUiScreen::kTitle:
+      return "title";
+    case Fh2FlowUiScreen::kLoading:
+      return "loading";
+    case Fh2FlowUiScreen::kControls:
+      return "controls";
+  }
+  return "hud";
+}
+
+}  // namespace
+
+const char* to_string(Fh2FlowStage stage) {
+  switch (stage) {
+    case Fh2FlowStage::kBootSplash:
+      return "BootSplash";
+    case Fh2FlowStage::kTitleScreen:
+      return "TitleScreen";
+    case Fh2FlowStage::kToneVideo:
+      return "ToneVideo";
+    case Fh2FlowStage::kLoading:
+      return "Loading";
+    case Fh2FlowStage::kHuracanArrivalDrive:
+      return "HuracanArrivalDrive";
+    case Fh2FlowStage::kFestivalArrive:
+      return "FestivalArrive";
+    case Fh2FlowStage::kStarterCarPicker:
+      return "StarterCarPicker";
+    case Fh2FlowStage::kRoadTripConvoy:
+      return "RoadTripConvoy";
+    case Fh2FlowStage::kChampionshipRace1:
+      return "ChampionshipRace1";
+    case Fh2FlowStage::kFreeroamCareer:
+      return "FreeroamCareer";
+  }
+  return "FreeroamCareer";
+}
+
+bool parse_fh2_flow_stage(std::string_view name, Fh2FlowStage& out) {
+  const std::string lo = shift::core::lower_ascii(shift::core::trim_ascii(name));
+  if (lo == "bootsplash" || lo == "boot_splash" || lo == "splash") {
+    out = Fh2FlowStage::kBootSplash;
+    return true;
+  }
+  if (lo == "titlescreen" || lo == "title_screen" || lo == "title" || lo == "pressstart") {
+    out = Fh2FlowStage::kTitleScreen;
+    return true;
+  }
+  if (lo == "tonevideo" || lo == "tone_video") {
+    out = Fh2FlowStage::kToneVideo;
+    return true;
+  }
+  if (lo == "loading") {
+    out = Fh2FlowStage::kLoading;
+    return true;
+  }
+  if (lo == "huracanarrivaldrive" || lo == "huracan_arrival_drive" || lo == "arrival") {
+    out = Fh2FlowStage::kHuracanArrivalDrive;
+    return true;
+  }
+  if (lo == "festivalarrive" || lo == "festival_arrive") {
+    out = Fh2FlowStage::kFestivalArrive;
+    return true;
+  }
+  if (lo == "startercarpicker" || lo == "starter_car_picker" || lo == "starter") {
+    out = Fh2FlowStage::kStarterCarPicker;
+    return true;
+  }
+  if (lo == "roadtripconvoy" || lo == "road_trip_convoy" || lo == "roadtrip") {
+    out = Fh2FlowStage::kRoadTripConvoy;
+    return true;
+  }
+  if (lo == "championshiprace1" || lo == "championship_race_1" || lo == "race1") {
+    out = Fh2FlowStage::kChampionshipRace1;
+    return true;
+  }
+  if (lo == "freeroamcareer" || lo == "freeroam_career" || lo == "freeroam") {
+    out = Fh2FlowStage::kFreeroamCareer;
+    return true;
+  }
+  return false;
+}
+
+Fh2FlowController::Fh2FlowController() = default;
+
+Fh2CoastalSpawn Fh2FlowController::coastal_arrival_spawn() {
+  return Fh2CoastalSpawn{};
+}
+
+Fh2FlowUiScreen Fh2FlowController::desired_ui_screen() const {
+  if (stage_ == Fh2FlowStage::kTitleScreen) return Fh2FlowUiScreen::kTitle;
+  if (stage_ == Fh2FlowStage::kLoading) return Fh2FlowUiScreen::kLoading;
+  return Fh2FlowUiScreen::kHud;
+}
+
+bool Fh2FlowController::is_fmv_stage() const {
+  return stage_ == Fh2FlowStage::kBootSplash || stage_ == Fh2FlowStage::kToneVideo ||
+         stage_ == Fh2FlowStage::kFestivalArrive;
+}
+
+bool Fh2FlowController::is_blocking_driving() const {
+  return stage_ == Fh2FlowStage::kBootSplash || stage_ == Fh2FlowStage::kTitleScreen ||
+         stage_ == Fh2FlowStage::kToneVideo || stage_ == Fh2FlowStage::kLoading ||
+         stage_ == Fh2FlowStage::kFestivalArrive || stage_ == Fh2FlowStage::kStarterCarPicker;
+}
+
+Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
+  stage_ = next;
+  stage_elapsed_s_ = 0.0;
+  stage_driven_m_ = 0.0;
+
+  Fh2FlowActions act{};
+  act.stage_changed = true;
+  act.new_stage = stage_;
+  act.target_screen = desired_ui_screen();
+
+  switch (stage_) {
+    case Fh2FlowStage::kBootSplash:
+      act.request_fmv_vpath = Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage::kSplashIntros);
+      break;
+    case Fh2FlowStage::kTitleScreen:
+      act.request_fmv_vpath = Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage::kPressStart);
+      act.request_fmv_loop = true;
+      break;
+    case Fh2FlowStage::kToneVideo:
+      act.request_fmv_vpath = Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage::kToneVideo);
+      break;
+    case Fh2FlowStage::kLoading:
+      break;
+    case Fh2FlowStage::kHuracanArrivalDrive:
+      active_car_media_ = opening_.cover_car_media();
+      act.request_car_swap = active_car_media_;
+      act.request_coastal_spawn = true;
+      act.toast_title = "WELCOME TO SOUTHERN EUROPE";
+      act.toast_detail = "DRIVE THE HURACAN TO THE HORIZON FESTIVAL";
+      break;
+    case Fh2FlowStage::kFestivalArrive:
+      act.request_fmv_vpath = Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage::kRoadTripBriefing);
+      break;
+    case Fh2FlowStage::kStarterCarPicker:
+      act.toast_title = "CHOOSE YOUR FIRST HORIZON CAR";
+      act.toast_detail = "USE LEFT/RIGHT AND PRESS A TO SELECT";
+      break;
+    case Fh2FlowStage::kRoadTripConvoy:
+      act.request_start_road_trip = true;
+      act.toast_title = "HORIZON ROAD TRIP";
+      act.toast_detail = "FOLLOW THE CONVOY TO CASTELLETTO";
+      break;
+    case Fh2FlowStage::kChampionshipRace1:
+      act.request_start_championship = true;
+      act.toast_title = "CASTELLETTO CHAMPIONSHIP";
+      act.toast_detail = "RACE 1 OF 4 - FINISH ON THE PODIUM";
+      break;
+    case Fh2FlowStage::kFreeroamCareer:
+      opening_.mark_completed();
+      act.request_save_profile = true;
+      act.toast_title = "SOUTHERN EUROPE OPEN";
+      act.toast_detail = "EXPLORE, SMASH BONUS BOARDS, AND ENTER CHAMPIONSHIPS";
+      break;
+  }
+  return act;
+}
+
+Fh2FlowActions Fh2FlowController::start(bool has_existing_completed_save, bool bypass_boot_flow,
+                                        std::string_view initial_car_media) {
+  fresh_profile_ = !has_existing_completed_save;
+  if (!initial_car_media.empty()) active_car_media_ = std::string(initial_car_media);
+  opening_.reset();
+  if (has_existing_completed_save) opening_.mark_completed();
+
+  if (bypass_boot_flow) {
+    return enter_stage(Fh2FlowStage::kFreeroamCareer);
+  }
+  return enter_stage(Fh2FlowStage::kBootSplash);
+}
+
+Fh2FlowActions Fh2FlowController::jump_to_stage(Fh2FlowStage stage) {
+  return enter_stage(stage);
+}
+
+Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input, bool fmv_finished, bool world_ready,
+                                         double stage_driven_m, bool race_finished, int race_position) {
+  stage_elapsed_s_ += std::max(0.0, dt_s);
+  stage_driven_m_ = std::max(0.0, stage_driven_m);
+  const bool confirm = input.press_a || input.press_start;
+  const bool skip = input.skip_cutscene || confirm;
+
+  switch (stage_) {
+    case Fh2FlowStage::kBootSplash:
+      if (fmv_finished || skip) return enter_stage(Fh2FlowStage::kTitleScreen);
+      break;
+
+    case Fh2FlowStage::kTitleScreen:
+      if (confirm) {
+        return enter_stage(fresh_profile_ ? Fh2FlowStage::kToneVideo : Fh2FlowStage::kLoading);
+      }
+      break;
+
+    case Fh2FlowStage::kToneVideo:
+      if (fmv_finished || skip) return enter_stage(Fh2FlowStage::kLoading);
+      break;
+
+    case Fh2FlowStage::kLoading:
+      if (world_ready && stage_elapsed_s_ >= kMinLoadingSeconds) {
+        return enter_stage(fresh_profile_ ? Fh2FlowStage::kHuracanArrivalDrive : Fh2FlowStage::kFreeroamCareer);
+      }
+      break;
+
+    case Fh2FlowStage::kHuracanArrivalDrive:
+      if (stage_driven_m_ >= kArrivalDistanceMeters) {
+        return enter_stage(Fh2FlowStage::kFestivalArrive);
+      }
+      break;
+
+    case Fh2FlowStage::kFestivalArrive:
+      if (fmv_finished || skip) return enter_stage(Fh2FlowStage::kStarterCarPicker);
+      break;
+
+    case Fh2FlowStage::kStarterCarPicker: {
+      const int n = static_cast<int>(opening_.starter_options().size());
+      if (n > 0) {
+        if (input.nav_left) selected_starter_index_ = (selected_starter_index_ + n - 1) % n;
+        if (input.nav_right) selected_starter_index_ = (selected_starter_index_ + 1) % n;
+        if (confirm) {
+          (void)opening_.select_starter_car(static_cast<size_t>(selected_starter_index_), false);
+          active_car_media_ = opening_.starter_options()[static_cast<size_t>(selected_starter_index_)].media_name;
+          Fh2FlowActions act = enter_stage(Fh2FlowStage::kRoadTripConvoy);
+          act.request_car_swap = active_car_media_;
+          act.request_save_profile = true;
+          ++save_count_;
+          return act;
+        }
+      }
+      break;
+    }
+
+    case Fh2FlowStage::kRoadTripConvoy:
+      if (stage_driven_m_ >= kRoadTripDistanceMeters) {
+        return enter_stage(Fh2FlowStage::kChampionshipRace1);
+      }
+      break;
+
+    case Fh2FlowStage::kChampionshipRace1:
+      if (race_finished) {
+        const int64_t payout = (race_position <= 1) ? 15000 : ((race_position <= 3) ? 10000 : 6000);
+        const int xp_gain = (race_position <= 1) ? 3500 : 2000;
+        record_race_result(race_position, payout, xp_gain);
+        Fh2FlowActions act = enter_stage(Fh2FlowStage::kFreeroamCareer);
+        ++save_count_;
+        return act;
+      }
+      break;
+
+    case Fh2FlowStage::kFreeroamCareer:
+      break;
+  }
+
+  Fh2FlowActions noop{};
+  noop.new_stage = stage_;
+  noop.target_screen = desired_ui_screen();
+  return noop;
+}
+
+void Fh2FlowController::record_bonus_board_smash(int xp_bonus) {
+  ++boards_smashed_;
+  xp_ += std::max(0, xp_bonus);
+}
+
+void Fh2FlowController::record_speed_trap_clear(double /*speed_kmh*/) {
+  ++speed_traps_cleared_;
+  xp_ += 500;
+}
+
+void Fh2FlowController::record_perk_unlock() {
+  ++perks_unlocked_;
+}
+
+void Fh2FlowController::record_race_result(int /*position*/, int64_t reward_cr, int reward_xp) {
+  ++races_completed_;
+  credits_ += std::max<int64_t>(0, reward_cr);
+  xp_ += std::max(0, reward_xp);
+}
+
+void Fh2FlowController::record_save_persisted() {
+  ++save_count_;
+}
+
+std::string Fh2FlowController::objective_title() const {
+  switch (stage_) {
+    case Fh2FlowStage::kHuracanArrivalDrive:
+      return "HORIZON ARRIVAL";
+    case Fh2FlowStage::kRoadTripConvoy:
+      return "HORIZON ROAD TRIP";
+    case Fh2FlowStage::kChampionshipRace1:
+      return "CASTELLETTO CHAMPIONSHIP";
+    case Fh2FlowStage::kStarterCarPicker:
+      return "SELECT YOUR FIRST CAR";
+    default:
+      return {};
+  }
+}
+
+std::string Fh2FlowController::objective_detail() const {
+  char buf[160];
+  switch (stage_) {
+    case Fh2FlowStage::kHuracanArrivalDrive: {
+      const double rem = std::max(0.0, kArrivalDistanceMeters - stage_driven_m_);
+      std::snprintf(buf, sizeof(buf), "Drive the Huracan to Nice Festival (%.0fm remaining)", rem);
+      return buf;
+    }
+    case Fh2FlowStage::kRoadTripConvoy: {
+      const double rem = std::max(0.0, kRoadTripDistanceMeters - stage_driven_m_);
+      std::snprintf(buf, sizeof(buf), "Follow the Horizon Road Trip to Castelletto (%.0fm remaining)", rem);
+      return buf;
+    }
+    case Fh2FlowStage::kChampionshipRace1:
+      return "Complete Race 1 to earn credits, XP, and unlock Free Roam";
+    default:
+      return {};
+  }
+}
+
+Fh2FlowSnapshot Fh2FlowController::snapshot() const {
+  Fh2FlowSnapshot s{};
+  s.stage = stage_;
+  s.stage_name = to_string(stage_);
+  s.ui_screen = desired_ui_screen();
+  s.ui_screen_name = ui_screen_name_for(s.ui_screen);
+  s.fresh_profile = fresh_profile_;
+  s.controls_locked = is_blocking_driving();
+  s.stage_elapsed_s = stage_elapsed_s_;
+  s.loading_progress_01 =
+      (stage_ == Fh2FlowStage::kLoading) ? std::clamp(float(stage_elapsed_s_ / kMinLoadingSeconds), 0.0f, 1.0f) : 1.0f;
+  s.arrival_progress_01 = std::clamp(float(stage_driven_m_ / kArrivalDistanceMeters), 0.0f, 1.0f);
+  s.road_trip_progress_01 = std::clamp(float(stage_driven_m_ / kRoadTripDistanceMeters), 0.0f, 1.0f);
+  s.selected_starter_index = selected_starter_index_;
+  if (!opening_.starter_options().empty() && selected_starter_index_ >= 0 &&
+      static_cast<size_t>(selected_starter_index_) < opening_.starter_options().size()) {
+    s.selected_starter_media = opening_.starter_options()[static_cast<size_t>(selected_starter_index_)].media_name;
+  }
+  s.active_car_media = active_car_media_;
+  s.credits = credits_;
+  s.xp = xp_;
+  s.races_completed = races_completed_;
+  s.boards_smashed = boards_smashed_;
+  s.speed_traps_cleared = speed_traps_cleared_;
+  s.perks_unlocked = perks_unlocked_;
+  s.save_count = save_count_;
+  return s;
+}
+
+}  // namespace shift::games::fh2

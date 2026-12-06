@@ -26,6 +26,7 @@
 #include "drive/surface_types.h"
 #include "drive/vehicle.h"
 #include "fh2_audio_bridge.h"
+#include "fh2_ftue_screens.h"
 #include "fh2_retail_ui.h"
 #include "fh2_retail_ui_tiles.h"
 #include "fh2_road_gameplay.h"
@@ -7074,79 +7075,18 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                 audio_host.now_playing_label().c_str());
   }
 
-  // Optional FMV intro playback (--play-intro [vpath], ARCH-33 / FM3-06):
-  // Supports Bink 1 (.bik for FM3) and WMV9/ASF (.wmv for FH2/FH1), skippable interactively or
-  // frame-captured to --out in headless mode.
-  if (cfg.play_intro) {
-    std::string intro_vpath;
-    if (!cfg.intro_video_vpath.empty() && vfs.exists(cfg.intro_video_vpath)) {
-      intro_vpath = cfg.intro_video_vpath;
-    } else {
-      for (std::string_view cand : audio::default_intro_video_candidates(game_id)) {
-        if (vfs.exists(cand)) {
-          intro_vpath = std::string(cand);
-          break;
-        }
-      }
-      if (intro_vpath.empty()) {
-        uint64_t best_sz = 0;
-        for (std::string_view dir : {"media/ui/videos", "media/videos", "videos"}) {
-          for (const auto& f : vfs.list_files(dir)) {
-            if (!ends_with_ci(f, ".bik") && !ends_with_ci(f, ".wmv")) continue;
-            const std::string fl = lower_ascii(f);
-            if (fl.find("loading") != std::string::npos) continue;
-            const uint64_t sz = vfs.file_size(f).value_or(1ull);
-            if (intro_vpath.empty() || sz > best_sz) {
-              best_sz = sz;
-              intro_vpath = f;
-            }
-          }
-        }
-      }
-    }
-    if (!intro_vpath.empty()) {
-      std::vector<uint8_t> vid_bytes;
-      const uint64_t fsz = vfs.file_size(intro_vpath).value_or(0ull);
-      const uint64_t read_len = (fsz > 0) ? std::min<uint64_t>(fsz, 8ull * 1024ull * 1024ull) : 0ull;
-      bool read_ok = false;
-      if (read_len > 0) {
-        read_ok = vfs.read_file_range(intro_vpath, 0, size_t(read_len), vid_bytes, nullptr);
-      }
-      if (!read_ok) read_ok = vfs.read_file(intro_vpath, vid_bytes, nullptr);
-      std::string verr;
-      auto decoder = read_ok ? audio::create_video_decoder_for_bytes(vid_bytes, &verr) : nullptr;
-      if (decoder && decoder->is_open()) {
-        const auto& vinfo = decoder->info();
-        const uint32_t target_frame =
-            vinfo.frame_count > 12u ? std::min<uint32_t>(12u, vinfo.frame_count / 4u) : 0u;
-        (void)decoder->seek_frame(target_frame);
-        std::vector<uint8_t> frame_rgba;
-        double pts_s = 0.0;
-        const bool decoded = decoder->decode_next_rgba(frame_rgba, &pts_s);
-        std::printf("[%s] fmv-intro: path=%s codec=%s %ux%u fps=%.2f frames=%u audio=%u decoded=%d\n", badge.c_str(),
-                    intro_vpath.c_str(), vinfo.codec_tag.c_str(), vinfo.width, vinfo.height, vinfo.fps,
-                    vinfo.frame_count, vinfo.audio_tracks, decoded ? 1 : 0);
-        if (cfg.headless && decoded && !cfg.out.empty() && vinfo.width > 0 && vinfo.height > 0 &&
-            frame_rgba.size() >= size_t(vinfo.width) * size_t(vinfo.height) * 4u) {
-          if (stbi_write_png(cfg.out.c_str(), int(vinfo.width), int(vinfo.height), 4, frame_rgba.data(),
-                             int(vinfo.width * 4u))) {
-            std::printf("[%s] fmv-wrote %s (%ux%u, frame=%u, pts=%.2fs)\n", badge.c_str(), cfg.out.c_str(),
-                        vinfo.width, vinfo.height, target_frame, pts_s);
-          }
-          std::string tap_sum;
-          if (fh2_audio_bridge.flush_pcm_tap(&tap_sum)) std::printf("[%s] %s\n", badge.c_str(), tap_sum.c_str());
-          fh2_audio_bridge.detach();
-          audio_host.shutdown();
-          gpu_host.shutdown();
-          return 0;
-        }
-      } else {
-        std::printf("[%s] fmv-intro: skipped %s (%s)\n", badge.c_str(), intro_vpath.c_str(), verr.c_str());
-      }
-    } else {
-      std::printf("[%s] fmv-intro: no .bik/.wmv intro video found in VFS\n", badge.c_str());
-    }
+  if (const int intro_rc = run_multi_game_play_intro_cli(cfg, vfs, game_id, badge); intro_rc >= 0) {
+    shutdown_multi_game_audio_bridge(fh2_audio_bridge, audio_host, badge);
+    gpu_host.shutdown();
+    return intro_rc;
   }
+  Fh2BootFlowHost fh2_boot_flow;
+  const bool fh2_has_existing_save =
+      have_fh2_retail_mirror || (fh2_session && fh2_session->progression().driver_xp() > 0);
+  fh2_boot_flow.init(cfg, vfs, is_fh2, fh2_has_existing_save, car_stats.media_name, ui4_host);
+  set_active_fh2_boot_flow_host(is_fh2 ? &fh2_boot_flow : nullptr);
+  double fh2_flow_stage_driven_m = 0.0;
+  drive::Vec3 fh2_flow_last_pos = vehicles.empty() ? drive::Vec3{} : vehicles[0]->position();
 
   MultiGameCameraRig cam_rig;
   cam_rig.set_mode(parse_camera_mode_arg(cfg.view));
@@ -9240,10 +9180,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     while (running) {
       MultiGameControlActions actions{};
       bool post_race_restart_key = false;
+      shift::games::fh2::Fh2FlowInput fh2_flow_in{};
       SDL_Event ev;
       while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) renderer.set_window_focused(true);
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) renderer.set_window_focused(false);
+        if (fh2_boot_flow.consume_sdl_event(ev, fh2_flow_in, running, ui4_host.active_screen())) continue;
         const bool overlay_open_ev = !game_shell.is_open() && ui4_host.active_screen() != MultiGameUiScreen::kHud;
         if (!game_shell.is_open() && ui4_host.active_screen() == MultiGameUiScreen::kTitle) {
           const bool dismiss_key =
@@ -10164,7 +10106,22 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const bool want_mirror = !autovista_active && !fullscreen_overlay && should_show_rearview_mirror(is_cockpit) &&
                                gpu_host.has_rearview_mirror();
       const std::string display_track_label = resolve_track_label(track_label, track_label);
-      if (game_shell.is_open()) {
+      if (fh2_boot_flow.enabled() && !vehicles.empty()) {
+        const drive::Vec3 p_now = vehicles[0]->position();
+        fh2_flow_stage_driven_m += std::hypot(p_now.x - fh2_flow_last_pos.x, p_now.z - fh2_flow_last_pos.z);
+        fh2_flow_last_pos = p_now;
+        const auto flow_act =
+            fh2_boot_flow.step(vfs, ui4_host, dt, fh2_flow_in, /*world_ready=*/true, fh2_flow_stage_driven_m, false, 1);
+        if (flow_act.stage_changed) {
+          fh2_flow_stage_driven_m = 0.0;
+          if (flow_act.request_start_road_trip) (void)start_fh2_road_trip_live(0);
+          if (flow_act.request_start_championship) (void)start_fh2_championship_live(1);
+          if (flow_act.request_save_profile && !cfg.no_save && fh2_session) (void)fh2_session->save(nullptr);
+        }
+      }
+      if (fh2_boot_flow.render_fullscreen_stage(&renderer, ui_bridge, vfs, dt, rw, rh, ui_list)) {
+        // Active FMV or Starter Car Picker rendered fullscreen.
+      } else if (game_shell.is_open()) {
         ensure_shell_visible_artwork();
         ui_list.clear();
         const Fh2RetailMenuContext fh2_mctx = is_fh2 ? build_fh2_retail_menu_ctx(double(elapsed_sec))
@@ -10217,6 +10174,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                       active_hub, badge, active_car_label, display_track_label, gpu_label, cam_name, radio_line,
                       audio_host.active_vo_subtitle(), career_line, mode_ov, rw, rh, cfg.metric_units, ui_list,
                       is_fh2 ? &fh2_mctx : nullptr, &fh2_retail_hud_drawn);
+        if (ui4_host.active_screen() == MultiGameUiScreen::kHud) {
+          fh2_boot_flow.render_hud_objective_banner(rw, rh, ui_list);
+        }
         const std::string cd_label = race_flow.countdown_label();
         if (!cd_label.empty() && ui4_host.active_screen() == MultiGameUiScreen::kHud && !fh2_retail_hud_drawn) {
           const uint32_t cd_acc = is_fm4 ? ui::rgba(198, 28, 42, 255)
