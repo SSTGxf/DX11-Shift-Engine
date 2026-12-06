@@ -1014,9 +1014,9 @@
       "duplicate_helpers": 1
     },
     "libs/drive/src/vehicle.cpp": {
-      "max_loc": 3250,
+      "max_loc": 3249,
       "max_func_loc": 966,
-      "max_capture_lambda_loc": 55
+      "max_capture_lambda_loc": 54
     },
     "libs/drive/src/wheel_ffb.cpp": {
       "max_loc": 985,

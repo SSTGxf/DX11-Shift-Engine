@@ -1738,14 +1738,13 @@ void Vehicle::update_gearbox(double dt) {
           gear_before_ = gear_;
           gear_ = target_gear_ = -1;
           pedal_swap_ = true;
-          // Release wheel brakes on reverse entry and route swapped reverse gas
-          // through AccelDelaySpeed instead of snapping instantaneously.
+          rest_hold_ = false;
+          rest_time_ = 0;
+          // Release brakes on reverse entry and ramp swapped reverse gas via AccelDelaySpeed.
           shaped_.brake = 0;
           shaped_.throttle = ai_ ? std::clamp(raw_.brake, 0.0, 1.0)
                                  : approach(shaped_.throttle, std::clamp(raw_.brake, 0.0, 1.0), p_.throttle_rate, dt);
-          reverse_hold_time_ = 0;
-          manual_hold_timer_ = 0;
-          upshift_cooldown_ = 0;
+          reverse_hold_time_ = manual_hold_timer_ = upshift_cooldown_ = 0;
           open();
         }
       } else {
@@ -2549,16 +2548,15 @@ void Vehicle::substep(double dt, const Ground& ground) {
                          (1.0 - 0.043 * sliding_state_[i]);
     double ky = grip[i] * rear * hb_grip * ai * p.lat_scale[a] * p.lat_compound_scale * p.long_misc_scale *
                 p.tire_mod_friction_scale * damage_.tyre_grip[size_t(i)];
-    // Temperature/camber affect curves stay within 1% of 1 on normal driving (FEEL-01/02).
-    // The rear-grip fix: g + d (1 - g), g the scale faded out by the
-    // normalised slip angle, d by the road wheels' steer angle in degrees.
-    if (a == 1) {
+    // Straight-line listing fix boosts the trailing axle (rear forward, front reverse).
+    if (vx[i] >= 0.0 ? a == 1 : a == 0) {
       const double g = lerp(p.rear_fix_scale, 1.0, ramp(std::fabs(sy), p.fix_slip0, p.fix_slip1));
       const double d = ramp(std::fabs(steer_angle_) * 180 / kPi, p.fix_steer0, p.fix_steer1);
       ky *= g + d * (1 - g);
     }
+    const double s_lat = (vx[i] < 0.0 && a == 0 && std::fabs(sx) > 1.0) ? std::hypot(1.0, sy) : s;
     if (fx_out) *fx_out = mu_x * (sx / s) * n * kx;
-    if (fy_out) *fy_out = -mu_y * (sy / s) * n * ky;
+    if (fy_out) *fy_out = -mu_y * (sy / s_lat) * n * ky;
     if (sx_out) *sx_out = sx;
     if (sy_out) *sy_out = sy;
   };
@@ -2631,7 +2629,8 @@ void Vehicle::substep(double dt, const Ground& ground) {
       const double sp_xz = std::hypot(vel_.x, vel_.z);
       double yaw_fade = 1.0;
       if (sp_xz > 1.0) {
-        const double cos_y = std::clamp((fwd_w.x * vel_.x + fwd_w.z * vel_.z) / sp_xz, -1.0, 1.0);
+        const double dot_fv = fwd_w.x * vel_.x + fwd_w.z * vel_.z;
+        const double cos_y = std::clamp((G < 0 && dot_fv < 0.0 ? -dot_fv : dot_fv) / sp_xz, -1.0, 1.0);
         const double yaw_deg = std::acos(cos_y) * 180.0 / kPi;
         yaw_fade = 1.0 - ramp(yaw_deg, p.tcs_yaw_min_deg, p.tcs_yaw_max_deg);
       }
@@ -2942,7 +2941,8 @@ void Vehicle::substep(double dt, const Ground& ground) {
     const double cool_target = 75.0;
     const double cool_rate = (0.04 + 0.002 * std::fabs(vx[i])) * (tyre_temp_c_[size_t(i)] - cool_target);
     tyre_temp_c_[size_t(i)] = std::clamp(tyre_temp_c_[size_t(i)] + (heat_in - cool_rate) * dt, 25.0, 175.0);
-    const double s_tgt = (!ai_ && w.contact && w.slip_ratio > 1.8) ? ramp(w.slip_ratio, 1.8, 4.0) : 0.0;
+    const double drive_sr = G < 0 ? -w.slip_ratio : w.slip_ratio;
+    const double s_tgt = (!ai_ && w.contact && drive_sr > 1.8) ? ramp(drive_sr, 1.8, 4.0) : 0.0;
     sliding_state_[i] += (s_tgt - sliding_state_[i]) * std::min(1.0, dt / (s_tgt > sliding_state_[i] ? 0.35 : 0.50));
   }
   // FrictionTorqueMod (Q68): rescale and clamp tyres' yaw torque by slip cosine, speed, and off-road blend.
@@ -2951,19 +2951,18 @@ void Vehicle::substep(double dt, const Ground& ground) {
     const Vec3 fwd_w = rotate(rot_, {0, 0, 1});
     const Vec3 v_flat = vel_ - up * dot(vel_, up);
     const double v_len = length(v_flat);
-    const double cos_yaw = v_len > 0 ? dot(fwd_w, v_flat) / v_len : 0.0;
+    const double dot_fv = dot(fwd_w, v_flat);
+    const double yaw_r = dot(ang_, up);
+    const bool rev_str = gear_ < 0 && dot_fv < 0.0 && yaw_r * t_yaw <= 0.0;
+    const double cos_yaw = v_len > 0 ? (rev_str ? -dot_fv : dot_fv) / v_len : 0.0;
     double off_road_sum = 0.0;
     int grounded_n = 0;
-    for (int i = 0; i < kWheels; ++i) {
-      if (w_[i].contact) {
-        off_road_sum += std::clamp(surf[i].off_roadness, 0.0, 1.0);
-        ++grounded_n;
-      }
-    }
+    for (int i = 0; i < kWheels; ++i)
+      if (w_[i].contact) off_road_sum += std::clamp(surf[i].off_roadness, 0.0, 1.0), ++grounded_n;
     const double off_road_weight = grounded_n > 0 ? (off_road_sum / double(grounded_n)) : 0.0;
     const int table = assists_.steering == 2 ? 2 : (assists_.steering == 0 ? 0 : 1);
-    const double t_new = friction_torque_mod_yaw(p.friction_torque_mod, table, off_road_weight, p.mass,
-                                                 inertia_.y, dot(vel_, vel_), cos_yaw, dot(ang_, up), t_yaw);
+    const double t_new = friction_torque_mod_yaw(p.friction_torque_mod, table, off_road_weight, p.mass, inertia_.y,
+                                                 dot(vel_, vel_), cos_yaw, yaw_r, t_yaw);
     tyre_torque = tyre_torque + up * (t_new - t_yaw);
   }
   torque = torque + tyre_torque;
