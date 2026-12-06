@@ -1664,19 +1664,26 @@ void main() {
       colour = base * (diffuse_light + vec3(0.02));
     } else {
       bool cockpit_interior_glass = (frame.shadow_bias.y > 0.5) && ((flags & kFlagInstanced) == 0u);
+      bool drive_ext_glass = !cockpit_interior_glass && (kDriveMode || frame.drive.w > 0.5);
+      // Physical dielectric Fresnel on exterior glass (F0 ~ 0.043, Schlick^5) so sloped rear
+      // hatchbacks preserve clear dark-tinted transmission into the cabin instead of a milky sky wash.
       float F_glass = cockpit_interior_glass
                           ? clamp(0.047 + 0.70 * pow(1.0 - nv, 4.35), 0.047, 0.92)
-                          : clamp(0.09 + 0.78 * pow(1.0 - nv, 3.8), 0.09, 0.94);
+                          : clamp(0.043 + 0.56 * pow(1.0 - nv, 5.0), 0.043, 0.72);
       // CAR-19: Damp exterior sky reflection & Fresnel glare when viewing through interior cabin glass.
-      float cockpit_refl_damp = cockpit_interior_glass ? 0.18 : 1.0;
-      vec3 glass_refl = env(r, 0.0) * frame.reflect_tint.rgb * occ_refl * (1.0 - glass_crack_vein * 0.55) * cockpit_refl_damp;
-      vec3 sun_glass_spec = direct_col * float(safe_spec_pow(nh, 180.0)) * 1.45 * ndl * lit * (1.0 - glass_crack_vein * 0.60) *
+      float glass_refl_damp = cockpit_interior_glass ? 0.18 : (drive_ext_glass ? 0.42 : 0.75);
+      vec3 raw_glass_env = env(r, 0.0);
+      if (drive_ext_glass) {
+        raw_glass_env = raw_glass_env / (vec3(1.0) + raw_glass_env * 0.65);
+      }
+      vec3 glass_refl = raw_glass_env * frame.reflect_tint.rgb * occ_refl * (1.0 - glass_crack_vein * 0.55) * glass_refl_damp;
+      vec3 sun_glass_spec = direct_col * float(safe_spec_pow(nh, 280.0)) * 0.45 * ndl * lit * (1.0 - glass_crack_vein * 0.60) *
                             (cockpit_interior_glass ? 0.35 : 1.0);
       vec3 glass_spec = sun_glass_spec + dyn_spec_coat * (1.0 - glass_crack_vein * 0.50);
       vec3 crack_scatter = vec3(0.48, 0.56, 0.54) * (diffuse_light + direct_col * 0.25) * glass_crack_vein * 0.42;
       float glass_premul = kLinearOut ? alpha : pow(clamp(alpha, 0.0, 1.0), 2.2);
       colour = base * diffuse_light * glass_premul + F_glass * glass_refl + glass_spec + crack_scatter + emissive;
-      alpha = clamp(alpha + F_glass * (cockpit_interior_glass ? 0.18 : 0.65), 0.0, 0.96);
+      alpha = clamp(alpha + F_glass * (cockpit_interior_glass ? 0.18 : 0.25), 0.0, 0.92);
     }
 #endif
   } else if (kAllowOpaqueMats && is_clearcoat) {
@@ -1716,7 +1723,7 @@ void main() {
     }
     is_factory_matte = (klass != kCarbon) && (p_fidx <= 1.25 && p_fscl <= 0.30);
     float f0_ratio = (p_fidx - 1.0) / (p_fidx + 1.0);
-    float F0_coat = clamp(f0_ratio * f0_ratio, is_factory_matte ? 0.004 : 0.06, 0.35);
+    float F0_coat = clamp(f0_ratio * f0_ratio, is_factory_matte ? 0.004 : 0.04, 0.35);
     float omv_c = 1.0 - nv_c;
     float omv_c2 = omv_c * omv_c;
     float oml_c = 1.0 - nl_c;
@@ -1739,7 +1746,14 @@ void main() {
 
     float base_atten_direct = (1.0 - F_coat_v) * (1.0 - F_coat_l);
     float base_atten_ibl = 1.0 - F_coat_v;
-    vec3 basecoat = base * paint_scale * diffuse_light * base_atten_ibl;
+    // Calibrate outdoor car-paint basecoat depth & lower-body grounding shadow so saturated
+    // paints stay rich and grounded under bright sunlight while preserving clearcoat sky shine.
+    float paint_drive_atten = 1.0;
+    if ((kDriveMode || frame.drive.w > 0.5) && klass == kPaint) {
+      float lower_ao = mix(0.68, 1.0, smoothstep(-0.10, 0.48, v_local_pos.y));
+      paint_drive_atten = 0.72 * lower_ao;
+    }
+    vec3 basecoat = base * paint_scale * paint_drive_atten * diffuse_light * base_atten_ibl;
     if (paint_metallic > 0.01) {
       vec3 met_cube = (kMobileFast && !coat_uses_smooth_normal)
                           ? (coat_refl * (p_cube / max(coat_env_scale, 0.05)))

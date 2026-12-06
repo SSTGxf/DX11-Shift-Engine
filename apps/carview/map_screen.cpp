@@ -352,7 +352,7 @@ void draw_map(ui::List& l, const DriveHud& st, const MapScreenHud& ms, const Sce
   const int detail = sc.node("DETAIL");
   if (!overlay && ms.popup.kind != MapPopupKind::kNone && in > 0.0f) {
     bind_popup(sc, ms.popup);
-    if (detail >= 0) sc.at(detail).alpha = in;
+    sc.show(detail, in);
   } else {
     sc.hide(detail);
   }

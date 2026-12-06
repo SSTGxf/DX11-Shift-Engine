@@ -147,7 +147,7 @@
       "max_nesting": 6
     },
     "apps/carview/drive_map_screen.cpp": {
-      "max_loc": 981,
+      "max_loc": 980,
       "max_func_loc": 251
     },
     "apps/carview/drive_menus_dispatch.cpp": {
@@ -1017,9 +1017,9 @@
       "duplicate_helpers": 1
     },
     "libs/drive/src/vehicle.cpp": {
-      "max_loc": 3389,
-      "max_func_loc": 976,
-      "max_capture_lambda_loc": 62
+      "max_loc": 3381,
+      "max_func_loc": 969,
+      "max_capture_lambda_loc": 60
     },
     "libs/drive/src/wheel_ffb.cpp": {
       "max_loc": 985,
@@ -1405,7 +1405,7 @@
       "max_func_loc": 137
     },
     "tests/audio_parity_tests.cpp": {
-      "max_loc": 1638,
+      "max_loc": 1636,
       "max_func_loc": 234
     },
     "tests/audio_tests.cpp": {

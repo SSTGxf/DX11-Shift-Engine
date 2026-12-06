@@ -19,11 +19,14 @@
 namespace carview {
 namespace {
 
-// The cursor locks onto an icon within this many canvas px (the original's
-// lock-on ring, 90 px across, in map_popup_event_orig.png).
+// The cursor locks onto an icon within this many canvas px.
 constexpr double kSnapPx = 30.0;
 
 double now_s() { return double(SDL_GetTicks()) / 1000.0; }
+double g_map_sim_age = 0.0;
+double map_elapsed(double opened) {
+  return std::max(g_map_sim_age, std::max(0.0, now_s() - opened));
+}
 
 const freeroam::FastTravelTunables& tunables(const DriveApp& app) {
   static const freeroam::FastTravelTunables t = [&] {
@@ -41,8 +44,7 @@ std::string travel_tag(const MapMarker& m) {
   return {};
 }
 
-// Cached (x, z) race-route preview polyline for a career event's route_id,
-// loaded once from aiopenworld.zip (.owt) with TrackRoute waypoint fallback.
+// Cached (x, z) race-route polyline for a career event's route_id (.owt or TrackRoute).
 const std::vector<std::array<double, 2>>& cached_event_route_polyline(
     const std::filesystem::path& game_root, int route_id) {
   static const std::vector<std::array<double, 2>> kEmpty;
@@ -81,9 +83,13 @@ void DriveSession::map_cursor_world() {
 }
 
 void DriveSession::map_screen_open() {
-  // The cursor opens near the player at the settled opening zoom, which is
-  // off the centre when the view is held inside the map or framed toward a
-  // career target.
+  // Open at retail Zoom_Default (~1.23x wider than base_zoom=2.0) on normal maps.
+  const bool ftc_locked = app.campaign.ftc_active() && app.campaign.ftc().map_locked();
+  if (!ftc_locked && map_w > 64 && map_h > 64) {
+    map_zoom = std::max(app.map_view.min_zoom(map_w, map_h), map_zoom / 1.23);
+    app.map_view.clamp_camera(map_w, map_h, map_zoom, map_cx, map_cz);
+    map_cam.reset(map_cx, map_cz, map_zoom);
+  }
   map_cursor.reset();
   if (map_w > 64 && map_h > 64) {
     const SceneFrame fr = SceneScreen::frame(float(map_w), float(map_h));
@@ -93,11 +99,10 @@ void DriveSession::map_screen_open() {
     map_cursor.absorb(float((0.5 * map_w + (p.x - map_cx) / mpp - fr.ox) / fr.s) - MapCursor::kCx,
                       float((0.5 * map_h - (p.z - map_cz) / mpp - fr.oy) / fr.s) - MapCursor::kCy);
   }
-  map_opened_at = now_s();
+  map_opened_at = now_s(), g_map_sim_age = 0.0;
   map_anim_hover = map_anim_prev = false;
   map_anim_hover_since = 0.0, map_anim_ghost_since = -1.0, map_anim_drawn = -1.0;
-  // Allow zooming out ~1/6 past the opening scale (Cursor_Zoom_Max vs Zoom_Default, Q241),
-  // clamped to the authored map's minimum zoom floor.
+  // Allow zooming out ~1/6 past opening scale (Cursor_Zoom_Max vs Zoom_Default).
   map_base_zoom = std::max(app.map_view.min_zoom(map_w, map_h), map_zoom * (5.0 / 6.0));
   map_filter_open = false;
   map_filter_row = map_filter_first = 0;
@@ -146,6 +151,7 @@ DriveSession::FtcMapTarget DriveSession::ftc_map_target() const {
 }
 
 void DriveSession::map_screen_step(double dt, float sx, float sy, float zoom_axis) {
+  if (dt > 0.0) g_map_sim_age += std::min(dt, 0.25);
   if (map_heats_close_left >= 0.0) {
     map_heats_close_left -= dt;
     if (map_heats_close_left < 0.0) {
@@ -199,18 +205,17 @@ void DriveSession::map_screen_step(double dt, float sx, float sy, float zoom_axi
 }
 
 void DriveSession::map_anim_fill(MapScene& ms) {
-  const double t = std::max(0.0, now_s() - map_opened_at);
+  const double t = map_elapsed(map_opened_at);
   const bool same = map_hover_on == map_anim_hover &&
                     (!map_hover_on || (std::fabs(map_hover_x - map_anim_hx) < 0.5 && std::fabs(map_hover_z - map_anim_hz) < 0.5));
   if (!same) {
-    // The icon that was under the cursor ghosts (another hovered) or goes
-    // back to its default (none); the others ghost when a hover starts
-    // from none and unghost when it ends.
+    // Anchor initial hover/ghost to map open (t=0) so headless captures settle cleanly.
+    const double since = (map_anim_drawn < 0.0 && map_hover_on) ? 0.0 : t;
     if (map_anim_hover) map_anim_prev = true, map_anim_px = map_anim_hx, map_anim_pz = map_anim_hz;
-    if (map_hover_on && !map_anim_hover) map_anim_ghost_since = t;
+    if (map_hover_on && !map_anim_hover) map_anim_ghost_since = since;
     map_anim_hover = map_hover_on;
     map_anim_hx = map_hover_x, map_anim_hz = map_hover_z;
-    map_anim_hover_since = t;
+    map_anim_hover_since = since;
   }
   ms.anim_time = t;
   ms.has_hover = map_anim_hover;
@@ -219,29 +224,23 @@ void DriveSession::map_anim_fill(MapScene& ms) {
   ms.ghost_since = map_anim_ghost_since;
   ms.has_prev_hover = map_anim_prev;
   ms.prev_hover_x = map_anim_px, ms.prev_hover_z = map_anim_pz;
-  // Hover red race-route preview (MapProfileFullscreen.xml "track"): when
-  // hovering a career event marker outside an active race or H2H, supply its
-  // route polyline so MapView::pause_map renders it beneath any green GPS line.
+  // Hover race-route preview polyline (MapProfileFullscreen.xml "track").
   if (!app.race && !(festival_mgr && festival_mgr->h2h_active()) && app.have_career_catalog &&
       ms.selected_marker >= 0 && size_t(ms.selected_marker) < ms.markers.size()) {
     const MapMarker& sel = ms.markers[size_t(ms.selected_marker)];
     if (sel.kind == MapMarker::kEvent) {
-      if (const race::CareerEvent* ev = app.career_catalog.find_event(sel.id); ev && ev->route_id > 0) {
+      if (const race::CareerEvent* ev = app.career_catalog.find_event(sel.id); ev && ev->route_id > 0)
         ms.route = cached_event_route_polyline(app.game_root_of(), ev->route_id);
-      }
     }
   }
-  // The player's ping fires its "audio" trigger (Map_Radar) at each pass.
-  // (Not the passes missed behind the FILTER popup or a dialog.)
   const mapanim::Animation* ping = app.map_view.icon_animation("player_local", "default");
   if (ping && t - std::max(0.0, map_anim_drawn) < 0.5)
     for (const mapanim::Trigger* tr : ping->crossed(float(std::max(0.0, map_anim_drawn)), float(t)))
       if (tr->type == "audio" && !tr->value.empty()) app.audio_host.play_ui(tr->value);
-  map_anim_drawn = t;}
+  map_anim_drawn = t;
+}
 
-// The original's camera distance when the map opens (Zoom_Default's share
-// of Map_Distance_Min..Max, 2808 m), taken as the engine's opening zoom; the
-// zoom follows 1 / distance (Q241).
+// Opening camera distance (Zoom_Default share of Map_Distance_Min..Max, 2808 m).
 const double kOpeningDistance = mapanim::map_distance(mapanim::kZoomDefault);
 
 void DriveSession::map_reveal_start(size_t index) {
@@ -315,14 +314,14 @@ bool DriveSession::map_reveal_step(double dt) {
 
 bool DriveSession::map_anim_due() const {
   if (!map_open || map_filter_open || map_dialog != MapDialog::kNone || map_details) return false;
-  return now_s() - map_opened_at - map_anim_drawn >= double(mapanim::kMaxStep);
+  return map_elapsed(map_opened_at) - map_anim_drawn >= double(mapanim::kMaxStep);
 }
 
 void DriveSession::map_screen_fill() {
   MapScreenHud& ms = map_screen_hud;
   ms = MapScreenHud{};
   ms.active = true;
-  ms.age = now_s() - map_opened_at;
+  ms.age = map_elapsed(map_opened_at);
   ms.cursor = {map_cursor.x, map_cursor.y};
   ms.filter = map_filter;
   ms.filter_open = map_filter_open;
