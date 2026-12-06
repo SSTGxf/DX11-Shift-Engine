@@ -21,6 +21,11 @@
 #include "ui.h"
 #include "ui4_gpu_bridge.h"
 
+struct sqlite3;
+namespace shift::vfs {
+class VirtualFileSystem;
+}
+
 namespace carview {
 
 class Renderer;
@@ -64,6 +69,11 @@ struct MultiGameHeadlessParityCallbacks {
   // Returns player vehicle pointer for 60 Hz physics JSONL telemetry.
   std::function<const drive::Vehicle*()> player_vehicle;
 };
+
+// Indexes FH2 single-player SQLite parity tables, `.str` string tables,
+// Southern Europe `.fev` audio banks, and single-player UI4 scene registry.
+void init_fh2_parity_runtime(const shift::vfs::VirtualFileSystem& vfs, sqlite3* catalog_db,
+                             std::string_view locale_code);
 
 // Applies fitted retail FH2 Career_Garage upgrades (weight, power, torque,
 // redline, tyre compound) onto CarParams so SPVA physics runs match the oracle car.

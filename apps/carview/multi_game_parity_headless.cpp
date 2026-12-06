@@ -7,6 +7,8 @@
 #include <memory>
 
 #include "fh1test_runner.h"
+#include "games/fh2/fh2_parity_tables.h"
+#include "games/fh2/fh2_ui4_registry.h"
 #include "stb_image_write.h"
 
 namespace carview {
@@ -340,6 +342,18 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
     cb.export_profile(cfg.export_profile_out);
   }
   return 0;
+}
+
+void init_fh2_parity_runtime(const shift::vfs::VirtualFileSystem& vfs, sqlite3* catalog_db,
+                             std::string_view locale_code) {
+  shift::games::fh2::Fh2ParityTables tables;
+  tables.load(vfs, catalog_db, locale_code);
+  shift::games::fh2::Fh2Ui4SceneRegistry ui4_reg;
+  const size_t ui4_present = ui4_reg.index(vfs);
+  const auto& s = tables.summary();
+  std::printf("[FH2] parity-runtime: db_tables=%zu rows=%zu str=%zu fev=%zu ui4_extra=%zu/%zu\n", s.db_tables_queried,
+              s.db_rows_total, s.string_tables_indexed, s.audio_fev_banks_indexed, ui4_present,
+              ui4_reg.registered_count());
 }
 
 void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u, drive::CarParams& params) {

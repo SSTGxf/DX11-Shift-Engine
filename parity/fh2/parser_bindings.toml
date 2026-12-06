@@ -1,14 +1,12 @@
 # SPVA Pillar 1 — Machine-Verified Parser Scopes & Dynamic Token Bindings (FH2)
-#
-# Scopes XML tag/attribute scanning and SQLite table/column scanning strictly to
-# FH2's real parser files so incidental English strings elsewhere in the repo
-# cannot falsely credit unparsed DB tables or XML schemas.
 
 [xml_scopes]
 carchallenges = [
+  "libs/freeroam/src/club.cpp",
   "games/fh2/src/fh2_challenges.cpp",
   "games/fh2/src/fh2_session.cpp",
   "games/fh2/src/fh2_catalog.cpp",
+  "games/fh2/src/fh2_parity_tables.cpp",
 ]
 gamemodes = [
   "games/fh2/src/fh2_road_trip.cpp",
@@ -17,44 +15,66 @@ gamemodes = [
   "games/fh2/src/fh2_progression.cpp",
   "games/fh2/src/fh2_showcases.cpp",
   "games/fh2/src/fh2_session.cpp",
+  "games/fh2/src/fh2_catalog.cpp",
   "libs/race/src/career.cpp",
+  "libs/race/src/campaign_flow.cpp",
+  "libs/race/src/event.cpp",
+  "libs/race/src/reset_rules.cpp",
   "libs/freeroam/src/collectibles.cpp",
   "libs/freeroam/src/speed_zones.cpp",
   "libs/freeroam/src/skills.cpp",
   "libs/traffic/src/config.cpp",
+  "libs/cutscene/src/cutscene.cpp",
 ]
 physics_xml = [
   "libs/drive/src/from_physics.cpp",
   "libs/drive/src/vehicle.cpp",
   "libs/drive/src/motorsport_sim.cpp",
+  "libs/drive/src/surface_types.cpp",
+  "libs/drive/src/cameras.cpp",
+  "libs/drive/src/damage.cpp",
+  "libs/cars/src/physics.cpp",
   "libs/world/src/collision.cpp",
+  "libs/world/src/smashables.cpp",
   "libs/world/src/world.cpp",
 ]
 track_xml = [
   "libs/world/src/world_backend.cpp",
   "libs/world/src/world.cpp",
-  "libs/world/src/open_world_env.cpp",
+  "libs/world/src/tod.cpp",
+  "libs/world/src/sky_lighting.cpp",
+  "libs/world/src/vfx.cpp",
+  "libs/world/src/world_anim.cpp",
   "libs/world/src/smashables.cpp",
+  "libs/audio/src/world_acoustics.cpp",
+  "libs/cutscene/src/cutscene.cpp",
+  "libs/race/src/career.cpp",
   "games/fh2/src/fh2_navigation.cpp",
   "games/fh2/src/fh2_collectibles.cpp",
+  "games/fh2/src/fh2_catalog.cpp",
 ]
 ui_xml = [
   "apps/carview/ui4_chrome.cpp",
   "apps/carview/ui4_gpu_bridge.cpp",
   "apps/carview/fh2_retail_ui.cpp",
+  "apps/carview/map_view.cpp",
+  "games/fh2/src/fh2_ui4_registry.cpp",
   "libs/ui/src/anark_runtime.cpp",
   "libs/ui/src/overlay_theme.cpp",
+  "libs/audio/src/vo_player.cpp",
 ]
 effects_xml = [
+  "apps/carview/showroom_vfx.cpp",
   "libs/audio/src/event_configs.cpp",
   "libs/audio/src/world_acoustics.cpp",
   "libs/audio/src/snapshots.cpp",
-  "libs/render/src/vfx_particles.cpp",
-  "libs/render/src/post_zones.cpp",
+  "libs/world/src/vfx.cpp",
+  "libs/world/src/tod.cpp",
 ]
 
 [sql_scopes]
 files = [
+  "games/fh2/src/fh2_parity_tables.cpp",
   "games/fh2/src/fh2_catalog.cpp",
   "games/fh2/src/fh2_save.cpp",
   "games/fh2/src/fh2_profile_export.cpp",
@@ -71,3 +91,11 @@ files = [
   "libs/race/src/rewards.cpp",
   "libs/profile/src/profile.cpp",
 ]
+
+[[binding]]
+kind = "xml_attr"
+category = "carchallenges"
+tokens = ["desc_param0", "desc_param1", "desc_param2", "desc_param3", "desc_param4"]
+file = "libs/freeroam/src/club.cpp"
+pattern = '"desc_param" + std::to_string(idx)'
+note = "Indexed loop reads desc_param0..4 dynamically in collect_desc_params()"

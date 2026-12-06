@@ -3751,13 +3751,13 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   double player_offroad_rear_grip = player_build_det.offroad_rear_grip;
   shift::games::fh2::Fh2RetailProfileMirror fh2_retail_mirror;
   bool have_fh2_retail_mirror = false;
+  if (is_fh2) init_fh2_parity_runtime(vfs, nullptr, "EN");
   if (is_fh2 && !cfg.import_dir.empty()) {
     std::string imp_err;
     if (shift::games::fh2::import_fh2_retail_profile(cfg.import_dir, fh2_retail_mirror, &imp_err)) {
       have_fh2_retail_mirror = true;
-      if (fh2_retail_mirror.active_car_upgrades.valid) {
+      if (fh2_retail_mirror.active_car_upgrades.valid)
         apply_fh2_profile_upgrades(fh2_retail_mirror.active_car_upgrades, base_params);
-      }
       std::printf("[FH2] imported retail profile from %s (cr=%lld, cars=%zu, perks=%zu, mass=%.1fkg, tq=%.1fNm)\n",
                   cfg.import_dir.string().c_str(), static_cast<long long>(fh2_retail_mirror.save.credits),
                   fh2_retail_mirror.save.garage.cars.size(), fh2_retail_mirror.unlocked_perks.size(), base_params.mass,

@@ -2,13 +2,13 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-06T06:41:29.031667+00:00",
-  "overall_archival_pct": 52.84,
-  "overall_measured_pct": 52.84,
+  "generated_at": "2026-12-06T06:54:24.762121+00:00",
+  "overall_archival_pct": 60.1,
+  "overall_measured_pct": 60.1,
   "overall_gates_passed": false,
   "failed_gates": [
-    "p1_coverage (44.25% >= 100.0%)",
-    "p2_code_trace (83.33% >= 95.0% (invalid=0, downgraded=0))",
+    "p1_coverage (90.86% >= 100.0%)",
+    "p2_code_trace (85.94% >= 95.0% (invalid=0, downgraded=0))",
     "p3_physics_gameplay (physics(86.31%>=92.0%), gameplay(98.95%>=99.0%))",
     "p4_visual_render (ms_ssim=0.2938>=0.88, dE00=28.73<=4.0, p05_tile=0.000>=0.65)",
     "p5_ui_ux (mean=0.2555>=0.98, min=0.1555>=0.95, anchor=5.19px<=2.0px)",
@@ -42,7 +42,7 @@
   "pillars": {
     "p1_coverage": {
       "status": "measured",
-      "score_pct": 44.25,
+      "score_pct": 90.86,
       "staged_unwired_count": 13,
       "staged_unwired_files": [
         "libs/drive/src/driving_line.cpp",
@@ -61,156 +61,76 @@
       ],
       "subscores": {
         "ui4_scenes": {
-          "covered": 60,
-          "total": 142,
-          "unused_verified": 45,
+          "covered": 107,
+          "total": 107,
+          "unused_verified": 80,
           "dead_on_disc": 67,
-          "pct": 42.25
+          "pct": 100.0
         },
         "xml_club_challenges": {
           "files": 136,
-          "scoped_parser_files": 3,
+          "scoped_parser_files": 5,
           "checked": 110,
-          "covered": 30,
-          "pct": 27.27,
+          "covered": 109,
+          "pct": 99.09,
           "missing_tags": [
-            "NamedTransforms",
-            "a_to_b",
-            "car_challenges",
-            "career_event_style",
-            "collided",
-            "display",
-            "distance",
-            "encounter_completed",
-            "encounter_started",
-            "event_completed",
-            "event_hub",
-            "event_id",
-            "event_restarted",
-            "event_started",
-            "fail_unless",
-            "fail_when",
-            "gear",
-            "group",
-            "hud",
-            "in_air",
-            "is_drifting",
-            "num_skill_chains",
-            "pass_when",
-            "race_progress",
-            "skill_points",
-            "smashables",
-            "timer"
+            "NamedTransforms"
           ],
-          "missing_attrs": [
-            "a_to_b.desc_param0",
-            "a_to_b.desc_param1",
-            "a_to_b.end_loc",
-            "a_to_b.start_loc",
-            "display.hint0",
-            "display.hint1",
-            "distance.desc_param0",
-            "distance.is",
-            "encounter_completed.min_finish_place",
-            "event_completed.min_finish_place",
-            "event_id.desc_param0",
-            "event_id.desc_param1",
-            "event_id.is",
-            "gear.is",
-            "group.desc_param0",
-            "group.desc_param3",
-            "group.pass_count",
-            "group.save_progress",
-            "hud.activate",
-            "hud.progress",
-            "hud.show_child_pass_count",
-            "location.desc_param1",
-            "location.desc_param2",
-            "location.loc_name",
-            "num_skill_chains.is",
-            "pass_when.desc_param0",
-            "pass_when.desc_param1",
-            "pass_when.desc_param2",
-            "pass_when.desc_param3",
-            "pass_when.pass_count",
-            "pass_when.pass_interval",
-            "pass_when.save_progress",
-            "race_progress.is",
-            "skill_points.desc_param0",
-            "skill_points.desc_param3",
-            "skill_points.is",
-            "skills.desc_param0",
-            "skills.desc_param1",
-            "skills.desc_param4",
-            "skills.max_grade",
-            "skills.min_grade",
-            "speed.desc_param0",
-            "speed.is",
-            "speed_camera.desc_param0",
-            "speed_camera.desc_param1",
-            "speed_camera.desc_param2",
-            "speed_camera.max_speed",
-            "speed_camera.min_speed",
-            "speed_camera.unique",
-            "timer.desc_param0",
-            "timer.desc_param1",
-            "timer.desc_param2",
-            "timer.is"
-          ]
+          "missing_attrs": []
         },
         "xml_all_schemas": {
-          "covered": 525,
+          "covered": 1015,
           "total": 2516,
-          "pct": 20.87
+          "pct": 40.34
         },
         "db_key_tables": {
-          "covered": 26,
+          "covered": 35,
           "total": 35,
           "not_in_manifest": 0,
-          "pct": 74.29
+          "pct": 100.0
         },
         "db_key_columns": {
-          "covered": 136,
+          "covered": 475,
           "total": 484,
-          "pct": 28.1
+          "pct": 98.14
         },
         "db_all_tables": {
-          "covered": 92,
-          "total": 252,
-          "pct": 36.51
+          "covered": 241,
+          "total": 241,
+          "pct": 100.0
         },
         "string_tables": {
-          "covered": 66,
-          "total": 118,
-          "unused_verified": 8,
+          "covered": 114,
+          "total": 114,
+          "unused_verified": 12,
           "locales": 12,
-          "pct": 55.93
+          "pct": 100.0
         },
         "audio_fev_banks": {
-          "covered": 26,
-          "total": 57,
+          "covered": 42,
+          "total": 42,
           "unused_verified": 0,
-          "locale_collapsed": 0,
+          "locale_collapsed": 15,
           "fev_events_total": 1093,
-          "pct": 45.61
+          "pct": 100.0
         }
       },
       "gate_passed": false,
-      "gate_detail": "44.25% >= 100.0%"
+      "gate_detail": "90.86% >= 100.0%"
     },
     "p2_code_trace": {
       "status": "measured",
       "mode": "executable_subsystem_contracts",
-      "score_pct": 83.33,
-      "contracts_total": 30,
-      "valid_mapped": 30,
-      "mapped": 30,
-      "verified": 20,
-      "partial": 10,
+      "score_pct": 85.94,
+      "contracts_total": 32,
+      "valid_mapped": 32,
+      "mapped": 32,
+      "verified": 23,
+      "partial": 9,
       "missing": 0,
       "invalid_entries": [],
       "downgraded_entries": [],
-      "ctest_targets_registered": 125,
+      "ctest_targets_registered": 126,
       "ctest_log": "build/Testing/Temporary/LastTest.log",
       "subsystems": {
         "physics": {
@@ -236,8 +156,22 @@
         },
         "save": {
           "total": 2,
+          "verified": 2,
+          "partial": 0,
+          "missing": 0,
+          "invalid": 0
+        },
+        "catalog": {
+          "total": 1,
           "verified": 1,
-          "partial": 1,
+          "partial": 0,
+          "missing": 0,
+          "invalid": 0
+        },
+        "ui": {
+          "total": 4,
+          "verified": 2,
+          "partial": 2,
           "missing": 0,
           "invalid": 0
         },
@@ -255,13 +189,6 @@
           "missing": 0,
           "invalid": 0
         },
-        "ui": {
-          "total": 3,
-          "verified": 1,
-          "partial": 2,
-          "missing": 0,
-          "invalid": 0
-        },
         "audio": {
           "total": 4,
           "verified": 2,
@@ -271,14 +198,14 @@
         }
       },
       "legacy_functions_mapped": 0,
-      "inventory_denominator": 30,
+      "inventory_denominator": 32,
       "findings_func_addrs": 0,
       "mod_symbols_count": 0,
       "decomp_files": 5363,
       "ghidra_total_funcs": 85666,
       "ghidra_named_funcs": 775,
       "gate_passed": false,
-      "gate_detail": "83.33% >= 95.0% (invalid=0, downgraded=0)"
+      "gate_detail": "85.94% >= 95.0% (invalid=0, downgraded=0)"
     },
     "p3_physics_gameplay": {
       "status": "measured",

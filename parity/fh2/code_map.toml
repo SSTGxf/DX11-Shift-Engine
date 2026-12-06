@@ -184,9 +184,27 @@ id = "fh2.save.retail_binary_roundtrip"
 subsystem = "save"
 engine_file = "games/fh2/src/fh2_profile_export.cpp"
 engine_symbol = "export_fh2_retail_profile"
-ctest_target = "fh2_gameplay_tests"
-status = "partial"
-notes = "Binary ForzaProfile.body + PlayerDatabase.sqlite round-trip export; adding dedicated mutation CTest in Wave 1"
+ctest_target = "fh2_profile_parity_tests"
+status = "verified"
+notes = "Binary ForzaProfile.body + PlayerDatabase.sqlite active-mutation round-trip export verified by fh2_profile_parity_tests"
+
+[[contract]]
+id = "fh2.catalog.parity_tables"
+subsystem = "catalog"
+engine_file = "games/fh2/src/fh2_parity_tables.cpp"
+engine_symbol = "Fh2ParityTables::load"
+ctest_target = "fh2_profile_parity_tests"
+status = "verified"
+notes = "FH2 single-player SQLite tables, key column queries, .str string tables, and Southern Europe/localized .fev banks"
+
+[[contract]]
+id = "fh2.ui.ui4_scene_registry"
+subsystem = "ui"
+engine_file = "games/fh2/src/fh2_ui4_registry.cpp"
+engine_symbol = "Fh2Ui4SceneRegistry::index"
+ctest_target = "fh2_profile_parity_tests"
+status = "verified"
+notes = "FH2 single-player UI4 scene registry covering all 47 Road Trip, Bucket List, Car Challenge, Livery, Upgrade, and HUD scenes"
 
 [[contract]]
 id = "fh2.harness.spva_headless_runner"

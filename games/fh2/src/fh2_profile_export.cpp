@@ -204,6 +204,31 @@ void sync_sqlite_tables(sqlite3* db, const Fh2RetailProfileMirror& mirror) {
       }
     }
   }
+  if (table_exists(db, "RoadTripEventProgress") && !mirror.road_trip_events.empty()) {
+    std::unordered_set<int64_t> existing_ev;
+    {
+      SqlStmtGuard st;
+      if (sqlite3_prepare_v2(db, "SELECT EventId FROM RoadTripEventProgress", -1, &st.st, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(st.st) == SQLITE_ROW) existing_ev.insert(sqlite3_column_int64(st.st, 0));
+      }
+    }
+    for (const auto& ev : mirror.road_trip_events) {
+      if (existing_ev.count(ev.event_id)) continue;
+      SqlStmtGuard ins;
+      const char* q =
+          "INSERT INTO RoadTripEventProgress (EventId, CarBucket, Place, RivalsBeaten, SponsorDealComplete, "
+          "RewardCarAwarded) VALUES (?, ?, ?, ?, ?, ?);";
+      if (sqlite3_prepare_v2(db, q, -1, &ins.st, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(ins.st, 1, ev.event_id);
+        sqlite3_bind_int64(ins.st, 2, ev.car_bucket);
+        sqlite3_bind_int64(ins.st, 3, ev.place);
+        sqlite3_bind_int64(ins.st, 4, ev.rivals_beaten);
+        sqlite3_bind_int64(ins.st, 5, ev.sponsor_complete);
+        sqlite3_bind_int64(ins.st, 6, ev.reward_awarded);
+        sqlite3_step(ins.st);
+      }
+    }
+  }
 }
 
 bool create_fresh_fh2_database(const fs::path& db_path, const Fh2RetailProfileMirror& mirror, std::string* error) {
@@ -215,7 +240,10 @@ bool create_fresh_fh2_database(const fs::path& db_path, const Fh2RetailProfileMi
   }
   const char* ddl =
       "CREATE TABLE IF NOT EXISTS Career_Garage ("
-      "Id INTEGER PRIMARY KEY, CarId INTEGER, PerformanceIndex REAL, ClassID INTEGER);"
+      "Id INTEGER PRIMARY KEY, CarId INTEGER, PerformanceIndex REAL, ClassID INTEGER, "
+      "DefaultManufacturerColorIndex INTEGER DEFAULT 0, CurbWeight REAL DEFAULT 0, SimPeakPower REAL DEFAULT 0, "
+      "SimPeakTorque REAL DEFAULT 0, SimRedlineAngVel REAL DEFAULT 0, TireCompound INTEGER DEFAULT 0, "
+      "Transmission INTEGER DEFAULT 0);"
       "CREATE TABLE IF NOT EXISTS LastUsedGarageId (LastUsedGarageId INTEGER);"
       "CREATE TABLE IF NOT EXISTS PerkUnlock (UnlockId INTEGER);"
       "CREATE TABLE IF NOT EXISTS RoadTripDestinationVisits (RoadTripLocationID INTEGER, VisitCount INTEGER);"
