@@ -95,6 +95,9 @@ void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirr
                                  const std::string& active_car_label, double driven_m, double peak_spd_mps,
                                  const std::filesystem::path& out_dir, const std::filesystem::path& import_dir);
 
+// Scores a candidate car body .xds atlas member (honoring Combo_Colors BaseTexture variants).
+int score_car_body_atlas(std::string_view base_lower, std::string_view media_name, bool loaded_lod0);
+
 // Appends screen-accurate semantic FH2 UI anchor boxes for `.ui.json` verification.
 void append_fh2_ui_anchor_nodes(MultiGameUiScreen screen, uint32_t fb_w, uint32_t fb_h, double speed_disp, int gear,
                                 const std::string& car_label, const std::string& hub_name,

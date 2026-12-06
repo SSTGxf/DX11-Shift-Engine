@@ -483,6 +483,27 @@ void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirr
   }
 }
 
+int score_car_body_atlas(std::string_view base, std::string_view media_name, bool loaded_lod0) {
+  const bool is_lod0_tex = (base.find("lod0") != std::string_view::npos);
+  const std::string mlo = shift::core::lower_ascii(media_name);
+  if (mlo == "lot_2eleven_09") {
+    if (base == "nodamageblack_lod0.xds") return loaded_lod0 ? 130 : 95;
+    if (base == "nodamageblack.xds") return loaded_lod0 ? 95 : 130;
+  }
+  if (base == "nodamage_lod0.xds") return loaded_lod0 ? 110 : 80;
+  if (base == "nodamage.xds") return loaded_lod0 ? 85 : 110;
+  if (base.find("nodamage_lod0") != std::string_view::npos) return loaded_lod0 ? 100 : 75;
+  if (base.find("nodamage") != std::string_view::npos) return loaded_lod0 ? 80 : 100;
+  if (base.find("exterior") != std::string_view::npos) return (is_lod0_tex == loaded_lod0) ? 72 : 62;
+  if (base.find("damage") == std::string_view::npos && base.find("interior") == std::string_view::npos &&
+      base.find("light") == std::string_view::npos && base.find("wood") == std::string_view::npos &&
+      base.find("cockpit") == std::string_view::npos && base.find("dirt") == std::string_view::npos &&
+      base.find("livery") == std::string_view::npos) {
+    return (is_lod0_tex == loaded_lod0) ? 55 : 40;
+  }
+  return 0;
+}
+
 void append_fh2_ui_anchor_nodes(MultiGameUiScreen screen, uint32_t fb_w, uint32_t fb_h, double speed_disp, int gear,
                                 const std::string& car_label, const std::string& hub_name,
                                 std::vector<Fh1UiTextNode>& out_nodes) {

@@ -38,6 +38,7 @@
 #include "drive/lamps.h"
 #include "fh1data/archive.h"
 #include "fh1data/carbin.h"
+#include "multi_game_parity_headless.h"
 #include "world/world_anim.h"
 
 namespace carview {
@@ -6781,19 +6782,7 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     if (!ends_with_ci(base, ".xds")) continue;
     const bool is_lod0_tex = (base.find("lod0") != std::string::npos);
 
-    // Body atlas
-    int score = 0;
-    if (base == "nodamage_lod0.xds") score = loaded_lod0 ? 110 : 80;
-    else if (base == "nodamage.xds") score = loaded_lod0 ? 85 : 110;
-    else if (base.find("nodamage_lod0") != std::string::npos) score = loaded_lod0 ? 100 : 75;
-    else if (base.find("nodamage") != std::string::npos) score = loaded_lod0 ? 80 : 100;
-    else if (base.find("exterior") != std::string::npos) score = (is_lod0_tex == loaded_lod0) ? 72 : 62;
-    else if (base.find("damage") == std::string::npos && base.find("interior") == std::string::npos &&
-             base.find("light") == std::string::npos && base.find("wood") == std::string::npos &&
-             base.find("cockpit") == std::string::npos && base.find("dirt") == std::string::npos &&
-             base.find("livery") == std::string::npos) {
-      score = (is_lod0_tex == loaded_lod0) ? 55 : 40;
-    }
+    const int score = score_car_body_atlas(base, chosen_media, loaded_lod0);
     if (score > best_xds_score) {
       best_xds_score = score;
       best_xds = m;
@@ -9403,8 +9392,9 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
       su.sun_obj_col[3] = t.sun_object_alpha;
       su.far_dense[3] = t.far_thin_intensity;
       su.far_thin[3] = t.far_alpha_power;
-      su.far_params[0] = t.far_centre_alpha;
-      su.far_params[1] = t.far_edge_alpha;
+      const float nc = 1.0f - 0.65f * night_amt;
+      su.far_params[0] = t.far_centre_alpha * nc;
+      su.far_params[1] = t.far_edge_alpha * nc;
       su.far_params[2] = t.far_coverage;
       su.far_params[3] = t.far_back_coverage;
       su.far_back_dense[3] = t.far_back_centre_alpha;
@@ -9422,8 +9412,8 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
       su.close_masks[1] = t.close_bottom_mask_power;
       su.close_masks[2] = t.close_top_alpha;
       su.close_masks[3] = t.close_bottom_alpha;
-      su.close_layers[0] = t.close_front_alpha;
-      su.close_layers[1] = t.close_back_alpha;
+      su.close_layers[0] = t.close_front_alpha * nc;
+      su.close_layers[1] = t.close_back_alpha * nc;
       su.close_back_dense_col[3] = 1.0f;
       su.close_back_thin_col[3] = t.close_back_bottom_intensity;
       su.close_back_bot_col[3] = t.close_back_bottom_power;
