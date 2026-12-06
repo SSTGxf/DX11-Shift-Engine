@@ -7,10 +7,12 @@
 #include <vector>
 
 #include "drive_cli.h"
+#include "games/fh2/fh2_live_audio_engine.h"
 #include "multi_game_asset_audit.h"
 #include "multi_game_car_filter.h"
 #include "multi_game_preset_config.h"
 #include "multi_game_render_depth.h"
+#include "radio_stream_decoder.h"
 #include "ui4_tree_export.h"
 #include "world_texture_uploader.h"
 
@@ -171,6 +173,58 @@ void test_wave_b_car_filter_depth_and_swizzle() {
   EXPECT(!carview::is_non_identity_xenos_swizzle({0u, 1u, 2u, 3u}));
 }
 
+void test_wave_c_live_audio_contour_and_full_radio_decode() {
+  // 1. Stateful RT Fh2MasterContourFilter matches single-pass offline DSP bit-for-bit across 512-frame chunks.
+  constexpr size_t kFrames = 4800u;
+  std::vector<float> full(kFrames * 2u, 0.0f);
+  for (size_t i = 0; i < kFrames; ++i) {
+    const double t = double(i) / 48000.0;
+    const float s = float(0.25 * std::sin(2.0 * 3.14159265 * 68.0 * t) + 0.15 * std::sin(2.0 * 3.14159265 * 500.0 * t));
+    full[i * 2u] = s;
+    full[i * 2u + 1u] = s * 0.85f;
+  }
+  std::vector<float> chunked = full;
+  shift::games::fh2::Fh2MasterContourFilter f_full(48000);
+  f_full.process_interleaved(full.data(), kFrames);
+  shift::games::fh2::Fh2MasterContourFilter f_chunk(48000);
+  for (size_t off = 0; off < kFrames; off += 512u) {
+    const size_t n = std::min<size_t>(512u, kFrames - off);
+    f_chunk.process_interleaved(chunked.data() + off * 2u, n);
+  }
+  float max_diff = 0.0f;
+  for (size_t i = 0; i < full.size(); ++i) {
+    EXPECT(std::isfinite(chunked[i]));
+    max_diff = std::max(max_diff, std::fabs(full[i] - chunked[i]));
+  }
+  EXPECT(max_diff < 1e-6f);
+
+  // 2. WAV writer emits valid RIFF/WAVE PCM16 stereo header + payload.
+  const std::filesystem::path wav_p = std::filesystem::temp_directory_path() / "shift_parity_v2_wave_c_test.wav";
+  EXPECT(shift::games::fh2::write_fh2_pcm16_stereo_wav(wav_p, 48000, chunked.data(), kFrames));
+  EXPECT(std::filesystem::file_size(wav_p) == 44u + kFrames * 4u);
+  std::error_code ec;
+  std::filesystem::remove(wav_p, ec);
+
+  // 3. Radio stream decoder removes 60s / 2MiB cap: 90s raw PCM track decodes in full.
+  EXPECT(carview::kMaxRadioTrackCompressedBytes >= 32u * 1024u * 1024u);
+  audio::FsbSample sample{};
+  sample.rate = 8000;
+  sample.channels = 1;
+  sample.mode = 0x00000010u;  // 16-bit PCM
+  const size_t ninety_sec_frames = 8000u * 90u;
+  std::vector<uint8_t> raw(ninety_sec_frames * 2u, 0u);
+  for (size_t i = 0; i < ninety_sec_frames; ++i) {
+    const int16_t v = static_cast<int16_t>((i & 63u) * 200u);
+    raw[i * 2u] = static_cast<uint8_t>(v & 0xFF);
+    raw[i * 2u + 1u] = static_cast<uint8_t>((v >> 8) & 0xFF);
+  }
+  std::vector<float> stereo_out;
+  int out_rate = 0;
+  EXPECT(carview::decode_radio_raw_pcm_to_stereo(sample, raw, 48000, stereo_out, out_rate));
+  EXPECT(out_rate == 8000);
+  EXPECT(stereo_out.size() == ninety_sec_frames * 2u);
+}
+
 }  // namespace
 
 int main() {
@@ -178,6 +232,7 @@ int main() {
   test_asset_overlap_and_audit_json();
   test_real_ui4_tree_export();
   test_wave_b_car_filter_depth_and_swizzle();
+  test_wave_c_live_audio_contour_and_full_radio_decode();
   if (g_failures > 0) {
     std::cerr << g_failures << " test assertion(s) failed.\n";
     return 1;

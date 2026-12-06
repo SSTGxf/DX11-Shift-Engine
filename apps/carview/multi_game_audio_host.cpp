@@ -8,6 +8,8 @@
 
 #include "audio/fsb4.h"
 #include "audio/xma_decode.h"
+#include "fh2_audio_bridge.h"
+#include "radio_stream_decoder.h"
 
 namespace carview {
 namespace {
@@ -237,67 +239,6 @@ std::string default_fh2_dj_speaker(std::string_view station) {
   return "Ben & Ashley";
 }
 
-void fold_interleaved_to_stereo(const std::vector<float>& inter, int ch, std::vector<float>& stereo_out) {
-  stereo_out.clear();
-  if (inter.empty() || ch <= 0) return;
-  const size_t frames = inter.size() / static_cast<size_t>(ch);
-  if (frames == 0u) return;
-  if (ch == 2) {
-    stereo_out = inter;
-    return;
-  }
-  stereo_out.resize(frames * 2u);
-  if (ch == 1) {
-    for (size_t i = 0; i < frames; ++i) {
-      stereo_out[i * 2u] = inter[i];
-      stereo_out[i * 2u + 1u] = inter[i];
-    }
-  } else if (ch >= 6) {
-    constexpr float kFold = 0.70710678f;
-    for (size_t i = 0; i < frames; ++i) {
-      const float* f = &inter[i * static_cast<size_t>(ch)];
-      stereo_out[i * 2u] = std::clamp(f[0] + kFold * f[2] + kFold * f[4], -1.0f, 1.0f);
-      stereo_out[i * 2u + 1u] = std::clamp(f[1] + kFold * f[2] + kFold * f[5], -1.0f, 1.0f);
-    }
-  } else {
-    for (size_t i = 0; i < frames; ++i) {
-      const float* f = &inter[i * static_cast<size_t>(ch)];
-      stereo_out[i * 2u] = f[0];
-      stereo_out[i * 2u + 1u] = f[1];
-    }
-  }
-}
-
-bool decode_raw_pcm_to_stereo(const audio::FsbSample& s,
-                              std::span<const uint8_t> payload,
-                              std::vector<float>& stereo_out,
-                              int& out_rate) {
-  stereo_out.clear();
-  out_rate = (s.rate > 0) ? std::clamp<int>(s.rate, 8000, 192000) : MultiGameAudioHost::kSampleRate;
-  const int ch = std::clamp<int>(s.channels ? s.channels : 1, 1, 8);
-  const bool is_8bit = ((s.mode & 0x00000008u) != 0u) && ((s.mode & 0x00000010u) == 0u);
-  if (is_8bit) {
-    const size_t frames = payload.size() / static_cast<size_t>(ch);
-    if (frames == 0u) return false;
-    std::vector<float> inter(frames * static_cast<size_t>(ch));
-    for (size_t i = 0; i < inter.size(); ++i) {
-      inter[i] = (static_cast<float>(payload[i]) - 128.0f) / 128.0f;
-    }
-    fold_interleaved_to_stereo(inter, ch, stereo_out);
-    return !stereo_out.empty();
-  }
-  const size_t frame_bytes = static_cast<size_t>(ch) * 2u;
-  const size_t frames = payload.size() / frame_bytes;
-  if (frames == 0u) return false;
-  std::vector<float> inter(frames * static_cast<size_t>(ch));
-  for (size_t i = 0; i < inter.size(); ++i) {
-    const int16_t v = static_cast<int16_t>(payload[i * 2u] | (payload[i * 2u + 1u] << 8));
-    inter[i] = static_cast<float>(v) / 32768.0f;
-  }
-  fold_interleaved_to_stereo(inter, ch, stereo_out);
-  return !stereo_out.empty();
-}
-
 }  // namespace
 
 MultiGameAudioHost::~MultiGameAudioHost() {
@@ -318,7 +259,10 @@ void SDLCALL MultiGameAudioHost::sdl_audio_callback(void* userdata,
   while (bytes_remaining > 0) {
     const int needed_frames = (bytes_remaining + kFrameBytes - 1) / kFrameBytes;
     const int frames = std::min(kChunkFrames, needed_frames);
-    self->mixer_.render_interleaved_f32(chunk, static_cast<size_t>(frames));
+    if (!render_multi_game_live_audio_block(self, chunk, static_cast<size_t>(frames))) {
+      self->mixer_.render_interleaved_f32(chunk, static_cast<size_t>(frames));
+      record_multi_game_generic_tap(self, chunk, static_cast<size_t>(frames));
+    }
     SDL_PutAudioStreamData(stream, chunk, frames * kFrameBytes);
     bytes_remaining -= frames * kFrameBytes;
   }
@@ -652,71 +596,12 @@ void MultiGameAudioHost::ensure_track_decoded(DiscoveredTrack& track) {
     if (!ensure_radio_fsb_headers_loaded(track.meta.vfs_path)) return;
     const size_t idx = static_cast<size_t>(track.fsb_subsound_index);
     if (idx >= cached_radio_fsb_samples_.size()) return;
-
-    const audio::FsbSample& s = cached_radio_fsb_samples_[idx];
-    if (s.bytes == 0u) return;
-
-    const int max_seconds = headless_ ? 10 : 60;
-    const size_t max_compressed_bytes = headless_ ? (256u * 1024u) : (2u * 1024u * 1024u);
-    size_t read_bytes = std::min<size_t>(static_cast<size_t>(s.bytes), max_compressed_bytes);
-    if (s.xma()) {
-      read_bytes = (read_bytes / 2048u) * 2048u;
-      if (read_bytes < 2048u) return;
-    }
-
-    std::vector<uint8_t> payload;
-    std::string err;
-    if (!vfs_->read_file_range(track.meta.vfs_path, s.offset, read_bytes, payload, &err) ||
-        payload.size() < read_bytes) {
-      // Fallback for mounts without range reads (only for bounded banks).
-      if (cached_radio_fsb_size_ > 64ull * 1024ull * 1024ull) return;
-      std::vector<uint8_t> full;
-      if (!vfs_->read_file(track.meta.vfs_path, full, &err) ||
-          s.offset + static_cast<uint64_t>(read_bytes) > full.size()) {
-        return;
-      }
-      payload.assign(full.begin() + static_cast<std::ptrdiff_t>(s.offset),
-                     full.begin() + static_cast<std::ptrdiff_t>(s.offset + read_bytes));
-    }
-
     std::vector<float> stereo;
-    int rate = (s.rate > 0) ? std::clamp<int>(s.rate, 8000, 192000) : kSampleRate;
-
-    if (s.xma()) {
-      audio::FsbSample dec_sample = s;
-      if (read_bytes < static_cast<size_t>(s.bytes)) {
-        dec_sample.frames = 0u;
-        dec_sample.xma_block_count = 1u;
-      }
-      std::vector<float> inter;
-      int ch = 0;
-      int dr = 0;
-      if (!audio::decode_xma2_interleaved(dec_sample, payload, inter, ch, dr, &err) || inter.empty()) {
-        return;
-      }
-      rate = (dr > 0) ? dr : rate;
-      fold_interleaved_to_stereo(inter, ch, stereo);
-    } else if ((s.mode & 0x00000200u) != 0u) {
-      int dr = 0;
-      if (!audio::decode_mp3_stereo_interleaved(payload, stereo, dr, &err)) {
-        return;
-      }
-      rate = (dr > 0) ? dr : rate;
-    } else {
-      int dr = 0;
-      if (audio::decode_mp3_stereo_interleaved(payload, stereo, dr, &err) && !stereo.empty()) {
-        rate = (dr > 0) ? dr : rate;
-      } else if (!decode_raw_pcm_to_stereo(s, payload, stereo, rate)) {
-        return;
-      }
+    int rate = kSampleRate;
+    if (!decode_full_fsb4_radio_track(*vfs_, track.meta.vfs_path, cached_radio_fsb_size_,
+                                      cached_radio_fsb_samples_[idx], kSampleRate, stereo, rate, nullptr)) {
+      return;
     }
-
-    if (stereo.empty() || rate <= 0) return;
-    const size_t max_stereo_floats = static_cast<size_t>(rate) * static_cast<size_t>(max_seconds) * 2u;
-    if (stereo.size() > max_stereo_floats) {
-      stereo.resize(max_stereo_floats);
-    }
-
     music_director_.clear_playlist();
     music_director_.load_pcm_track(track.meta, stereo, 2, rate);
     track.decoded_pcm = std::make_shared<const std::vector<float>>(std::move(stereo));
@@ -791,8 +676,10 @@ void MultiGameAudioHost::activate_track(size_t index) {
   const std::string display_title = format_track_display_title(tr.meta);
   if (tr.decoded_pcm && !tr.decoded_pcm->empty()) {
     mixer_.set_music_pcm(tr.decoded_pcm, tr.decoded_rate, display_title, tr.meta.station);
+    notify_multi_game_radio_pcm(this, tr.decoded_pcm, tr.decoded_rate);
   } else {
     mixer_.set_music_pcm(nullptr, kSampleRate, display_title, tr.meta.station);
+    notify_multi_game_radio_pcm(this, nullptr, kSampleRate);
   }
 }
 

@@ -830,6 +830,12 @@ def main() -> None:
     parser.add_argument("--oracle-dir", default="")
     parser.add_argument("--shift-dir", default="")
     parser.add_argument("--strict-sample-rate", action="store_true", help="Fail instead of resampling if sr_o != sr_s")
+    parser.add_argument(
+        "--capture-source",
+        default="live_sdl_tap",
+        choices=("live_sdl_tap", "offline"),
+        help="Record whether Shift WAVs came from the unified live SDL callback tap or offline render",
+    )
     args = parser.parse_args()
 
     if args.self_test:
@@ -861,6 +867,7 @@ def main() -> None:
     report = {
         "game": args.game,
         "status": "measured",
+        "capture_source": args.capture_source,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "probes_compared": len(probes),
         "max_lufs_delta_db": max_lufs_d,

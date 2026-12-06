@@ -299,7 +299,7 @@
       "max_func_loc": 140
     },
     "apps/carview/multi_game_audio_host.cpp": {
-      "max_loc": 1209,
+      "max_loc": 1096,
       "max_func_loc": 221,
       "duplicate_helpers": 2
     },
@@ -308,8 +308,8 @@
       "max_func_loc": 314
     },
     "apps/carview/multi_game_boot.cpp": {
-      "max_loc": 10469,
-      "max_func_loc": 7678,
+      "max_loc": 10467,
+      "max_func_loc": 7675,
       "max_capture_lambda_loc": 793,
       "max_nesting": 9,
       "duplicate_helpers": 3

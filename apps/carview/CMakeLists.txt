@@ -288,6 +288,8 @@ set(carview_sources
   multi_game_gpu.cpp
   multi_game_showroom.cpp
   multi_game_audio_host.cpp
+  radio_stream_decoder.cpp
+  fh2_audio_bridge.cpp
   multi_game_controls.cpp
   multi_game_cameras.cpp
   multi_game_replay_rewind.cpp

@@ -7,9 +7,9 @@
 #include <memory>
 
 #include "fh1test_runner.h"
+#include "fh2_audio_bridge.h"
 #include "games/fh2/fh2_audio_master.h"
 #include "games/fh2/fh2_parity_tables.h"
-#include "games/fh2/fh2_retail_audio_session.h"
 #include "games/fh2/fh2_ui4_registry.h"
 #include "games/fh2/fh2_xml_schemas.h"
 #include "multi_game_asset_audit.h"
@@ -155,26 +155,6 @@ bool capture_fh1test_frame(const DriveConfig& cfg, Renderer& renderer, const std
   return true;
 }
 
-std::unique_ptr<shift::games::fh2::Fh2RetailAudioSession> try_open_fh2_retail_audio(const DriveConfig& cfg,
-                                                                                    const std::string& badge,
-                                                                                    const drive::Vehicle& vehicle) {
-  shift::games::fh2::Fh2ActiveCarUpgrades audio_upg{};
-  if (!cfg.import_dir.empty()) {
-    shift::games::fh2::Fh2RetailProfileMirror mirror{};
-    if (shift::games::fh2::import_fh2_retail_profile(cfg.import_dir, mirror, nullptr)) {
-      audio_upg = mirror.active_car_upgrades;
-    }
-  }
-  auto sess = std::make_unique<shift::games::fh2::Fh2RetailAudioSession>();
-  std::string anote;
-  if (sess->open(cfg.game_root_given, cfg.sound_dir, cfg.car, audio_upg, vehicle, &anote)) {
-    std::printf("[%s] %s\n", badge.c_str(), anote.c_str());
-    return sess;
-  }
-  if (!anote.empty()) std::fprintf(stderr, "[%s] retail audio fallback: %s\n", badge.c_str(), anote.c_str());
-  return nullptr;
-}
-
 int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const std::string& game_id,
                             const std::string& badge, uint32_t fb_w, uint32_t fb_h,
                             const MultiGameHeadlessParityCallbacks& cb, const Fh1CameraLock* cam_lock) {
@@ -196,12 +176,18 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
   const uint64_t total_frames = std::max<uint64_t>(1, script.stop_frame);
   const double dt = 1.0 / double(std::max<uint32_t>(1u, script.clock_hz));
   std::vector<audio::LiveAudioTelemetry> audio_frames;
-  const bool want_audio = script.has_audio_capture || !cfg.audio_out.empty();
+  const bool want_audio = script.has_audio_capture || !cfg.audio_out.empty() || !cfg.audio_tap_path.empty();
   if (want_audio) audio_frames.reserve(size_t(total_frames));
-  std::unique_ptr<shift::games::fh2::Fh2RetailAudioSession> fh2_audio;
-  if (want_audio && game_id == "fh2" && !cfg.game_root_given.empty() && cb.player_vehicle && cb.player_vehicle()) {
-    fh2_audio = try_open_fh2_retail_audio(cfg, badge, *cb.player_vehicle());
+  Fh2LiveAudioBridge* live_bridge = (want_audio && game_id == "fh2") ? active_fh2_audio_bridge() : nullptr;
+  const fs::path tap_wav_p = !cfg.audio_tap_path.empty()
+                                 ? cfg.audio_tap_path
+                                 : (!cfg.audio_out.empty() ? cfg.audio_out : (out_dir / "audio_capture.wav"));
+  const bool use_live_fh2 = (live_bridge && live_bridge->fh2_active());
+  if (use_live_fh2) {
+    live_bridge->set_music_gain(0.0f);
+    live_bridge->enable_pcm_tap(tap_wav_p, std::max(10.0, double(total_frames) * dt + 2.0), /*include_preroll=*/true);
   }
+  const size_t frames_per_step = static_cast<size_t>(std::max(1l, std::lround(drive::Vehicle::kStep * 48000.0)));
 
   Fh1TestResultSummary summary{};
   summary.script_path = cfg.fh1test_script_path.string();
@@ -230,8 +216,9 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
     if (f > 0) {
       for (int ss = 0; ss < substeps; ++ss) {
         cb.step_sim(int((f - 1) * uint64_t(substeps) + uint64_t(ss) + 1), /*interactive_player=*/true, inp);
-        if (fh2_audio && cb.player_vehicle && cb.player_vehicle()) {
-          fh2_audio->step(*cb.player_vehicle(), drive::Vehicle::kStep);
+        if (use_live_fh2 && cb.player_vehicle && cb.player_vehicle()) {
+          live_bridge->push_vehicle(*cb.player_vehicle(), false, false);
+          live_bridge->step_offline_frames(frames_per_step);
         } else if (want_audio && cb.sample_audio) {
           audio_frames.push_back(cb.sample_audio(inp.handbrake));
         }
@@ -263,14 +250,13 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
     }
   }
   if (want_audio) {
-    const fs::path wav_p = !cfg.audio_out.empty() ? cfg.audio_out : (out_dir / "audio_capture.wav");
     std::string asum;
-    if (fh2_audio && fh2_audio->write_wav(wav_p, &asum)) {
+    if (use_live_fh2 && live_bridge->flush_pcm_tap(&asum)) {
       std::printf("[%s] %s\n", badge.c_str(), asum.c_str());
-    } else if (!audio_frames.empty() && cb.write_audio_wav && cb.write_audio_wav(wav_p, audio_frames, asum)) {
+    } else if (!audio_frames.empty() && cb.write_audio_wav && cb.write_audio_wav(tap_wav_p, audio_frames, asum)) {
       if (game_id == "fh2") {
         std::string merr;
-        (void)shift::games::fh2::apply_fh2_retail_master_wav(wav_p, audio_frames, drive::Vehicle::kStep, &merr);
+        (void)shift::games::fh2::apply_fh2_retail_master_wav(tap_wav_p, audio_frames, drive::Vehicle::kStep, &merr);
       }
       std::printf("[%s] %s\n", badge.c_str(), asum.c_str());
     }
@@ -463,7 +449,15 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
   }
 
   std::vector<audio::LiveAudioTelemetry> audio_frames;
-  if (!cfg.audio_out.empty()) audio_frames.reserve(size_t(total_steps));
+  const fs::path headless_wav = !cfg.audio_tap_path.empty() ? cfg.audio_tap_path : cfg.audio_out;
+  Fh2LiveAudioBridge* live_bridge = (!headless_wav.empty() && game_id == "fh2") ? active_fh2_audio_bridge() : nullptr;
+  const bool use_live_fh2 = (live_bridge && live_bridge->fh2_active());
+  const size_t frames_per_step = static_cast<size_t>(std::max(1l, std::lround(drive::Vehicle::kStep * 48000.0)));
+  if (use_live_fh2) {
+    live_bridge->enable_pcm_tap(headless_wav, std::max(10.0, total_sec + 2.0), /*include_preroll=*/false);
+  } else if (!headless_wav.empty()) {
+    audio_frames.reserve(size_t(total_steps));
+  }
 
   const drive::CameraView locked_view = cam_lock ? cam_lock->to_camera_view() : drive::CameraView{};
   double peak_kmh = 0.0;
@@ -475,6 +469,10 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
     if (cb.player_vehicle) {
       if (const drive::Vehicle* v = cb.player_vehicle()) {
         peak_kmh = std::max(peak_kmh, std::fabs(v->speed()) * 3.6);
+        if (use_live_fh2) {
+          live_bridge->push_vehicle(*v, false, false);
+          live_bridge->step_offline_frames(frames_per_step);
+        }
         if (phys_ofs) {
           phys_ofs << format_physics_jsonl_line(*v, drive::Input{}, uint64_t(step),
                                                 double(step) * drive::Vehicle::kStep)
@@ -482,7 +480,7 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
         }
       }
     }
-    if (!cfg.audio_out.empty() && cb.sample_audio) {
+    if (!use_live_fh2 && !headless_wav.empty() && cb.sample_audio) {
       audio_frames.push_back(cb.sample_audio(false));
     }
 
@@ -506,9 +504,11 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
     }
   }
 
-  if (!cfg.audio_out.empty() && !audio_frames.empty() && cb.write_audio_wav) {
+  if (!headless_wav.empty()) {
     std::string asum;
-    if (cb.write_audio_wav(cfg.audio_out, audio_frames, asum)) {
+    if (use_live_fh2 && live_bridge->flush_pcm_tap(&asum)) {
+      std::printf("[%s] %s\n", badge.c_str(), asum.c_str());
+    } else if (!audio_frames.empty() && cb.write_audio_wav && cb.write_audio_wav(headless_wav, audio_frames, asum)) {
       std::printf("[%s] %s\n", badge.c_str(), asum.c_str());
     }
   }

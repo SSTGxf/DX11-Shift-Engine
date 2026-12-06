@@ -25,6 +25,7 @@
 #include "drive/motorsport_sim.h"
 #include "drive/surface_types.h"
 #include "drive/vehicle.h"
+#include "fh2_audio_bridge.h"
 #include "fh2_retail_ui.h"
 #include "fh2_retail_ui_tiles.h"
 #include "fh2_road_gameplay.h"
@@ -7053,33 +7054,24 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   };
 
   MultiGameAudioHost audio_host;
+  Fh2LiveAudioBridge fh2_audio_bridge;
   auto load_engine_audio_for_car = [&](std::string_view media_name, double redline_rpm) -> bool {
-    int cylinder_count = 0;
-    char aspiration_code = 'N';
-    bool is_rotary = false;
-    if (catalog && !media_name.empty()) {
-      std::string lookup(media_name);
-      if (lower_ascii(lookup).ends_with("_slod") && lookup.size() > 5u) {
-        lookup.resize(lookup.size() - 5u);
-      }
-      if (const auto* c = catalog->find_car_by_media(lookup)) {
-        cylinder_count = static_cast<int>(c->cylinder_count);
-        if (c->aspiration_code != '\0') {
-          aspiration_code = c->aspiration_code;
-        }
-        is_rotary = c->is_rotary;
-      }
-    }
-    return audio_host.load_car_engine_bank(media_name, redline_rpm, cylinder_count, aspiration_code, is_rotary);
+    const double idle_r = vehicles.empty() ? 850.0 : vehicles[0]->params().idle_rpm;
+    return load_multi_game_car_engine_audio(fh2_audio_bridge, audio_host, catalog.get(), media_name, idle_r,
+                                            redline_rpm, fh2_retail_mirror.active_car_upgrades);
   };
   const bool start_muted = !cfg.sound;
   if (audio_host.init(vfs, game_id, start_muted, cfg.headless, nullptr)) {
-    (void)load_engine_audio_for_car(car_stats.media_name, vehicles[0]->params().redline_rpm);
-    std::printf("[%s] audio-live: device=%d tracks=%zu muted=%d real_xma_engine=%d bank=%s loops=%zu now=%s\n",
-                badge.c_str(), audio_host.device_active() ? 1 : 0, audio_host.discovered_track_count(),
-                audio_host.muted() ? 1 : 0, audio_host.using_real_xma_engine() ? 1 : 0,
-                audio_host.active_engine_bank_name().empty() ? "-" : audio_host.active_engine_bank_name().c_str(),
-                audio_host.loaded_engine_loops(), audio_host.now_playing_label().c_str());
+    const drive::Vehicle* pv0 = vehicles.empty() ? nullptr : vehicles[0].get();
+    configure_multi_game_audio_bridge(fh2_audio_bridge, audio_host, cfg.game_root_given, cfg.sound_dir,
+                                      cfg.audio_tap_path, game_id, badge, car_stats.media_name,
+                                      fh2_retail_mirror.active_car_upgrades, pv0, cfg.headless, start_muted);
+    if (!fh2_audio_bridge.fh2_active())
+      (void)load_engine_audio_for_car(car_stats.media_name, vehicles[0]->params().redline_rpm);
+    std::printf("[%s] audio-live: dev=%d tracks=%zu muted=%d fh2_live=%d xma=%d now=%s\n", badge.c_str(),
+                audio_host.device_active() ? 1 : 0, audio_host.discovered_track_count(), audio_host.muted() ? 1 : 0,
+                fh2_audio_bridge.fh2_active() ? 1 : 0, audio_host.using_real_xma_engine() ? 1 : 0,
+                audio_host.now_playing_label().c_str());
   }
 
   // Optional FMV intro playback (--play-intro [vpath], ARCH-33 / FM3-06):
@@ -7141,6 +7133,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
             std::printf("[%s] fmv-wrote %s (%ux%u, frame=%u, pts=%.2fs)\n", badge.c_str(), cfg.out.c_str(),
                         vinfo.width, vinfo.height, target_frame, pts_s);
           }
+          std::string tap_sum;
+          if (fh2_audio_bridge.flush_pcm_tap(&tap_sum)) std::printf("[%s] %s\n", badge.c_str(), tap_sum.c_str());
+          fh2_audio_bridge.detach();
           audio_host.shutdown();
           gpu_host.shutdown();
           return 0;
@@ -10071,6 +10066,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           prev_gear = atel.gear;
         }
         audio_host.update(atel, float(dt));
+        if (!vehicles.empty()) {
+          fh2_audio_bridge.push_vehicle(*vehicles[0], audio_host.muted(), !audio_host.active_vo_subtitle().empty());
+        }
       }
 
       int ww = int(fb_w), wh = int(fb_h);
@@ -10272,7 +10270,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (fm3_session) (void)fm3_session->save(nullptr);
       if (fm4_career && !fm4_save_path.empty()) (void)fm4_career->save(fm4_save_path, nullptr);
     }
-    audio_host.shutdown();
+    shutdown_multi_game_audio_bridge(fh2_audio_bridge, audio_host, badge);
     input_host.shutdown();
     renderer.wait_idle();
     gpu_host.shutdown();

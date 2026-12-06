@@ -11,6 +11,7 @@ add_library(shift_game_fh2 STATIC
   src/fh2_parity_tables.cpp
   src/fh2_ui4_registry.cpp
   src/fh2_audio_master.cpp
+  src/fh2_live_audio_engine.cpp
   src/fh2_retail_audio_session.cpp
   src/fh2_xml_world_track.cpp
   src/fh2_xml_gameplay_ui.cpp
