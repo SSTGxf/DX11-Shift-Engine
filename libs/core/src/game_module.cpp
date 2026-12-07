@@ -3,16 +3,18 @@
 #include <algorithm>
 #include <cctype>
 
+#include "shift/core/string_utils.h"
+
 namespace shift {
 namespace fs = std::filesystem;
 
 namespace {
 
-std::string to_lower_ascii(std::string_view s) {
+std::string normalize_game_id(std::string_view s) {
   std::string out;
   out.reserve(s.size());
-  for (unsigned char c : s) {
-    if (!std::isspace(c)) out.push_back(static_cast<char>(std::tolower(c)));
+  for (char c : s) {
+    if (!shift::core::ascii_is_space(c)) out.push_back(shift::core::ascii_to_lower(c));
   }
   return out;
 }
@@ -21,7 +23,7 @@ std::string to_lower_ascii(std::string_view s) {
 
 GameStatePaths resolve_game_state_paths(const fs::path& base_state_root, std::string_view game_id,
                                         bool prefer_legacy_fh1) {
-  const std::string id = to_lower_ascii(game_id.empty() ? std::string_view("fh1") : game_id);
+  const std::string id = normalize_game_id(game_id.empty() ? std::string_view("fh1") : game_id);
   GameStatePaths out;
 
   const fs::path scoped_root = base_state_root / "games" / id;

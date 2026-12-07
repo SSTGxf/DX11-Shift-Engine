@@ -5,20 +5,14 @@
 #include <cmath>
 #include <string_view>
 
+#include "shift/core/string_utils.h"
+
 namespace carview {
 namespace {
 
-std::string to_lower_ascii(std::string_view text) {
-  std::string out(text);
-  for (char& c : out) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  return out;
-}
-
 bool name_looks_like_wheel(std::string_view name) {
   if (name.empty()) return false;
-  const std::string lower = to_lower_ascii(name);
+  const std::string lower = shift::core::lower_ascii(name);
   static constexpr std::string_view kKeywords[] = {
       "wheel",      "g25",           "g27",      "g29",      "g920",     "g923",
       "t150",       "t248",          "t300",     "t500",     "t818",     "ts-pc",

@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "setup/xiso.h"
+#include "shift/core/string_utils.h"
 #include "shift/game_module.h"
 
 namespace setup {
@@ -20,26 +21,8 @@ uint32_t rd_u32_be(const uint8_t* p) {
   return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
 }
 
-std::string to_lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
-}
-
 bool eq_ci(std::string_view a, std::string_view b) {
-  if (a.size() != b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool ends_with_ci(std::string_view s, std::string_view suffix) {
-  if (s.size() < suffix.size()) return false;
-  return eq_ci(s.substr(s.size() - suffix.size()), suffix);
+  return shift::core::iequals_ascii(a, b);
 }
 
 struct LayoutSignals {
@@ -231,7 +214,7 @@ void classify_signals(const LayoutSignals& sig, const Xex2ExecutionId* xex, std:
 }
 
 void observe_rel_path(std::string_view rel_raw, bool is_dir, LayoutSignals& sig) {
-  std::string p = to_lower_ascii(rel_raw);
+  std::string p = shift::core::lower_ascii(rel_raw);
   for (char& c : p) {
     if (c == '\\') c = '/';
   }
@@ -272,7 +255,7 @@ void observe_rel_path(std::string_view rel_raw, bool is_dir, LayoutSignals& sig)
     // Count media/cars/*.zip
     const bool in_cars = (p.rfind("media/cars/", 0) == 0 && p.find('/', 11) == std::string::npos) ||
                          (p.rfind("cars/", 0) == 0 && p.find('/', 5) == std::string::npos);
-    if (in_cars && ends_with_ci(p, ".zip") && p.find("preset") == std::string::npos) {
+    if (in_cars && shift::core::iends_with_ascii(p, ".zip") && p.find("preset") == std::string::npos) {
       ++sig.car_zips;
     }
     // Track directory names under media/tracks/<name>/...
@@ -512,7 +495,7 @@ const char* title_default_world(std::string_view game_id) {
 
 std::string detect_title_from_path_hint(const fs::path& path) {
   if (path.empty()) return {};
-  std::string norm = to_lower_ascii(path.generic_string());
+  std::string norm = shift::core::lower_ascii(path.generic_string());
   for (char& c : norm) {
     if (c == '\\') c = '/';
   }
@@ -594,7 +577,7 @@ Disc2InstallReport install_disc2_directory(const fs::path& disc2_root, const stf
        !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
     std::error_code fec;
     if (!it->is_regular_file(fec)) continue;
-    const std::string rel = to_lower_ascii(fs::relative(it->path(), disc2_root, fec).generic_string());
+    const std::string rel = shift::core::lower_ascii(fs::relative(it->path(), disc2_root, fec).generic_string());
     if (rel.find("content/0000000000000000/") == std::string::npos || rel.find("/00000002/") == std::string::npos) {
       continue;
     }

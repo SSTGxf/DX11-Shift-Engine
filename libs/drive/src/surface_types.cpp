@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <unordered_map>
 
+#include "shift/core/string_utils.h"
+
 namespace drive {
 namespace {
 
@@ -14,15 +16,6 @@ constexpr double kBaselineRollingResistance = 0.015;
 bool fail(std::string* error, std::string_view msg) {
   if (error) *error = std::string(msg);
   return false;
-}
-
-std::string to_lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (char c : s) {
-    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-  }
-  return out;
 }
 
 bool is_space(char c) {
@@ -135,7 +128,7 @@ bool read_attribute(std::string_view xml, size_t open_lt, size_t limit, std::str
   size_t i = open_lt + 1;
   while (i < gt && is_tag_name_char(xml[i])) ++i;
 
-  const std::string target_lower = to_lower_ascii(attr_name);
+  const std::string target_lower = shift::core::lower_ascii(attr_name);
   while (i < gt) {
     while (i < gt && (is_space(xml[i]) || xml[i] == '/')) ++i;
     if (i >= gt) break;
@@ -164,7 +157,7 @@ bool read_attribute(std::string_view xml, size_t open_lt, size_t limit, std::str
       val = xml.substr(val_start, i - val_start);
     }
 
-    if (to_lower_ascii(found_name) == target_lower) {
+    if (shift::core::lower_ascii(found_name) == target_lower) {
       out_value = std::string(val);
       return true;
     }
@@ -205,8 +198,8 @@ bool find_sub_range(std::string_view xml, size_t from, size_t to, std::string_vi
 }
 
 SurfaceCategory classify_surface_category(std::string_view name, std::string_view xml_category) {
-  const std::string lower = to_lower_ascii(name);
-  const std::string cat_lower = to_lower_ascii(xml_category);
+  const std::string lower = shift::core::lower_ascii(name);
+  const std::string cat_lower = shift::core::lower_ascii(xml_category);
 
   if (lower.find("water") != std::string::npos || lower.find("puddle") != std::string::npos) {
     return SurfaceCategory::kWater;
@@ -371,7 +364,7 @@ SurfacePhysicsEntry parse_surface_block(std::string_view xml, size_t open_lt, si
   if (find_sub_range(xml, open_lt, block_end, "Bumpiness", g0, g1)) {
     std::string noise_type;
     read_child_value_str(xml, g0, g1, "NoiseType", noise_type);
-    const bool has_noise = !noise_type.empty() && to_lower_ascii(noise_type) != "none";
+    const bool has_noise = !noise_type.empty() && shift::core::lower_ascii(noise_type) != "none";
 
     double rumble = 0.0;
     if (read_child_value_double(xml, g0, g1, "Rumble", rumble)) {
@@ -482,9 +475,9 @@ const SurfacePhysicsEntry& SurfacePhysicsTable::lookup(uint32_t surface_id) cons
 }
 
 const SurfacePhysicsEntry& SurfacePhysicsTable::lookup_by_name(std::string_view name) const {
-  const std::string needle = to_lower_ascii(name);
+  const std::string needle = shift::core::lower_ascii(name);
   for (const auto& e : entries_) {
-    if (to_lower_ascii(e.name) == needle) return e;
+    if (shift::core::lower_ascii(e.name) == needle) return e;
   }
   // Common category alias fallback (e.g. "gravel_trap" -> Gravel, "rumble_curb" -> RumbleStrip).
   const SurfaceCategory alias_cat = classify_surface_category(name, {});
@@ -606,7 +599,7 @@ bool parse_surface_types_xml(std::string_view xml_text, SurfacePhysicsTable& out
 
     SurfacePhysicsEntry entry =
         parse_surface_block(xml, lt, block_end, tag_name, static_cast<uint32_t>(parsed_blocks.size()));
-    const std::string key = to_lower_ascii(entry.name);
+    const std::string key = shift::core::lower_ascii(entry.name);
     block_by_lower_name[key] = parsed_blocks.size();
     parsed_blocks.push_back(std::move(entry));
     pos = next_pos;
@@ -619,7 +612,7 @@ bool parse_surface_types_xml(std::string_view xml_text, SurfacePhysicsTable& out
   if (!ordered_names.empty()) {
     const SurfacePhysicsEntry fallback = parsed_blocks[0];
     for (size_t i = 0; i < ordered_names.size(); ++i) {
-      const auto it = block_by_lower_name.find(to_lower_ascii(ordered_names[i]));
+      const auto it = block_by_lower_name.find(shift::core::lower_ascii(ordered_names[i]));
       SurfacePhysicsEntry e = (it != block_by_lower_name.end()) ? parsed_blocks[it->second] : fallback;
       e.id = static_cast<uint32_t>(i);
       e.name = ordered_names[i];

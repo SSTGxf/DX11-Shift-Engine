@@ -7,8 +7,12 @@
 #include <cstdio>
 #include <mutex>
 
+#include "shift/core/string_utils.h"
+
 namespace carview::ui4 {
 namespace {
+using shift::core::lower_ascii;
+using shift::core::upper_ascii;
 
 std::function<bool(const std::string&, std::array<float, 4>&)>& tex_fn() {
   static std::function<bool(const std::string&, std::array<float, 4>&)> f;
@@ -51,19 +55,13 @@ ControlsDiagramSync& diagram_sync() {
   return s;
 }
 
-std::string upper_copy(std::string_view sv) {
-  std::string out(sv);
-  for (char& c : out) c = char(std::toupper(static_cast<unsigned char>(c)));
-  return out;
-}
-
 std::string keyboard_keycap_label(const std::string& u) {
   // When the runtime installs a live KeyBindings resolver, derive keycaps
   // dynamically from live_controls.keys (fixing REWIND showing R=Reset and
   // ACTIVATE/RB=E, B/START=ESC collisions while honouring user rebinds).
   if (const auto& resolver = kb_bindings_resolver()) {
     const std::string live = resolver(u);
-    if (!live.empty()) return upper_copy(live);
+    if (!live.empty()) return shift::core::upper_ascii(live);
   }
   if (u == "A" || u == "ACCEPT" || u == "CONFIRM" || u == "SELECT") return "ENTER";
   if (u == "B" || u == "CANCEL") return "ESC";
@@ -93,7 +91,7 @@ std::string keyboard_keycap_label(const std::string& u) {
 }
 
 bool draw_keyboard_glyph(ui::List& l, float cx, float cy, float r, const std::string& b, float alpha) {
-  const std::string u = upper_copy(b);
+  const std::string u = shift::core::upper_ascii(b);
   const std::string lbl = keyboard_keycap_label(u);
   if (lbl.empty()) return false;
   const float char_w = r * (lbl.size() > 3 ? 0.50f : 0.62f);
@@ -130,7 +128,7 @@ bool draw_keyboard_glyph(ui::List& l, float cx, float cy, float r, const std::st
 }
 
 bool draw_playstation_glyph(ui::List& l, float cx, float cy, float r, const std::string& b, float alpha) {
-  const std::string u = upper_copy(b);
+  const std::string u = shift::core::upper_ascii(b);
   const float stroke = std::max(1.5f, r * 0.20f);
   const uint32_t disc = ui::fade(ui::rgba(28, 30, 36, 245), alpha);
   const uint32_t ring = ui::fade(ui::rgba(210, 214, 224, 210), alpha);
@@ -198,7 +196,7 @@ bool draw_playstation_glyph(ui::List& l, float cx, float cy, float r, const std:
 }
 
 bool draw_switch_glyph(ui::List& l, float cx, float cy, float r, const std::string& b, float alpha) {
-  const std::string u = upper_copy(b);
+  const std::string u = shift::core::upper_ascii(b);
   const uint32_t disc = ui::fade(ui::rgba(28, 30, 36, 245), alpha);
   const uint32_t ring = ui::fade(ui::rgba(220, 224, 234, 220), alpha);
   const float stroke = std::max(1.2f, r * 0.14f);
@@ -247,12 +245,6 @@ bool draw_switch_glyph(ui::List& l, float cx, float cy, float r, const std::stri
   return false;
 }
 
-std::string lower_copy(std::string_view sv) {
-  std::string out(sv);
-  for (char& c : out) c = char(std::tolower(static_cast<unsigned char>(c)));
-  return out;
-}
-
 std::string alnum_lower(std::string_view sv) {
   std::string out;
   out.reserve(sv.size());
@@ -286,7 +278,7 @@ bool ensure_tape_masks(std::array<float, 4>& smudge, std::array<float, 4>& crisp
 }
 
 std::string controller_texture_name(std::string_view btn) {
-  const std::string u = upper_copy(btn);
+  const std::string u = shift::core::upper_ascii(btn);
   if (u == "A") return "CONTROLLER/A_BUTTON";
   if (u == "B") return "CONTROLLER/B_BUTTON";
   if (u == "X") return "CONTROLLER/X_BUTTON";
@@ -306,7 +298,7 @@ std::string controller_texture_name(std::string_view btn) {
 }
 
 uint32_t fallback_button_colour(std::string_view btn) {
-  const std::string u = upper_copy(btn);
+  const std::string u = shift::core::upper_ascii(btn);
   if (u == "A") return kGreen;
   if (u == "B") return kRed;
   if (u == "X") return kBlue;
@@ -374,7 +366,7 @@ float shadowed_text(ui::List& l, float x, float y, std::string_view text, const 
 }
 
 uint32_t class_colour_by_name(std::string_view cls) {
-  const std::string u = upper_copy(cls);
+  const std::string u = shift::core::upper_ascii(cls);
   if (u == "F") return ui::rgba(0x78, 0x7E, 0x88);
   if (u == "E") return ui::rgba(0x46, 0xB8, 0x4E);
   if (u == "D") return ui::rgba(0x2A, 0xB0, 0xE8);
@@ -406,7 +398,7 @@ uint32_t class_colour_by_id(int class_id) {
 }
 
 uint32_t wristband_colour(std::string_view name) {
-  const std::string n = lower_copy(name);
+  const std::string n = shift::core::lower_ascii(name);
   // Exact retail CareerWristbandLevels.Color RGB values from gamedb.slt.
   if (n.find("yellow") != std::string::npos) return ui::rgba(0xFF, 0xDA, 0x00);
   if (n.find("green") != std::string::npos) return ui::rgba(0x42, 0xCC, 0x02);
@@ -705,7 +697,7 @@ void set_keyboard_bindings_resolver(std::function<std::string(std::string_view)>
 }
 
 std::string glyph_label_for(std::string_view button, GlyphSet set) {
-  const std::string u = upper_copy(button);
+  const std::string u = shift::core::upper_ascii(button);
   if (set == GlyphSet::kKeyboard) {
     return keyboard_keycap_label(u);
   }
@@ -753,7 +745,7 @@ std::string glyph_label_for(std::string_view button) {
 }
 
 std::string controller_button_from_texture(std::string_view texture_key) {
-  std::string u = upper_copy(texture_key);
+  std::string u = shift::core::upper_ascii(texture_key);
   for (char& c : u)
     if (c == '\\') c = '/';
   const size_t pos = u.find("CONTROLLER/");
@@ -1067,7 +1059,7 @@ void draw_controller_layout_diagram(ui::List& l, float x0, float y0, float x1, f
   auto kb_token_for_action = [](std::string_view act, const char* pad_btn) -> std::string {
     if (const auto& resolver = kb_bindings_resolver()) {
       const std::string live = resolver(act);
-      if (!live.empty()) return upper_copy(live);
+      if (!live.empty()) return shift::core::upper_ascii(live);
     }
     if (act == "GAS") return "W";
     if (act == "BRAKE") return "S";
@@ -1088,12 +1080,12 @@ void draw_controller_layout_diagram(ui::List& l, float x0, float y0, float x1, f
   const float pitch = std::clamp(avail_h / 6.6f, 22.0f * s, 44.0f * s);
   const float left_y0 = body_cy - 2.0f * pitch;
   const float right_y0 = body_cy - 2.5f * pitch;
-  const std::string hi_up = upper_copy(highlight_action);
+  const std::string hi_up = shift::core::upper_ascii(highlight_action);
   auto draw_callout = [&](bool left_col, int row_i, const char* btn, const char* action_txt, float ax, float ay) {
     const float row_cy = (left_col ? left_y0 : right_y0) + float(row_i) * pitch;
     const std::string glyph_str = is_kb ? kb_token_for_action(action_txt, btn) : std::string(btn ? btn : "");
     const char* glyph = glyph_str.c_str();
-    const bool hi = !hi_up.empty() && upper_copy(action_txt).find(hi_up) != std::string::npos;
+    const bool hi = !hi_up.empty() && shift::core::upper_ascii(action_txt).find(hi_up) != std::string::npos;
     const uint32_t line_col = hi ? kYellow : ui::rgba(255, 255, 255, 110);
     const uint32_t txt_col = hi ? kYellow : kWhite;
     const float gr = 8.2f * s;
@@ -1316,7 +1308,7 @@ void button_bar(ui::List& l, const std::vector<Prompt>& items, float screen_w, f
 }
 
 void class_badge(ui::List& l, float x, float y, float h, std::string_view class_name, int pi, int class_id_fallback) {
-  const std::string cname = class_name.empty() ? std::string("?") : upper_copy(class_name);
+  const std::string cname = class_name.empty() ? std::string("?") : shift::core::upper_ascii(class_name);
   char pibuf[16];
   std::snprintf(pibuf, sizeof pibuf, "%d", std::max(0, pi));
 
@@ -1355,11 +1347,11 @@ void career_strip(ui::List& l, const CareerStripData& d, float screen_w, float s
     pill(l, R(812), T(36), R(1042), T(62), kPillGrey, PillKind::kHud01);
     std::string goal;
     if (d.band_collect_ready) {
-      goal = "COLLECT " + upper_copy(d.band_next) + " WRISTBAND";
+      goal = "COLLECT " + shift::core::upper_ascii(d.band_next) + " WRISTBAND";
     } else if (d.band_hi > 0) {
-      goal = thousands_str(d.band_points) + " / " + thousands_str(d.band_hi) + " TO " + upper_copy(d.band_next);
+      goal = thousands_str(d.band_points) + " / " + thousands_str(d.band_hi) + " TO " + upper_ascii(d.band_next);
     } else {
-      goal = upper_copy(d.band_next) + " WRISTBAND";
+      goal = shift::core::upper_ascii(d.band_next) + " WRISTBAND";
     }
     ui::TextStyle gs = style(ui::Font::kB, 14.0f * s, d.band_collect_ready ? col : kWhite, ui::Align::kRight);
     fit_text(goal, gs, R(1034) - R(822), 8.5f * s);
@@ -1367,7 +1359,7 @@ void career_strip(ui::List& l, const CareerStripData& d, float screen_w, float s
   }
 
   std::string color_word = d.band_name.substr(0, d.band_name.find(' '));
-  color_word = upper_copy(color_word);
+  color_word = shift::core::upper_ascii(color_word);
   std::array<float, 4> wb_uv{};
   if (!color_word.empty() && texture("WRISTBANDS/" + color_word, wb_uv)) {
     l.image(R(1000), T(15), R(1256), T(79), wb_uv);
@@ -1518,7 +1510,7 @@ bool manufacturer_logo(ui::List& l, float x0, float y0, float x1, float y1, std:
 
   std::array<float, 4> uv{};
   if (texture("T:UI4/Logos/Manufacturer_Logos/L_MAN_" + token + "_Logo", uv) ||
-      texture("T:UI4/Logos/Manufacturer_Logos/L_MAN_" + upper_copy(token) + "_Logo", uv)) {
+      texture("T:UI4/Logos/Manufacturer_Logos/L_MAN_" + shift::core::upper_ascii(token) + "_Logo", uv)) {
     l.image(x0, y0, x1, y1, uv, tint);
     return true;
   }
@@ -1629,7 +1621,7 @@ bool upgrade_part_icon(ui::List& l, float x0, float y0, float x1, float y1, int 
 
 bool tuning_icon(ui::List& l, float x0, float y0, float x1, float y1, int tune_category, std::string_view slider_label,
                  uint32_t tint) {
-  const std::string lbl = lower_copy(slider_label);
+  const std::string lbl = shift::core::lower_ascii(slider_label);
   const char* tex = "T:UI4/Tuning/I_TUN_Springs";
   if (lbl.find("camber") != std::string::npos) tex = "T:UI4/Tuning/I_TUN_Alignment_Camber";
   else if (lbl.find("toe") != std::string::npos) tex = "T:UI4/Tuning/I_TUN_Alignment_Toe";
@@ -1778,7 +1770,7 @@ std::string pretty_car_media_name(std::string_view raw_media) {
   const size_t u1 = s.find('_');
   if (u1 == std::string::npos) return s;
   const size_t u2 = s.rfind('_');
-  const std::string mk_raw = upper_copy(s.substr(0, u1));
+  const std::string mk_raw = shift::core::upper_ascii(s.substr(0, u1));
   std::string model_raw = (u2 > u1) ? s.substr(u1 + 1, u2 - u1 - 1) : s.substr(u1 + 1);
   std::string yr_raw = (u2 > u1) ? s.substr(u2 + 1) : std::string{};
 
@@ -1808,7 +1800,7 @@ std::string pretty_car_media_name(std::string_view raw_media) {
   }
 
   // Known iconic model cleanups before generic CamelCase/token formatting.
-  const std::string model_up = upper_copy(model_raw);
+  const std::string model_up = shift::core::upper_ascii(model_raw);
   std::string model;
   if (model_up == "SKYLINEGTRVSPECII") model = "Skyline GT-R V-Spec II";
   else if (model_up == "IMPREZA22B") model = "Impreza 22B STi";

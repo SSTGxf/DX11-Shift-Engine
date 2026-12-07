@@ -12,17 +12,13 @@
 
 #include <sqlite3.h>
 
+#include "shift/core/string_utils.h"
+
 namespace shift::catalog {
 namespace fs = std::filesystem;
 
 namespace {
-
-std::string to_lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
-}
+using shift::core::lower_ascii;
 
 std::string quote_id(std::string_view id) {
   std::string out = "\"";
@@ -126,7 +122,7 @@ char fallback_aspiration_code(int64_t id) {
 }
 
 char decode_aspiration_name(std::string_view name, int64_t id) {
-  const std::string low = to_lower_ascii(name);
+  const std::string low = shift::core::lower_ascii(name);
   if (low.find("turbo") != std::string::npos) return 'T';
   if (low.find("supercharg") != std::string::npos || low.find("dsc") != std::string::npos ||
       low.find("csc") != std::string::npos || low.find("blower") != std::string::npos || low == "sc" ||
@@ -247,12 +243,12 @@ struct ColSelector {
   std::unordered_map<std::string, int> index_by_lower;
 
   explicit ColSelector(const std::vector<std::string>& cols) {
-    for (const auto& c : cols) avail[to_lower_ascii(c)] = c;
+    for (const auto& c : cols) avail[shift::core::lower_ascii(c)] = c;
   }
 
   int pick(std::initializer_list<std::string_view> candidates) {
     for (std::string_view cand : candidates) {
-      const std::string low = to_lower_ascii(cand);
+      const std::string low = shift::core::lower_ascii(cand);
       auto it = avail.find(low);
       if (it == avail.end()) continue;
       auto ex = index_by_lower.find(low);
@@ -297,7 +293,7 @@ struct ForzaSqliteCatalog::SqliteState {
     cols_by_table_lower.clear();
     if (!db) return;
     for (const auto& t : list_schema_tables(db, "main")) {
-      const std::string low = to_lower_ascii(t);
+      const std::string low = shift::core::lower_ascii(t);
       table_exact[low] = t;
       cols_by_table_lower[low] = list_table_columns(db, "main", t);
     }
@@ -311,7 +307,7 @@ bool ForzaSqliteCatalog::open_bytes(std::span<const uint8_t> db_bytes, std::stri
                                     std::string* error) {
   state_->close();
   schema_ = CatalogSchemaInfo{};
-  profile_hint_ = to_lower_ascii(profile_hint);
+  profile_hint_ = shift::core::lower_ascii(profile_hint);
 
   if (sqlite3_open(":memory:", &state_->db) != SQLITE_OK) {
     if (error) *error = state_->db ? sqlite3_errmsg(state_->db) : "sqlite3_open failed";
@@ -382,18 +378,18 @@ bool ForzaSqliteCatalog::apply_merge_sqlite(std::span<const uint8_t> merge_bytes
   }
 
   for (const auto& pt : patch_tables) {
-    const std::string low = to_lower_ascii(pt);
+    const std::string low = shift::core::lower_ascii(pt);
     auto mit = state_->table_exact.find(low);
     if (mit == state_->table_exact.end()) continue;
 
     const auto& main_cols = state_->cols_by_table_lower[low];
     const auto patch_cols = list_table_columns(state_->db, "patch_overlay", pt);
     std::unordered_set<std::string> main_set;
-    for (const auto& c : main_cols) main_set.insert(to_lower_ascii(c));
+    for (const auto& c : main_cols) main_set.insert(shift::core::lower_ascii(c));
 
     std::vector<std::string> common;
     for (const auto& c : patch_cols) {
-      if (main_set.count(to_lower_ascii(c))) common.push_back(c);
+      if (main_set.count(shift::core::lower_ascii(c))) common.push_back(c);
     }
     if (common.empty()) continue;
 
@@ -455,15 +451,15 @@ bool ForzaSqliteCatalog::apply_sql_patch(std::string_view sql_text, std::string_
 }
 
 bool ForzaSqliteCatalog::has_table(std::string_view table_name) const {
-  return state_->table_exact.count(to_lower_ascii(table_name)) > 0;
+  return state_->table_exact.count(shift::core::lower_ascii(table_name)) > 0;
 }
 
 bool ForzaSqliteCatalog::has_column(std::string_view table_name, std::string_view column_name) const {
-  auto it = state_->cols_by_table_lower.find(to_lower_ascii(table_name));
+  auto it = state_->cols_by_table_lower.find(shift::core::lower_ascii(table_name));
   if (it == state_->cols_by_table_lower.end()) return false;
-  const std::string col_low = to_lower_ascii(column_name);
+  const std::string col_low = shift::core::lower_ascii(column_name);
   for (const auto& c : it->second) {
-    if (to_lower_ascii(c) == col_low) return true;
+    if (shift::core::lower_ascii(c) == col_low) return true;
   }
   return false;
 }
@@ -564,7 +560,7 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
             if (c_rot >= 0 && col_has_value(st, c_rot)) {
               info.is_rotary = col_i64(st, c_rot, 0) != 0;
             } else if (c_disp >= 0) {
-              const std::string low = to_lower_ascii(col_text(st, c_disp));
+              const std::string low = shift::core::lower_ascii(col_text(st, c_disp));
               info.is_rotary =
                   (low.find("rotary") != std::string::npos || low.find("wankel") != std::string::npos);
             }
@@ -745,7 +741,7 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
             c.oem_paint_metallic = pit->second.metallic;
           }
           car_by_id_[c.id] = cars_.size();
-          if (!c.media_name.empty()) car_by_media_[to_lower_ascii(c.media_name)] = cars_.size();
+          if (!c.media_name.empty()) car_by_media_[shift::core::lower_ascii(c.media_name)] = cars_.size();
           cars_.push_back(std::move(c));
         }
         sqlite3_finalize(st);
@@ -864,7 +860,7 @@ const CatalogCar* ForzaSqliteCatalog::find_car(int64_t id) const {
 }
 
 const CatalogCar* ForzaSqliteCatalog::find_car_by_media(std::string_view media_name) const {
-  auto it = car_by_media_.find(to_lower_ascii(media_name));
+  auto it = car_by_media_.find(shift::core::lower_ascii(media_name));
   return it == car_by_media_.end() ? nullptr : &cars_[it->second];
 }
 
@@ -1339,19 +1335,19 @@ struct SchemaView {
 
   std::string find_table(std::initializer_list<std::string_view> candidates) const {
     for (std::string_view cand : candidates) {
-      auto it = table_exact.find(to_lower_ascii(cand));
+      auto it = table_exact.find(shift::core::lower_ascii(cand));
       if (it != table_exact.end()) return it->second;
     }
     return {};
   }
 
   std::string find_col(std::string_view table_name, std::initializer_list<std::string_view> candidates) const {
-    auto it = cols_by_table_lower.find(to_lower_ascii(table_name));
+    auto it = cols_by_table_lower.find(shift::core::lower_ascii(table_name));
     if (it == cols_by_table_lower.end()) return {};
     for (std::string_view cand : candidates) {
-      const std::string low = to_lower_ascii(cand);
+      const std::string low = shift::core::lower_ascii(cand);
       for (const auto& c : it->second) {
-        if (to_lower_ascii(c) == low) return c;
+        if (shift::core::lower_ascii(c) == low) return c;
       }
     }
     return {};
@@ -1377,7 +1373,7 @@ struct SchemaView {
     if (sqlite3_step(st) == SQLITE_ROW) {
       found = true;
       const int n = sqlite3_column_count(st);
-      const bool mirror_phys = (!table_exact_name.empty() && to_lower_ascii(table_exact_name) != to_lower_ascii(group));
+      const bool mirror_phys = (!table_exact_name.empty() && lower_ascii(table_exact_name) != lower_ascii(group));
       for (int c = 0; c < n; ++c) {
         const char* cname = sqlite3_column_name(st, c);
         if (!cname) continue;
@@ -1427,10 +1423,10 @@ struct SchemaView {
       const int n = sqlite3_column_count(st);
       int sample_count = 0;
       if (!ccol.empty()) {
-        const std::string clow = to_lower_ascii(ccol);
+        const std::string clow = shift::core::lower_ascii(ccol);
         for (int c = 0; c < n; ++c) {
           const char* nm = sqlite3_column_name(st, c);
-          if (nm && to_lower_ascii(nm) == clow) {
+          if (nm && shift::core::lower_ascii(nm) == clow) {
             sample_count = static_cast<int>(sqlite3_column_int64(st, c));
             break;
           }
@@ -1455,7 +1451,7 @@ struct SchemaView {
         } else if (t == SQLITE_INTEGER || t == SQLITE_FLOAT) {
           const double v = sqlite3_column_double(st, c);
           if (values && !group.empty()) (*values)[group + "." + name] = v;
-          if (out_friction_scale && to_lower_ascii(name) == "frictionscale") *out_friction_scale = v;
+          if (out_friction_scale && shift::core::lower_ascii(name) == "frictionscale") *out_friction_scale = v;
         }
       }
       const int final_n = (sample_count > 0) ? sample_count : (max_idx + 1);
@@ -1488,11 +1484,11 @@ double get_val_ci(const std::map<std::string, double>& values, const std::string
       return it->second;
     }
   }
-  const std::string prefix = to_lower_ascii(group) + ".";
+  const std::string prefix = shift::core::lower_ascii(group) + ".";
   for (std::string_view col : col_names) {
-    const std::string target = prefix + to_lower_ascii(col);
+    const std::string target = prefix + shift::core::lower_ascii(col);
     for (const auto& [k, v] : values) {
-      if (to_lower_ascii(k) == target) {
+      if (shift::core::lower_ascii(k) == target) {
         if (found_out) *found_out = true;
         return v;
       }
@@ -1503,9 +1499,9 @@ double get_val_ci(const std::map<std::string, double>& values, const std::string
 }
 
 void erase_group_values(std::map<std::string, double>& values, const std::string& group) {
-  const std::string prefix = to_lower_ascii(group) + ".";
+  const std::string prefix = shift::core::lower_ascii(group) + ".";
   for (auto it = values.begin(); it != values.end();) {
-    const std::string low = to_lower_ascii(it->first);
+    const std::string low = shift::core::lower_ascii(it->first);
     if (low.size() >= prefix.size() && low.compare(0, prefix.size(), prefix) == 0) {
       it = values.erase(it);
     } else {
@@ -3551,10 +3547,10 @@ bool ForzaSqliteCatalog::query_car_upgrades(int64_t car_id, CatalogCarUpgrades& 
         const int ncols = sqlite3_column_count(st);
         auto find_idx = [&](const std::string& exact) -> int {
           if (exact.empty()) return -1;
-          const std::string low = to_lower_ascii(exact);
+          const std::string low = shift::core::lower_ascii(exact);
           for (int c = 0; c < ncols; ++c) {
             const char* nm = sqlite3_column_name(st, c);
-            if (nm && to_lower_ascii(nm) == low) return c;
+            if (nm && shift::core::lower_ascii(nm) == low) return c;
           }
           return -1;
         };
@@ -3734,10 +3730,10 @@ bool ForzaSqliteCatalog::query_car_upgrades(int64_t car_id, CatalogCarUpgrades& 
           const int ncols = sqlite3_column_count(st);
           auto idx = [&](const std::string& exact) -> int {
             if (exact.empty()) return -1;
-            const std::string low = to_lower_ascii(exact);
+            const std::string low = shift::core::lower_ascii(exact);
             for (int c = 0; c < ncols; ++c) {
               const char* nm = sqlite3_column_name(st, c);
-              if (nm && to_lower_ascii(nm) == low) return c;
+              if (nm && shift::core::lower_ascii(nm) == low) return c;
             }
             return -1;
           };
@@ -3857,10 +3853,10 @@ bool ForzaSqliteCatalog::query_car_upgrades(int64_t car_id, CatalogCarUpgrades& 
           const int ncols = sqlite3_column_count(st);
           auto idx = [&](const std::string& exact) -> int {
             if (exact.empty()) return -1;
-            const std::string low = to_lower_ascii(exact);
+            const std::string low = shift::core::lower_ascii(exact);
             for (int c = 0; c < ncols; ++c) {
               const char* nm = sqlite3_column_name(st, c);
-              if (nm && to_lower_ascii(nm) == low) return c;
+              if (nm && shift::core::lower_ascii(nm) == low) return c;
             }
             return -1;
           };

@@ -973,8 +973,6 @@ void generate_screenshots(const std::filesystem::path& game_root, const std::fil
     carview::ui::List l;
     carview::build_drive_hud(l, d, float(W), float(H));
     save_frame("ui4_career_events.png", l, load_or_build_backdrop(world_bg_path));
-
-    // The Rally hub draws on H_RALLY_HUB (the title update's scene) or not at all.
     carview::RallyHubState rhs;
     rhs.active = true;
     rhs.car_name = "SUB_IMPREZA22B_98";
@@ -984,11 +982,12 @@ void generate_screenshots(const std::filesystem::path& game_root, const std::fil
     rhs.rally_level = 4;
     rhs.rally_xp = 8200;
     rhs.selected = 1;
-    rhs.items = {
-        {carview::RallyHubItem::kChampionship, 1, "BEAUMONT RALLY", "B", "1ST", true, true, "", 20000, 4, {"Stage 1", "Stage 2"}},
-        {carview::RallyHubItem::kChampionship, 2, "RED ROCK DIRT CHALLENGE", "A", "NEW", true, true, "", 35000, 4, {"Stage 1", "Stage 2"}},
-        {carview::RallyHubItem::kChampionship, 3, "CLEAR SPRINGS FINALE", "S", "READY", true, true, "", 55000, 4, {"Stage 1", "Stage 2"}},
+    auto mk = [](int id, const char* t, const char* c, const char* s, int64_t p) {
+      return carview::RallyHubItem(carview::RallyHubItem::kChampionship, id, t, c, s, true, true, "", p, 4, 0, 0, 0.0,
+                                   4, {"Stage 1", "Stage 2"});
     };
+    rhs.items = {mk(1, "BEAUMONT RALLY", "B", "1ST", 20000), mk(2, "RED ROCK DIRT CHALLENGE", "A", "NEW", 35000),
+                 mk(3, "CLEAR SPRINGS FINALE", "S", "READY", 55000)};
     rhs.tickets = int(rhs.items.size());
     carview::ui::List lsrh;
     const bool rhs_drawn = carview::build_rally_hub_screen(lsrh, &d, rhs, float(W), float(H));

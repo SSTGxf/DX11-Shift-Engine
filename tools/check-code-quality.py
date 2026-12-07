@@ -62,11 +62,35 @@ CANONICAL_HELPER_HEADERS = {
 DUPLICATE_HELPER_NAMES = {
     "lower_ascii",
     "upper_ascii",
+    "to_lower_ascii",
+    "to_upper_ascii",
+    "lower_copy",
+    "upper_copy",
+    "audio_host_lower_ascii",
     "ends_with_ci",
     "trim_ascii",
     "json_escape",
     "strip_xml_comments",
+    "read_file_prefix",
+    "read_entire_file",
+    "load_file_bytes",
 }
+
+SHARED_ENGINE_SUBDIRS = (
+    "apps/carview/render/",
+    "apps/carview/audio/",
+    "apps/carview/fmv/",
+    "apps/carview/ui/",
+    "apps/carview/screens/",
+    "apps/carview/runtime/",
+)
+
+FORBIDDEN_SHARED_ENGINE_INCLUDE_RE = re.compile(
+    r"^(?:fh1data/|cars/sources\.h$|sqlite3\.h$)", re.IGNORECASE
+)
+FORBIDDEN_TITLE_BRANCH_RE = re.compile(
+    r'(?:==|!=)\s*"(?:fh1|fh2|fm3|fm4|demo_arcade)"'
+)
 
 FORBIDDEN_LIB_PUBLIC_INCLUDE_RE = re.compile(
     r"^(?:SDL3/|vulkan/|volk\.h$|d3d12\.h$|windows\.h$)", re.IGNORECASE
@@ -159,6 +183,8 @@ class FileMetrics:
     empty_catch_lines: list[int] = field(default_factory=list)
     bare_todo_lines: list[tuple[int, str]] = field(default_factory=list)
     duplicate_helper_lines: list[tuple[int, str]] = field(default_factory=list)
+    forbidden_shared_engine_includes: list[tuple[int, str]] = field(default_factory=list)
+    forbidden_title_branch_lines: list[tuple[int, str]] = field(default_factory=list)
 
     @property
     def max_func_loc(self) -> int:
@@ -582,6 +608,7 @@ def analyze_source(rel_path: str, raw_bytes: bytes, generated_files: set[str]) -
         and "/include/" in rel_path
         and not rel_path.startswith("libs/rhi/")
     )
+    is_shared_engine_file = rel_path.startswith(SHARED_ENGINE_SUBDIRS)
 
     for line_no, raw_line in enumerate(text_lines, 1):
         if PRAGMA_ONCE_RE.match(raw_line):
@@ -603,6 +630,13 @@ def analyze_source(rel_path: str, raw_bytes: bytes, generated_files: set[str]) -
                 metrics.relative_includes.append((line_no, inc_path))
             if is_public_lib_header and FORBIDDEN_LIB_PUBLIC_INCLUDE_RE.match(inc_path):
                 metrics.forbidden_lib_includes.append((line_no, inc_path))
+            if is_shared_engine_file and FORBIDDEN_SHARED_ENGINE_INCLUDE_RE.match(inc_path):
+                metrics.forbidden_shared_engine_includes.append((line_no, inc_path))
+        elif is_shared_engine_file:
+            no_line_comment = raw_line.split("//", 1)[0]
+            m_tb = FORBIDDEN_TITLE_BRANCH_RE.search(no_line_comment)
+            if m_tb:
+                metrics.forbidden_title_branch_lines.append((line_no, m_tb.group(0)))
 
     metrics.has_include_guard = bool(ifndef_macro and has_define_match)
 
@@ -960,6 +994,16 @@ def check_file_metrics(
     for ln, word in metrics.bare_todo_lines:
         errors.append(
             f"{rel}:{ln}: [Q010] Bare `{word}` forbidden; use `TODO(ISSUE-ID): explanation` format."
+        )
+
+    # Q015: Shared engine subdirs must stay title-agnostic (never baselined).
+    for ln, inc in metrics.forbidden_shared_engine_includes:
+        errors.append(
+            f"{rel}:{ln}: [Q015] Shared engine module must not include title/DB header `{inc}`; inject an interface."
+        )
+    for ln, expr in metrics.forbidden_title_branch_lines:
+        errors.append(
+            f"{rel}:{ln}: [Q015] Shared engine module must not branch on title ID (`{expr}`); use per-title hooks/manifests."
         )
 
     ceil_loc = loc_ceiling_for(metrics, ceilings)
@@ -1347,6 +1391,36 @@ def cmd_hook_stdin() -> int:
     return cmd_check_files(candidates, auto_tighten=False, exit_code_on_error=2)
 
 
+def is_flat_carview_file(rel_path: str) -> bool:
+    if not rel_path.startswith("apps/carview/") or not is_scannable(rel_path):
+        return False
+    return "/" not in rel_path[len("apps/carview/") :]
+
+
+def check_new_flat_carview_files(added_paths: list[str]) -> list[str]:
+    errs: list[str] = []
+    for rel in added_paths:
+        if is_flat_carview_file(rel):
+            errs.append(
+                f"{rel}: [Q017] New flat file in `apps/carview/` forbidden; place under "
+                f"`apps/carview/{{render,audio,fmv,ui,screens,runtime,titles}}/`."
+            )
+    return errs
+
+
+def get_added_files(git_args: list[str]) -> list[str]:
+    res = subprocess.run(
+        ["git", *git_args],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return []
+    return [line.strip().replace("\\", "/") for line in res.stdout.splitlines() if line.strip()]
+
+
 def cmd_staged(auto_tighten: bool) -> int:
     staged = get_staged_files()
 
@@ -1360,6 +1434,12 @@ def cmd_staged(auto_tighten: bool) -> int:
                 for e in tamper_errs:
                     print(f"ERROR: {e}", file=sys.stderr)
                 return 1
+
+    flat_errs = check_new_flat_carview_files(get_added_files(["diff", "--cached", "--name-only", "--diff-filter=A"]))
+    if flat_errs:
+        for e in flat_errs:
+            print(f"ERROR: {e}", file=sys.stderr)
+        return 1
 
     cpp_staged = [p for p in staged if is_scannable(p)]
     if not cpp_staged:
@@ -1382,6 +1462,11 @@ def cmd_ci(verify_ref: str | None) -> int:
             print(f"code-quality: note: {BASELINE_REL} not found at {verify_ref}; skipping baseline diff.")
         else:
             errors.extend(verify_baseline_monotonic(old_b, baseline))
+        errors.extend(
+            check_new_flat_carview_files(
+                get_added_files(["diff", "--name-only", "--diff-filter=A", verify_ref, "--", "apps/carview"])
+            )
+        )
 
     generated_files = set(baseline.get("generated_files", DEFAULT_GENERATED_FILES))
     repo_files = discover_repo_files()
@@ -1565,6 +1650,23 @@ def cmd_self_test() -> int:
         "files": {"apps/a.cpp": {"max_loc": 850}},
     }
     assert_eq("tamper.valid_tighten", verify_baseline_monotonic(old_b, tighter_b), [])
+
+    # 9. Q013 renamed helper clones, Q015 shared-engine boundary, Q017 flat carview rejection.
+    shared_bad = (
+        b'#include "fh1data/archive.h"\n'
+        b'#include <sqlite3.h>\n'
+        b'std::string to_lower_ascii(std::string_view s) { return std::string(s); }\n'
+        b'bool is_fh2(std::string_view id) { return id == "fh2"; }\n'
+    )
+    m9 = analyze_source("apps/carview/runtime/bad_shared.cpp", shared_bad, set())
+    errs9, _, _ = check_file_metrics(m9, {"ceilings": DEFAULT_CEILINGS, "files": {}})
+    joined9 = "\n".join(errs9)
+    assert_true("shared.Q013", "Q013" in joined9, joined9)
+    assert_true("shared.Q015_inc", "fh1data/archive.h" in joined9 and "sqlite3.h" in joined9, joined9)
+    assert_true("shared.Q015_branch", '== "fh2"' in joined9, joined9)
+    q017_errs = check_new_flat_carview_files(["apps/carview/new_monolith.cpp", "apps/carview/runtime/ok.cpp"])
+    assert_eq("shared.Q017_count", len(q017_errs), 1)
+    assert_true("shared.Q017_code", "Q017" in q017_errs[0], q017_errs[0])
 
     if failures:
         for f in failures:

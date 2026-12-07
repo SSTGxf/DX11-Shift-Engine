@@ -5,15 +5,11 @@
 #include <cmath>
 #include <cstdio>
 
+#include "shift/core/string_utils.h"
+
 namespace carview {
 
 namespace {
-
-std::string to_lower_ascii(std::string_view sv) {
-  std::string out(sv);
-  for (char& c : out) c = char(std::tolower(static_cast<unsigned char>(c)));
-  return out;
-}
 
 // Normalizes a calibrated trigger/pedal axis relative to its captured resting
 // value. Handles all three USB HID resting conventions cleanly:
@@ -174,7 +170,7 @@ GamepadDbStats load_gamepad_mappings(const std::filesystem::path& exe_dir) {
 
 bool is_racing_wheel_device(uint16_t vendor_id, uint16_t product_id, std::string_view name) {
   (void)product_id;
-  const std::string low = to_lower_ascii(name);
+  const std::string low = shift::core::lower_ascii(name);
   const bool has_wheel_keyword =
       low.find("wheel") != std::string::npos || low.find("driving force") != std::string::npos ||
       low.find("direct drive") != std::string::npos || low.find("pedals") != std::string::npos ||

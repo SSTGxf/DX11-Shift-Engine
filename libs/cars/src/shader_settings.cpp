@@ -12,15 +12,10 @@
 
 #include "cars/util.h"
 #include "fh1data/archive.h"
+#include "shift/core/string_utils.h"
 
 namespace cars {
 namespace {
-
-std::string lower_copy(std::string_view s) {
-  std::string out(s.size(), '\0');
-  for (size_t i = 0; i < s.size(); ++i) out[i] = char(std::tolower(static_cast<unsigned char>(s[i])));
-  return out;
-}
 
 bool is_tag_delim(char c) {
   return c == '>' || c == '/' || std::isspace(static_cast<unsigned char>(c));
@@ -29,7 +24,7 @@ bool is_tag_delim(char c) {
 // Extracts `<technique>...</technique>` (case-insensitive) from `xml`, returning
 // empty string_view when absent.
 std::string_view find_technique_block(std::string_view xml, std::string_view xml_low, std::string_view technique) {
-  const std::string tech_l = lower_copy(technique);
+  const std::string tech_l = shift::core::lower_ascii(technique);
   const std::string open_prefix = "<" + tech_l;
   const std::string close_tag = "</" + tech_l + ">";
   size_t pos = 0;
@@ -54,7 +49,7 @@ std::string_view find_technique_block(std::string_view xml, std::string_view xml
 // Finds `<Tag ...>` (exact tag name match, case-insensitive) inside `block` and
 // returns the attribute slice between `<Tag` and `>`.
 std::string_view find_tag_attrs(std::string_view block, std::string_view block_low, std::string_view tag) {
-  const std::string open_prefix = "<" + lower_copy(tag);
+  const std::string open_prefix = "<" + shift::core::lower_ascii(tag);
   size_t pos = 0;
   while ((pos = block_low.find(open_prefix, pos)) != std::string_view::npos) {
     const size_t after = pos + open_prefix.size();
@@ -69,8 +64,8 @@ std::string_view find_tag_attrs(std::string_view block, std::string_view block_l
 }
 
 bool read_float_attr(std::string_view attrs, std::string_view attr_name, float& out) {
-  const std::string attrs_low = lower_copy(attrs);
-  const std::string key = lower_copy(attr_name) + "=\"";
+  const std::string attrs_low = shift::core::lower_ascii(attrs);
+  const std::string key = shift::core::lower_ascii(attr_name) + "=\"";
   size_t pos = 0;
   while ((pos = attrs_low.find(key, pos)) != std::string::npos) {
     if (pos == 0 || std::isspace(static_cast<unsigned char>(attrs_low[pos - 1]))) {
@@ -130,7 +125,7 @@ bool parse_technique_scalar(std::string_view xml, std::string_view xml_low, std:
                             std::initializer_list<std::string_view> tags, float& out) {
   const std::string_view blk = find_technique_block(xml, xml_low, technique);
   if (blk.empty()) return false;
-  const std::string blk_low = lower_copy(blk);
+  const std::string blk_low = shift::core::lower_ascii(blk);
   for (std::string_view tag : tags) {
     float val = out;
     if (find_tag_scalar(blk, blk_low, tag, val) && std::isfinite(val) && val > 0.0f) {
@@ -145,7 +140,7 @@ bool parse_lamp_glass_block(std::string_view xml, std::string_view xml_low, std:
                             LampGlassParams& out) {
   const std::string_view blk = find_technique_block(xml, xml_low, technique);
   if (blk.empty()) return false;
-  const std::string blk_low = lower_copy(blk);
+  const std::string blk_low = shift::core::lower_ascii(blk);
   bool any = false;
   float val = 0.0f;
   if (find_tag_scalar(blk, blk_low, "GlassMaxOpacity", val) && std::isfinite(val) && val > 0.0f) {
@@ -161,7 +156,7 @@ bool parse_lamp_glass_block(std::string_view xml, std::string_view xml_low, std:
 }
 
 bool parse_finish_block(std::string_view scope, ShaderFinishParams& out) {
-  const std::string scope_low = lower_copy(scope);
+  const std::string scope_low = shift::core::lower_ascii(scope);
   bool any = false;
   any |= find_tag_value(scope, scope_low, "SpecularCubeScalar", out.specular_cube_scalar);
   any |= find_tag_value(scope, scope_low, "PaintScale", out.paint_scale);
@@ -182,11 +177,11 @@ bool parse_finish_block(std::string_view scope, ShaderFinishParams& out) {
 }
 
 bool parse_gauge_emissive_scale(std::string_view xml, float& out) {
-  const std::string xml_low = lower_copy(xml);
+  const std::string xml_low = shift::core::lower_ascii(xml);
   for (std::string_view tech : {"gauge_emissive", "cockpit_gauge_emissive", "gauge_needle"}) {
     const std::string_view blk = find_technique_block(xml, xml_low, tech);
     if (!blk.empty()) {
-      const std::string blk_low = lower_copy(blk);
+      const std::string blk_low = shift::core::lower_ascii(blk);
       if (find_tag_value(blk, blk_low, "GaugeEmissiveScale", out)) return true;
     }
   }
@@ -220,14 +215,14 @@ const char* paint_finish_name(PaintFinish f) {
 }
 
 bool parse_shader_settings_xml_technique(std::string_view xml, std::string_view technique, ShaderFinishParams& out) {
-  const std::string xml_low = lower_copy(xml);
+  const std::string xml_low = shift::core::lower_ascii(xml);
   const std::string_view blk = find_technique_block(xml, xml_low, technique);
   if (blk.empty()) return false;
   return parse_finish_block(blk, out);
 }
 
 bool parse_shader_settings_xml(std::string_view xml, ShaderFinishParams& out) {
-  const std::string xml_low = lower_copy(xml);
+  const std::string xml_low = shift::core::lower_ascii(xml);
   const std::string_view body_blk = find_technique_block(xml, xml_low, "body");
   const std::string_view scope = body_blk.empty() ? xml : body_blk;
   bool any = parse_finish_block(scope, out);
@@ -240,14 +235,14 @@ bool parse_shader_settings_xml(std::string_view xml, ShaderFinishParams& out) {
 }
 
 bool parse_rim_shader_settings_xml(std::string_view xml, RimShaderParams& out) {
-  const std::string xml_low = lower_copy(xml);
+  const std::string xml_low = shift::core::lower_ascii(xml);
   std::string_view scope;
   for (std::string_view tech : {"rim_v2", "rim", "outer_rim"}) {
     scope = find_technique_block(xml, xml_low, tech);
     if (!scope.empty()) break;
   }
   if (scope.empty()) scope = xml;
-  const std::string scope_low = lower_copy(scope);
+  const std::string scope_low = shift::core::lower_ascii(scope);
   bool any = false;
   any |= find_tag_value(scope, scope_low, "FresnelIndex", out.fresnel_index);
   any |= find_tag_value(scope, scope_low, "FresnelScalar", out.fresnel_scalar);
@@ -259,10 +254,10 @@ bool parse_rim_shader_settings_xml(std::string_view xml, RimShaderParams& out) {
 }
 
 bool parse_interior_final_scale_xml(std::string_view xml, float& out) {
-  const std::string xml_low = lower_copy(xml);
+  const std::string xml_low = shift::core::lower_ascii(xml);
   const std::string_view blk = find_technique_block(xml, xml_low, "interior");
   if (blk.empty()) return false;
-  const std::string blk_low = lower_copy(blk);
+  const std::string blk_low = shift::core::lower_ascii(blk);
   float val = out;
   std::array<float, 3> rgb{out, out, out};
   if (find_tag_rgb(blk, blk_low, "FinalScale", rgb)) {
@@ -276,7 +271,7 @@ bool parse_interior_final_scale_xml(std::string_view xml, float& out) {
 }
 
 bool parse_car_shader_settings_xml(std::string_view xml, CarShaderOverrides& out) {
-  const std::string xml_low = lower_copy(xml);
+  const std::string xml_low = shift::core::lower_ascii(xml);
   bool any = false;
   float val = out.gauge_emissive_scale;
   if (parse_gauge_emissive_scale(xml, val)) {

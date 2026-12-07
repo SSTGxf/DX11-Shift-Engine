@@ -5,30 +5,12 @@
 #include <cctype>
 #include <utility>
 
+#include "shift/core/string_utils.h"
+
 namespace shift::catalog {
 namespace {
 
 constexpr uint64_t kMaxInMemoryZipBytes = 32ull * 1024ull * 1024ull;
-
-std::string to_lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
-}
-
-std::string to_upper_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::toupper(c)));
-  return out;
-}
-
-std::string_view trim_ascii(std::string_view s) {
-  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
-  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
-  return s;
-}
 
 bool starts_with_ci(std::string_view s, std::string_view prefix) {
   if (s.size() < prefix.size()) return false;
@@ -55,7 +37,7 @@ bool ends_with_ci(std::string_view s, std::string_view suffix) {
 std::string normalize_table_stem(std::string_view raw) {
   const size_t slash = raw.find_last_of("/\\");
   if (slash != std::string_view::npos) raw.remove_prefix(slash + 1);
-  raw = trim_ascii(raw);
+  raw = shift::core::trim_ascii(raw);
   if (raw.size() > 4 && ends_with_ci(raw, ".str")) raw.remove_suffix(4);
   return std::string(raw);
 }
@@ -142,7 +124,7 @@ bool parse_string_table_le(std::span<const uint8_t> b, fh1::StringTable& out, st
 }
 
 uint32_t parse_pri_number(std::string_view filename) {
-  const std::string low = to_lower_ascii(filename);
+  const std::string low = shift::core::lower_ascii(filename);
   const size_t pos = low.rfind("_pri_");
   if (pos == std::string::npos) return 0;
   size_t i = pos + 5;
@@ -185,7 +167,7 @@ std::string title_case_word(std::string_view word) {
       "AMG", "BMW", "TVR", "KTM", "MG",  "AMC", "GMC", "RUF",  "HSV", "GP",  "F1",
       "V6",  "V8",  "V10", "V12", "AWD", "RWD", "FWD", "LM",   "USA", "UK",
   };
-  const std::string up = to_upper_ascii(word);
+  const std::string up = shift::core::upper_ascii(word);
   for (std::string_view acr : kKeepUpper) {
     if (up == acr) return up;
   }
@@ -218,7 +200,7 @@ std::string title_case_word(std::string_view word) {
 }
 
 std::string lookup_make_prefix(std::string_view code) {
-  const std::string up = to_upper_ascii(code);
+  const std::string up = shift::core::upper_ascii(code);
   static constexpr std::pair<std::string_view, std::string_view> kMakes[] = {
       {"ABA", "Abarth"},       {"ACU", "Acura"},       {"ALF", "Alfa Romeo"}, {"AMC", "AMC"},
       {"ARI", "Ariel"},        {"AST", "Aston Martin"},{"AUD", "Audi"},       {"BEN", "Bentley"},
@@ -289,7 +271,7 @@ bool starts_with_make_word(std::string_view model, std::string_view make) {
 }
 
 std::string format_slug_human(std::string_view slug) {
-  std::string_view cleaned = trim_ascii(slug);
+  std::string_view cleaned = shift::core::trim_ascii(slug);
   if (starts_with_ci(cleaned, "IDS_")) cleaned.remove_prefix(4);
   const auto parts = split_tokens(cleaned, '_');
   if (parts.empty()) return {};
@@ -322,7 +304,7 @@ size_t StringTableResolver::table_count() const { return tables_.size(); }
 size_t StringTableResolver::entry_count() const { return entry_count_; }
 
 bool StringTableResolver::is_unresolved_key(std::string_view text) {
-  const std::string_view trimmed = trim_ascii(text);
+  const std::string_view trimmed = shift::core::trim_ascii(text);
   if (trimmed.empty()) return false;
   if (fh1::StringTables::is_reference(trimmed)) return true;
   if (starts_with_ci(trimmed, "IDS_")) return true;
@@ -519,7 +501,7 @@ bool StringTableResolver::add_table(std::string_view table_name, std::span<const
 
   entry_count_ = entry_count_ - old_count + dst.keys.size();
 
-  const std::string low_stem = to_lower_ascii(stem);
+  const std::string low_stem = shift::core::lower_ascii(stem);
   if (table_names_by_hash_.find(thash) == table_names_by_hash_.end()) {
     table_names_by_hash_.emplace(thash, low_stem);
     rebuild_lookup_order();
@@ -669,7 +651,7 @@ size_t StringTableResolver::load_language_layer(const shift::vfs::VirtualFileSys
 }
 
 std::string StringTableResolver::canonical_locale_code(std::string_view lang) {
-  std::string norm = to_lower_ascii(trim_ascii(lang));
+  std::string norm = shift::core::lower_ascii(shift::core::trim_ascii(lang));
   for (char& c : norm) {
     if (c == '_') c = '-';
   }
@@ -715,13 +697,13 @@ std::optional<std::string> StringTableResolver::lookup_packed(uint16_t table_has
 std::optional<std::string> StringTableResolver::resolve_in_table(std::string_view table_name,
                                                                  std::string_view string_id) const {
   const std::string stem = normalize_table_stem(table_name);
-  const std::string_view id = trim_ascii(string_id);
+  const std::string_view id = shift::core::trim_ascii(string_id);
   if (stem.empty() || id.empty()) return std::nullopt;
   return lookup_packed(fh1::string_hash(stem), fh1::string_hash(id));
 }
 
 std::optional<std::string> StringTableResolver::resolve(std::string_view raw) const {
-  const std::string_view trimmed = trim_ascii(raw);
+  const std::string_view trimmed = shift::core::trim_ascii(raw);
   if (trimmed.empty()) return std::nullopt;
 
   // 1. Packed `_&<N>` reference (FM3, FH2, FH1, FM4 gamedb.slt standard).
@@ -753,7 +735,7 @@ std::optional<std::string> StringTableResolver::resolve(std::string_view raw) co
 }
 
 std::string StringTableResolver::resolve_make_name(std::string_view raw_display, std::string_view media_name) const {
-  const std::string_view trimmed = trim_ascii(raw_display);
+  const std::string_view trimmed = shift::core::trim_ascii(raw_display);
   if (!trimmed.empty()) {
     if (is_unresolved_key(trimmed)) {
       if (auto loc = resolve(trimmed)) return *loc;
@@ -764,7 +746,7 @@ std::string StringTableResolver::resolve_make_name(std::string_view raw_display,
   }
 
   // Fallback: derive manufacturer name from leading media_name token (e.g. "FOR_GT_05" -> "Ford").
-  const std::string_view media_trimmed = trim_ascii(media_name);
+  const std::string_view media_trimmed = shift::core::trim_ascii(media_name);
   if (!media_trimmed.empty() && !is_unresolved_key(media_trimmed)) {
     const auto parts = split_tokens(media_trimmed, '_');
     if (!parts.empty()) {
@@ -779,7 +761,7 @@ std::string StringTableResolver::resolve_make_name(std::string_view raw_display,
 std::string StringTableResolver::resolve_car_name(std::string_view raw_display, std::string_view media_name,
                                                   std::string_view make_display) const {
   std::string resolved_model;
-  const std::string_view disp_trimmed = trim_ascii(raw_display);
+  const std::string_view disp_trimmed = shift::core::trim_ascii(raw_display);
   if (!disp_trimmed.empty()) {
     if (is_unresolved_key(disp_trimmed)) {
       if (auto loc = resolve(disp_trimmed)) resolved_model = std::move(*loc);
@@ -789,7 +771,7 @@ std::string StringTableResolver::resolve_car_name(std::string_view raw_display, 
   }
 
   std::string resolved_make;
-  const std::string_view make_trimmed = trim_ascii(make_display);
+  const std::string_view make_trimmed = shift::core::trim_ascii(make_display);
   if (!make_trimmed.empty()) {
     if (is_unresolved_key(make_trimmed)) {
       if (auto loc = resolve(make_trimmed)) resolved_make = std::move(*loc);
@@ -806,7 +788,7 @@ std::string StringTableResolver::resolve_car_name(std::string_view raw_display, 
   }
 
   // Fallback: cleanly format media_name (e.g. "FOR_GT_05" -> "Ford GT '05").
-  const std::string_view media_trimmed = trim_ascii(media_name);
+  const std::string_view media_trimmed = shift::core::trim_ascii(media_name);
   if (!media_trimmed.empty() && !is_unresolved_key(media_trimmed)) {
     const auto parts = split_tokens(media_trimmed, '_');
     if (!parts.empty()) {
@@ -838,7 +820,7 @@ std::string StringTableResolver::resolve_car_name(std::string_view raw_display, 
 
 std::string StringTableResolver::resolve_track_or_event_name(std::string_view raw_display,
                                                              std::string_view fallback) const {
-  const std::string_view disp_trimmed = trim_ascii(raw_display);
+  const std::string_view disp_trimmed = shift::core::trim_ascii(raw_display);
   if (!disp_trimmed.empty()) {
     if (is_unresolved_key(disp_trimmed)) {
       if (auto loc = resolve(disp_trimmed)) return *loc;
@@ -848,7 +830,7 @@ std::string StringTableResolver::resolve_track_or_event_name(std::string_view ra
     }
   }
 
-  const std::string_view fb_trimmed = trim_ascii(fallback);
+  const std::string_view fb_trimmed = shift::core::trim_ascii(fallback);
   if (!fb_trimmed.empty()) {
     if (is_unresolved_key(fb_trimmed)) {
       if (auto loc = resolve(fb_trimmed)) return *loc;

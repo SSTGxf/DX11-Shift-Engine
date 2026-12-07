@@ -15,18 +15,12 @@
 #include "cars/physics.h"
 #include "drive/save.h"
 #include "garage/tuning.h"
+#include "shift/core/string_utils.h"
 
 namespace shift::games::fm3 {
 namespace fs = std::filesystem;
 
 namespace {
-
-std::string to_lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
-}
 
 std::string sanitize_filename(std::string_view s) {
   std::string out;
@@ -90,7 +84,7 @@ std::unordered_map<std::string, std::string> index_sqlite_tables(sqlite3* db) {
     const unsigned char* t = sqlite3_column_text(st, 0);
     if (t) {
       std::string name(reinterpret_cast<const char*>(t));
-      out[to_lower_ascii(name)] = name;
+      out[shift::core::lower_ascii(name)] = name;
     }
   }
   sqlite3_finalize(st);
@@ -100,10 +94,10 @@ std::unordered_map<std::string, std::string> index_sqlite_tables(sqlite3* db) {
 int find_col_ci(sqlite3_stmt* st, std::initializer_list<std::string_view> names) {
   const int n = sqlite3_column_count(st);
   for (std::string_view want : names) {
-    const std::string want_low = to_lower_ascii(want);
+    const std::string want_low = shift::core::lower_ascii(want);
     for (int i = 0; i < n; ++i) {
       const char* cn = sqlite3_column_name(st, i);
-      if (cn && to_lower_ascii(cn) == want_low) return i;
+      if (cn && shift::core::lower_ascii(cn) == want_low) return i;
     }
   }
   return -1;
@@ -537,7 +531,7 @@ bool Fm3ProfileImporter::import_fm3_career(const fs::path& export_dir, Fm3Career
 
   const auto tables = index_sqlite_tables(db);
   std::unordered_set<std::string> known_slot_cols;
-  for (const auto& s : cars::upgrade_slots()) known_slot_cols.insert(to_lower_ascii(s.column));
+  for (const auto& s : cars::upgrade_slots()) known_slot_cols.insert(shift::core::lower_ascii(s.column));
   known_slot_cols.insert("wheelstyle");
 
   std::unordered_map<int64_t, Fm3ManufacturerAffinity> aff_by_make;
@@ -571,7 +565,7 @@ bool Fm3ProfileImporter::import_fm3_career(const fs::path& export_dir, Fm3Career
           const char* cn = sqlite3_column_name(st, ci);
           if (!cn) continue;
           const std::string col_name(cn);
-          const std::string low = to_lower_ascii(col_name);
+          const std::string low = shift::core::lower_ascii(col_name);
           if (known_slot_cols.count(low)) {
             if (sqlite3_column_type(st, ci) != SQLITE_NULL) {
               car.slots[col_name] = sqlite3_column_int64(st, ci);

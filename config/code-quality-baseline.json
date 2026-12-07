@@ -43,7 +43,7 @@
       "max_func_loc": 271
     },
     "apps/carview/benchmark.cpp": {
-      "max_loc": 1087,
+      "max_loc": 1080,
       "max_func_loc": 269,
       "duplicate_helpers": 1
     },
@@ -304,7 +304,7 @@
       "duplicate_helpers": 2
     },
     "apps/carview/multi_game_audio_host.h": {
-      "max_loc": 622,
+      "max_loc": 616,
       "max_func_loc": 314
     },
     "apps/carview/multi_game_boot.cpp": {
@@ -572,7 +572,7 @@
       "max_nesting": 7
     },
     "apps/carview/ui4_chrome.cpp": {
-      "max_loc": 2293,
+      "max_loc": 2285,
       "max_func_loc": 392,
       "max_capture_lambda_loc": 37
     },
@@ -666,8 +666,7 @@
     },
     "apps/re-tool/main.cpp": {
       "max_func_loc": 128,
-      "max_capture_lambda_loc": 70,
-      "duplicate_helpers": 1
+      "max_capture_lambda_loc": 70
     },
     "apps/traffic-census/main.cpp": {
       "max_func_loc": 268
@@ -754,10 +753,9 @@
       "max_includes": 17
     },
     "games/fm3/src/fm3_calendar.cpp": {
-      "max_loc": 1717,
+      "max_loc": 1707,
       "max_func_loc": 505,
-      "max_nesting": 6,
-      "duplicate_helpers": 1
+      "max_nesting": 6
     },
     "games/fm3/src/fm3_save.cpp": {
       "max_func_loc": 263,
@@ -853,7 +851,7 @@
       "max_nesting": 6
     },
     "libs/audio/src/video_decoder.cpp": {
-      "max_loc": 899,
+      "max_loc": 886,
       "max_func_loc": 287,
       "max_nesting": 6
     },
@@ -897,7 +895,7 @@
       "max_nesting": 8
     },
     "libs/cars/src/livery_compositor.cpp": {
-      "max_loc": 1638,
+      "max_loc": 1631,
       "max_func_loc": 598,
       "max_capture_lambda_loc": 296,
       "max_nesting": 6
@@ -938,14 +936,14 @@
       "max_loc": 504
     },
     "libs/catalog/src/racing_catalog.cpp": {
-      "max_loc": 4045,
+      "max_loc": 4041,
       "max_func_loc": 1541,
       "max_capture_lambda_loc": 163,
       "max_nesting": 7
     },
     "libs/catalog/src/string_table_resolver.cpp": {
-      "max_loc": 878,
-      "duplicate_helpers": 2
+      "max_loc": 860,
+      "duplicate_helpers": 1
     },
     "libs/cutscene/include/cutscene/cutscene.h": {
       "max_loc": 421
@@ -1047,7 +1045,7 @@
       "max_capture_lambda_loc": 39
     },
     "libs/fh1data/src/ui_scene.cpp": {
-      "max_loc": 1310,
+      "max_loc": 1298,
       "max_func_loc": 220,
       "max_nesting": 6
     },
@@ -1254,7 +1252,7 @@
       "duplicate_helpers": 2
     },
     "libs/setup/src/title_fingerprint.cpp": {
-      "duplicate_helpers": 2
+      "duplicate_helpers": 1
     },
     "libs/setup/src/title_storage.cpp": {
       "duplicate_helpers": 1
@@ -1647,8 +1645,8 @@
       "relative_includes": 1
     },
     "tests/ui4_parity_tests.cpp": {
-      "max_loc": 3363,
-      "max_func_loc": 1451,
+      "max_loc": 3362,
+      "max_func_loc": 1450,
       "max_capture_lambda_loc": 53
     },
     "tests/ui_runtime_tests.cpp": {

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <string>
 
+#include "shift/core/string_utils.h"
+
 namespace drive::dualsense {
 namespace {
 
@@ -34,12 +36,6 @@ float smooth_60hz(float current, float target, double dt_s) {
 int level_1_to_8(float value, float scale) {
   if (!(value > 0.0f)) return 0;
   return std::clamp(int(std::lround(1.0f + 7.0f * std::min(value, 1.0f) * scale)), 1, 8);
-}
-
-std::string lower_copy(std::string_view sv) {
-  std::string s(sv);
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
 }
 
 }  // namespace
@@ -258,7 +254,7 @@ const char* trigger_mode_name(TriggerMode m) {
 }
 
 TriggerMode parse_trigger_mode(std::string_view text) {
-  const std::string l = lower_copy(text);
+  const std::string l = shift::core::lower_ascii(text);
   if (l == "brake") return TriggerMode::kBrake;
   if (l == "full") return TriggerMode::kFull;
   return TriggerMode::kOff;
@@ -274,7 +270,7 @@ const char* lightbar_mode_name(LightbarMode m) {
 }
 
 LightbarMode parse_lightbar_mode(std::string_view text) {
-  const std::string l = lower_copy(text);
+  const std::string l = shift::core::lower_ascii(text);
   if (l == "off") return LightbarMode::kOff;
   if (l == "rpm") return LightbarMode::kRpm;
   return LightbarMode::kPlayer;

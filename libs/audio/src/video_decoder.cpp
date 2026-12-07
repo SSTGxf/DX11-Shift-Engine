@@ -1,5 +1,8 @@
 #include "audio/video_decoder.h"
 
+#include "shift/core/io_utils.h"
+#include "shift/core/string_utils.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -61,24 +64,17 @@ uint8_t clamp_u8_f(double v) {
   return static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(v)), 0, 255));
 }
 
-bool read_file_prefix(const std::filesystem::path& path, size_t max_bytes, std::vector<uint8_t>& out,
-                      std::string* error) {
-  std::ifstream f(path, std::ios::binary);
-  if (!f) {
+bool read_video_prefix(const std::filesystem::path& path, size_t max_bytes, std::vector<uint8_t>& out,
+                       std::string* error) {
+  if (!shift::core::read_binary_file_prefix(path, max_bytes, out)) {
     if (error) *error = "failed to open video file: " + path.string();
     return false;
   }
-  f.seekg(0, std::ios::end);
-  const auto sz = f.tellg();
-  if (sz <= 0) {
+  if (out.empty()) {
     if (error) *error = "empty video file";
     return false;
   }
-  f.seekg(0, std::ios::beg);
-  const size_t n = std::min(max_bytes, static_cast<size_t>(sz));
-  out.resize(n);
-  f.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(n));
-  return f.gcount() == static_cast<std::streamsize>(n);
+  return true;
 }
 
 bool parse_wmv_asf_container_detail(std::span<const uint8_t> bytes, VideoTrackInfo& info_out,
@@ -493,15 +489,6 @@ bool convert_avframe_to_rgba(const AVFrame* frame, uint32_t expected_w, uint32_t
 }
 #endif
 
-std::string to_lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (char c : s) {
-    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-  }
-  return out;
-}
-
 }  // namespace
 
 struct Bink1VideoDecoder::FfmpegState {
@@ -632,7 +619,7 @@ bool probe_video_bytes(std::span<const uint8_t> bytes, VideoTrackInfo& info_out,
 
 bool probe_video_file(const std::filesystem::path& path, VideoTrackInfo& info_out, std::string* error) {
   std::vector<uint8_t> prefix;
-  if (!read_file_prefix(path, 256u * 1024u, prefix, error)) return false;
+  if (!read_video_prefix(path, 256u * 1024u, prefix, error)) return false;
   return probe_video_bytes(prefix, info_out, error);
 }
 
@@ -686,7 +673,7 @@ bool Bink1VideoDecoder::open_bytes(std::span<const uint8_t> bytes, std::string* 
 
 bool Bink1VideoDecoder::open_file(const std::filesystem::path& path, std::string* error) {
   std::vector<uint8_t> buf;
-  if (!read_file_prefix(path, 4u * 1024u * 1024u, buf, error)) return false;
+  if (!read_video_prefix(path, 4u * 1024u * 1024u, buf, error)) return false;
   return open_bytes(buf, error);
 }
 
@@ -791,7 +778,7 @@ bool WmvAsfVideoDecoder::open_bytes(std::span<const uint8_t> bytes, std::string*
 
 bool WmvAsfVideoDecoder::open_file(const std::filesystem::path& path, std::string* error) {
   std::vector<uint8_t> buf;
-  if (!read_file_prefix(path, 4u * 1024u * 1024u, buf, error)) return false;
+  if (!read_video_prefix(path, 4u * 1024u * 1024u, buf, error)) return false;
   return open_bytes(buf, error);
 }
 
@@ -868,7 +855,7 @@ std::unique_ptr<IVideoDecoder> create_video_decoder_for_bytes(std::span<const ui
 }
 
 std::vector<std::string_view> default_intro_video_candidates(std::string_view game_id) {
-  const std::string id = to_lower_ascii(game_id);
+  const std::string id = shift::core::lower_ascii(game_id);
   if (id == "fm3") {
     return {
         "media/ui/videos/intro.bik",

@@ -9,6 +9,8 @@
 #include <cstring>
 #include <thread>
 
+#include "shift/core/string_utils.h"
+
 namespace cars::livery {
 namespace {
 
@@ -18,15 +20,6 @@ constexpr int kMaxGroupRecursionDepth = 16;
 
 constexpr bool is_valid_side(VinylSide side) noexcept {
   return static_cast<size_t>(side) < kVinylSideCount;
-}
-
-std::string to_lower_ascii(std::string_view sv) {
-  std::string out;
-  out.reserve(sv.size());
-  for (char ch : sv) {
-    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-  }
-  return out;
 }
 
 // Squared distance from point (px, py) to line segment (ax, ay)-(bx, by).
@@ -1330,7 +1323,7 @@ std::vector<std::vector<uint8_t>> LiveryCompositor::generate_mip_chain_rgba(cons
 }
 
 LiveryDocument LiveryCompositor::make_preset_livery(std::string_view preset_name) {
-  const std::string key = to_lower_ascii(preset_name);
+  const std::string key = shift::core::lower_ascii(preset_name);
   LiveryDocument doc;
 
   auto make_layer = [](VinylSide side, VinylShapeKind shape, float x, float y, float sx, float sy,

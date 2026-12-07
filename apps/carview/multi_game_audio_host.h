@@ -11,17 +11,11 @@
 #include <string_view>
 #include <vector>
 
+#include "shift/core/string_utils.h"
+
 namespace carview {
 
 namespace detail {
-
-inline std::string audio_host_lower_ascii(std::string_view s) {
-  std::string out(s);
-  for (char& c : out) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  return out;
-}
 
 inline bool audio_host_ends_with(std::string_view s, std::string_view suffix) {
   return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
@@ -181,9 +175,9 @@ inline int score_fh2_engine_bank_candidate(std::string_view candidate_vpath,
                                            int cylinder_count,
                                            char aspiration_code,
                                            bool is_rotary) {
-  const std::string low = detail::audio_host_lower_ascii(candidate_vpath);
+  const std::string low = shift::core::lower_ascii(candidate_vpath);
   const auto sig = detail::parse_fh2_engine_bank_signature(low);
-  const std::string low_car = detail::audio_host_lower_ascii(car_media_name);
+  const std::string low_car = shift::core::lower_ascii(car_media_name);
 
   int score = 10;
 

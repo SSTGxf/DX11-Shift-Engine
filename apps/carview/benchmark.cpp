@@ -12,6 +12,8 @@
 #include <sstream>
 #include <thread>
 
+#include "shift/core/string_utils.h"
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -42,17 +44,8 @@ namespace carview::bench {
 
 namespace {
 
-std::string lower_copy(std::string_view s) {
-  std::string out(s);
-  for (char& c : out) c = char(std::tolower(static_cast<unsigned char>(c)));
-  return out;
-}
-
 std::string trim_copy(std::string_view s) {
-  size_t a = 0, b = s.size();
-  while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
-  while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-  return std::string(s.substr(a, b - a));
+  return std::string(shift::core::trim_ascii(s));
 }
 
 double safe_num(double v) { return std::isfinite(v) ? v : 0.0; }
@@ -105,7 +98,7 @@ std::string detect_dominant_phase(const FrameSample& f) {
 }  // namespace
 
 bool parse_scenario(std::string_view name, Scenario& out) {
-  const std::string k = lower_copy(trim_copy(name));
+  const std::string k = shift::core::lower_ascii(trim_copy(name));
   if (k == "custom" || k == "default") { out = Scenario::kCustom; return true; }
   if (k == "noon_cruise") { out = Scenario::kNoonCruise; return true; }
   if (k == "midnight_lights") { out = Scenario::kMidnightLights; return true; }

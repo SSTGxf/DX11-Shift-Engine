@@ -1,5 +1,7 @@
 #include "fh1data/ui_scene.h"
 
+#include "shift/core/string_utils.h"
+
 #include "fh1data/archive.h"
 
 #include <algorithm>
@@ -1037,20 +1039,6 @@ std::vector<float> reflow_stacker(float origin, float step, int count) {
 }
 
 namespace {
-std::string to_lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (char c : s) out.push_back(char(std::tolower(static_cast<unsigned char>(c))));
-  return out;
-}
-
-std::string to_upper_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (char c : s) out.push_back(char(std::toupper(static_cast<unsigned char>(c))));
-  return out;
-}
-
 void append_utf8_codepoint(std::string& out, uint32_t cp) {
   if (cp == 0 || cp > 0x10FFFFu) return;
   if (cp <= 0x7Fu) {
@@ -1218,7 +1206,7 @@ bool parse_fontmap_xml(std::string_view raw_xml, UiFontMap& out) {
     const std::string_view tag = xml.substr(pos, end - pos + 1);
     std::string fontname, target;
     if (extract_xml_attr(tag, "fontname", fontname) && extract_xml_attr(tag, "target", target)) {
-      out.mappings[to_lower_ascii(fontname)] = to_upper_ascii(target);
+      out.mappings[shift::core::lower_ascii(fontname)] = shift::core::upper_ascii(target);
     }
     pos = end + 1;
   }
@@ -1230,8 +1218,8 @@ std::string UiFontMap::resolve(std::string_view font_name) const {
   // Strip any weight/style suffix after the first space (e.g. "d bold" -> "d",
   // "b_swiss_721_medium medium" -> "b_swiss_721_medium"), per FORMAT-UISCENES.
   const size_t sp = font_name.find(' ');
-  const std::string base = to_lower_ascii(sp == std::string_view::npos ? font_name : font_name.substr(0, sp));
-  const std::string full = to_lower_ascii(font_name);
+  const std::string base = shift::core::lower_ascii(sp == std::string_view::npos ? font_name : font_name.substr(0, sp));
+  const std::string full = shift::core::lower_ascii(font_name);
   if (auto it = mappings.find(base); it != mappings.end()) return it->second;
   if (auto it = mappings.find(full); it != mappings.end()) return it->second;
   // Direct Horizon_* / target names.
@@ -1286,10 +1274,10 @@ bool parse_loading_defs_xml(std::string_view xml, std::vector<UiLoadingTip>& out
     const std::string_view tag = xml.substr(lt, gt - lt + 1);
     if (tag.rfind("<LoadingGroup", 0) == 0) {
       std::string nm;
-      if (extract_xml_attr(tag, "name", nm) && !nm.empty()) cur_group = to_lower_ascii(nm);
+      if (extract_xml_attr(tag, "name", nm) && !nm.empty()) cur_group = shift::core::lower_ascii(nm);
       std::string count_s, order_s;
       cur_count = extract_xml_attr(tag, "tipcount", count_s) ? std::max(1, std::atoi(count_s.c_str())) : 1;
-      cur_sequential = extract_xml_attr(tag, "order", order_s) && to_lower_ascii(order_s) == "sequential";
+      cur_sequential = extract_xml_attr(tag, "order", order_s) && shift::core::lower_ascii(order_s) == "sequential";
     } else if (tag.rfind("<Tip", 0) == 0 && (tag.size() == 4 || tag[4] == ' ' || tag[4] == '\t')) {
       UiLoadingTip tip;
       tip.group = cur_group;

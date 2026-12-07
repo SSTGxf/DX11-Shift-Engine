@@ -9,6 +9,8 @@
 #include <set>
 #include <unordered_set>
 
+#include "shift/core/string_utils.h"
+
 namespace shift::games::fm3 {
 namespace {
 
@@ -31,18 +33,6 @@ void push_be32(std::vector<uint8_t>& out, uint32_t v) {
   out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
   out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
   out.push_back(static_cast<uint8_t>(v & 0xFFu));
-}
-
-std::string to_lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
-}
-
-bool ends_with_ci(std::string_view s, std::string_view suffix) {
-  if (s.size() < suffix.size()) return false;
-  return to_lower_ascii(s.substr(s.size() - suffix.size())) == to_lower_ascii(suffix);
 }
 
 std::string quote_id(std::string_view id) {
@@ -136,11 +126,11 @@ bool merge_sqlite_into(sqlite3* db, std::span<const uint8_t> merge_bytes, std::s
   }
 
   std::unordered_map<std::string, std::string> main_tables;
-  for (const auto& t : list_schema_tables(db, "main")) main_tables[to_lower_ascii(t)] = t;
+  for (const auto& t : list_schema_tables(db, "main")) main_tables[shift::core::lower_ascii(t)] = t;
 
   const auto ov_tables = list_schema_tables(db, "overlay_merge");
   for (const auto& ov_t : ov_tables) {
-    const std::string low = to_lower_ascii(ov_t);
+    const std::string low = shift::core::lower_ascii(ov_t);
     auto it = main_tables.find(low);
     if (it == main_tables.end()) {
       const std::string create_sql =
@@ -151,11 +141,11 @@ bool merge_sqlite_into(sqlite3* db, std::span<const uint8_t> merge_bytes, std::s
     const auto main_cols = list_table_columns(db, "main", it->second);
     const auto ov_cols = list_table_columns(db, "overlay_merge", ov_t);
     std::unordered_set<std::string> main_col_set;
-    for (const auto& c : main_cols) main_col_set.insert(to_lower_ascii(c));
+    for (const auto& c : main_cols) main_col_set.insert(shift::core::lower_ascii(c));
 
     std::string col_list;
     for (const auto& c : ov_cols) {
-      if (main_col_set.count(to_lower_ascii(c))) {
+      if (main_col_set.count(shift::core::lower_ascii(c))) {
         if (!col_list.empty()) col_list += ", ";
         col_list += quote_id(c);
       }
@@ -190,12 +180,12 @@ struct ColSelector {
   std::unordered_map<std::string, int> index_by_lower;
 
   explicit ColSelector(const std::vector<std::string>& cols) {
-    for (const auto& c : cols) avail[to_lower_ascii(c)] = c;
+    for (const auto& c : cols) avail[shift::core::lower_ascii(c)] = c;
   }
 
   int pick(std::initializer_list<std::string_view> candidates) {
     for (std::string_view cand : candidates) {
-      const std::string low = to_lower_ascii(cand);
+      const std::string low = shift::core::lower_ascii(cand);
       auto it = avail.find(low);
       if (it == avail.end()) continue;
       auto ex = index_by_lower.find(low);
@@ -533,12 +523,12 @@ bool Fm3CareerCatalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, s
   // Discover optional Disc 2 / DLC *_merge.slt and .sql overlays in deterministic sorted order.
   const auto files = vfs.list_files("media");
   for (const auto& f : files) {
-    if (ends_with_ci(f, "_merge.slt")) {
+    if (shift::core::iends_with_ascii(f, "_merge.slt")) {
       std::vector<uint8_t> buf;
       if (vfs.read_file(f, buf, nullptr) && !buf.empty()) {
         pending_merges_.emplace_back(f, std::move(buf));
       }
-    } else if (ends_with_ci(f, ".sql") && f.find("db") != std::string::npos) {
+    } else if (shift::core::iends_with_ascii(f, ".sql") && f.find("db") != std::string::npos) {
       std::vector<uint8_t> buf;
       if (vfs.read_file(f, buf, nullptr) && !buf.empty()) {
         pending_sqls_.emplace_back(f, std::string(buf.begin(), buf.end()));
@@ -675,7 +665,7 @@ bool Fm3CareerCatalog::reload_from_sqlite(void* sqlite_db, std::string* err) {
   std::unordered_map<std::string, std::string> table_exact;
   std::unordered_map<std::string, std::vector<std::string>> cols_by_table;
   for (const auto& t : list_schema_tables(db, "main")) {
-    const std::string low = to_lower_ascii(t);
+    const std::string low = shift::core::lower_ascii(t);
     table_exact[low] = t;
     cols_by_table[low] = list_table_columns(db, "main", t);
   }

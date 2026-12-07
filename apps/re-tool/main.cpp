@@ -21,22 +21,14 @@
 #include "fh1data/rmb.h"
 #include "fh1data/ui_scene.h"
 #include "setup/title_fingerprint.h"
+#include "shift/core/string_utils.h"
 #include "shift/vfs/vfs.h"
 
 namespace fs = std::filesystem;
 
 namespace {
-
-std::string lower_copy(std::string_view s) {
-  std::string out(s);
-  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return out;
-}
-
-bool ends_with_ci(std::string_view s, std::string_view suf) {
-  if (suf.size() > s.size()) return false;
-  return lower_copy(s.substr(s.size() - suf.size())) == lower_copy(suf);
-}
+using shift::core::iends_with_ascii;
+using shift::core::lower_ascii;
 
 bool mount_source(shift::vfs::VirtualFileSystem& vfs, const fs::path& src, std::string& err) {
   std::error_code ec;
@@ -160,7 +152,7 @@ int cmd_census_fev(const fs::path& src) {
   auto files = vfs.list_files("media/audio");
   size_t total = 0, ok = 0, fail = 0;
   for (const auto& f : files) {
-    if (!ends_with_ci(f, ".fev")) continue;
+    if (!shift::core::iends_with_ascii(f, ".fev")) continue;
     ++total;
     std::vector<uint8_t> bytes;
     if (!vfs.read_file(f, bytes, &err)) {
@@ -216,11 +208,11 @@ int cmd_census_ui4(const fs::path& src, bool include_gauges, bool as_json) {
     }
     std::unordered_map<std::string, std::array<int, 3>> scenes;  // stem -> {fbf, bsg, bgf}
     for (size_t i = 0; i < entries.size(); ++i) {
-      const std::string lo = lower_copy(entries[i].name);
-      int slot = -1;
-      if (ends_with_ci(lo, ".fbf")) slot = 0;
-      else if (ends_with_ci(lo, ".bsg")) slot = 1;
-      else if (ends_with_ci(lo, ".bgf")) slot = 2;
+      const std::string lo = lower_ascii(entries[i].name);
+      const int slot = iends_with_ascii(lo, ".fbf")   ? 0
+                       : iends_with_ascii(lo, ".bsg") ? 1
+                       : iends_with_ascii(lo, ".bgf") ? 2
+                                                      : -1;
       if (slot < 0) continue;
       const std::string stem = lo.substr(0, lo.size() - 4);
       auto it = scenes.find(stem);
@@ -280,7 +272,7 @@ int cmd_census_ui4(const fs::path& src, bool include_gauges, bool as_json) {
   if (include_gauges) {
     auto dg_files = vfs.list_files("media/digitalgauges");
     for (const auto& f : dg_files) {
-      if (!ends_with_ci(f, ".zip")) continue;
+      if (!shift::core::iends_with_ascii(f, ".zip")) continue;
       audit_zip(f, "DG", dg_ok, dg_fail);
     }
   }
@@ -325,7 +317,7 @@ int cmd_census_carbins(const fs::path& src, size_t max_zips) {
   auto files = vfs.list_files("media/cars");
   size_t zips = 0, total = 0, ok = 0, fail = 0, shown = 0;
   for (const auto& f : files) {
-    if (!ends_with_ci(f, ".zip")) continue;
+    if (!shift::core::iends_with_ascii(f, ".zip")) continue;
     if (max_zips > 0 && zips >= max_zips) break;
     ++zips;
     std::vector<uint8_t> zbytes;
@@ -333,8 +325,8 @@ int cmd_census_carbins(const fs::path& src, size_t max_zips) {
     std::vector<shift::vfs::ZipMemberInfo> entries;
     if (!shift::vfs::list_zip_members_from_bytes(zbytes, entries, &err)) continue;
     for (const auto& e : entries) {
-      const std::string lo = lower_copy(e.name);
-      if (!ends_with_ci(lo, ".carbin")) continue;
+      const std::string lo = shift::core::lower_ascii(e.name);
+      if (!shift::core::iends_with_ascii(lo, ".carbin")) continue;
       if (lo.find("stripped_") != std::string::npos) continue;
       ++total;
       std::vector<uint8_t> cb;
