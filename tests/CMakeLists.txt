@@ -757,7 +757,13 @@ set_tests_properties(fm3_gameplay_corpus PROPERTIES SKIP_RETURN_CODE 77 LABELS c
 
 if(SHIFT_BUILD_CARVIEW)
   add_executable(multi_game_ui4_tests multi_game_ui4_tests.cpp
-    ../apps/carview/ui4_gpu_bridge.cpp
+    ../apps/carview/titles/shared/forzatech_ui_codecs.cpp
+    ../apps/carview/ui/ui4_atlas.cpp
+    ../apps/carview/ui/ui4_scene_emitter.cpp
+    ../apps/carview/ui/ui4_scene_host.cpp
+    ../apps/carview/ui/ui4_overlay_screens.cpp
+    ../apps/carview/titles/fh2/fh2_tachometer.cpp
+    ../apps/carview/titles/fh2/fh2_tach_and_map.cpp
     ../apps/carview/multi_game_controls.cpp)
   target_include_directories(multi_game_ui4_tests PRIVATE ../apps/carview)
   target_link_libraries(multi_game_ui4_tests PRIVATE carview_render shift_ui shift_vfs shift_forzatech360)

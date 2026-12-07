@@ -15,7 +15,7 @@
 #include "renderer.h"
 #include "shift/vfs/vfs.h"
 #include "ui.h"
-#include "ui4_gpu_bridge.h"
+#include "ui/ui4_gpu_bridge.h"
 
 namespace carview {
 

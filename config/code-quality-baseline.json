@@ -519,13 +519,6 @@
       "max_func_loc": 392,
       "max_capture_lambda_loc": 37
     },
-    "apps/carview/ui4_gpu_bridge.cpp": {
-      "max_loc": 3425,
-      "max_func_loc": 521,
-      "max_capture_lambda_loc": 31,
-      "max_nesting": 6,
-      "duplicate_helpers": 4
-    },
     "apps/carview/ui_widgets.cpp": {
       "max_loc": 1674,
       "max_func_loc": 295

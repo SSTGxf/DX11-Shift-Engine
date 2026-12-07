@@ -317,7 +317,13 @@ set(carview_sources
   save_sync_ui.cpp
   ui_widgets.cpp
   display_hdr_win.cpp
-  ui4_gpu_bridge.cpp
+  titles/shared/forzatech_ui_codecs.cpp
+  ui/ui4_atlas.cpp
+  ui/ui4_scene_emitter.cpp
+  ui/ui4_scene_host.cpp
+  ui/ui4_overlay_screens.cpp
+  titles/fh2/fh2_tachometer.cpp
+  titles/fh2/fh2_tach_and_map.cpp
   fh2_retail_ui.cpp
   fh2_retail_ui_tiles.cpp
   fh2_road_gameplay.cpp

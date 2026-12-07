@@ -1,8 +1,6 @@
-// GPU 2D UI Bridge for shift::ui::AnarkUiRuntime + In-Cockpit DigitalGauge RTT Host
-// (ARCH-25 & UI-14).
+// GPU 2D UI Bridge for shift::ui::AnarkUiRuntime + In-Cockpit DigitalGauge RTT Host.
 // Translates backend-neutral shift::ui::UiDrawCommand lists into carview::ui::List
-// GPU instances and shelf-packs decoded .xds UI/gauge textures into Renderer's
-// 4096x4096 GPU UI atlas.
+// GPU instances and shelf-packs decoded UI/gauge textures into Renderer's GPU UI atlas.
 #pragma once
 
 #include <array>
@@ -22,9 +20,8 @@
 
 namespace carview {
 
-// Loads retail ForzaTech .dt vector fonts and optional fontmap.xml directly through VFS
-// (works for both unpacked folders and XGD3 ISOs) and registers them with carview::ui.
-// Returns total count of distinct .dt font files successfully parsed.
+// Loads disc .dt vector fonts and optional fontmap.xml directly through VFS
+// and registers them with carview::ui. Returns count of distinct .dt fonts parsed.
 size_t load_disc_vfonts_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id = {});
 
 struct Ui4AtlasSlot {
@@ -36,46 +33,27 @@ struct Ui4AtlasSlot {
   bool valid = false;
 };
 
-// Bridges shift::ui::AnarkUiRuntime draw lists onto carview::Renderer's GPU UI pass.
 class Ui4GpuBridge {
  public:
-  // Reserves the lower-right [2048..4095, 2048..4095] quadrant of Renderer's 4096x4096
-  // UI atlas so dynamically loaded UI4/DigitalGauge textures never collide with
-  // carview::ui's glyph cache.
   static constexpr uint32_t kRegionX0 = 2048;
   static constexpr uint32_t kRegionY0 = 2048;
   static constexpr uint32_t kRegionSize = 2048;
 
-  // Uploads an RGBA8 image into the shelf-packed GPU UI atlas region.
-  // When `max_dim > 0` and max(w, h) > max_dim (or when larger than kRegionSize),
-  // cleanly CPU box-downsamples preserving aspect ratio before packing.
   Ui4AtlasSlot upload_rgba(Renderer* renderer, std::string_view key, uint32_t w, uint32_t h,
                            std::span<const uint8_t> rgba, bool force_update = false, uint32_t max_dim = 0);
 
-  // Resolves a UI4 texture path across per-title archives (archive_vpath,
-  // media/ui/textures/horizon.zip, media/ui/textures.zip, media/ui.zip, and direct VFS paths)
-  // with case-insensitive .xds lookup, decodes it, and caches it in the GPU UI atlas.
   Ui4AtlasSlot resolve_texture(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,
-                               std::string_view archive_vpath, std::string_view tex_path,
-                               uint32_t max_dim = 0);
+                               std::string_view archive_vpath, std::string_view tex_path, uint32_t max_dim = 0);
 
-  // Resolves a retail car thumbnail (.xds) by CarOrdinal or media name from disc texture archives.
-  Ui4AtlasSlot resolve_car_thumbnail(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,
-                                     int32_t car_ordinal, std::string_view media_name,
-                                     uint32_t max_dim = 256);
+  Ui4AtlasSlot resolve_car_thumbnail(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs, int32_t car_ordinal,
+                                     std::string_view media_name, uint32_t max_dim = 256);
 
-  // Resolves a retail manufacturer logo (.xds) from disc texture archives with name normalization.
   Ui4AtlasSlot resolve_manufacturer_logo(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,
                                          std::string_view make_name, uint32_t max_dim = 128);
 
-  // Resolves a Horizon sprite (.xds) from media/ui/textures/horizon.zip, textures.zip, or ui.zip.
   Ui4AtlasSlot resolve_horizon_sprite(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,
                                       std::string_view rel_path, uint32_t max_dim = 0);
 
-  // Translates shift::ui::UiDrawCommand list into carview::ui::List GPU instances,
-  // mapping source canvas coordinates [0..src_w, 0..src_h] into target rect [dst_x, dst_y, dst_w, dst_h].
-  // Supports 2-texture masked quads, rotated/tilted quads, nested clip-rect stacks,
-  // and text drop shadows + vertical alignment.
   void emit_to_ui_list(Renderer* renderer, const shift::vfs::VirtualFileSystem* vfs, std::string_view archive_vpath,
                        std::span<const shift::ui::UiDrawCommand> cmds, float src_w, float src_h, float dst_x,
                        float dst_y, float dst_w, float dst_h, ui::List& out_list);
@@ -86,8 +64,8 @@ class Ui4GpuBridge {
   const shift::vfs::StreamingZipArchive* get_cached_archive(const shift::vfs::VirtualFileSystem& vfs,
                                                             std::string_view archive_vpath);
   Ui4AtlasSlot lookup_cached_slot(std::string_view archive_vpath, std::string_view tex_path) const;
-  Ui4AtlasSlot decode_and_upload_xds(Renderer* renderer, std::string_view cache_key,
-                                     std::span<const uint8_t> raw, uint32_t max_dim);
+  Ui4AtlasSlot decode_and_upload_xds(Renderer* renderer, std::string_view cache_key, std::span<const uint8_t> raw,
+                                     uint32_t max_dim);
 
   uint32_t cursor_x_ = kRegionX0;
   uint32_t cursor_y_ = kRegionY0;
@@ -103,7 +81,6 @@ class Ui4GpuBridge {
 bool fh2_map_world_to_uv(double wx, double wz, float& out_u, float& out_v);
 bool fh2_map_uv_to_world(float u, float v, double& out_wx, double& out_wz);
 
-// Multi-game disc UI4 screen slots (FH2-29/30/31, FM3-34/35).
 enum class MultiGameUiScreen : uint8_t {
   kHud = 0,
   kPause = 1,
@@ -120,20 +97,15 @@ const char* multi_game_ui_screen_name(MultiGameUiScreen screen);
 bool is_fullscreen_overlay_screen(MultiGameUiScreen screen);
 
 struct Fh2WorldMapState {
-  int selected_hub_idx = 2;       // 0=Sisteron, 1=Saint-Martin, 2=Nice, 3=Castelletto, 4=San Giovanni, 5=Montellino
-  float zoom = 1.0f;              // [1.0..2.6]
-  float pan_u = 0.0f;             // [-0.35..+0.35]
-  float pan_v = 0.0f;             // [-0.35..+0.35]
-  int filter_mode = 0;            // 0=All, 1=Hubs & Events, 2=Speed Traps & Collectibles
+  int selected_hub_idx = 2;
+  float zoom = 1.0f;
+  float pan_u = 0.0f;
+  float pan_v = 0.0f;
+  int filter_mode = 0;
   int64_t fast_travel_cost_cr = 10000;
   bool fast_travel_free = false;
 };
 
-// Disc-backed Anark UI4 Screen Host for multi-game titles (FH2 & FM3).
-// Discovers authentic .fbf/.bsg/.bgf scenes from media/ui.zip (or loose media/ui/)
-// directly through shift_vfs (folders and XGD3 ISOs), steps the active scene via
-// shift::ui::AnarkUiRuntime, binds live telemetry view-model data, and emits GPU
-// draw instances through Ui4GpuBridge.
 class MultiGameUi4Host {
  public:
   static constexpr size_t kScreenCount = 8;
@@ -156,12 +128,12 @@ class MultiGameUi4Host {
                      uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
 
   bool render_fh2_retail_tachometer(Renderer* renderer, Ui4GpuBridge& bridge, float rpm, float redline_rpm,
-                                    float speed_kmh, int gear, bool abs_active, bool tcs_active,
-                                    uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+                                    float speed_kmh, int gear, bool abs_active, bool tcs_active, uint32_t fb_w,
+                                    uint32_t fb_h, ui::List& out_ui);
 
-  bool render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& bridge, std::string_view active_hub,
-                            float player_x, float player_z, const shift::ui::UiViewModel& vm,
-                            uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+  bool render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& bridge, std::string_view active_hub, float player_x,
+                            float player_z, const shift::ui::UiViewModel& vm, uint32_t fb_w, uint32_t fb_h,
+                            ui::List& out_ui);
 
   Fh2WorldMapState& fh2_map_state() { return fh2_map_state_; }
   const Fh2WorldMapState& fh2_map_state() const { return fh2_map_state_; }
@@ -178,15 +150,16 @@ class MultiGameUi4Host {
     std::unique_ptr<shift::ui::AnarkUiRuntime> runtime;
   };
 
-  void render_title_screen(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm,
-                           uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
-  void render_loading_screen(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm,
-                             uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
-  void render_controls_screen(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm,
-                              uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+  void render_title_screen(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm, uint32_t fb_w,
+                           uint32_t fb_h, ui::List& out_ui);
+  void render_loading_screen(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm, uint32_t fb_w,
+                             uint32_t fb_h, ui::List& out_ui);
+  void render_controls_screen(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm, uint32_t fb_w,
+                              uint32_t fb_h, ui::List& out_ui);
 
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   std::string game_id_;
+  bool use_satellite_map_overlay_ = false;
   MultiGameUiScreen active_screen_ = MultiGameUiScreen::kHud;
   std::array<ScreenSlot, kScreenCount> slots_{};
   std::vector<shift::ui::UiDrawCommand> last_cmds_;
@@ -196,10 +169,6 @@ class MultiGameUi4Host {
   std::vector<std::pair<std::string, std::string>> loading_tips_;
 };
 
-// In-cockpit & HUD DigitalGauge RTT Host (ARCH-25 & UI-14).
-// Loads an FM3/FM4 `Media/DigitalGauges/Dash_*.zip` Anark UI4 scene from shift_vfs,
-// binds live vehicle telemetry each frame, rasterizes an offscreen 256x128 cockpit
-// RTT texture, and uploads it into a persistent GPU atlas / cockpit RTT slot.
 class DigitalGaugeRttHost {
  public:
   static constexpr uint32_t kRttWidth = 256;
@@ -213,15 +182,11 @@ class DigitalGaugeRttHost {
   const std::string& scene_stem() const { return scene_stem_; }
   size_t last_draw_cmd_count() const { return last_cmds_.size(); }
 
-  // Steps the Anark UI4 DigitalGauge timeline, binds live telemetry, updates the
-  // 256x128 cockpit RTT RGBA8 buffer, and uploads it to the GPU UI atlas.
   Ui4AtlasSlot update_rtt(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::DigitalGaugeTelemetry& tel,
                           float dt_seconds);
 
-  // Appends a crisp GPU-rendered DigitalGauge card onto `ui_list` (using the live
-  // RTT texture + crisp vector-text telemetry overlay).
-  void append_hud_widget(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::DigitalGaugeTelemetry& tel,
-                         float x, float y, float w, float h, ui::List& ui_list);
+  void append_hud_widget(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::DigitalGaugeTelemetry& tel, float x,
+                         float y, float w, float h, ui::List& ui_list);
 
   std::span<const uint8_t> rtt_rgba() const { return rtt_rgba_; }
 

@@ -19,7 +19,7 @@
 #include "fh1test_ui_dump.h"
 #include "games/fh2/fh2_profile_export.h"
 #include "ui.h"
-#include "ui4_gpu_bridge.h"
+#include "ui/ui4_gpu_bridge.h"
 
 struct sqlite3;
 namespace shift::vfs {

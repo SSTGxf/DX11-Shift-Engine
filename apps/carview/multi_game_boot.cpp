@@ -62,7 +62,7 @@
 #include "telemetry_hud.h"
 #include "titles/fh2/fh2_audio_adapter.h"
 #include "ui.h"
-#include "ui4_gpu_bridge.h"
+#include "ui/ui4_gpu_bridge.h"
 #include "ui4_tree_export.h"
 #include "wave_d_physics_bridge.h"
 #include "world/material_profile.h"
