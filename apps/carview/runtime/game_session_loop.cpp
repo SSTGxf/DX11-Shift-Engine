@@ -391,6 +391,10 @@ int GameSession::run_interactive_loop() {
   if (sys.input_host.has_gamepad()) {
     std::printf("[%s] input: gamepad connected (%s)\n", badge.c_str(), sys.input_host.gamepad_name().c_str());
   }
+  if (win) {
+    SDL_ShowWindow(win);
+    SDL_PumpEvents();
+  }
   bool running = true;
   uint32_t frames = 0, photo_seq = 0;
   int prev_gear = sys.vehicles.empty() ? 1 : sys.vehicles[0]->gear();

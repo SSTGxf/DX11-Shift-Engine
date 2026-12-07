@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "audio/vfs_audio_host.h"
 #include "shift/core/string_utils.h"
 
 namespace carview {
@@ -50,28 +51,46 @@ bool should_bypass_retail_boot(const DriveConfig& cfg) {
 
 }  // namespace
 
+Fh2BootFlowHost::~Fh2BootFlowHost() {
+  fmv_.stop();
+  if (audio_host_) audio_host_->set_gameplay_audio_suppressed(false);
+}
+
 void Fh2BootFlowHost::init(const DriveConfig& cfg, const shift::vfs::VirtualFileSystem& vfs, bool is_fh2,
                            bool has_existing_save, std::string_view initial_car_media, MultiGameUi4Host& ui4_host,
                            VfsAudioHost* audio_host) {
   enabled_ = is_fh2;
+  audio_host_ = audio_host;
   if (!enabled_) return;
   fmv_.attach_audio_host(audio_host);
   const bool bypass = should_bypass_retail_boot(cfg);
-  const auto act = flow_.start(has_existing_save, bypass, initial_car_media);
+  const bool live_fresh_loading = !bypass && !has_existing_save && cfg.ftue_script_path.empty() && !cfg.headless;
+  flow_.set_min_loading_seconds(live_fresh_loading ? shift::games::fh2::Fh2FlowController::kFreshBootLoadingSeconds
+                                                   : shift::games::fh2::Fh2FlowController::kMinLoadingSeconds);
+  const bool skip_intros = cfg.skip_intro_movies && cfg.ftue_script_path.empty();
+  const auto act = flow_.start(has_existing_save, bypass, initial_car_media, skip_intros);
   apply_stage_actions(vfs, ui4_host, act);
-  std::printf("[FH2] boot-flow: stage=%s bypass=%d fresh_profile=%d screen=%s\n",
+  std::printf("[FH2] boot-flow: stage=%s bypass=%d fresh_profile=%d skip_intros=%d screen=%s\n",
               shift::games::fh2::to_string(flow_.stage()), bypass ? 1 : 0, has_existing_save ? 0 : 1,
-              multi_game_ui_screen_name(ui4_host.active_screen()));
+              skip_intros ? 1 : 0, multi_game_ui_screen_name(ui4_host.active_screen()));
 }
 
 void Fh2BootFlowHost::apply_stage_actions(const shift::vfs::VirtualFileSystem& vfs, MultiGameUi4Host& ui4_host,
                                           const shift::games::fh2::Fh2FlowActions& act) {
   if (!act.stage_changed) return;
   ui4_host.set_screen(map_flow_screen(act.target_screen));
+  if (audio_host_) {
+    audio_host_->set_gameplay_audio_suppressed(flow_.is_blocking_driving());
+  }
   if (!act.request_fmv_vpath.empty()) {
     std::string note;
     (void)fmv_.start(vfs, act.request_fmv_vpath, /*skippable=*/!act.request_fmv_loop, act.request_fmv_loop, 1.5, &note);
     if (!note.empty()) std::printf("[FH2] %s\n", note.c_str());
+  } else if ((act.new_stage == shift::games::fh2::Fh2FlowStage::kVideoCalibration ||
+              (act.new_stage == shift::games::fh2::Fh2FlowStage::kLoading && flow_.is_fresh_boot_loading())) &&
+             fmv_.active()) {
+    // Retail FH2 keeps PressStart.wmv + title music running seamlessly across
+    // Video Calibration and the first seconds of Huracán Controller Loading.
   } else {
     fmv_.stop();
   }
@@ -84,8 +103,14 @@ shift::games::fh2::Fh2FlowActions Fh2BootFlowHost::step(const shift::vfs::Virtua
                                                         const shift::games::fh2::Fh2FlowInput& input, bool world_ready,
                                                         double stage_driven_m, bool race_finished, int race_position) {
   if (!enabled_) return {};
-  if (flow_.is_fmv_stage() && (input.skip_cutscene || input.press_a || input.press_start)) {
-    fmv_.skip();
+  if (flow_.is_fmv_stage()) {
+    const bool is_tone = (flow_.stage() == shift::games::fh2::Fh2FlowStage::kToneVideo);
+    const bool want_skip = is_tone ? (input.skip_cutscene || input.press_start)
+                                   : (input.skip_cutscene || input.press_a || input.press_start);
+    if (want_skip) fmv_.skip();
+  } else if (flow_.is_fresh_boot_loading() && fmv_.active() && flow_.snapshot().stage_elapsed_s >= 1.4) {
+    // Match Oracle's exact ~4.8s silence window right before ToneVideo begins.
+    fmv_.stop();
   }
   const bool fmv_done = !flow_.is_fmv_stage() || fmv_.finished() || !fmv_.active();
   const auto act = flow_.update(dt_s, input, fmv_done, world_ready, stage_driven_m, race_finished, race_position);
@@ -93,6 +118,12 @@ shift::games::fh2::Fh2FlowActions Fh2BootFlowHost::step(const shift::vfs::Virtua
     apply_stage_actions(vfs, ui4_host, act);
   }
   return act;
+}
+
+bool Fh2BootFlowHost::render_title_backdrop(Renderer* renderer, Ui4GpuBridge& bridge, double dt_s, uint32_t fb_w,
+                                            uint32_t fb_h, ui::List& out_ui) {
+  if (!enabled_ || !is_press_start_backdrop_active() || !fmv_.active()) return false;
+  return fmv_.step_and_render(renderer, bridge, dt_s, fb_w, fb_h, out_ui);
 }
 
 bool Fh2BootFlowHost::render_fullscreen_stage(Renderer* renderer, Ui4GpuBridge& bridge,

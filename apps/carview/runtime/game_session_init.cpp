@@ -107,14 +107,14 @@ bool GameSession::init_gpu_and_ui(int& out_exit_code) {
     sdl_initialized = true;
     Renderer::preload_sdl_vulkan_library();
     const std::string title = "Shift Engine [" + badge + "] — " + track_label;
-    win = SDL_CreateWindow(title.c_str(), int(fb_w), int(fb_h),
-                           SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    win =
+        SDL_CreateWindow(title.c_str(), int(fb_w), int(fb_h),
+                         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (!win) {
       std::fprintf(stderr, "carview(%s): SDL_CreateWindow failed: %s\n", game_id.c_str(), SDL_GetError());
       out_exit_code = 1;
       return false;
     }
-    SDL_ShowWindow(win);
     SDL_PumpEvents();
   }
 

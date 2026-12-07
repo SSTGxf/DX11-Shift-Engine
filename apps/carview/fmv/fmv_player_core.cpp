@@ -314,16 +314,18 @@ bool FmvPlayer::open(const std::filesystem::path& wmv_path, std::string_view lan
 
 #ifdef _WIN32
   if (use_mf) {
-    if (loop || (probed && !info.has_audio)) audio_eof_.store(true, std::memory_order_release);
-    video_thread_ =
-        std::thread(&FmvPlayer::mf_worker, this, wmv_path, video_stream_id, audio_stream_id, width_, height_, loop);
+    const bool decode_audio = !loop && (!probed || info.has_audio);
+    if (!decode_audio) audio_eof_.store(true, std::memory_order_release);
+    video_thread_ = std::thread(&FmvPlayer::mf_worker, this, wmv_path, video_stream_id, audio_stream_id, width_,
+                                height_, loop, decode_audio);
     return true;
   }
 #elif defined(SHIFT_HAVE_FFMPEG_FMV)
   if (use_inproc_ff) {
-    if (loop || (probed && !info.has_audio)) audio_eof_.store(true, std::memory_order_release);
-    video_thread_ =
-        std::thread(&FmvPlayer::ff_worker, this, wmv_path, video_stream_id, audio_stream_id, width_, height_, loop);
+    const bool decode_audio = !loop && (!probed || info.has_audio);
+    if (!decode_audio) audio_eof_.store(true, std::memory_order_release);
+    video_thread_ = std::thread(&FmvPlayer::ff_worker, this, wmv_path, video_stream_id, audio_stream_id, width_,
+                                height_, loop, decode_audio);
     return true;
   }
 #else
@@ -350,7 +352,8 @@ bool FmvPlayer::open(const std::filesystem::path& wmv_path, std::string_view lan
 }
 
 bool FmvPlayer::open_bytes(std::vector<uint8_t> bytes, std::string title, std::string_view def_xml,
-                           std::string_view language, int target_w, int target_h, std::string* error, bool loop) {
+                           std::string_view language, int target_w, int target_h, std::string* error, bool loop,
+                           bool loop_audio) {
   close();
   if (bytes.empty()) {
     if (error) *error = "empty FMV byte buffer";
@@ -363,6 +366,7 @@ bool FmvPlayer::open_bytes(std::vector<uint8_t> bytes, std::string title, std::s
   (void)target_w;
   (void)target_h;
   (void)loop;
+  (void)loop_audio;
   if (error) *error = "in-memory WMV playback unavailable on this platform";
   return false;
 #else
@@ -392,14 +396,15 @@ bool FmvPlayer::open_bytes(std::vector<uint8_t> bytes, std::string title, std::s
 
   subtitles_.clear();
   reset_stream_state(fit_w, fit_h, fps, dur, loop, std::move(title));
-  if (loop || !info.has_audio) audio_eof_.store(true, std::memory_order_release);
+  const bool decode_audio = info.has_audio && (!loop || loop_audio);
+  if (!decode_audio) audio_eof_.store(true, std::memory_order_release);
 
 #ifdef _WIN32
   video_thread_ = std::thread(&FmvPlayer::mf_worker_bytes, this, std::move(bytes), video_stream_id, audio_stream_id,
-                              width_, height_, loop);
+                              width_, height_, loop, decode_audio);
 #else
   video_thread_ = std::thread(&FmvPlayer::ff_worker_bytes, this, std::move(bytes), video_stream_id, audio_stream_id,
-                              width_, height_, loop);
+                              width_, height_, loop, decode_audio);
 #endif
   return true;
 #endif

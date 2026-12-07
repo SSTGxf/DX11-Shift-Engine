@@ -27,6 +27,7 @@ namespace shift::games::fh2 {
 enum class Fh2FlowStage : uint8_t {
   kBootSplash = 0,
   kTitleScreen,
+  kVideoCalibration,
   kToneVideo,
   kLoading,
   kHuracanArrivalDrive,
@@ -110,6 +111,7 @@ struct Fh2FlowSnapshot {
 class Fh2FlowController {
  public:
   static constexpr double kMinLoadingSeconds = 1.2;
+  static constexpr double kFreshBootLoadingSeconds = 5.3;
   static constexpr double kArrivalDistanceMeters = 280.0;
   static constexpr double kRoadTripDistanceMeters = 350.0;
 
@@ -117,8 +119,15 @@ class Fh2FlowController {
 
   // Starts the boot flow. When `bypass_boot_flow` is true (explicit --spawn /
   // --ui-screen / --fh1test / --showroom override), lands straight in kFreeroamCareer.
+  // When `skip_intro_movies` is true, starts directly at kTitleScreen (matching retail
+  // --skip_intro_movies behavior).
   Fh2FlowActions start(bool has_existing_completed_save, bool bypass_boot_flow = false,
-                       std::string_view initial_car_media = "LAM_Huracan_15");
+                       std::string_view initial_car_media = "LAM_Huracan_15", bool skip_intro_movies = false);
+
+  void set_min_loading_seconds(double seconds) { min_loading_s_ = seconds > 0.0 ? seconds : kMinLoadingSeconds; }
+  bool is_fresh_boot_loading() const {
+    return stage_ == Fh2FlowStage::kLoading && fresh_profile_ && !tone_video_played_;
+  }
 
   // Jumps directly to a specific milestone stage (for sharded FTUE scripts).
   Fh2FlowActions jump_to_stage(Fh2FlowStage stage);
@@ -154,6 +163,8 @@ class Fh2FlowController {
   Fh2OpeningSequence opening_;
   Fh2FlowStage stage_ = Fh2FlowStage::kFreeroamCareer;
   bool fresh_profile_ = true;
+  bool tone_video_played_ = false;
+  double min_loading_s_ = kMinLoadingSeconds;
   double stage_elapsed_s_ = 0.0;
   double stage_driven_m_ = 0.0;
   int selected_starter_index_ = 2;  // 0=Camaro, 1=Z4, 2=Supra

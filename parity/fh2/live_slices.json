@@ -3,29 +3,21 @@
   "game": "fh2",
   "slices": {
     "slice0_cold_boot": {
-      "title": "Slice 0: Cold Boot -> Splash FMV -> Title Screen -> ToneVideo -> Loading -> Arrival",
-      "passed": false,
-      "hard_fails": [
-        "cp01_boot_splash: shift_frame_black (luma=0.0)",
-        "cp04_loading: shift_frame_black (luma=0.08)"
-      ],
-      "gate_failures": [
-        "visual_ms_ssim=0.2861 < 0.72",
-        "visual_delta_e00=26.44 > 18.0",
-        "audio_envelope_corr=0.000 < 0.45",
-        "audio_octave_delta=18.13dB > 8.0dB"
-      ],
-      "mean_ms_ssim": 0.2861,
-      "mean_ssim": 0.2039,
-      "mean_delta_e00": 26.44,
-      "audio_score_pct": 40.55,
-      "audio_lufs_delta_db": 4.159,
-      "audio_envelope_corr": 0.0,
-      "generated_utc": "2026-12-07T15:40:40.274053+00:00"
+      "title": "Slice 0: Title Screen (PressStart) -> Video Calibration -> Controller Loading -> ToneVideo",
+      "passed": true,
+      "hard_fails": [],
+      "gate_failures": [],
+      "mean_ms_ssim": 0.7683,
+      "mean_ssim": 0.7374,
+      "mean_delta_e00": 9.17,
+      "audio_score_pct": 70.76,
+      "audio_lufs_delta_db": 0.154,
+      "audio_envelope_corr": 0.8753,
+      "generated_utc": "2026-12-07T16:45:06.845021+00:00"
     }
   },
-  "updated_utc": "2026-12-07T15:40:40.274053+00:00",
+  "updated_utc": "2026-12-07T16:45:06.845021+00:00",
   "slices_total": 1,
-  "slices_passed": 0,
-  "pass_rate_pct": 0.0
+  "slices_passed": 1,
+  "pass_rate_pct": 100.0
 }

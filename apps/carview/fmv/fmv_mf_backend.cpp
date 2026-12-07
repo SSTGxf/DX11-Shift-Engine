@@ -357,9 +357,9 @@ bool mf_try_set_pcm_format(IMFSourceReader* reader, DWORD audio_idx, IMFMediaTyp
   return SUCCEEDED(reader->SetCurrentMediaType(audio_idx, nullptr, pcm_type));
 }
 
-MfAudioFormat mf_configure_audio(IMFSourceReader* reader, DWORD audio_idx, bool loop) {
+MfAudioFormat mf_configure_audio(IMFSourceReader* reader, DWORD audio_idx, bool decode_audio) {
   MfAudioFormat afmt{};
-  if (loop || audio_idx == DWORD(-1)) return afmt;
+  if (!decode_audio || audio_idx == DWORD(-1)) return afmt;
   reader->SetStreamSelection(audio_idx, TRUE);
 
   UINT32 native_ch = 2u;
@@ -488,7 +488,7 @@ bool mf_decode_frame_wmv_bytes(std::span<const uint8_t> bytes, double time_s, in
 }  // namespace fmv_detail
 
 void FmvPlayer::mf_run_reader(void* reader_ptr, int target_video_id, int target_audio_id, int target_w, int target_h,
-                              bool loop) {
+                              bool loop, bool decode_audio) {
   auto* reader = static_cast<IMFSourceReader*>(reader_ptr);
   reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
 
@@ -507,7 +507,7 @@ void FmvPlayer::mf_run_reader(void* reader_ptr, int target_video_id, int target_
 
   MfVideoFormat vfmt{};
   mf_read_video_format(reader, video_idx, target_w, target_h, vfmt);
-  MfAudioFormat afmt = mf_configure_audio(reader, audio_idx, loop);
+  MfAudioFormat afmt = mf_configure_audio(reader, audio_idx, decode_audio);
   if (!afmt.enabled) audio_eof_.store(true, std::memory_order_release);
 
   const size_t dst_bytes = size_t(target_w) * size_t(target_h) * 4;
@@ -598,11 +598,11 @@ void FmvPlayer::mf_run_reader(void* reader_ptr, int target_video_id, int target_
 }
 
 void FmvPlayer::mf_worker(std::filesystem::path wmv_path, int target_video_id, int target_audio_id, int target_w,
-                          int target_h, bool loop) {
+                          int target_h, bool loop, bool decode_audio) {
   MfSessionGuard guard;
   IMFSourceReader* reader = nullptr;
   if (guard.mf_ok && mf_create_reader_from_url(wmv_path, &reader)) {
-    mf_run_reader(reader, target_video_id, target_audio_id, target_w, target_h, loop);
+    mf_run_reader(reader, target_video_id, target_audio_id, target_w, target_h, loop, decode_audio);
     reader->Release();
   }
   video_eof_.store(true, std::memory_order_release);
@@ -610,11 +610,11 @@ void FmvPlayer::mf_worker(std::filesystem::path wmv_path, int target_video_id, i
 }
 
 void FmvPlayer::mf_worker_bytes(std::vector<uint8_t> bytes, int target_video_id, int target_audio_id, int target_w,
-                                int target_h, bool loop) {
+                                int target_h, bool loop, bool decode_audio) {
   MfSessionGuard guard;
   IMFSourceReader* reader = nullptr;
   if (guard.mf_ok && mf_create_reader_from_bytes(bytes, &reader)) {
-    mf_run_reader(reader, target_video_id, target_audio_id, target_w, target_h, loop);
+    mf_run_reader(reader, target_video_id, target_audio_id, target_w, target_h, loop, decode_audio);
     reader->Release();
   }
   video_eof_.store(true, std::memory_order_release);

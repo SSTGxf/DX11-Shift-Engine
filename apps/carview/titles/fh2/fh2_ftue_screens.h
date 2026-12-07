@@ -24,7 +24,7 @@ class VfsAudioHost;
 
 class Fh2BootFlowHost {
  public:
-  ~Fh2BootFlowHost() { fmv_.stop(); }
+  ~Fh2BootFlowHost();
 
   void init(const DriveConfig& cfg, const shift::vfs::VirtualFileSystem& vfs, bool is_fh2, bool has_existing_save,
             std::string_view initial_car_media, MultiGameUi4Host& ui4_host, VfsAudioHost* audio_host = nullptr);
@@ -36,7 +36,19 @@ class Fh2BootFlowHost {
 
   bool is_blocking_driving() const { return enabled_ && flow_.is_blocking_driving(); }
   bool is_fmv_presenting() const { return enabled_ && flow_.is_fmv_stage() && fmv_.active(); }
+  bool is_title_screen_active() const {
+    return enabled_ && flow_.stage() == shift::games::fh2::Fh2FlowStage::kTitleScreen;
+  }
+  bool is_video_calibration_active() const {
+    return enabled_ && flow_.stage() == shift::games::fh2::Fh2FlowStage::kVideoCalibration;
+  }
+  bool is_press_start_backdrop_active() const { return is_title_screen_active() || is_video_calibration_active(); }
+  bool is_fresh_boot_loading() const { return enabled_ && flow_.is_fresh_boot_loading(); }
   bool is_starter_picker_open() const { return enabled_ && flow_.is_starter_picker_open(); }
+
+  // Advances and draws looping PressStart.wmv backdrop behind the retail title overlay.
+  bool render_title_backdrop(Renderer* renderer, Ui4GpuBridge& bridge, double dt_s, uint32_t fb_w, uint32_t fb_h,
+                             ui::List& out_ui);
 
   shift::games::fh2::Fh2FlowActions step(const shift::vfs::VirtualFileSystem& vfs, MultiGameUi4Host& ui4_host,
                                          double dt_s, const shift::games::fh2::Fh2FlowInput& input, bool world_ready,
@@ -60,6 +72,7 @@ class Fh2BootFlowHost {
                            const shift::games::fh2::Fh2FlowActions& act);
 
   bool enabled_ = false;
+  VfsAudioHost* audio_host_ = nullptr;
   shift::games::fh2::Fh2FlowController flow_;
   VfsFmvRunner fmv_;
 };

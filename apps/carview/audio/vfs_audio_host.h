@@ -70,6 +70,7 @@ class VfsAudioHost {
   const audio::AudioTitleProfile& profile() const { return profile_; }
 
   void set_fmv_audio(FmvAudioFn fn, void* ctx);
+  void set_gameplay_audio_suppressed(bool suppressed);
   void set_external_renderer(ExternalRenderFn fn, void* ctx);
   void set_pcm_tap(PcmTapFn fn, void* ctx);
   void set_radio_pcm_observer(RadioPcmObserverFn fn);
@@ -138,6 +139,7 @@ class VfsAudioHost {
 
   std::atomic<FmvAudioFn> fmv_audio_fn_{nullptr};
   std::atomic<void*> fmv_audio_ctx_{nullptr};
+  std::atomic<bool> gameplay_audio_suppressed_{false};
   std::atomic<ExternalRenderFn> external_render_fn_{nullptr};
   std::atomic<void*> external_render_ctx_{nullptr};
   std::atomic<PcmTapFn> pcm_tap_fn_{nullptr};

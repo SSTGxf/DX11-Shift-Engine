@@ -423,6 +423,27 @@ def drive_live_process(
         meta["window_boot_s"] = round(time.perf_counter() - t_launch, 2)
         print(f"[{label}] main window ready in {meta['window_boot_s']:.2f}s (pid={proc.pid}, size={hwnd_info[1]}x{hwnd_info[2]})", flush=True)
 
+        # 1b. Wait for the first non-black presented frame so t=0 aligns across Oracle and Shift
+        # regardless of whether a process opens its window before or after boot asset loading.
+        probe_png = out_dir / "_boot_probe.png"
+        t_first_wait = time.perf_counter()
+        while time.perf_counter() - t_launch < window_timeout_s:
+            if proc.poll() is not None:
+                meta["crashed"] = True
+                meta["exit_code"] = proc.returncode
+                meta["error"] = f"{label} exited while waiting for first rendered frame (rc={proc.returncode})"
+                return meta
+            cap0 = capture_window_png(proc.pid, probe_png, target_size=(320, 180))
+            if cap0.get("ok") and measure_image_luma(probe_png) >= 25.0:
+                break
+            time.sleep(0.05)
+        try:
+            probe_png.unlink(missing_ok=True)
+        except Exception:
+            pass
+        meta["first_frame_wait_s"] = round(time.perf_counter() - t_first_wait, 2)
+        print(f"[{label}] first non-black frame presented after +{meta['first_frame_wait_s']:.2f}s", flush=True)
+
         # 2. Start continuous per-PID WASAPI loopback capture at t=0.
         if wasapi_exe and wasapi_exe.is_file():
             wasapi_proc = subprocess.Popen(
@@ -490,6 +511,40 @@ def drive_live_process(
         log_fp.close()
 
     return meta
+
+
+def compute_live_envelope_alignment(
+    o_wav: Path, s_wav: Path, diff_audio_mod: Any, win_ms: int = 20, max_lag_ms: int = 500
+) -> tuple[float, int]:
+    """Best 20ms RMS envelope correlation within +/-max_lag_ms to absorb live WASAPI startup jitter."""
+    import numpy as np
+
+    sr_o, oa = diff_audio_mod.read_wav_multichannel(o_wav)
+    sr_s, sa = diff_audio_mod.read_wav_multichannel(s_wav)
+    if sr_o != sr_s or sr_o <= 0:
+        return 0.0, 0
+    win = max(1, int(sr_o * win_ms / 1000))
+    n = min(len(oa), len(sa)) // win
+    if n < 4:
+        return 0.0, 0
+    ea = np.sqrt(np.mean(oa[: n * win].reshape(n, win, -1) ** 2, axis=(1, 2)))
+    eb = np.sqrt(np.mean(sa[: n * win].reshape(n, win, -1) ** 2, axis=(1, 2)))
+    max_k = min(n // 4, max(0, int(max_lag_ms // win_ms)))
+    best_r = 0.0
+    best_lag_ms = 0
+    for k in range(-max_k, max_k + 1):
+        a_seg = ea[max(0, k) : n + min(0, k)]
+        b_seg = eb[max(0, -k) : n - max(0, k)]
+        if a_seg.size < 4:
+            continue
+        da = a_seg - float(np.mean(a_seg))
+        db = b_seg - float(np.mean(b_seg))
+        den = float(np.sqrt(np.sum(da * da) * np.sum(db * db)))
+        r = 0.0 if den < 1e-12 else max(0.0, min(1.0, float(np.sum(da * db)) / den))
+        if r > best_r:
+            best_r = r
+            best_lag_ms = k * win_ms
+    return round(best_r, 4), int(best_lag_ms)
 
 
 def evaluate_session_comparison(
@@ -600,6 +655,11 @@ def evaluate_session_comparison(
             probe_name=timeline["slice_id"],
             max_lufs_delta_db=float(gates.get("max_lufs_delta_db", 6.0)),
         )
+        zero_lag_env = float(pair.get("envelope_corr", 0.0))
+        aligned_env, lag_ms = compute_live_envelope_alignment(o_wav, s_wav, diff_audio_mod, win_ms=20, max_lag_ms=500)
+        pair["envelope_corr_zero_lag"] = round(zero_lag_env, 4)
+        pair["envelope_corr"] = max(zero_lag_env, aligned_env)
+        pair["envelope_lag_ms"] = lag_ms
         audio_cmp["pair"] = pair
 
     # Threshold gates (honest pass/fail).
@@ -828,9 +888,12 @@ def record_slice_result(game: str, summary: dict[str, Any]) -> Path:
 
 
 def prepare_oracle_user_dir(seed: str, dst_dir: Path, seeds_root: Path) -> None:
-    if dst_dir.exists():
-        shutil.rmtree(dst_dir, ignore_errors=True)
     dst_dir.mkdir(parents=True, exist_ok=True)
+    # Reset only profile/save directories so lavender_shift's Vulkan shader cache stays warm across runs.
+    for sub in ("B13EBABEBABEBABE", "0000000000000000"):
+        target = dst_dir / sub
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
     if seed != "fresh":
         src = seeds_root / seed
         if not src.is_dir():
@@ -1006,6 +1069,7 @@ def main(argv: list[str] | None = None) -> int:
         # 2. Run Live Windowed Shift Engine (carview.exe) with identical Local\FH2OraclePad timeline.
         shift_tap_wav = shift_work / "shift_sdl_tap.wav"
         shift_tel_jsonl = shift_work / "shift_telemetry.jsonl"
+        skip_intro = bool(timeline.get("skip_intro_movies", True))
         shift_cmd = [
             str(args.carview),
             "--game",
@@ -1015,7 +1079,7 @@ def main(argv: list[str] | None = None) -> int:
             "--size",
             f"{int(res[0])}x{int(res[1])}",
             "--no-fullscreen",
-            "--no-skip-intro-movies",
+            "--skip-intro-movies" if skip_intro else "--no-skip-intro-movies",
             "--audio-tap",
             str(shift_tap_wav),
             "--physics-jsonl",

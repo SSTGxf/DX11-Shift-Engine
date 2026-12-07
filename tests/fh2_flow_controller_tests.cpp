@@ -40,16 +40,16 @@ void test_fresh_profile_full_ftue_flow() {
   EXPECT(flow.stage() == Fh2FlowStage::kTitleScreen);
   EXPECT(flow.desired_ui_screen() == Fh2FlowUiScreen::kTitle);
 
-  // Press Start on TitleScreen -> ToneVideo (fresh profile)
+  // Press Start on TitleScreen -> VideoCalibration -> confirm A -> Controller Loading
   Fh2FlowInput start_in{};
   start_in.press_start = true;
   act = flow.update(0.2, start_in, false, true, 0.0);
-  EXPECT(flow.stage() == Fh2FlowStage::kToneVideo);
-  EXPECT(act.request_fmv_vpath.find("ToneVideo.wmv") != std::string::npos);
+  EXPECT(flow.stage() == Fh2FlowStage::kVideoCalibration);
+  EXPECT(flow.desired_ui_screen() == Fh2FlowUiScreen::kTitle);
 
-  // Finish ToneVideo -> Loading (kLoading)
-  act = flow.update(0.2, Fh2FlowInput{}, /*fmv_finished=*/true, true, 0.0);
+  act = flow.update(0.2, skip_in, false, true, 0.0);
   EXPECT(flow.stage() == Fh2FlowStage::kLoading);
+  EXPECT(flow.is_fresh_boot_loading());
   EXPECT(flow.desired_ui_screen() == Fh2FlowUiScreen::kLoading);
 
   // Loading stays active until kMinLoadingSeconds elapses
@@ -57,8 +57,19 @@ void test_fresh_profile_full_ftue_flow() {
   EXPECT(!act.stage_changed);
   EXPECT(flow.stage() == Fh2FlowStage::kLoading);
 
-  // M1: Loading finishes -> HuracanArrivalDrive (LAM_Huracan_15, coastal spawn)
+  // Loading finishes -> ToneVideo (fresh profile)
   act = flow.update(1.0, Fh2FlowInput{}, false, true, 0.0);
+  EXPECT(act.stage_changed);
+  EXPECT(flow.stage() == Fh2FlowStage::kToneVideo);
+  EXPECT(act.request_fmv_vpath.find("ToneVideo.wmv") != std::string::npos);
+
+  // Bare A does not skip ToneVideo (retail FH2 uses START to skip)
+  act = flow.update(0.2, skip_in, /*fmv_finished=*/false, true, 0.0);
+  EXPECT(!act.stage_changed);
+  EXPECT(flow.stage() == Fh2FlowStage::kToneVideo);
+
+  // M1: ToneVideo finishes -> HuracanArrivalDrive (LAM_Huracan_15, coastal spawn)
+  act = flow.update(0.2, Fh2FlowInput{}, /*fmv_finished=*/true, true, 0.0);
   EXPECT(act.stage_changed);
   EXPECT(flow.stage() == Fh2FlowStage::kHuracanArrivalDrive);
   EXPECT(act.request_car_swap == "LAM_Huracan_15");

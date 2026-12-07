@@ -86,6 +86,10 @@ void VfsAudioHost::set_fmv_audio(FmvAudioFn fn, void* ctx) {
   fmv_audio_fn_.store(fn, std::memory_order_release);
 }
 
+void VfsAudioHost::set_gameplay_audio_suppressed(bool suppressed) {
+  gameplay_audio_suppressed_.store(suppressed, std::memory_order_release);
+}
+
 void VfsAudioHost::set_external_renderer(ExternalRenderFn fn, void* ctx) {
   external_render_fn_.store(nullptr, std::memory_order_release);
   external_render_ctx_.store(ctx, std::memory_order_release);
@@ -120,6 +124,9 @@ void SDLCALL VfsAudioHost::sdl_audio_callback(void* userdata, SDL_AudioStream* s
     if (fmv_fn) {
       std::memset(chunk, 0, static_cast<size_t>(frames) * 2u * sizeof(float));
       fmv_fn(self->fmv_audio_ctx_.load(std::memory_order_acquire), chunk, frames);
+      if (tap_fn) tap_fn(self->pcm_tap_ctx_.load(std::memory_order_acquire), chunk, static_cast<size_t>(frames));
+    } else if (self->gameplay_audio_suppressed_.load(std::memory_order_acquire)) {
+      std::memset(chunk, 0, static_cast<size_t>(frames) * 2u * sizeof(float));
       if (tap_fn) tap_fn(self->pcm_tap_ctx_.load(std::memory_order_acquire), chunk, static_cast<size_t>(frames));
     } else if (!(ext_fn && ext_fn(self->external_render_ctx_.load(std::memory_order_acquire), chunk,
                                   static_cast<size_t>(frames)))) {

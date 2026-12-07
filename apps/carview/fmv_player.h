@@ -147,7 +147,7 @@ class FmvPlayer {
   // Starts streaming video and audio from in-memory bytes (VFS / ISO WMV playback with zero temp files).
   bool open_bytes(std::vector<uint8_t> bytes, std::string title = "FMV", std::string_view def_xml = {},
                   std::string_view language = "EN", int target_w = 1280, int target_h = 720,
-                  std::string* error = nullptr, bool loop = false);
+                  std::string* error = nullptr, bool loop = false, bool loop_audio = false);
   // Opens a canonical movie ID from `game_root` / `state_root`, or falls back
   // gracefully to a stylized synthetic cutscene when absent in minimal fixtures.
   bool open_or_fallback(const std::filesystem::path& game_root, FmvMovieId id, std::string_view language = "EN",
@@ -205,17 +205,19 @@ class FmvPlayer {
   void video_worker(std::string cmd, int w, int h, double fps);
   void audio_worker(std::string cmd);
 #ifdef _WIN32
-  void mf_run_reader(void* reader_ptr, int video_stream_id, int audio_stream_id, int target_w, int target_h, bool loop);
+  void mf_run_reader(void* reader_ptr, int video_stream_id, int audio_stream_id, int target_w, int target_h, bool loop,
+                     bool decode_audio);
   void mf_worker(std::filesystem::path wmv_path, int video_stream_id, int audio_stream_id, int target_w, int target_h,
-                 bool loop);
+                 bool loop, bool decode_audio);
   void mf_worker_bytes(std::vector<uint8_t> bytes, int video_stream_id, int audio_stream_id, int target_w, int target_h,
-                       bool loop);
+                       bool loop, bool decode_audio);
 #elif defined(SHIFT_HAVE_FFMPEG_FMV)
-  void ff_run_format(void* fmt_ptr, int video_stream_id, int audio_stream_id, int target_w, int target_h, bool loop);
+  void ff_run_format(void* fmt_ptr, int video_stream_id, int audio_stream_id, int target_w, int target_h, bool loop,
+                     bool decode_audio);
   void ff_worker(std::filesystem::path wmv_path, int video_stream_id, int audio_stream_id, int target_w, int target_h,
-                 bool loop);
+                 bool loop, bool decode_audio);
   void ff_worker_bytes(std::vector<uint8_t> bytes, int video_stream_id, int audio_stream_id, int target_w, int target_h,
-                       bool loop);
+                       bool loop, bool decode_audio);
 #endif
   void render_synthetic_frame(double t, std::vector<uint8_t>& rgba) const;
 

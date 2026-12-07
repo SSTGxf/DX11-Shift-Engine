@@ -495,7 +495,7 @@ bool ff_decode_frame_wmv_bytes(std::span<const uint8_t> bytes, double time_s, in
 }  // namespace fmv_detail
 
 void FmvPlayer::ff_run_format(void* fmt_ptr, int target_video_id, int target_audio_id, int target_w, int target_h,
-                              bool loop) {
+                              bool loop, bool decode_audio) {
   auto* fmt = static_cast<AVFormatContext*>(fmt_ptr);
   if (avformat_find_stream_info(fmt, nullptr) < 0) return;
 
@@ -515,7 +515,7 @@ void FmvPlayer::ff_run_format(void* fmt_ptr, int target_video_id, int target_aud
   if (matched_aidx >= 0) aidx = matched_aidx;
 
   AVCodecContext* vctx = ff_open_stream_decoder(fmt, vidx);
-  AVCodecContext* actx = loop ? nullptr : ff_open_stream_decoder(fmt, aidx);
+  AVCodecContext* actx = decode_audio ? ff_open_stream_decoder(fmt, aidx) : nullptr;
   if (!actx) audio_eof_.store(true, std::memory_order_release);
 
   AVPacket* pkt = av_packet_alloc();
@@ -573,11 +573,11 @@ void FmvPlayer::ff_run_format(void* fmt_ptr, int target_video_id, int target_aud
 }
 
 void FmvPlayer::ff_worker(std::filesystem::path wmv_path, int target_video_id, int target_audio_id, int target_w,
-                          int target_h, bool loop) {
+                          int target_h, bool loop, bool decode_audio) {
   av_log_set_level(AV_LOG_QUIET);
   AVFormatContext* fmt = nullptr;
   if (avformat_open_input(&fmt, wmv_path.string().c_str(), nullptr, nullptr) >= 0 && fmt) {
-    ff_run_format(fmt, target_video_id, target_audio_id, target_w, target_h, loop);
+    ff_run_format(fmt, target_video_id, target_audio_id, target_w, target_h, loop, decode_audio);
     avformat_close_input(&fmt);
   }
   video_eof_.store(true, std::memory_order_release);
@@ -585,13 +585,13 @@ void FmvPlayer::ff_worker(std::filesystem::path wmv_path, int target_video_id, i
 }
 
 void FmvPlayer::ff_worker_bytes(std::vector<uint8_t> bytes, int target_video_id, int target_audio_id, int target_w,
-                                int target_h, bool loop) {
+                                int target_h, bool loop, bool decode_audio) {
   av_log_set_level(AV_LOG_QUIET);
   AvMemReader mem{bytes.data(), bytes.size(), 0};
   AVFormatContext* fmt = nullptr;
   AVIOContext* avio = nullptr;
   if (ff_open_mem_format(mem, &fmt, &avio)) {
-    ff_run_format(fmt, target_video_id, target_audio_id, target_w, target_h, loop);
+    ff_run_format(fmt, target_video_id, target_audio_id, target_w, target_h, loop, decode_audio);
     ff_close_mem_format(fmt, avio);
   }
   video_eof_.store(true, std::memory_order_release);

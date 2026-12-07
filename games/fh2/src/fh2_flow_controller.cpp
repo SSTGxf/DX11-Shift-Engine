@@ -39,6 +39,8 @@ const char* to_string(Fh2FlowStage stage) {
       return "BootSplash";
     case Fh2FlowStage::kTitleScreen:
       return "TitleScreen";
+    case Fh2FlowStage::kVideoCalibration:
+      return "VideoCalibration";
     case Fh2FlowStage::kToneVideo:
       return "ToneVideo";
     case Fh2FlowStage::kLoading:
@@ -67,6 +69,10 @@ bool parse_fh2_flow_stage(std::string_view name, Fh2FlowStage& out) {
   }
   if (lo == "titlescreen" || lo == "title_screen" || lo == "title" || lo == "pressstart") {
     out = Fh2FlowStage::kTitleScreen;
+    return true;
+  }
+  if (lo == "videocalibration" || lo == "video_calibration" || lo == "gamma" || lo == "video") {
+    out = Fh2FlowStage::kVideoCalibration;
     return true;
   }
   if (lo == "tonevideo" || lo == "tone_video") {
@@ -111,7 +117,9 @@ Fh2CoastalSpawn Fh2FlowController::coastal_arrival_spawn() {
 }
 
 Fh2FlowUiScreen Fh2FlowController::desired_ui_screen() const {
-  if (stage_ == Fh2FlowStage::kTitleScreen) return Fh2FlowUiScreen::kTitle;
+  if (stage_ == Fh2FlowStage::kTitleScreen || stage_ == Fh2FlowStage::kVideoCalibration) {
+    return Fh2FlowUiScreen::kTitle;
+  }
   if (stage_ == Fh2FlowStage::kLoading) return Fh2FlowUiScreen::kLoading;
   return Fh2FlowUiScreen::kHud;
 }
@@ -123,8 +131,9 @@ bool Fh2FlowController::is_fmv_stage() const {
 
 bool Fh2FlowController::is_blocking_driving() const {
   return stage_ == Fh2FlowStage::kBootSplash || stage_ == Fh2FlowStage::kTitleScreen ||
-         stage_ == Fh2FlowStage::kToneVideo || stage_ == Fh2FlowStage::kLoading ||
-         stage_ == Fh2FlowStage::kFestivalArrive || stage_ == Fh2FlowStage::kStarterCarPicker;
+         stage_ == Fh2FlowStage::kVideoCalibration || stage_ == Fh2FlowStage::kToneVideo ||
+         stage_ == Fh2FlowStage::kLoading || stage_ == Fh2FlowStage::kFestivalArrive ||
+         stage_ == Fh2FlowStage::kStarterCarPicker;
 }
 
 Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
@@ -144,6 +153,9 @@ Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
     case Fh2FlowStage::kTitleScreen:
       act.request_fmv_vpath = Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage::kPressStart);
       act.request_fmv_loop = true;
+      break;
+    case Fh2FlowStage::kVideoCalibration:
+      // Keep PressStart.wmv + title music running seamlessly behind VIDEO calibration.
       break;
     case Fh2FlowStage::kToneVideo:
       act.request_fmv_vpath = Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage::kToneVideo);
@@ -185,8 +197,9 @@ Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
 }
 
 Fh2FlowActions Fh2FlowController::start(bool has_existing_completed_save, bool bypass_boot_flow,
-                                        std::string_view initial_car_media) {
+                                        std::string_view initial_car_media, bool skip_intro_movies) {
   fresh_profile_ = !has_existing_completed_save;
+  tone_video_played_ = has_existing_completed_save;
   if (!initial_car_media.empty()) active_car_media_ = std::string(initial_car_media);
   opening_.reset();
   if (has_existing_completed_save) opening_.mark_completed();
@@ -194,7 +207,7 @@ Fh2FlowActions Fh2FlowController::start(bool has_existing_completed_save, bool b
   if (bypass_boot_flow) {
     return enter_stage(Fh2FlowStage::kFreeroamCareer);
   }
-  return enter_stage(Fh2FlowStage::kBootSplash);
+  return enter_stage(skip_intro_movies ? Fh2FlowStage::kTitleScreen : Fh2FlowStage::kBootSplash);
 }
 
 Fh2FlowActions Fh2FlowController::jump_to_stage(Fh2FlowStage stage) {
@@ -207,6 +220,8 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
   stage_driven_m_ = std::max(0.0, stage_driven_m);
   const bool confirm = input.press_a || input.press_start;
   const bool skip = input.skip_cutscene || confirm;
+  // Retail FH2 shows "(►) Skip" on ToneVideo: START or ESC skips, bare A does not.
+  const bool skip_tone_video = input.skip_cutscene || input.press_start;
 
   switch (stage_) {
     case Fh2FlowStage::kBootSplash:
@@ -215,16 +230,28 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
 
     case Fh2FlowStage::kTitleScreen:
       if (confirm) {
-        return enter_stage(fresh_profile_ ? Fh2FlowStage::kToneVideo : Fh2FlowStage::kLoading);
+        return enter_stage(fresh_profile_ ? Fh2FlowStage::kVideoCalibration : Fh2FlowStage::kLoading);
+      }
+      break;
+
+    case Fh2FlowStage::kVideoCalibration:
+      if (confirm) {
+        return enter_stage(Fh2FlowStage::kLoading);
+      }
+      break;
+
+    case Fh2FlowStage::kLoading:
+      if (world_ready && stage_elapsed_s_ >= min_loading_s_) {
+        if (fresh_profile_ && !tone_video_played_) {
+          tone_video_played_ = true;
+          return enter_stage(Fh2FlowStage::kToneVideo);
+        }
+        return enter_stage(fresh_profile_ ? Fh2FlowStage::kHuracanArrivalDrive : Fh2FlowStage::kFreeroamCareer);
       }
       break;
 
     case Fh2FlowStage::kToneVideo:
-      if (fmv_finished || skip) return enter_stage(Fh2FlowStage::kLoading);
-      break;
-
-    case Fh2FlowStage::kLoading:
-      if (world_ready && stage_elapsed_s_ >= kMinLoadingSeconds) {
+      if (fmv_finished || skip_tone_video) {
         return enter_stage(fresh_profile_ ? Fh2FlowStage::kHuracanArrivalDrive : Fh2FlowStage::kFreeroamCareer);
       }
       break;

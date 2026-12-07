@@ -73,7 +73,11 @@ void draw_letterboxed_frame(Renderer* renderer, Ui4GpuBridge& bridge, uint32_t v
 }  // namespace
 
 void VfsFmvRunner::fmv_audio_trampoline(void* ctx, float* out_stereo, int frames) {
-  (void)static_cast<FmvPlayer*>(ctx)->read_audio(out_stereo, frames);
+  const int got = static_cast<FmvPlayer*>(ctx)->read_audio(out_stereo, frames);
+  // Match retail FH2 movie bus gain (~ -4.2 dB vs raw decoded WMA Pro full-scale).
+  constexpr float kRetailMovieBusGain = 0.62f;
+  const int samples = got * 2;
+  for (int i = 0; i < samples; ++i) out_stereo[i] *= kRetailMovieBusGain;
 }
 
 void VfsFmvRunner::attach_audio_host(VfsAudioHost* audio_host) {
@@ -118,12 +122,13 @@ bool VfsFmvRunner::start(const shift::vfs::VirtualFileSystem& vfs, std::string_v
   if (shift::core::iends_with_ascii(resolved, ".wmv") ||
       audio::detect_video_container(bytes) == audio::VideoContainerKind::kWmvAsf) {
     const std::string def_xml = read_companion_def_xml(vfs, resolved);
-    if (wmv_player_.open_bytes(std::move(bytes), resolved, def_xml, "EN", 1280, 720, &verr, loop)) {
+    const bool want_loop_audio = (audio_host_ != nullptr);
+    if (wmv_player_.open_bytes(std::move(bytes), resolved, def_xml, "EN", 1280, 720, &verr, loop, want_loop_audio)) {
       using_wmv_ = true;
       video_w_ = uint32_t(std::max(0, wmv_player_.width()));
       video_h_ = uint32_t(std::max(0, wmv_player_.height()));
       video_fps_ = wmv_player_.fps();
-      if (audio_host_ && !loop) {
+      if (audio_host_) {
         audio_host_->set_fmv_audio(&VfsFmvRunner::fmv_audio_trampoline, &wmv_player_);
         audio_attached_ = true;
       }
@@ -206,11 +211,12 @@ bool VfsFmvRunner::step_and_render(Renderer* renderer, Ui4GpuBridge& bridge, dou
     out_ui.rect(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, 255));
     draw_letterboxed_frame(renderer, bridge, uint32_t(std::max(0, wmv_player_.width())),
                            uint32_t(std::max(0, wmv_player_.height())), wmv_player_.current_frame(), w, h, out_ui);
-    if (skippable_ && !loop_) {
+    if (skippable_ && !loop_ && clock_s_ < 4.5) {
       ui::TextStyle hint{};
-      hint.size = std::max(12.0f, h * 0.018f);
-      hint.color = ui::rgba(220, 224, 232, 185);
-      out_ui.text(w * 0.72f, h * 0.92f, "[A / ENTER] SKIP", hint);
+      hint.size = std::max(14.0f, h * 0.022f);
+      hint.color = ui::rgba(232, 236, 244, 215);
+      hint.keep_case = true;
+      out_ui.text(w * 0.052f, h * 0.912f, "(>) Skip", hint);
     }
     return true;
   }
@@ -243,11 +249,12 @@ bool VfsFmvRunner::step_and_render(Renderer* renderer, Ui4GpuBridge& bridge, dou
 
   out_ui.rect(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, 255));
   if (has_frame_) draw_letterboxed_frame(renderer, bridge, video_w_, video_h_, frame_rgba_, w, h, out_ui);
-  if (skippable_ && !loop_) {
+  if (skippable_ && !loop_ && clock_s_ < 4.5) {
     ui::TextStyle hint{};
-    hint.size = std::max(12.0f, h * 0.018f);
-    hint.color = ui::rgba(220, 224, 232, 185);
-    out_ui.text(w * 0.72f, h * 0.92f, "[A / ENTER] SKIP", hint);
+    hint.size = std::max(14.0f, h * 0.022f);
+    hint.color = ui::rgba(232, 236, 244, 215);
+    hint.keep_case = true;
+    out_ui.text(w * 0.052f, h * 0.912f, "(>) Skip", hint);
   }
   return true;
 }

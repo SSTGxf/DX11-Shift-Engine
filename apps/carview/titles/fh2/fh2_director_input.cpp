@@ -431,6 +431,15 @@ bool Fh2SessionDirector::step_and_render_blocking_flow(GameSession& s, float dt_
       if (flow_act.request_save_profile && !s.cfg->no_save && fh2_session_) (void)fh2_session_->save(nullptr);
     }
   }
+  if (boot_flow_.is_press_start_backdrop_active() && boot_flow_.fmv().active()) {
+    out_ui.clear();
+    (void)boot_flow_.render_title_backdrop(&s.sys.renderer, s.sys.ui_bridge, double(dt_sec), fb_w, fb_h, out_ui);
+    const Fh2RetailMenuContext tctx = build_retail_menu_ctx(s, s.vfx_time);
+    const shift::ui::UiViewModel empty_vm{};
+    (void)draw_fh2_retail_overlay_screen(MultiGameUiScreen::kTitle, &s.sys.renderer, s.sys.ui_bridge, s.sys.ui4_host,
+                                         empty_vm, tctx, fb_w, fb_h, out_ui);
+    return true;
+  }
   return boot_flow_.render_fullscreen_stage(&s.sys.renderer, s.sys.ui_bridge, s.vfs, double(dt_sec), fb_w, fb_h,
                                             out_ui);
 }
