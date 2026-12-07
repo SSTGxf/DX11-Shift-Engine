@@ -145,6 +145,7 @@ void GameSession::init_sky_and_tod() {
   if (caps.load_world_tod && !showroom_mode && !caps.tod_vfs_dir.empty()) {
     if (tod_system.load_from_vfs(vfs, caps.tod_vfs_dir, nullptr)) {
       tod_state = tod_system.evaluate(tod_clock);
+      title->calibrate_tod_state(tod_state);
       has_tod = true;
     }
     if (caps.has_realtimesky) (void)sky_assets.load_from_vfs(vfs, "media/realtimesky.zip", nullptr);
@@ -168,7 +169,10 @@ void GameSession::init_sky_and_tod() {
         tod_clock.set_hour(22.5);
         break;
     }
-    if (has_tod) tod_state = tod_system.evaluate(tod_clock);
+    if (has_tod) {
+      tod_state = tod_system.evaluate(tod_clock);
+      title->calibrate_tod_state(tod_state);
+    }
   }
   if (title->wants_hour_to_ibl_preset_fallback() && cfg->tod_preset.empty() && cfg->hour_explicit) {
     double h = std::fmod(cfg->hour, 24.0);

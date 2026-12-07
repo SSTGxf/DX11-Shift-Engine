@@ -6,6 +6,7 @@
 
 #include "runtime/game_session.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_gps_checkpoints.h"
 
 namespace carview {
 
@@ -65,6 +66,64 @@ void Fh2SessionDirector::on_tod_hour_changed(double hour) {
 
 bool Fh2SessionDirector::is_driving_input_blocked(const GameSession& /*s*/) const {
   return boot_flow_.enabled() && boot_flow_.is_blocking_driving();
+}
+
+bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive::Input& raw_in, drive::Input& out_in) {
+  if (!arrival_handoff_active_ || !boot_flow_.enabled() ||
+      boot_flow_.controller().stage() != shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive ||
+      s.sys.vehicles.empty()) {
+    return false;
+  }
+  if (raw_in.throttle > 0.08 || raw_in.brake > 0.08 || raw_in.handbrake || std::fabs(raw_in.steer) > 0.15 ||
+      arrival_handoff_elapsed_s_ >= 9.0) {
+    arrival_handoff_active_ = false;
+    return false;
+  }
+  arrival_handoff_elapsed_s_ += drive::Vehicle::kStep;
+  const drive::Vehicle& v = *s.sys.vehicles[0];
+  const drive::Vec3 p = v.position();
+  const drive::Vec3 fwd3 = drive::rotate(v.orientation(), {0.0, 0.0, 1.0});
+  const double flen = std::hypot(fwd3.x, fwd3.z);
+  const double fx = (flen > 1e-4) ? (fwd3.x / flen) : 0.0;
+  const double fz = (flen > 1e-4) ? (fwd3.z / flen) : 1.0;
+
+  double steer = 0.0;
+  double curv = 0.0;
+  const traffic::Roads* roads_ptr = active_roads_for_surface();
+  if (roads_ptr && !roads_ptr->roads().empty()) {
+    const auto& fest = shift::games::fh2::Fh2Catalog::kFestivalHubAnchor;
+    std::vector<Fh2GpsPathSample> path;
+    double unused_phase = 0.0;
+    bool used_roads = false;
+    sample_fh2_nav_forward_chain(roads_ptr, p, fx, fz, true, fest[0], fest[2], 90.0, 4.0, path, unused_phase,
+                                 used_roads);
+    Fh2GpsPathSample tgt_near{};
+    Fh2GpsPathSample tgt_far{};
+    if (used_roads && eval_fh2_path_at_s(path, 12.0, tgt_near)) {
+      const auto rgt = traffic::right_of(fx, fz);
+      auto signed_angle_to = [&](const Fh2GpsPathSample& t) {
+        const double dx = t.x - p.x;
+        const double dz = t.z - p.z;
+        return std::atan2(dx * rgt[0] + dz * rgt[1], std::max(1.0, dx * fx + dz * fz));
+      };
+      const double a_near = signed_angle_to(tgt_near);
+      const double a_far = eval_fh2_path_at_s(path, 38.0, tgt_far) ? signed_angle_to(tgt_far) : a_near;
+      steer = std::clamp(a_near * 3.8 + (a_far - a_near) * 1.4, -1.0, 1.0);
+      curv = std::max(std::fabs(a_near), std::fabs(a_far));
+    }
+  }
+  // Match retail FH2's Castelletto arrival pace (~90 MPH on straights, braking cleanly for the
+  // harbor apartment bend) until the player pulls RT to take manual control.
+  const double target_mps = std::clamp(44.0 / (1.0 + 1.85 * curv), 22.0, 44.0);
+  const double spd = v.velocity().x * fx + v.velocity().z * fz;
+  out_in = drive::Input{};
+  out_in.steer = steer;
+  if (spd < target_mps) {
+    out_in.throttle = std::clamp(0.65 + (target_mps - spd) * 0.10, 0.40, 1.0);
+  } else if (spd > target_mps + 1.0) {
+    out_in.brake = std::clamp((spd - target_mps - 1.0) * 0.14, 0.0, 0.85);
+  }
+  return true;
 }
 
 void Fh2SessionDirector::pre_step_field(GameSession& s, float /*dt_sec*/) {
@@ -490,8 +549,9 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool /*interactive_play
         if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
       }
     }
-    if (s.backend->update_streaming(p_now.x, p_now.z, 450.0) &&
+    if (!is_driving_input_blocked(s) && s.backend->update_streaming(p_now.x, p_now.z, 500.0) &&
         s.backend->visual_generation() != s.uploaded_world_gen) {
+      s.sys.renderer.wait_idle();
       s.uploaded_world_gen = s.backend->visual_generation();
       s.sys.ground = s.backend->collision().ground() ? s.backend->collision().ground() : &s.sys.fallback_ground;
       if (s.anim_world_loaded) {

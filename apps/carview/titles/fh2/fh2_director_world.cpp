@@ -497,20 +497,109 @@ void Fh2SessionDirector::toggle_map_waypoint_from_selection(GameSession& s) {
 
 void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   if (s.showroom_mode || s.sys.vehicles.empty()) return;
-  bool reloaded = false;
-  if (reload_world_or_hub(s, "Nice", 1u, reloaded) && reloaded) {
-    flow_last_pos_ = s.sys.vehicles[0]->position();
-    std::printf("[FH2] boot-flow: coastal spawn ready at Nice Promenade\n");
-    return;
+  const auto sp = shift::games::fh2::Fh2FlowController::coastal_arrival_spawn();
+  if (s.current_hub_name != "Castelletto") {
+    auto ow = std::make_unique<world::OpenWorldBackend>();
+    auto manifest = fh2_mod_.default_world_manifest();
+    manifest.default_spawn = {float(sp.x), float(sp.y), float(sp.z)};
+    manifest.default_heading_rad = float(sp.heading_rad);
+    std::string rerr;
+    if (ow->open_from_vfs(s.vfs, manifest, sp.x, sp.z, 600.0, &rerr)) {
+      s.sys.renderer.wait_idle();
+      world::AnimatedWorldSystem::clear_last_ground(nullptr);
+      s.backend = std::move(ow);
+      s.uploaded_world_gen = s.backend->visual_generation();
+      s.sys.ground = s.backend->collision().ground() ? s.backend->collision().ground() : &s.sys.fallback_ground;
+      if (s.anim_world_loaded) {
+        s.anim_world.invalidate_spectator_ground_cache();
+        s.anim_world.invalidate_grass_ground_cache();
+      }
+      if (s.smash_world_loaded) s.smash_world.clear_debris();
+      size_t ntris = 0, ntex = 0;
+      (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, ntris, ntex, rerr);
+      s.current_hub_name = "Castelletto";
+      s.track_label = s.default_world + " (Castelletto)";
+      std::printf("[FH2] boot-flow: coastal spawn loaded Castelletto waterfront (chunks=%zu tris=%zu)\n",
+                  s.sys.gpu_host.world_chunk_count(), ntris);
+    } else {
+      std::fprintf(stderr, "[FH2] boot-flow: Castelletto coastal reload warning: %s\n", rerr.c_str());
+    }
   }
-  const auto& sp = s.backend->manifest().default_spawn;
-  double gy = double(sp[1]);
-  (void)s.backend->collision().sample_height(double(sp[0]), double(sp[2]), gy);
-  s.sys.vehicles[0]->reset(drive::Vec3{double(sp[0]), gy + 0.18, double(sp[2])},
-                           double(s.backend->manifest().default_heading_rad));
+
+  double gy = sp.y;
+  if (double hit_y = sp.y; s.backend->collision().sample_height(sp.x, sp.z, hit_y)) {
+    // Guard against multi-deck coastal walls returning an under-road elevation below the road deck.
+    gy = (hit_y >= sp.y - 0.45) ? hit_y : sp.y;
+  }
+  s.sys.vehicles[0]->reset(drive::Vec3{sp.x, gy + 0.22, sp.z}, sp.heading_rad);
   s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
+  if (s.sys.vehicles[0]->position().y < sp.y - 0.40) {
+    s.sys.vehicles[0]->reset(drive::Vec3{sp.x, sp.y + 0.12, sp.z}, sp.heading_rad);
+  }
+  // Match retail FH2's rolling coastal arrival launch (~85 MPH) once live driving starts.
+  const bool live_arrival_drive =
+      !boot_flow_.enabled() || boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
+  if (live_arrival_drive) {
+    constexpr double kArrivalRollSpeedMps = 36.0;
+    s.sys.vehicles[0]->set_velocity(drive::Vec3{std::sin(sp.heading_rad) * kArrivalRollSpeedMps, 0.0,
+                                                std::cos(sp.heading_rad) * kArrivalRollSpeedMps},
+                                    drive::Vec3{0.0, 0.0, 0.0});
+    arrival_handoff_active_ = true;
+    arrival_handoff_elapsed_s_ = 0.0;
+  } else {
+    arrival_handoff_active_ = false;
+    arrival_handoff_elapsed_s_ = 0.0;
+  }
+  s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
+
+  // Iconic Giallo Midas yellow cover paint for the FH2 Huracan arrival drive.
+  if (!s.has_livery_base_paint && !s.sys.car_paints.empty()) {
+    constexpr std::array<float, 3> kGialloMidas{0.96f, 0.88f, 0.16f};
+    s.sys.car_paints[0] = kGialloMidas;
+    s.livery_base_paint = kGialloMidas;
+    s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, kGialloMidas);
+  }
+
+  // Match retail midday Mediterranean sun (13:00) on fresh arrival launch.
+  if (!s.cfg->hour_explicit) {
+    s.tod_clock.set_hour(13.0);
+    if (s.has_tod) {
+      s.tod_state = s.tod_system.evaluate(s.tod_clock);
+      calibrate_tod_state(s.tod_state);
+      s.sky_sample = s.sky_model->evaluate(float(s.tod_clock.hour()));
+      std::string sky_err;
+      (void)s.sys.gpu_host.upload_sky_dome(s.sky_sample, sky_err);
+      on_tod_hour_changed(13.0);
+    }
+    s.sys.renderer.reset_auto_exposure();
+  }
+
+  if (fh2_session_) {
+    auto nav_ground_cb = [b = s.backend.get()](double x, double z, double /*y_hint*/, double& out_y) -> bool {
+      return b->collision().sample_height(x, z, out_y);
+    };
+    if (auto* pop = fh2_session_->navigation().traffic_population()) pop->set_ground(nav_ground_cb);
+    if (auto* driv = fh2_session_->navigation().drivatars()) driv->set_ground(nav_ground_cb);
+    const auto& fest = shift::games::fh2::Fh2Catalog::kFestivalHubAnchor;
+    map_waypoint_active_ = true;
+    map_waypoint_pos_ = fest;
+    if (fh2_session_->navigation().ready()) {
+      (void)fh2_session_->navigation().set_gps_destination(fest[0], fest[2], traffic::GpsDestKind::kFestival,
+                                                           "Horizon Festival", sp.x, sp.z);
+    }
+  }
+  const drive::Vec3 p0 = s.sys.vehicles[0]->position();
+  // Retail FH2 keeps the Castelletto waterfront clear of oncoming traffic and speed-trap arches during arrival.
+  road_ai_ = Fh2RoadAiSystem{};
+  speed_traps_.clear();
+  board_debris_.clear();
+  sync_ocean_and_post_zone(s, /*log_startup=*/false);
+  skill_chain_.reset_chain();
+  s.skid_sys.clear();
   s.reset_rewind_all();
-  flow_last_pos_ = s.sys.vehicles[0]->position();
+  s.zone_blender.initialized = false;
+  s.have_uploaded_tod_lut = false;
+  flow_last_pos_ = p0;
 }
 
 const shift::games::fh2::Fh2BucketListDef* Fh2SessionDirector::find_nearby_bucket_list(double px, double pz) const {

@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "slice_id": "slice1_huracan_arrival",
+  "title": "Slice 1: Skip ToneVideo & Ferry Intro -> Huracan Coastal Arrival Drive",
+  "game": "fh2",
+  "seed": "fresh",
+  "skip_intro_movies": true,
+  "resolution": [1280, 720],
+  "duration_s": 35.5,
+  "audio_capture_s": 33.0,
+  "gates": {
+    "min_mean_ms_ssim": 0.46,
+    "max_mean_delta_e00": 18.0,
+    "max_lufs_delta_db": 6.0,
+    "min_audio_envelope_corr": 0.45,
+    "max_audio_octave_delta_db": 8.0,
+    "require_non_silent_audio": true,
+    "require_non_black_frames": true
+  },
+  "events": [
+    { "t_s": 4.2,  "action": "tap",     "buttons": ["A"],     "hold_s": 0.24, "note": "Press A on Title Screen -> Video Calibration" },
+    { "t_s": 7.5,  "action": "tap",     "buttons": ["A"],     "hold_s": 0.24, "note": "Press A (Save) on Video Calibration -> Controller Loading" },
+    { "t_s": 17.0, "action": "tap",     "buttons": ["START"], "hold_s": 0.24, "note": "1st START on ToneVideo -> reveal (>) Skip prompt" },
+    { "t_s": 18.0, "action": "tap",     "buttons": ["START"], "hold_s": 0.24, "note": "2nd START on ToneVideo -> skip into Castelletto Arrival Intro" },
+    { "t_s": 19.2, "action": "tap",     "buttons": ["A"],     "hold_s": 0.24, "note": "Confirm transition" },
+    { "t_s": 21.0, "action": "tap",     "buttons": ["START"], "hold_s": 0.24, "note": "1st START on Arrival Intro -> reveal (>) Skip prompt" },
+    { "t_s": 22.0, "action": "tap",     "buttons": ["START"], "hold_s": 0.24, "note": "2nd START on Arrival Intro -> launch Huracan Arrival Drive" },
+    { "t_s": 28.0, "action": "set",     "buttons": [],        "rt": 170,      "note": "Accelerate gently along Castelletto harbor promenade" },
+    { "t_s": 30.8, "action": "release", "buttons": [],                        "note": "Release throttle and coast" }
+  ],
+  "checkpoints": [
+    { "id": "cp01_tone_skip_prompt",  "t_s": 17.5, "label": "ToneVideo (>) Skip Prompt Visible",          "expect_non_black": true },
+    { "id": "cp02_arrival_intro_skip","t_s": 21.5, "label": "Castelletto Arrival Intro (>) Skip",         "expect_non_black": false },
+    { "id": "cp03_arrival_rolling",   "t_s": 24.5, "label": "Huracan Castelletto Coastal Rolling Arrival", "expect_non_black": true },
+    { "id": "cp04_arrival_hud",       "t_s": 28.2, "label": "Huracan Arrival Drive HUD + Launch",          "expect_non_black": true },
+    { "id": "cp05_arrival_coast",     "t_s": 32.5, "label": "Post-Throttle Coastal Drive & HUD",           "expect_non_black": true }
+  ]
+}

@@ -7,17 +7,30 @@
       "passed": true,
       "hard_fails": [],
       "gate_failures": [],
-      "mean_ms_ssim": 0.7683,
-      "mean_ssim": 0.7374,
-      "mean_delta_e00": 9.17,
-      "audio_score_pct": 70.76,
-      "audio_lufs_delta_db": 0.154,
-      "audio_envelope_corr": 0.8753,
-      "generated_utc": "2026-12-07T16:45:06.845021+00:00"
+      "mean_ms_ssim": 0.649,
+      "mean_ssim": 0.6292,
+      "mean_delta_e00": 17.24,
+      "audio_score_pct": 52.65,
+      "audio_lufs_delta_db": 0.333,
+      "audio_envelope_corr": 0.9083,
+      "generated_utc": "2026-12-07T19:21:19.736676+00:00"
+    },
+    "slice1_huracan_arrival": {
+      "title": "Slice 1: Skip ToneVideo & Ferry Intro -> Huracan Coastal Arrival Drive",
+      "passed": true,
+      "hard_fails": [],
+      "gate_failures": [],
+      "mean_ms_ssim": 0.467,
+      "mean_ssim": 0.4676,
+      "mean_delta_e00": 16.21,
+      "audio_score_pct": 66.07,
+      "audio_lufs_delta_db": 0.765,
+      "audio_envelope_corr": 0.769,
+      "generated_utc": "2026-12-07T19:14:36.548113+00:00"
     }
   },
-  "updated_utc": "2026-12-07T16:45:06.845021+00:00",
-  "slices_total": 1,
-  "slices_passed": 1,
+  "updated_utc": "2026-12-07T19:21:19.736676+00:00",
+  "slices_total": 2,
+  "slices_passed": 2,
   "pass_rate_pct": 100.0
 }

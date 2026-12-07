@@ -106,6 +106,7 @@ class SceneHost {
   bool set_car_livery_rgba(size_t asset_index, std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
                            std::string& error);
   void clear_car_livery(size_t asset_index);
+  void set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb);
   bool has_car_livery(size_t asset_index) const {
     return asset_index < cars_.size() && cars_[asset_index].has_custom_livery;
   }
@@ -140,6 +141,8 @@ class SceneHost {
     std::vector<uint8_t> custom_livery_rgba;
     uint32_t custom_livery_w = 0;
     uint32_t custom_livery_h = 0;
+    bool has_body_paint_override = false;
+    std::array<float, 3> body_paint_rgb{0.92f, 0.80f, 0.10f};
   };
 
   bool register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,

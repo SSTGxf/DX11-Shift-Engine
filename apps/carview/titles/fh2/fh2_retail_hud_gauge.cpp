@@ -489,7 +489,7 @@ void draw_fh2_skill_chain(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
   const float bar_w = 210.0f * sc_val;
   const float bar_h = 4.5f * sc_val;
   const float bar_x0 = top.x(640.0f) - 0.5f * bar_w;
-  const float bar_y0 = top.y(144.0f);
+  const float bar_y0 = top.y(200.0f);
   const float t01 = std::clamp(in.skill_timer_01, 0.0f, 1.0f);
   if (t01 > 0.005f) {
     l.rect(bar_x0 - 1.0f * sc_val, bar_y0 - 1.0f * sc_val, bar_x0 + bar_w + 1.0f * sc_val,

@@ -220,8 +220,9 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
     return;
   }
   if (role == cars::bake::Role::kTyre) {
-    if (t == "sidewall") s.slots[1] = "tyre:sidewall";
-    if (t == "tread") s.slots[1] = "tyre:tread";
+    // Retail FH2/FM3/FM4 tread*_clr.xds and sidewall*_clr.xds pack bright luminance/AO masks intended
+    // for shader rubber tinting; leaving slot[1] unset lets showroom_frag use dark vulcanized rubber
+    // albedo while slot[3] still binds tyre:tread_nrm / tyre:sidewall_nrm for 3D tread relief.
     return;
   }
   s.slots[0] = "@atlas";

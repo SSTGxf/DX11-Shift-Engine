@@ -63,15 +63,22 @@ void test_fresh_profile_full_ftue_flow() {
   EXPECT(flow.stage() == Fh2FlowStage::kToneVideo);
   EXPECT(act.request_fmv_vpath.find("ToneVideo.wmv") != std::string::npos);
 
-  // Bare A does not skip ToneVideo (retail FH2 uses START to skip)
+  // Bare A does not skip ToneVideo; 1st START arms "(>) Skip", 2nd START skips.
   act = flow.update(0.2, skip_in, /*fmv_finished=*/false, true, 0.0);
   EXPECT(!act.stage_changed);
   EXPECT(flow.stage() == Fh2FlowStage::kToneVideo);
+  EXPECT(!flow.tone_skip_prompt_visible());
 
-  // M1: ToneVideo finishes -> HuracanArrivalDrive (LAM_Huracan_15, coastal spawn)
-  act = flow.update(0.2, Fh2FlowInput{}, /*fmv_finished=*/true, true, 0.0);
+  act = flow.update(0.2, start_in, /*fmv_finished=*/false, true, 0.0);
+  EXPECT(!act.stage_changed);
+  EXPECT(flow.stage() == Fh2FlowStage::kToneVideo);
+  EXPECT(flow.tone_skip_prompt_visible());
+
+  // M1: 2nd START skips ToneVideo -> HuracanArrivalDrive (LAM_Huracan_15, coastal spawn)
+  act = flow.update(0.5, start_in, /*fmv_finished=*/false, true, 0.0);
   EXPECT(act.stage_changed);
   EXPECT(flow.stage() == Fh2FlowStage::kHuracanArrivalDrive);
+  EXPECT(!flow.tone_skip_prompt_visible());
   EXPECT(act.request_car_swap == "LAM_Huracan_15");
   EXPECT(act.request_coastal_spawn);
   EXPECT(!flow.is_blocking_driving());

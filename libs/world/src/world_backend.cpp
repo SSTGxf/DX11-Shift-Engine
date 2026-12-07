@@ -659,31 +659,25 @@ uint32_t classify_material_flags(std::string_view effect_name, std::string_view 
   return flags;
 }
 
+bool has_any_substr(std::string_view s, std::initializer_list<const char*> toks) {
+  return std::any_of(toks.begin(), toks.end(), [s](const char* t) { return s.find(t) != std::string_view::npos; });
+}
 bool skipped_visual_object(std::string_view name, bool is_showroom) {
   const std::string lo = lower_ascii(name);
-  if (lo.find("occluder") != std::string::npos || lo.find("shadowproxy") != std::string::npos ||
-      lo.find("shadowcaster") != std::string::npos || lo.find("shdw_") != std::string::npos ||
-      lo.find("_cage") != std::string::npos || lo.find("underground") != std::string::npos ||
-      lo.find("terr_cube") != std::string::npos) {
+  if (has_any_substr(lo, {"occluder", "shadowproxy", "shadowcaster", "shadow_caster", "shadow_lod", "shdw_", "_cage",
+                          "underground", "terr_cube", "terrcube"}))
     return true;
-  }
-  if (!is_showroom) {
-    if (lo.find("shadowmountain") != std::string::npos || lo.find("shadowbox") != std::string::npos ||
-        lo.find("shadow_terrain") != std::string::npos || lo.find("terrainshadow") != std::string::npos ||
-        lo.find("uberlod") != std::string::npos || lo.find("middist") != std::string::npos ||
-        lo.find("foothills_grass") != std::string::npos || lo.find("collision") != std::string::npos ||
-        lo.find("skybeam") != std::string::npos || lo.find("lightbeam") != std::string::npos ||
-        lo.find("lightcone") != std::string::npos || lo.find("lightshaft") != std::string::npos ||
-        lo.find("searchlight") != std::string::npos || lo.find("godray") != std::string::npos ||
-        lo.find("beacon_beam") != std::string::npos || lo.find("sumo_marker") != std::string::npos ||
-        lo.find("light_pollution") != std::string::npos || lo.find("lightpollution") != std::string::npos ||
-        lo.find("marker_beam") != std::string::npos || lo.find("festival_beam") != std::string::npos ||
-        lo.find("beacon") != std::string::npos || lo.find("flare_cone") != std::string::npos ||
-        lo.find("volumetric") != std::string::npos) {
-      return true;
-    }
-  }
-  return false;
+  if (is_showroom) return false;
+  return has_any_substr(
+      lo, {"shadowmountain", "shadowbox",       "shadow_terrain", "terrainshadow", "uberlod",     "middist",
+           "cubemap",        "foothills_grass", "collision",      "skybeam",       "lightbeam",   "lightcone",
+           "lightshaft",     "searchlight",     "godray",         "beacon_beam",   "sumo_marker", "light_pollution",
+           "lightpollution", "marker_beam",     "festival_beam",  "beacon",        "flare_cone",  "volumetric"});
+}
+bool is_uberlod_terrain_proxy(std::string_view obj_name, std::string_view eff_name) {
+  if (eff_name != "H_BLND1_SPEC") return false;
+  const std::string o = lower_ascii(obj_name);
+  return o.find("middist") != std::string::npos || !has_any_substr(o, {"cliff", "rock", "canyon", "road", "wall"});
 }
 
 bool decode_xds_bytes_to_world_texture(std::span<const uint8_t> xds_bytes, fh1::WorldTexture& out, std::string* error) {
@@ -1043,7 +1037,10 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
     for (size_t si = 0; si < obj.submeshes.size(); ++si) {
       if (max_tris > 0 && total_tris >= max_tris) return;
       const auto& sub = obj.submeshes[si];
-      if (!is_showroom && lower_ascii(sub.material) == "crowdterr") continue;
+      const std::string sub_mlo = lower_ascii(sub.material);
+      if (!is_showroom && (sub_mlo == "crowdterr" || sub_mlo == "occluder" || sub_mlo == "underground" ||
+                           sub_mlo.find("uberlod") != std::string::npos))
+        continue;
       const auto tris = fh1::rmb_triangle_list(sub);
       if (tris.size() < 3) continue;
 
@@ -1060,7 +1057,8 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
           eff_name = clean_effect_name(pvs_table->shaders[eidx]);
         }
       }
-      if (eff_name == "UNDERGROUND") continue;
+      if (eff_name == "UNDERGROUND" || (!is_showroom && !placement && is_uberlod_terrain_proxy(obj.name, eff_name)))
+        continue;
 
       std::array<uint32_t, 8> slot_tokens{};
       std::array<uint32_t, 8> file_slot_tokens{};
@@ -2898,7 +2896,8 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
       bool has_pvsz_placements = false;
       if (parse_pvsz_zone_flexible(pvsz_bytes, z, has_pvsz_placements)) {
         for (uint16_t mid : z.primary_model_ids) push_world_model(mid);
-        for (uint16_t mid : z.secondary_model_ids) push_world_model(mid);
+        if (rz.ring >= 3u)
+          for (uint16_t mid : z.secondary_model_ids) push_world_model(mid);
 
         if (!pvs_table_.objects.empty()) {
           const bool have_pl = has_pvsz_placements && (z.placements.size() == z.raw_object_ids.size());

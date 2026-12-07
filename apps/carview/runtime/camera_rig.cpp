@@ -174,18 +174,18 @@ DriveCameraView MultiGameCameraRig::update_and_evaluate(const drive::Vehicle& ve
       const float view_yaw = look_back_ ? wrap_pi(smooth_yaw_ + kPi) : smooth_yaw_;
       const std::array<float, 3> dir{std::sin(view_yaw), 0.0f, std::cos(view_yaw)};
       const std::array<float, 3> lat_dir{dir[2], 0.0f, -dir[0]};
-      const float speed_pull = std::clamp(speed_kmh / 300.0f, 0.0f, 1.0f) * (far_mode ? 0.72f : 0.52f);
-      const float accel_pull = std::clamp(smooth_long_g_ * (far_mode ? 0.38f : 0.32f), -0.22f, 0.38f);
+      const float speed_pull = std::clamp(speed_kmh / 300.0f, 0.0f, 1.0f) * (far_mode ? 0.68f : 0.40f);
+      const float accel_pull = std::clamp(smooth_long_g_ * (far_mode ? 0.36f : 0.26f), -0.20f, 0.34f);
       const float back =
-          (far_mode ? (2.75f + 0.98f * dims.length) : (1.95f + 0.72f * dims.length)) + speed_pull + accel_pull;
-      const float height = far_mode ? (1.05f + 1.02f * dims.height) : (0.78f + 0.78f * dims.height);
+          (far_mode ? (2.65f + 0.94f * dims.length) : (1.58f + 0.66f * dims.length)) + speed_pull + accel_pull;
+      const float height = far_mode ? (1.02f + 0.98f * dims.height) : (0.88f + 0.86f * dims.height);
       const float sway = std::clamp(-smooth_lat_g_ * 0.14f, -0.35f, 0.35f);
       view.eye = {base[0] - dir[0] * back + lat_dir[0] * sway, base[1] + height,
                   base[2] - dir[2] * back + lat_dir[2] * sway};
       const float look_ahead = (far_mode ? 0.55f : 0.45f) * dims.length;
-      view.target = {base[0] + dir[0] * look_ahead, base[1] + (far_mode ? 0.58f : 0.55f) * dims.height,
+      view.target = {base[0] + dir[0] * look_ahead, base[1] + (far_mode ? 0.84f : 0.82f) * dims.height,
                      base[2] + dir[2] * look_ahead};
-      view.fovy_deg = (far_mode ? 54.0f : 52.0f) + smooth_speed_fov_;
+      view.fovy_deg = (far_mode ? 54.0f : 56.5f) + smooth_speed_fov_;
       break;
     }
     case DriveCameraMode::kHood: {

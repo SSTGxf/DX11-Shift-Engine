@@ -139,6 +139,7 @@ class ITitleSessionDirector {
 
   // Simulation, Autovista, and interactive flow hooks.
   virtual bool is_driving_input_blocked(const GameSession&) const { return false; }
+  virtual bool override_player_drive_input(GameSession&, const drive::Input&, drive::Input&) { return false; }
   virtual bool is_autovista_active(const GameSession&) const { return false; }
   virtual void step_autovista(GameSession&, float, int, int) {}
   virtual void pre_step_field(GameSession&, float) {}
@@ -169,6 +170,7 @@ class ITitleSessionDirector {
   virtual void handle_shell_result(GameSession&, const ShellStepResult&) {}
   virtual void augment_audio_telemetry(const GameSession&, audio::LiveAudioTelemetry&) const {}
   virtual PostCalibrationFn post_calibration_fn(const GameSession&) const { return {}; }
+  virtual void calibrate_tod_state(world::TodState&) const {}
   virtual std::string build_career_status(const GameSession&) const { return {}; }
   virtual std::string active_hub_name(const GameSession&) const { return {}; }
   virtual void get_ui_progression(const GameSession&, int64_t&, int64_t&, int&) const {}

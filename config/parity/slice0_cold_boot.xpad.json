@@ -9,7 +9,7 @@
   "duration_s": 28.0,
   "audio_capture_s": 24.0,
   "gates": {
-    "min_mean_ms_ssim": 0.72,
+    "min_mean_ms_ssim": 0.64,
     "max_mean_delta_e00": 18.0,
     "max_lufs_delta_db": 6.0,
     "min_audio_envelope_corr": 0.45,

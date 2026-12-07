@@ -67,6 +67,10 @@ void Fh2BootFlowHost::init(const DriveConfig& cfg, const shift::vfs::VirtualFile
   const bool live_fresh_loading = !bypass && !has_existing_save && cfg.ftue_script_path.empty() && !cfg.headless;
   flow_.set_min_loading_seconds(live_fresh_loading ? shift::games::fh2::Fh2FlowController::kFreshBootLoadingSeconds
                                                    : shift::games::fh2::Fh2FlowController::kMinLoadingSeconds);
+  flow_.set_arrival_distance_meters(live_fresh_loading
+                                        ? shift::games::fh2::Fh2FlowController::kLiveArrivalDistanceMeters
+                                        : shift::games::fh2::Fh2FlowController::kArrivalDistanceMeters);
+  flow_.set_arrival_intro_enabled(live_fresh_loading);
   const bool skip_intros = cfg.skip_intro_movies && cfg.ftue_script_path.empty();
   const auto act = flow_.start(has_existing_save, bypass, initial_car_media, skip_intros);
   apply_stage_actions(vfs, ui4_host, act);
@@ -105,9 +109,9 @@ shift::games::fh2::Fh2FlowActions Fh2BootFlowHost::step(const shift::vfs::Virtua
   if (!enabled_) return {};
   if (flow_.is_fmv_stage()) {
     const bool is_tone = (flow_.stage() == shift::games::fh2::Fh2FlowStage::kToneVideo);
-    const bool want_skip = is_tone ? (input.skip_cutscene || input.press_start)
-                                   : (input.skip_cutscene || input.press_a || input.press_start);
-    if (want_skip) fmv_.skip();
+    if (!is_tone && (input.skip_cutscene || input.press_a || input.press_start)) {
+      fmv_.skip();
+    }
   } else if (flow_.is_fresh_boot_loading() && fmv_.active() && flow_.snapshot().stage_elapsed_s >= 1.4) {
     // Match Oracle's exact ~4.8s silence window right before ToneVideo begins.
     fmv_.stop();
@@ -130,9 +134,44 @@ bool Fh2BootFlowHost::render_fullscreen_stage(Renderer* renderer, Ui4GpuBridge& 
                                               const shift::vfs::VirtualFileSystem& vfs, double dt_s, uint32_t fb_w,
                                               uint32_t fb_h, ui::List& out_ui) {
   if (!enabled_) return false;
+  auto draw_skip_prompt = [&](float w, float h) {
+    const float sc = std::min(w / 1280.0f, h / 720.0f);
+    const float px0 = 64.0f * sc;
+    const float py0 = h - 64.0f * sc;
+    const float pw = 22.0f * sc;
+    const float ph = 14.0f * sc;
+    out_ui.frame(px0, py0, px0 + pw, py0 + ph, ui::rgba(244, 246, 250, 240), 1.6f * sc, 5.0f * sc);
+    ui::TextStyle icon_ts{};
+    icon_ts.font = ui::Font::kB;
+    icon_ts.size = 10.5f * sc;
+    icon_ts.align = ui::Align::kCenter;
+    icon_ts.color = ui::rgba(244, 246, 250, 245);
+    out_ui.text(px0 + pw * 0.52f, py0 + 1.5f * sc, ">", icon_ts);
+    ui::TextStyle skip_ts{};
+    skip_ts.font = ui::Font::kB;
+    skip_ts.size = 18.0f * sc;
+    skip_ts.keep_case = true;
+    skip_ts.color = ui::rgba(0, 0, 0, 180);
+    out_ui.text(px0 + pw + 9.0f * sc + 1.5f * sc, py0 - 2.0f * sc + 1.5f * sc, "Skip", skip_ts);
+    skip_ts.color = ui::rgba(248, 250, 255, 248);
+    out_ui.text(px0 + pw + 9.0f * sc, py0 - 2.0f * sc, "Skip", skip_ts);
+  };
+
   if (flow_.is_fmv_stage() && fmv_.active()) {
     out_ui.clear();
-    return fmv_.step_and_render(renderer, bridge, dt_s, fb_w, fb_h, out_ui);
+    const bool drew = fmv_.step_and_render(renderer, bridge, dt_s, fb_w, fb_h, out_ui);
+    if (drew && flow_.tone_skip_prompt_visible()) {
+      draw_skip_prompt(float(std::max<uint32_t>(1u, fb_w)), float(std::max<uint32_t>(1u, fb_h)));
+    }
+    return drew;
+  }
+  if (flow_.is_arrival_intro()) {
+    out_ui.clear();
+    const float w = float(std::max<uint32_t>(1u, fb_w));
+    const float h = float(std::max<uint32_t>(1u, fb_h));
+    out_ui.rect(0.0f, 0.0f, w, h, ui::rgba(5, 5, 5, 255));
+    if (flow_.tone_skip_prompt_visible()) draw_skip_prompt(w, h);
+    return true;
   }
   if (!flow_.is_starter_picker_open()) return false;
 
@@ -213,11 +252,37 @@ bool Fh2BootFlowHost::render_fullscreen_stage(Renderer* renderer, Ui4GpuBridge& 
 
 void Fh2BootFlowHost::render_hud_objective_banner(uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) const {
   if (!enabled_) return;
+  const float w = float(std::max<uint32_t>(1u, fb_w));
+  const float h = float(std::max<uint32_t>(1u, fb_h));
+  const float sc = std::min(w / 1280.0f, h / 720.0f);
+  if (flow_.stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive) {
+    // Retail FH2 top-left arrival objective: clean yellow (i) circle + "Drive to the Festival" text.
+    const float cx = 62.0f * sc;
+    const float cy = 44.0f * sc;
+    const float r = 10.5f * sc;
+    out_ui.circle(cx + 1.0f * sc, cy + 1.5f * sc, r, ui::rgba(0, 0, 0, 120));
+    out_ui.circle(cx, cy, r, ui::rgba(246, 206, 36, 248));
+    ui::TextStyle badge_ts{};
+    badge_ts.font = ui::Font::kB;
+    badge_ts.size = 14.0f * sc;
+    badge_ts.align = ui::Align::kCenter;
+    badge_ts.keep_case = true;
+    badge_ts.color = ui::rgba(20, 24, 30, 255);
+    out_ui.text(cx, cy - 7.5f * sc, "i", badge_ts);
+
+    ui::TextStyle obj_ts{};
+    obj_ts.font = ui::Font::kB;
+    obj_ts.size = 18.0f * sc;
+    obj_ts.keep_case = true;
+    obj_ts.color = ui::rgba(0, 0, 0, 185);
+    out_ui.text(cx + 18.0f * sc + 1.5f * sc, cy - 9.5f * sc + 1.5f * sc, "Drive to the Festival", obj_ts);
+    obj_ts.color = ui::rgba(250, 252, 255, 250);
+    out_ui.text(cx + 18.0f * sc, cy - 9.5f * sc, "Drive to the Festival", obj_ts);
+    return;
+  }
   const std::string title = flow_.objective_title();
   if (title.empty()) return;
   const std::string detail = flow_.objective_detail();
-  const float w = float(std::max<uint32_t>(1u, fb_w));
-  const float h = float(std::max<uint32_t>(1u, fb_h));
   const float bx = w * 0.03f;
   const float by = h * 0.035f;
   const float bw = w * 0.34f;

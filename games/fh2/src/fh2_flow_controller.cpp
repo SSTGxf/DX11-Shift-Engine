@@ -31,6 +31,21 @@ const char* ui_screen_name_for(Fh2FlowUiScreen s) {
   return "hud";
 }
 
+bool advance_two_press_skip(double dt_s, bool press_start, bool& armed, double& timer_s, double window_s) {
+  if (armed) {
+    timer_s -= std::max(0.0, dt_s);
+    if (timer_s <= 0.0) {
+      armed = false;
+      timer_s = 0.0;
+    }
+  }
+  if (!press_start) return false;
+  if (armed) return true;
+  armed = true;
+  timer_s = window_s;
+  return false;
+}
+
 }  // namespace
 
 const char* to_string(Fh2FlowStage stage) {
@@ -43,6 +58,8 @@ const char* to_string(Fh2FlowStage stage) {
       return "VideoCalibration";
     case Fh2FlowStage::kToneVideo:
       return "ToneVideo";
+    case Fh2FlowStage::kArrivalIntro:
+      return "ArrivalIntro";
     case Fh2FlowStage::kLoading:
       return "Loading";
     case Fh2FlowStage::kHuracanArrivalDrive:
@@ -77,6 +94,10 @@ bool parse_fh2_flow_stage(std::string_view name, Fh2FlowStage& out) {
   }
   if (lo == "tonevideo" || lo == "tone_video") {
     out = Fh2FlowStage::kToneVideo;
+    return true;
+  }
+  if (lo == "arrivalintro" || lo == "arrival_intro") {
+    out = Fh2FlowStage::kArrivalIntro;
     return true;
   }
   if (lo == "loading") {
@@ -132,14 +153,16 @@ bool Fh2FlowController::is_fmv_stage() const {
 bool Fh2FlowController::is_blocking_driving() const {
   return stage_ == Fh2FlowStage::kBootSplash || stage_ == Fh2FlowStage::kTitleScreen ||
          stage_ == Fh2FlowStage::kVideoCalibration || stage_ == Fh2FlowStage::kToneVideo ||
-         stage_ == Fh2FlowStage::kLoading || stage_ == Fh2FlowStage::kFestivalArrive ||
-         stage_ == Fh2FlowStage::kStarterCarPicker;
+         stage_ == Fh2FlowStage::kArrivalIntro || stage_ == Fh2FlowStage::kLoading ||
+         stage_ == Fh2FlowStage::kFestivalArrive || stage_ == Fh2FlowStage::kStarterCarPicker;
 }
 
 Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
   stage_ = next;
   stage_elapsed_s_ = 0.0;
   stage_driven_m_ = 0.0;
+  tone_skip_armed_ = false;
+  tone_skip_arm_timer_s_ = 0.0;
 
   Fh2FlowActions act{};
   act.stage_changed = true;
@@ -159,6 +182,12 @@ Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
       break;
     case Fh2FlowStage::kToneVideo:
       act.request_fmv_vpath = Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage::kToneVideo);
+      break;
+    case Fh2FlowStage::kArrivalIntro:
+      // Preload cover car and Castelletto waterfront behind the brief arrival intro fade.
+      active_car_media_ = opening_.cover_car_media();
+      act.request_car_swap = active_car_media_;
+      act.request_coastal_spawn = true;
       break;
     case Fh2FlowStage::kLoading:
       break;
@@ -220,8 +249,6 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
   stage_driven_m_ = std::max(0.0, stage_driven_m);
   const bool confirm = input.press_a || input.press_start;
   const bool skip = input.skip_cutscene || confirm;
-  // Retail FH2 shows "(►) Skip" on ToneVideo: START or ESC skips, bare A does not.
-  const bool skip_tone_video = input.skip_cutscene || input.press_start;
 
   switch (stage_) {
     case Fh2FlowStage::kBootSplash:
@@ -250,14 +277,29 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
       }
       break;
 
-    case Fh2FlowStage::kToneVideo:
-      if (fmv_finished || skip_tone_video) {
-        return enter_stage(fresh_profile_ ? Fh2FlowStage::kHuracanArrivalDrive : Fh2FlowStage::kFreeroamCareer);
+    case Fh2FlowStage::kToneVideo: {
+      const bool skip_done = fmv_finished || input.skip_cutscene ||
+                             advance_two_press_skip(dt_s, input.press_start, tone_skip_armed_, tone_skip_arm_timer_s_,
+                                                    kToneSkipArmWindowSeconds);
+      if (skip_done) {
+        const Fh2FlowStage next =
+            fresh_profile_ ? (enable_arrival_intro_ ? Fh2FlowStage::kArrivalIntro : Fh2FlowStage::kHuracanArrivalDrive)
+                           : Fh2FlowStage::kFreeroamCareer;
+        return enter_stage(next);
       }
       break;
+    }
+
+    case Fh2FlowStage::kArrivalIntro: {
+      const bool skip_done = input.skip_cutscene || stage_elapsed_s_ >= 1.7 ||
+                             advance_two_press_skip(dt_s, input.press_start, tone_skip_armed_, tone_skip_arm_timer_s_,
+                                                    kToneSkipArmWindowSeconds);
+      if (skip_done) return enter_stage(Fh2FlowStage::kHuracanArrivalDrive);
+      break;
+    }
 
     case Fh2FlowStage::kHuracanArrivalDrive:
-      if (stage_driven_m_ >= kArrivalDistanceMeters) {
+      if (stage_driven_m_ >= arrival_distance_m_) {
         return enter_stage(Fh2FlowStage::kFestivalArrive);
       }
       break;
@@ -354,8 +396,8 @@ std::string Fh2FlowController::objective_detail() const {
   char buf[160];
   switch (stage_) {
     case Fh2FlowStage::kHuracanArrivalDrive: {
-      const double rem = std::max(0.0, kArrivalDistanceMeters - stage_driven_m_);
-      std::snprintf(buf, sizeof(buf), "Drive the Huracan to Nice Festival (%.0fm remaining)", rem);
+      const double rem = std::max(0.0, arrival_distance_m_ - stage_driven_m_);
+      std::snprintf(buf, sizeof(buf), "Drive the Huracan to the Horizon Festival (%.0fm remaining)", rem);
       return buf;
     }
     case Fh2FlowStage::kRoadTripConvoy: {
@@ -381,7 +423,7 @@ Fh2FlowSnapshot Fh2FlowController::snapshot() const {
   s.stage_elapsed_s = stage_elapsed_s_;
   s.loading_progress_01 =
       (stage_ == Fh2FlowStage::kLoading) ? std::clamp(float(stage_elapsed_s_ / kMinLoadingSeconds), 0.0f, 1.0f) : 1.0f;
-  s.arrival_progress_01 = std::clamp(float(stage_driven_m_ / kArrivalDistanceMeters), 0.0f, 1.0f);
+  s.arrival_progress_01 = std::clamp(float(stage_driven_m_ / std::max(1.0, arrival_distance_m_)), 0.0f, 1.0f);
   s.road_trip_progress_01 = std::clamp(float(stage_driven_m_ / kRoadTripDistanceMeters), 0.0f, 1.0f);
   s.selected_starter_index = selected_starter_index_;
   if (!opening_.starter_options().empty() && selected_starter_index_ >= 0 &&

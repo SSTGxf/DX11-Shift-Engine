@@ -185,7 +185,9 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
   for (size_t i = 0; i < total_cars; ++i) {
     drive::Input in{};
     if (i == 0 && interactive_player) {
-      in = player_in;
+      if (!title->override_player_drive_input(*this, player_in, in)) {
+        in = player_in;
+      }
       sys.last_assist_tel = apply_driving_assists(sys.assists_cfg, *sys.vehicles[0], sys.racing_line, in);
     } else if (i < sys.brains.size() && sys.brains[i]) {
       in = sys.brains[i]->compute_input(i, *sys.vehicles[i], const_ptrs, &sys.consumables[i], &sys.pit_ctrls[i],

@@ -24,6 +24,7 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
   if (!sim_paused && s.has_tod && s.tod_clock.speed_scale > 0.0 && dt > 0.0) {
     s.tod_clock.advance(dt, s.tod_state.time_speed);
     s.tod_state = s.tod_system.evaluate(s.tod_clock);
+    s.title->calibrate_tod_state(s.tod_state);
     s.sky_sample = s.sky_model->evaluate(float(s.tod_clock.hour()));
     s.title->on_tod_hour_changed(s.tod_clock.hour());
   }

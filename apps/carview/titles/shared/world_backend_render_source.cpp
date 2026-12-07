@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -44,6 +45,17 @@ cars::bake::Texture convert_world_texture_to_bake(const ft360::WorldTexture& wte
   return bt;
 }
 
+uint32_t stable_world_texture_record(const SlotKey& key) {
+  static std::mutex mu;
+  static std::unordered_map<SlotKey, uint32_t, SlotKeyHash> global_records;
+  static uint32_t next_rec = 1u;
+  std::lock_guard<std::mutex> lock(mu);
+  if (auto it = global_records.find(key); it != global_records.end()) return it->second;
+  const uint32_t rec = next_rec++;
+  global_records.emplace(key, rec);
+  return rec;
+}
+
 class WorldTextureCollector {
  public:
   WorldTextureCollector(const world::IWorldBackend& backend, WorldTriangles& out, size_t& out_used)
@@ -51,7 +63,7 @@ class WorldTextureCollector {
 
   uint32_t resolve(uint32_t id, const std::string& hint, bool srgb, bool is_cutout_hint) {
     if (id == 0u && hint.empty()) return kNoWorldTexture;
-    const SlotKey key{id, hint, srgb};
+    const SlotKey key{id, shift::core::lower_ascii(hint), srgb};
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
 
     if (out_.textures.size() >= kMultiGameMaxWorldTextures) {
@@ -66,12 +78,12 @@ class WorldTextureCollector {
       return kNoWorldTexture;
     }
 
-    const uint32_t rec = next_record_++;
+    const uint32_t rec = stable_world_texture_record(key);
     auto td = std::make_shared<WorldTextureData>();
     td->record = rec;
     td->srgb = srgb;
     td->cutout_alpha = is_cutout_hint ? int8_t(1) : int8_t(-1);
-    const std::string tname = !hint.empty() ? shift::core::lower_ascii(hint) : ("wtex_" + std::to_string(id));
+    const std::string tname = !key.hint.empty() ? key.hint : ("wtex_" + std::to_string(id));
     td->texture = convert_world_texture_to_bake(wtex, tname, srgb);
     out_.textures.push_back(std::move(td));
     ++out_used_;
@@ -84,7 +96,6 @@ class WorldTextureCollector {
   const world::IWorldBackend& backend_;
   WorldTriangles& out_;
   size_t& out_used_;
-  uint32_t next_record_ = 1u;
   std::unordered_map<SlotKey, uint32_t, SlotKeyHash> cache_;
 };
 

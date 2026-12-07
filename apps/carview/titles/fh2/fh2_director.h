@@ -91,6 +91,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool pause_sim_on_map_overlay() const override { return true; }
 
   bool is_driving_input_blocked(const GameSession& s) const override;
+  bool override_player_drive_input(GameSession& s, const drive::Input& raw_in, drive::Input& out_in) override;
   void pre_step_field(GameSession& s, float dt_sec) override;
   void step_extra_vehicles(GameSession& s, float dt_sec) override;
   void post_step_field(GameSession& s, bool interactive_player, const drive::Input& player_in, float dt_sec,
@@ -117,6 +118,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void handle_shell_result(GameSession& s, const ShellStepResult& sres) override;
   void augment_audio_telemetry(const GameSession& s, audio::LiveAudioTelemetry& tel) const override;
   PostCalibrationFn post_calibration_fn(const GameSession& s) const override;
+  void calibrate_tod_state(world::TodState& tod_state) const override;
   std::string build_career_status(const GameSession& s) const override;
   std::string active_hub_name(const GameSession& s) const override;
   void get_ui_progression(const GameSession& s, int64_t& credits, int64_t& xp, int& level) const override;
@@ -211,6 +213,8 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   double flow_stage_driven_m_ = 0.0;
   drive::Vec3 flow_last_pos_{};
   bool boot_flow_registered_ = false;
+  bool arrival_handoff_active_ = false;
+  double arrival_handoff_elapsed_s_ = 0.0;
 
   shift::games::fh2::Fh2ShowcaseDirector showcase_dir_;
   std::set<int> completed_showcases_;

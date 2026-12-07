@@ -226,6 +226,15 @@ bool SceneHost::ensure_primary_car_active(size_t asset_index) {
     return false;
   }
   primary_asset_idx_ = asset_index;
+  if (slot.has_body_paint_override && !slot.has_custom_livery) {
+    auto to_u8 = [](float c) -> uint32_t { return uint32_t(std::clamp(int(std::lround(c * 255.0f)), 0, 255)); };
+    cars::CarPaintSpec spec{};
+    spec.body.active = true;
+    spec.body.rgb =
+        (to_u8(slot.body_paint_rgb[0]) << 16u) | (to_u8(slot.body_paint_rgb[1]) << 8u) | to_u8(slot.body_paint_rgb[2]);
+    spec.body.finish = cars::PaintFinish::kMetallic;
+    primary_->set_paint_spec(spec);
+  }
   if (slot.has_custom_livery && !slot.custom_livery_rgba.empty()) {
     std::string lerr;
     (void)primary_->set_custom_livery(slot.custom_livery_rgba.data(), slot.custom_livery_w, slot.custom_livery_h, lerr);
@@ -515,6 +524,20 @@ void SceneHost::clear_car_livery(size_t asset_index) {
   slot.custom_livery_w = slot.custom_livery_h = 0;
   if (primary_ && primary_asset_idx_ == asset_index) primary_->clear_custom_livery();
   if (slot.guest) slot.guest->clear_custom_livery();
+}
+
+void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb) {
+  if (asset_index >= cars_.size()) return;
+  auto& slot = cars_[asset_index];
+  slot.has_body_paint_override = true;
+  slot.body_paint_rgb = rgb;
+  if (!primary_ || primary_asset_idx_ != asset_index || slot.has_custom_livery) return;
+  auto to_u8 = [](float c) -> uint32_t { return uint32_t(std::clamp(int(std::lround(c * 255.0f)), 0, 255)); };
+  cars::CarPaintSpec spec{};
+  spec.body.active = true;
+  spec.body.rgb = (to_u8(rgb[0]) << 16u) | (to_u8(rgb[1]) << 8u) | to_u8(rgb[2]);
+  spec.body.finish = cars::PaintFinish::kMetallic;
+  primary_->set_paint_spec(spec);
 }
 
 void SceneHost::shutdown() {

@@ -29,6 +29,7 @@ enum class Fh2FlowStage : uint8_t {
   kTitleScreen,
   kVideoCalibration,
   kToneVideo,
+  kArrivalIntro,
   kLoading,
   kHuracanArrivalDrive,
   kFestivalArrive,
@@ -41,12 +42,12 @@ enum class Fh2FlowStage : uint8_t {
 const char* to_string(Fh2FlowStage stage);
 bool parse_fh2_flow_stage(std::string_view name, Fh2FlowStage& out);
 
-// Retail Cote d'Azur coastal highway arrival spawn heading toward Nice Festival.
+// Retail Cote d'Azur / Castelletto waterfront coastal arrival spawn heading toward the Horizon Festival.
 struct Fh2CoastalSpawn {
-  double x = -1940.0;
-  double y = 12.0;
-  double z = 1480.0;
-  double heading_rad = 0.62;
+  double x = 9425.0;
+  double y = 4.10;
+  double z = -7872.0;
+  double heading_rad = -1.27;
 };
 
 struct Fh2FlowInput {
@@ -113,7 +114,9 @@ class Fh2FlowController {
   static constexpr double kMinLoadingSeconds = 1.2;
   static constexpr double kFreshBootLoadingSeconds = 5.3;
   static constexpr double kArrivalDistanceMeters = 280.0;
+  static constexpr double kLiveArrivalDistanceMeters = 9000.0;
   static constexpr double kRoadTripDistanceMeters = 350.0;
+  static constexpr double kToneSkipArmWindowSeconds = 4.5;
 
   Fh2FlowController();
 
@@ -125,9 +128,17 @@ class Fh2FlowController {
                        std::string_view initial_car_media = "LAM_Huracan_15", bool skip_intro_movies = false);
 
   void set_min_loading_seconds(double seconds) { min_loading_s_ = seconds > 0.0 ? seconds : kMinLoadingSeconds; }
+  void set_arrival_distance_meters(double meters) {
+    arrival_distance_m_ = meters > 0.0 ? meters : kArrivalDistanceMeters;
+  }
+  void set_arrival_intro_enabled(bool enabled) { enable_arrival_intro_ = enabled; }
   bool is_fresh_boot_loading() const {
     return stage_ == Fh2FlowStage::kLoading && fresh_profile_ && !tone_video_played_;
   }
+  bool tone_skip_prompt_visible() const {
+    return (stage_ == Fh2FlowStage::kToneVideo || stage_ == Fh2FlowStage::kArrivalIntro) && tone_skip_armed_;
+  }
+  bool is_arrival_intro() const { return stage_ == Fh2FlowStage::kArrivalIntro; }
 
   // Jumps directly to a specific milestone stage (for sharded FTUE scripts).
   Fh2FlowActions jump_to_stage(Fh2FlowStage stage);
@@ -165,6 +176,10 @@ class Fh2FlowController {
   bool fresh_profile_ = true;
   bool tone_video_played_ = false;
   double min_loading_s_ = kMinLoadingSeconds;
+  double arrival_distance_m_ = kArrivalDistanceMeters;
+  bool enable_arrival_intro_ = false;
+  bool tone_skip_armed_ = false;
+  double tone_skip_arm_timer_s_ = 0.0;
   double stage_elapsed_s_ = 0.0;
   double stage_driven_m_ = 0.0;
   int selected_starter_index_ = 2;  // 0=Camaro, 1=Z4, 2=Supra

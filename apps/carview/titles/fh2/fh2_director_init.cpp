@@ -95,6 +95,10 @@ bool Fh2SessionDirector::open_world_backend(GameSession& s, int& out_exit_code) 
   auto ow = std::make_unique<world::OpenWorldBackend>();
   auto manifest = s.showroom_mode ? fh2_mod_.showroom_manifest(s.showroom_room) : fh2_mod_.default_world_manifest();
   double fx = 0.0, fz = 0.0;
+  double stream_radius = s.showroom_mode ? 200.0 : 500.0;
+  const bool fresh_boot_coastal = !s.showroom_mode && !s.cfg->have_spawn && s.cfg->hub_name.empty() &&
+                                  !s.cfg->headless && !s.cfg->no_title && s.cfg->ftue_script_path.empty() &&
+                                  s.mode_lo.empty();
   if (!s.showroom_mode) {
     if (s.cfg->have_spawn) {
       fx = s.cfg->spawn[0];
@@ -110,10 +114,18 @@ bool Fh2SessionDirector::open_world_backend(GameSession& s, int& out_exit_code) 
         manifest.default_spawn = hpos;
         manifest.default_heading_rad = hhead;
       }
+    } else if (fresh_boot_coastal) {
+      const auto sp = shift::games::fh2::Fh2FlowController::coastal_arrival_spawn();
+      fx = sp.x;
+      fz = sp.z;
+      stream_radius = 500.0;
+      manifest.default_spawn = {float(sp.x), float(sp.y), float(sp.z)};
+      manifest.default_heading_rad = float(sp.heading_rad);
+      s.current_hub_name = "Castelletto";
     }
   }
   std::string err;
-  if (!ow->open_from_vfs(s.vfs, manifest, fx, fz, s.showroom_mode ? 200.0 : 500.0, &err)) {
+  if (!ow->open_from_vfs(s.vfs, manifest, fx, fz, stream_radius, &err)) {
     std::fprintf(stderr, "carview(fh2): world '%s' load failed: %s\n", manifest.world_name.c_str(), err.c_str());
     out_exit_code = 1;
     return false;
@@ -137,7 +149,9 @@ std::string Fh2SessionDirector::default_showroom_cam_seq(const GameSession& /*s*
 }
 
 std::string Fh2SessionDirector::override_initial_car_media(const GameSession& s, std::string_view mode_lo) const {
-  if (mode_lo == "intro") {
+  const bool fresh_boot_arrival = !s.showroom_mode && !s.cfg->headless && !s.cfg->no_title &&
+                                  s.cfg->ftue_script_path.empty() && s.cfg->car.empty() && mode_lo.empty();
+  if (mode_lo == "intro" || fresh_boot_arrival) {
     for (const char* cover_cand : {"LAM_Huracan_15", "LAM_Huracan_14"}) {
       if (s.vfs.exists("media/cars/" + lower_ascii(cover_cand) + ".zip")) return cover_cand;
     }

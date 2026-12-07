@@ -145,6 +145,10 @@ PostCalibrationFn Fh2SessionDirector::post_calibration_fn(const GameSession& /*s
   return apply_fh2_retail_render_calibration;
 }
 
+void Fh2SessionDirector::calibrate_tod_state(world::TodState& tod_state) const {
+  apply_fh2_retail_tod_lighting(tod_state);
+}
+
 std::string Fh2SessionDirector::build_career_status(const GameSession& s) const {
   if (!fh2_session_) return {};
   const auto hs = fh2_session_->hud_summary();
@@ -337,6 +341,10 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
                                 active_event_mode, s.mode_lo, map_waypoint_active_, map_waypoint_pos_, suppress_ribbon,
                                 float(s.vfx_time), frame_checkpoints, gps_ribbon_tris, alpha_sprites, add_sprites,
                                 h2h_arch_ptr);
+  if (boot_flow_.enabled() &&
+      boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive) {
+    frame_checkpoints.clear();
+  }
 }
 
 void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverlay& ov) const {
@@ -380,7 +388,11 @@ void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverl
     ov.board_toast_title = board_toast_title_;
     ov.board_toast_detail = board_toast_detail_;
   }
-  if (skill_chain_.base_score > 0) {
+  const bool suppress_arrival_skill =
+      boot_flow_.enabled() &&
+      boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive &&
+      boot_flow_.controller().snapshot().stage_elapsed_s < 12.0;
+  if (skill_chain_.base_score > 0 && !suppress_arrival_skill) {
     const bool song_active = fh2_session_ ? fh2_session_->hud_summary().skill_song_active : false;
     ov.show_skill_chain = true;
     ov.skill_chain_label = skill_chain_.last_skill_label;
@@ -516,6 +528,10 @@ void Fh2SessionDirector::populate_mode_event_banner(const GameSession& s, HudMod
 }
 
 void Fh2SessionDirector::populate_mode_freeroam_banner(const GameSession& s, HudModeOverlay& ov) const {
+  if (boot_flow_.enabled() &&
+      boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive) {
+    return;
+  }
   if (intro_active_) {
     ov.show_banner = true;
     ov.banner_title = "HORIZON FESTIVAL ARRIVAL  //  LAMBORGHINI HURACAN LP 610-4  //  FOLLOW GPS TO NICE FESTIVAL";
@@ -614,7 +630,36 @@ TitleHudHooks Fh2SessionDirector::make_title_hud_hooks(GameSession& s, double an
 void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double /*anim_time_s*/, uint32_t fb_w, uint32_t fb_h,
                                                   ui::List& out_ui) {
   if (s.sys.ui4_host.active_screen() == MultiGameUiScreen::kHud) {
+    const bool in_arrival = boot_flow_.enabled() &&
+                            boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
+    const double arrival_el = in_arrival ? boot_flow_.controller().snapshot().stage_elapsed_s : 99.0;
+    if (in_arrival && arrival_el < 2.25) {
+      // Retail FH2 fades smoothly from black onto the Castelletto crosswalk Huracan (~luma 15 at t=21.5s).
+      const float fade_t = std::clamp(float((arrival_el - 1.20) / 1.05), 0.0f, 1.0f);
+      const float alpha01 = 0.87f * (1.0f - fade_t * fade_t);
+      const uint8_t a = static_cast<uint8_t>(std::clamp(std::lround(alpha01 * 255.0f), 0l, 255l));
+      if (a > 0u) {
+        out_ui.rect(0.0f, 0.0f, float(std::max<uint32_t>(1u, fb_w)), float(std::max<uint32_t>(1u, fb_h)),
+                    ui::rgba(0, 0, 0, a));
+      }
+      return;
+    }
     boot_flow_.render_hud_objective_banner(fb_w, fb_h, out_ui);
+    if (arrival_handoff_active_ && in_arrival) {
+      const float w = float(std::max<uint32_t>(1u, fb_w));
+      const float h = float(std::max<uint32_t>(1u, fb_h));
+      const float sc = std::min(w / 1280.0f, h / 720.0f);
+      const float cy = h * 0.922f;
+      ui::TextStyle ts{};
+      ts.font = ui::Font::kB;
+      ts.size = 18.0f * sc;
+      ts.align = ui::Align::kCenter;
+      ts.keep_case = true;
+      ts.color = ui::rgba(0, 0, 0, 195);
+      out_ui.text(w * 0.5f + 1.5f * sc, cy + 1.5f * sc, "Press  RT  to accelerate", ts);
+      ts.color = ui::rgba(250, 252, 255, 248);
+      out_ui.text(w * 0.5f, cy, "Press  RT  to accelerate", ts);
+    }
   }
 }
 

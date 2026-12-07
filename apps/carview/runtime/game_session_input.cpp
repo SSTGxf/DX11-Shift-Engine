@@ -259,6 +259,10 @@ void GameSession::process_interactive_input(MultiGameControlActions& actions, bo
     }
   }
 
+  if (title->is_driving_input_blocked(*this)) {
+    actions.toggle_pause = false;
+    actions.toggle_map_season = false;
+  }
   if (actions.toggle_pause && sys.rewind_buf.is_rewinding_or_preview()) {
     actions.rewind_cancel = true;
     actions.toggle_pause = false;

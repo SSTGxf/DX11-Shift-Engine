@@ -208,6 +208,12 @@ void Fh2SessionDirector::on_interactive_actions(GameSession& s, const MultiGameC
 }
 
 bool Fh2SessionDirector::on_toggle_pause_from_hud(GameSession& s) {
+  if (boot_flow_.enabled() &&
+      (boot_flow_.is_blocking_driving() ||
+       (boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive &&
+        boot_flow_.controller().snapshot().stage_elapsed_s < 2.6))) {
+    return true;
+  }
   s.sys.game_shell.open(ShellScreen::kMainMenu);
   return true;
 }
@@ -422,7 +428,8 @@ bool Fh2SessionDirector::step_and_render_blocking_flow(GameSession& s, float dt_
                                           flow_stage_driven_m_, race_finished, race_pos);
     if (flow_act.stage_changed) {
       flow_stage_driven_m_ = 0.0;
-      if (!flow_act.request_car_swap.empty()) {
+      if (!flow_act.request_car_swap.empty() &&
+          !shift::core::iequals_ascii(s.car_stats.media_name, flow_act.request_car_swap)) {
         (void)s.hot_swap_player_car(flow_act.request_car_swap, /*apply_shell_upgrades=*/false);
       }
       if (flow_act.request_coastal_spawn) teleport_to_coastal_spawn(s);
