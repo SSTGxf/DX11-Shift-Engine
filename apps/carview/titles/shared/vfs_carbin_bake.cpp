@@ -136,11 +136,74 @@ void decode_all_xds_into_bake(const VfsCarSource& src, const shift::vfs::Virtual
 
 cars::bake::Role classify_carbin_role(std::string_view base_low, cars::bake::Corner& corner) {
   corner = cars::bake::Corner::kNone;
-  if (base_low.find("caliper") != std::string_view::npos) return cars::bake::Role::kCaliper;
-  if (base_low.find("rotor") != std::string_view::npos) return cars::bake::Role::kRotor;
+  const bool is_caliper = base_low.find("caliper") != std::string_view::npos;
+  const bool is_rotor = base_low.find("rotor") != std::string_view::npos;
+  if (is_caliper || is_rotor) {
+    if (base_low.find("lf") != std::string_view::npos)
+      corner = cars::bake::Corner::kLF;
+    else if (base_low.find("rf") != std::string_view::npos)
+      corner = cars::bake::Corner::kRF;
+    else if (base_low.find("lr") != std::string_view::npos)
+      corner = cars::bake::Corner::kLR;
+    else if (base_low.find("rr") != std::string_view::npos)
+      corner = cars::bake::Corner::kRR;
+    return is_caliper ? cars::bake::Role::kCaliper : cars::bake::Role::kRotor;
+  }
   if (shift::core::iends_with_ascii(base_low, "_cockpit.carbin")) return cars::bake::Role::kCockpit;
   if (shift::core::iends_with_ascii(base_low, "_lod0.carbin")) return cars::bake::Role::kLod0;
   return cars::bake::Role::kExterior;
+}
+
+float half_u16_to_f32(uint16_t h) {
+  const uint32_t s = uint32_t(h & 0x8000u) << 16u;
+  const uint32_t e = (h >> 10u) & 0x1Fu;
+  uint32_t m = h & 0x03FFu;
+  uint32_t bits = 0;
+  if (e == 0) {
+    if (m != 0) {
+      int32_t exp = -14;
+      while ((m & 0x0400u) == 0u) {
+        m <<= 1u;
+        --exp;
+      }
+      bits = s | (uint32_t(exp + 127) << 23u) | ((m & 0x03FFu) << 13u);
+    } else {
+      bits = s;
+    }
+  } else if (e == 31) {
+    bits = s | 0x7F800000u | (m << 13u);
+  } else {
+    bits = s | ((e + 112u) << 23u) | (m << 13u);
+  }
+  float out = 0.0f;
+  std::memcpy(&out, &bits, sizeof(out));
+  return out;
+}
+
+std::vector<cars::bake::MorphTarget> decode_wheel_morphs(const fh1::CarbinPart& part, const fh1::CarbinDamageBlock& d,
+                                                         size_t verts) {
+  std::vector<cars::bake::MorphTarget> out;
+  if (d.count != verts || verts == 0 || (d.stride != 8u && d.stride != 16u)) return out;
+  std::vector<uint8_t> bytes = d.table;
+  bytes.insert(bytes.end(), d.words.begin(), d.words.end());
+  const size_t body = size_t(d.count) * d.stride;
+  if (bytes.size() < body) return out;
+  const size_t skip = bytes.size() - body;
+  const size_t targets = d.stride / 8u;
+  out.assign(targets, cars::bake::MorphTarget(verts));
+  auto be32 = [](const uint8_t* p) -> uint32_t {
+    return (uint32_t(p[0]) << 24u) | (uint32_t(p[1]) << 16u) | (uint32_t(p[2]) << 8u) | uint32_t(p[3]);
+  };
+  for (size_t v = 0; v < verts; ++v) {
+    for (size_t t = 0; t < targets; ++t) {
+      const uint8_t* at = bytes.data() + skip + v * d.stride + t * 8u;
+      const uint32_t w0 = be32(at), w1 = be32(at + 4);
+      const float h[4] = {half_u16_to_f32(uint16_t(w0 & 0xFFFFu)), half_u16_to_f32(uint16_t(w0 >> 16u)),
+                          half_u16_to_f32(uint16_t(w1 & 0xFFFFu)), half_u16_to_f32(uint16_t(w1 >> 16u))};
+      for (size_t a = 0; a < 3u; ++a) out[t][v][a] = h[a] * h[3] + part.bounds[a];
+    }
+  }
+  return out;
 }
 
 void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, const std::set<std::string>& own) {
@@ -254,18 +317,23 @@ bool convert_carbin_to_model(const std::vector<uint8_t>& bytes, const std::strin
     };
     copy_pool(part.lod_pool, bp.lod_vertices);
     copy_pool(part.lod0_pool, bp.lod0_vertices);
+    if ((role == cars::bake::Role::kWheel || role == cars::bake::Role::kTyre) && part.damage.size() == 2u) {
+      bp.lod_morphs = decode_wheel_morphs(part, part.damage[0], bp.lod_vertices.size());
+      bp.lod0_morphs = decode_wheel_morphs(part, part.damage[1], bp.lod0_vertices.size());
+    }
 
     const bool has_t = (p < transparent.size());
     for (size_t si = 0; si < part.subsections.size(); ++si) {
       const auto& ss = part.subsections[si];
-      if (ss.indices.size() < 3u) continue;
+      auto tri_indices = fh1::carbin_triangle_list(ss);
+      if (tri_indices.size() < 3u) continue;
       cars::bake::Subsection bs;
       bs.technique = ss.material;
       bs.transparent = has_t && si < transparent[p].size() && transparent[p][si];
       bs.material = cars::classify(ss.material, bs.transparent, role);
       bs.lod = ss.lod;
       bs.uv_transform = ss.uv_transform;
-      bs.indices = ss.indices;
+      bs.indices = std::move(tri_indices);
       assign_subsection_slots(bs, role, own_xds);
       if (stats) stats->body_triangles += bs.indices.size() / 3u;
       bp.subsections.push_back(std::move(bs));
@@ -352,17 +420,22 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
     const float hy = std::clamp(0.5f * (bmax[1] - bmin[1]), 0.45f, 1.15f);
     const float hz = std::clamp(0.5f * (bmax[2] - bmin[2]), 1.60f, 3.10f);
     out_half_extents = {hx, hy, hz};
-    info.lift = (bmin[1] < 0.05f) ? std::clamp(0.14f - bmin[1], 0.0f, 0.45f) : 0.0f;
+    info.has_body = true;
+    info.body_bottom_y = bmin[1];
+    info.ride_height = {0.13f, 0.14f};
+    info.lift = (bmin[1] < 0.13f) ? std::clamp(0.13f - bmin[1], 0.0f, 0.32f) : 0.0f;
     out_lift_y = info.lift;
-    const float wx = std::max(0.62f, hx - 0.14f);
-    const float wy = 0.33f;
-    const float wf = hz * 0.62f;
-    const float wr = -hz * 0.62f;
+    const float wx = std::max(0.58f, hx - 0.21f);
+    const float wy = 0.34f;
+    const float wf = hz * 0.60f;
+    const float wr = -hz * 0.60f;
+    info.wheelbase = wf - wr;
     info.wheel_centres_body = {{{-wx, wy, wf}, {wx, wy, wf}, {-wx, wy, wr}, {wx, wy, wr}}};
     for (size_t w = 0; w < 4u; ++w) {
       info.wheel_centres[w] = {info.wheel_centres_body[w][0], info.wheel_centres_body[w][1] - info.lift,
                                -info.wheel_centres_body[w][2]};
     }
+    info.part_positions[9] = {-hx * 0.38f, bmin[1] + hy * 0.42f, -0.05f};
   }
 }
 

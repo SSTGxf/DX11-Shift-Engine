@@ -1479,7 +1479,7 @@ class Renderer {
   friend class WorldGpu;
   friend class RtScene;
   friend class RtPipeline;
-  friend class MultiGameGpuHost;
+  friend class CockpitGaugeQuad;
   friend VKAPI_ATTR VkBool32 VKAPI_CALL debug_callback(VkDebugUtilsMessageSeverityFlagBitsEXT,
                                                        VkDebugUtilsMessageTypeFlagsEXT,
                                                        const VkDebugUtilsMessengerCallbackDataEXT*,

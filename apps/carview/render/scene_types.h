@@ -107,4 +107,13 @@ struct LoadedCarStats {
   bool has_trunk_mesh = false;
 };
 
+// Column-major perspective * look_at camera helpers matching Renderer's Vulkan clip space.
+void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<float, 3>& target, float fovy_deg,
+                            float aspect, float near_z, float far_z, float out_vp[16]);
+void build_vulkan_camera_vp_with_up(const std::array<float, 3>& eye, const std::array<float, 3>& target,
+                                    const std::array<float, 3>& up_vec, float fovy_deg, float aspect, float near_z,
+                                    float far_z, float out_vp[16]);
+void build_rearview_mirror_camera(const drive::Vehicle& car, float aspect, float out_vp[16],
+                                  std::array<float, 3>& out_eye);
+
 }  // namespace carview

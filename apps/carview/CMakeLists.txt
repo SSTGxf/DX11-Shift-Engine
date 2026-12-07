@@ -150,12 +150,16 @@ add_library(carview_render STATIC
   world_gpu.cpp
   render_thread.cpp
   rhi_backend_bridge.cpp
+  render/cockpit_gauge_quad.cpp
   render/color_grading.cpp
+  render/render_depth.cpp
+  render/scene_host.cpp
   render/showroom_bake_assembly.cpp
   render/showroom_bake_wheels.cpp
   render/showroom_multi_title_hooks.cpp
   render/texture_swizzle.cpp
   render/world_lights.cpp
+  render/world_props_overlay.cpp
   ${shader_headers})
 set_target_properties(carview_render PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(carview_render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${generated}")
@@ -315,11 +319,11 @@ set(carview_sources
   wave_d_physics_bridge.cpp
   telemetry_hud.cpp
   minimap_hud.cpp
-  multi_game_gpu.cpp
   render/showroom_camera.cpp
   titles/shared/world_backend_render_source.cpp
   titles/shared/vfs_carbin_bake.cpp
   titles/shared/vfs_carbin_procedural.cpp
+  titles/shared/vfs_scene_assets.cpp
   multi_game_audio_host.cpp
   radio_stream_decoder.cpp
   fh2_audio_bridge.cpp
@@ -331,7 +335,6 @@ set(carview_sources
   multi_game_shell.cpp
   multi_game_preset_config.cpp
   multi_game_asset_audit.cpp
-  render/render_depth.cpp
   multi_game_car_filter.cpp
   multi_game_fmv_runner.cpp
   fh2_ftue_screens.cpp

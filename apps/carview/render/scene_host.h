@@ -1,0 +1,176 @@
+// Unified hardware GPU Scene Host built directly on Showroom + WorldGpu.
+// Replaces the duplicated MultiGameGpuHost so FH1, FH2, FM3, FM4, and Demo titles
+// share ONE renderer, ONE world pipeline, ONE sky/TOD system, ONE CSM shadow path,
+// ONE VFX/particle/skidmark/spectator system, and ONE PBR car pipeline.
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "render/cockpit_gauge_quad.h"
+#include "render/color_grading.h"
+#include "render/scene_types.h"
+#include "render/world_props_overlay.h"
+#include "showroom.h"
+#include "world/sky_lighting.h"
+
+namespace shift::vfs {
+class VirtualFileSystem;
+}
+namespace shift::catalog {
+class IRacingCatalog;
+}
+namespace world {
+class IWorldBackend;
+struct MaterialProfile;
+struct WorldVisualBatch;
+}  // namespace world
+namespace race {
+struct MlpCircuitData;
+}
+
+namespace carview {
+
+class SceneHost {
+ public:
+  explicit SceneHost(Renderer& renderer);
+  ~SceneHost();
+  SceneHost(const SceneHost&) = delete;
+  SceneHost& operator=(const SceneHost&) = delete;
+
+  bool init(std::string& error);
+  bool upload_sky_dome(const world::SkyLightingSample& sky, std::string& error);
+  bool upload_sky_assets(const world::RealTimeSkyAssets* assets, std::string& error);
+  bool upload_environment_cubemap(const shift::vfs::VirtualFileSystem& vfs, std::string_view cubemap_vpath,
+                                  const world::SkyLightingSample& sky, std::string& error);
+  bool upload_world(const world::IWorldBackend& backend, const world::MaterialProfile& mat,
+                    const race::MlpCircuitData* mlp, const shift::vfs::VirtualFileSystem& vfs, size_t& out_world_tris,
+                    size_t& out_xds_textures_used, std::string& error);
+  bool load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::IRacingCatalog& catalog,
+                           std::string_view requested_car, std::string_view default_car,
+                           const world::MaterialProfile& mat, LoadedCarStats& out_stats, size_t& out_asset_index,
+                           std::string& error, bool prefer_slod = false);
+  bool upload_procedural_car(std::string_view media_name, const std::array<float, 3>& paint_rgb,
+                             LoadedCarStats& out_stats, size_t& out_asset_idx, std::string& error);
+
+  void set_frame_state(const float view_proj[16], const std::array<float, 3>& eye, const world::SkyLightingSample& sky,
+                       std::span<const GpuCarPose> cars, const world::TodState* tod_state = nullptr,
+                       float real_time_sec = 0.0f);
+
+  bool update_cockpit_gauge_3d(const CockpitGaugeQuadPose& quad, std::span<const uint8_t> rgba, uint32_t w, uint32_t h);
+  void clear_cockpit_gauge_3d();
+
+  void set_rearview_mirror(bool enabled, const float mirror_vp[16], const std::array<float, 3>& mirror_eye,
+                           const std::array<float, 4>& ndc_rect = {-0.28125f, -0.96111f, 0.28125f, -0.71111f});
+  bool has_rearview_mirror() const { return primary_ != nullptr; }
+  bool rearview_mirror_active() const { return primary_ && mirror_enabled_ && primary_->virtual_mirror_active(); }
+
+  void set_vfx(std::span<const world::SkidVertex> asphalt_skids, std::span<const world::SkidVertex> rut_skids,
+               std::span<const world::ParticleSprite> alpha_particles,
+               std::span<const world::ParticleSprite> add_particles, std::span<const std::string> used_textures = {});
+  bool init_particle_atlas(const world::ParticleLibrary* lib, std::string& error);
+  void set_racing_line(std::span<const world::SkidVertex> line_tris);
+  void set_gps_ribbon(std::span<const world::SkidVertex> gps_tris);
+
+  bool init_spectator_atlas(const world::SpectatorCatalog& cat, std::string& error);
+  void set_spectator_mesh(std::span<const world::SpectatorVertex> verts,
+                          std::span<const std::array<float, 4>> shadow_discs);
+  void set_debris_mesh(std::span<const world::DebrisVertex> tris);
+
+  bool load_showcase_pgeo_model(const shift::vfs::VirtualFileSystem& vfs, std::string_view pgeo_stem,
+                                std::string& error);
+  void clear_showcase_pgeo_model();
+  bool has_showcase_pgeo_model() const { return !showcase_pgeo_verts_.empty(); }
+
+  void set_showroom_interior(bool on);
+  bool showroom_interior() const { return showroom_interior_; }
+  void set_external_post_lut_active(bool active);
+  bool external_post_lut_active() const { return grading_.external_lut_active(); }
+  void set_moon_phase(int phase);
+
+  void set_checkpoints(std::span<const CheckpointArchGpuPose> checkpoints);
+  void set_bonus_boards(std::span<const BonusBoardPose> boards);
+  void set_festival_banners(std::span<const FestivalBannerGpuPose> banners);
+  void set_showcase_rival(const ShowcaseRivalGpuPose& rival);
+  void set_ocean_plane(bool enabled, float sea_level_y, std::array<float, 3> deep_color = {0.03f, 0.24f, 0.40f});
+  void set_speed_traps(std::span<const SpeedTrapGpuPose> traps);
+  void set_regional_grading(const RegionalGradingParams& grading);
+  void set_disc_color_luts(std::span<const uint8_t> day_lut_16_rgba, std::span<const uint8_t> night_lut_16_rgba);
+
+  bool set_car_livery_rgba(size_t asset_index, std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
+                           std::string& error);
+  void clear_car_livery(size_t asset_index);
+  bool has_car_livery(size_t asset_index) const {
+    return asset_index < cars_.size() && cars_[asset_index].has_custom_livery;
+  }
+  float body_lift_y(size_t asset_index) const {
+    return asset_index < cars_.size() ? cars_[asset_index].body_lift_y : 0.0f;
+  }
+
+  bool has_world_pipeline() const { return primary_ != nullptr; }
+  bool has_car_pbr_pipeline() const { return primary_ != nullptr; }
+  bool has_vfx_pipeline() const { return primary_ != nullptr && vfx_initialized_; }
+  bool has_csm_shadows() const { return primary_ != nullptr; }
+  bool has_xpr_cubemap() const { return has_xpr_cubemap_; }
+  size_t loaded_car_asset_count() const { return cars_.size(); }
+  size_t world_chunk_count() const { return world_chunk_count_; }
+  size_t crowd_spectator_count() const { return crowd_spectators_; }
+
+  Showroom* showroom() { return primary_.get(); }
+  const Showroom* showroom() const { return primary_.get(); }
+  void shutdown();
+
+ private:
+  struct CarAssetSlot {
+    std::unique_ptr<Showroom> guest;
+    cars::bake::Bake car;
+    cars::bake::Bake wheel;
+    cars::bake::Bake tyre;
+    cars::bake::Bake tyre_textures;
+    cars::bake::Bake shared;
+    LoadedCarStats stats{};
+    float body_lift_y = 0.0f;
+    bool has_custom_livery = false;
+    std::vector<uint8_t> custom_livery_rgba;
+    uint32_t custom_livery_w = 0;
+    uint32_t custom_livery_h = 0;
+  };
+
+  bool register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,
+                          cars::bake::Bake tyre_textures, cars::bake::Bake shared, LoadedCarStats stats,
+                          float body_lift_y, size_t& out_asset_index, std::string& error);
+  bool ensure_primary_car_active(size_t asset_index);
+  Showroom* ensure_guest_car(size_t asset_index);
+  void update_showcase_mesh();
+
+  Renderer& r_;
+  std::unique_ptr<Showroom> primary_;
+  std::vector<CarAssetSlot> cars_;
+  size_t primary_asset_idx_ = SIZE_MAX;
+  ColorGradingController grading_;
+  WorldPropsOverlay overlay_;
+  CockpitGaugeQuad cockpit_gauge_;
+  std::vector<WorldVertex> overlay_scratch_;
+  std::vector<Showroom::ShowcaseVertex> showcase_pgeo_verts_;
+  std::vector<Showroom::ShowcaseVertex> showcase_transformed_;
+  world::SkyLightingSample sky_sample_{};
+  double world_origin_x_ = 0.0;
+  double world_origin_z_ = 0.0;
+  size_t world_chunk_count_ = 0;
+  size_t crowd_spectators_ = 0;
+  int moon_phase_ = 2;
+  float last_frame_time_sec_ = 0.0f;
+  bool has_last_frame_time_ = false;
+  bool showroom_interior_ = false;
+  bool has_xpr_cubemap_ = false;
+  bool vfx_initialized_ = false;
+  bool mirror_enabled_ = false;
+};
+
+}  // namespace carview

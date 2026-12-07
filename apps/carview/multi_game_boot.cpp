@@ -45,7 +45,6 @@
 #include "multi_game_audio_host.h"
 #include "multi_game_cameras.h"
 #include "multi_game_controls.h"
-#include "multi_game_gpu.h"
 #include "multi_game_parity_headless.h"
 #include "multi_game_photo_mode.h"
 #include "multi_game_replay_rewind.h"
@@ -53,6 +52,7 @@
 #include "race/race_director.h"
 #include "race/racing_line_provider.h"
 #include "render/render_depth.h"
+#include "render/scene_host.h"
 #include "render/showroom_camera.h"
 #include "render/world_lights.h"
 #include "renderer.h"
@@ -3322,7 +3322,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                 backend->floor_y(), sp[2]);
   }
 
-  // 4. Initialize real hardware GPU Renderer (Vulkan 1.3 / DX12) + MultiGameGpuHost + UI4 DigitalGauge host.
+  // 4. Initialize real hardware GPU Renderer (Vulkan 1.3 / DX12) + unified SceneHost + UI4 DigitalGauge host.
   reset_multi_game_asset_audit(game_id);
   const uint32_t fb_w = std::clamp(cfg.width, 320u, 3840u);
   const uint32_t fb_h = std::clamp(cfg.height, 180u, 2160u);
@@ -3443,9 +3443,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
               (has_fh2_lut || has_track_lut) ? 1 : 0, modern::contact_shadows_name(active_gfx.contact_shadows),
               aa_mode_label(active_gfx.aa));
 
-  MultiGameGpuHost gpu_host(renderer);
+  SceneHost gpu_host(renderer);
   if (!gpu_host.init(err) || !gpu_host.upload_sky_dome(sky_sample, err)) {
-    std::fprintf(stderr, "carview(%s): MultiGameGpuHost init failed: %s\n", game_id.c_str(), err.c_str());
+    std::fprintf(stderr, "carview(%s): SceneHost init failed: %s\n", game_id.c_str(), err.c_str());
     return 1;
   }
   if (showroom_mode) {
