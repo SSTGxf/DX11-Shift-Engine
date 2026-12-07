@@ -15,6 +15,7 @@
 #include "runtime/parity_headless.h"
 #include "runtime/perf_overlay_host.h"
 #include "ui4_tree_export.h"
+#include "windows_perf_policy.h"
 
 namespace carview {
 
@@ -232,12 +233,12 @@ void append_session_perf_overlay(GameSession& s, uint32_t rw, uint32_t rh, float
 }
 
 void record_interactive_frame_perf(GameSession& s, double elapsed_sec, double sim_ms, double stream_ms, double hud_ms,
-                                   double frame_ms, double draw_ms) {
+                                   double work_ms, double paced_frame_ms, double draw_ms) {
   const double gpu_wait_ms = std::max(0.0, s.sys.renderer.last_submit_wait_ms());
   const double present_ms = std::max(0.0, draw_ms - gpu_wait_ms);
-  const double cpu_ms = std::max(0.0, frame_ms - gpu_wait_ms);
-  s.perf_overlay.record_frame(s.sys.renderer, cpu_ms, frame_ms);
-  if (frame_ms >= 30.0) {
+  const double cpu_ms = std::max(0.0, work_ms - gpu_wait_ms);
+  s.perf_overlay.record_frame(s.sys.renderer, cpu_ms, paced_frame_ms);
+  if (work_ms >= 30.0) {
     const char* culprit = "prs";
     double peak = present_ms;
     if (sim_ms > peak) {
@@ -253,8 +254,25 @@ void record_interactive_frame_perf(GameSession& s, double elapsed_sec, double si
       culprit = "hud";
     }
     if (gpu_wait_ms > peak) culprit = "gpuw";
-    s.perf_overlay.record_hitch(elapsed_sec, frame_ms, culprit, sim_ms, stream_ms, hud_ms, gpu_wait_ms, present_ms);
+    s.perf_overlay.record_hitch(elapsed_sec, work_ms, culprit, sim_ms, stream_ms, hud_ms, gpu_wait_ms, present_ms);
   }
+}
+
+void pace_interactive_frame(GameSession& s, modern::FramePacer& frame_pacer) {
+  const auto& gfx = s.sys.renderer.graphics_settings();
+  const double desired_interval = modern::effective_frame_pacer_interval(gfx.fps_cap, s.perf_overlay.display_hz,
+                                                                         gfx.vsync, s.sys.renderer.vsync_active());
+  frame_pacer.set_interval(desired_interval);
+#ifdef __EMSCRIPTEN__
+  constexpr bool kIsWeb = true;
+#else
+  constexpr bool kIsWeb = false;
+#endif
+  const bool fifo_paces =
+      modern::should_skip_cpu_pacer(s.sys.renderer.vsync_active(), gfx.fps_cap, s.perf_overlay.display_hz, kIsWeb);
+  const double now_s = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const double wait_s = frame_pacer.wait_for(now_s);
+  if (!fifo_paces && wait_s > 0.0002) SDL_DelayPrecise(Uint64(wait_s * 1e9));
 }
 
 void render_interactive_frame(GameSession& s, const MultiGameControlActions& actions, double dt, float elapsed_sec,
@@ -470,6 +488,7 @@ int GameSession::run_interactive_loop() {
   uint32_t frames = 0, photo_seq = 0;
   int prev_gear = sys.vehicles.empty() ? 1 : sys.vehicles[0]->gear();
   auto prev_clock = std::chrono::steady_clock::now();
+  modern::FramePacer frame_pacer;
   double sim_accum = 0.0;
   float elapsed_sec = 0.0f;
   last_radio_label = sys.audio_host.now_playing_label();
@@ -525,9 +544,13 @@ int GameSession::run_interactive_loop() {
 
     double hud_ms = 0.0, draw_ms = 0.0;
     render_interactive_frame(*this, actions, dt, elapsed_sec, sim_paused, photo_seq, running, hud_ms, draw_ms);
-    const double frame_ms =
+    const double work_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now_clock).count();
-    record_interactive_frame_perf(*this, double(elapsed_sec), sim_ms, stream_ms, hud_ms, frame_ms, draw_ms);
+    pace_interactive_frame(*this, frame_pacer);
+    const double paced_frame_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now_clock).count();
+    record_interactive_frame_perf(*this, double(elapsed_sec), sim_ms, stream_ms, hud_ms, work_ms, paced_frame_ms,
+                                  draw_ms);
     if (live_tel.is_open()) {
       const drive::Vec3 p0 = sys.vehicles.empty() ? drive::Vec3{} : sys.vehicles[0]->position();
       const double spd_kmh = sys.vehicles.empty() ? 0.0 : std::fabs(sys.vehicles[0]->speed()) * 3.6;
