@@ -7071,7 +7071,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   Fh2BootFlowHost fh2_boot_flow;
   const bool fh2_has_existing_save =
       !cfg.no_save && (have_fh2_retail_mirror || (fh2_session && fh2_session->progression().driver_xp() > 0));
-  fh2_boot_flow.init(cfg, vfs, is_fh2, fh2_has_existing_save, car_stats.media_name, ui4_host);
+  fh2_boot_flow.init(cfg, vfs, is_fh2, fh2_has_existing_save, car_stats.media_name, ui4_host, &audio_host);
   set_active_fh2_boot_flow_host(is_fh2 ? &fh2_boot_flow : nullptr);
   double fh2_flow_stage_driven_m = 0.0;
   drive::Vec3 fh2_flow_last_pos = vehicles.empty() ? drive::Vec3{} : vehicles[0]->position();

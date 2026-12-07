@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -131,13 +132,22 @@ class FmvPlayer {
   static bool has_native_wmv_decoder();
   // Probes video dimensions, frame rate, and duration (in-process MF on Windows for .wmv, else ffprobe).
   static bool probe(const std::filesystem::path& wmv_path, FmvProbeInfo& out);
+  // Probes video dimensions, frame rate, and duration from in-memory bytes (zero temp files).
+  static bool probe_bytes(std::span<const uint8_t> bytes, FmvProbeInfo& out);
   // Synchronously decodes one RGBA frame at `time_s` (in-process MF on Windows for .wmv, else FFmpeg).
   static bool decode_frame_at(const std::filesystem::path& wmv_path, double time_s, int target_w, int target_h,
                               std::vector<uint8_t>& out_rgba, std::string* error = nullptr);
+  // Synchronously decodes one RGBA frame at `time_s` from in-memory bytes.
+  static bool decode_frame_bytes_at(std::span<const uint8_t> bytes, double time_s, int target_w, int target_h,
+                                    std::vector<uint8_t>& out_rgba, std::string* error = nullptr);
 
   // Starts streaming video and audio from `wmv_path` (in-process MF on Windows for `.wmv`, or FFmpeg).
   bool open(const std::filesystem::path& wmv_path, std::string_view language = "EN", int target_w = 1280,
             int target_h = 720, std::string* error = nullptr, bool loop = false);
+  // Starts streaming video and audio from in-memory bytes (VFS / ISO WMV playback with zero temp files).
+  bool open_bytes(std::vector<uint8_t> bytes, std::string title = "FMV", std::string_view def_xml = {},
+                  std::string_view language = "EN", int target_w = 1280, int target_h = 720,
+                  std::string* error = nullptr, bool loop = false);
   // Opens a canonical movie ID from `game_root` / `state_root`, or falls back
   // gracefully to a stylized synthetic cutscene when absent in minimal fixtures.
   bool open_or_fallback(const std::filesystem::path& game_root, FmvMovieId id, std::string_view language = "EN",
@@ -189,14 +199,23 @@ class FmvPlayer {
   };
 
   void push_audio_stereo(const float* stereo, size_t n_floats);
+  bool video_queue_full() const;
+  void push_video_frame(double pts, std::vector<uint8_t>&& rgba);
+  void reset_stream_state(int target_w, int target_h, double fps, double duration_s, bool loop, std::string title);
   void video_worker(std::string cmd, int w, int h, double fps);
   void audio_worker(std::string cmd);
 #ifdef _WIN32
+  void mf_run_reader(void* reader_ptr, int video_stream_id, int audio_stream_id, int target_w, int target_h, bool loop);
   void mf_worker(std::filesystem::path wmv_path, int video_stream_id, int audio_stream_id, int target_w, int target_h,
                  bool loop);
+  void mf_worker_bytes(std::vector<uint8_t> bytes, int video_stream_id, int audio_stream_id, int target_w, int target_h,
+                       bool loop);
 #elif defined(SHIFT_HAVE_FFMPEG_FMV)
+  void ff_run_format(void* fmt_ptr, int video_stream_id, int audio_stream_id, int target_w, int target_h, bool loop);
   void ff_worker(std::filesystem::path wmv_path, int video_stream_id, int audio_stream_id, int target_w, int target_h,
                  bool loop);
+  void ff_worker_bytes(std::vector<uint8_t> bytes, int video_stream_id, int audio_stream_id, int target_w, int target_h,
+                       bool loop);
 #endif
   void render_synthetic_frame(double t, std::vector<uint8_t>& rgba) const;
 

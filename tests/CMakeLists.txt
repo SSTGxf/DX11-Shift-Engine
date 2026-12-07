@@ -398,24 +398,22 @@ endif()
 
 if(SHIFT_BUILD_CARVIEW)
   add_executable(fmv_story_tests fmv_story_tests.cpp
-    ../apps/carview/fmv_player.cpp
     ../games/fh1/gameplay/story_intro.cpp
     ../apps/carview/settings.cpp
     ../apps/carview/settings_page.cpp)
   target_include_directories(fmv_story_tests PRIVATE ../apps/carview "${PROJECT_SOURCE_DIR}")
-  target_link_libraries(fmv_story_tests PRIVATE carview_render shift_audio shift_drive shift_race)
+  target_link_libraries(fmv_story_tests PRIVATE carview_render carview_fmv shift_audio shift_drive shift_race)
   add_test(NAME fmv_story_tests COMMAND fmv_story_tests)
 
   # The radio DJ's gameplay triggers (audio/radio_dj.h); the corpus run checks
   # every name against the player's RadioSystem.xml (skipped, exit 77,
   # without SHIFT_GAME_ROOT).
   add_executable(radio_dj_tests radio_dj_tests.cpp
-    ../apps/carview/fmv_player.cpp
     ../games/fh1/gameplay/story_intro.cpp
     ../apps/carview/settings.cpp
     ../apps/carview/settings_page.cpp)
   target_include_directories(radio_dj_tests PRIVATE ../apps/carview "${PROJECT_SOURCE_DIR}")
-  target_link_libraries(radio_dj_tests PRIVATE carview_render shift_audio shift_drive shift_race shift_freeroam)
+  target_link_libraries(radio_dj_tests PRIVATE carview_render carview_fmv shift_audio shift_drive shift_race shift_freeroam)
   add_test(NAME radio_dj_tests COMMAND radio_dj_tests)
   add_test(NAME radio_dj_corpus COMMAND radio_dj_tests --corpus)
   set_tests_properties(radio_dj_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS corpus)
@@ -424,10 +422,9 @@ if(SHIFT_BUILD_CARVIEW)
     ../games/fh1/gameplay/campaign_director.cpp
     ../apps/carview/cutscene_runtime.cpp
     ../games/fh1/gameplay/first_time_career_ui.cpp
-    ../games/fh1/gameplay/campaign_ui.cpp
-    ../apps/carview/fmv_player.cpp)
+    ../games/fh1/gameplay/campaign_ui.cpp)
   target_include_directories(campaign_flow_tests PRIVATE ../apps/carview "${PROJECT_SOURCE_DIR}")
-  target_link_libraries(campaign_flow_tests PRIVATE carview_render carview_hud carview_audio shift_race shift_cutscene shift_audio shift_drive
+  target_link_libraries(campaign_flow_tests PRIVATE carview_render carview_hud carview_audio carview_fmv shift_race shift_cutscene shift_audio shift_drive
                         shift_cars)
   add_test(NAME campaign_flow_tests COMMAND campaign_flow_tests)
 
@@ -435,10 +432,9 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/ui_widgets.cpp
     ../games/fh1/gameplay/events_page.cpp
     ../apps/carview/settings_page.cpp
-    ../apps/carview/fmv_player.cpp
     ../games/fh1/gameplay/story_intro.cpp)
   target_include_directories(ui4_cjk_l10n_tests PRIVATE ../apps/carview "${PROJECT_SOURCE_DIR}")
-  target_link_libraries(ui4_cjk_l10n_tests PRIVATE carview_render carview_hud shift_freeroam shift_race shift_garage shift_drive
+  target_link_libraries(ui4_cjk_l10n_tests PRIVATE carview_render carview_hud carview_fmv shift_freeroam shift_race shift_garage shift_drive
                         shift_cars shift_audio shift_stb)
   add_test(NAME ui4_cjk_l10n_tests COMMAND ui4_cjk_l10n_tests)
 
@@ -469,10 +465,9 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/ui_widgets.cpp
     ../games/fh1/gameplay/events_page.cpp
     ../apps/carview/settings_page.cpp
-    ../apps/carview/fmv_player.cpp
     ../games/fh1/gameplay/story_intro.cpp)
   target_include_directories(scene_screen_tests PRIVATE ../apps/carview "${PROJECT_SOURCE_DIR}")
-  target_link_libraries(scene_screen_tests PRIVATE carview_render carview_hud shift_freeroam shift_race shift_garage
+  target_link_libraries(scene_screen_tests PRIVATE carview_render carview_hud carview_fmv shift_freeroam shift_race shift_garage
                         shift_drive shift_cars shift_audio shift_stb)
   add_test(NAME scene_screen_tests COMMAND scene_screen_tests)
   set_tests_properties(scene_screen_tests PROPERTIES LABELS corpus SKIP_RETURN_CODE 77)
@@ -485,10 +480,9 @@ if(SHIFT_BUILD_CARVIEW)
       ../games/fh1/gameplay/club_menu.cpp
       ../games/fh1/gameplay/club_screens.cpp
       ../apps/carview/settings_page.cpp
-      ../apps/carview/fmv_player.cpp
       ../games/fh1/gameplay/story_intro.cpp)
     target_include_directories(${t} PRIVATE ../apps/carview "${PROJECT_SOURCE_DIR}")
-    target_link_libraries(${t} PRIVATE carview_render carview_hud shift_freeroam shift_race shift_garage
+    target_link_libraries(${t} PRIVATE carview_render carview_hud carview_fmv shift_freeroam shift_race shift_garage
                           shift_drive shift_cars shift_audio shift_stb)
     add_test(NAME ${t} COMMAND ${t})
   endforeach()

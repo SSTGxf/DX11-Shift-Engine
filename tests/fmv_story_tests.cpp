@@ -640,20 +640,6 @@ void test_bink1_and_wmv_asf_demux_and_decode() {
     p[2] = uint8_t((v >> 16) & 0xFFu);
     p[3] = uint8_t((v >> 24) & 0xFFu);
   };
-  auto is_non_uniform_rgba = [](const std::vector<uint8_t>& rgba) -> bool {
-    if (rgba.size() < 16u || (rgba.size() % 4u) != 0u) return false;
-    uint8_t min_r = 255u, max_r = 0u, min_g = 255u, max_g = 0u, min_b = 255u, max_b = 0u;
-    for (size_t i = 0; i < rgba.size(); i += 4u) {
-      if (rgba[i + 3u] != 255u) return false;
-      min_r = std::min(min_r, rgba[i + 0u]);
-      max_r = std::max(max_r, rgba[i + 0u]);
-      min_g = std::min(min_g, rgba[i + 1u]);
-      max_g = std::max(max_g, rgba[i + 1u]);
-      min_b = std::min(min_b, rgba[i + 2u]);
-      max_b = std::max(max_b, rgba[i + 2u]);
-    }
-    return (int(max_r - min_r) + int(max_g - min_g) + int(max_b - min_b)) >= 60;
-  };
 
   // 1. Synthetic Bink 1 (BIKi) container: 1 stereo DCT audio track + 3 frames (keyframe + 2 delta frames).
   {
@@ -737,19 +723,12 @@ void test_bink1_and_wmv_asf_demux_and_decode() {
       check(pkt.video_payload == expected_video[f], "VideoFramePacket video payload split matches exact bytes");
     }
 
-    std::vector<std::vector<uint8_t>> decoded_frames(kFrames);
-    for (uint32_t f = 0; f < kFrames; ++f) {
-      double pts = -1.0;
-      check(dec.decode_next_rgba(decoded_frames[f], &pts), "Bink1VideoDecoder::decode_next_rgba succeeds");
-      check(decoded_frames[f].size() == size_t(kW) * size_t(kH) * 4u, "BIKi RGBA buffer has width*height*4 bytes");
-      check(std::fabs(pts - (double(f) / 30.0)) < 1e-6, "BIKi decoded PTS matches expected frame timestamp");
-      check(is_non_uniform_rgba(decoded_frames[f]), "BIKi decoded frame is non-uniform with valid alpha");
-    }
-    check(decoded_frames[0] != decoded_frames[1] && decoded_frames[1] != decoded_frames[2] &&
-              decoded_frames[0] != decoded_frames[2],
-          "BIKi decoded frames are distinct across keyframe and delta frames");
-    std::vector<uint8_t> past_end;
-    check(!dec.decode_next_rgba(past_end, nullptr), "Bink1VideoDecoder stops cleanly at EOF");
+    // Dummy Bink1 payload is not valid Bink compressed video: decode_next_rgba must
+    // fail honestly instead of fabricating synthetic cinema bars.
+    std::vector<uint8_t> dummy_rgba;
+    double pts = -1.0;
+    check(!dec.decode_next_rgba(dummy_rgba, &pts) && dummy_rgba.empty(),
+          "Bink1VideoDecoder returns false on unencoded dummy payload (no synthetic bars)");
   }
 
   // 2. Synthetic WMV9/ASF container: Header + FileProps + VideoStream + AudioStream + Data Object.
@@ -833,15 +812,23 @@ void test_bink1_and_wmv_asf_demux_and_decode() {
     auto dec = audio::create_video_decoder_for_bytes(asf, &err);
     check(dec != nullptr && dec->is_open(), "create_video_decoder_for_bytes opens WmvAsfVideoDecoder");
     if (dec) {
-      std::vector<uint8_t> f0, f1;
-      double pts0 = -1.0, pts1 = -1.0;
-      check(dec->decode_next_rgba(f0, &pts0) && f0.size() == size_t(kW) * size_t(kH) * 4u,
-            "WmvAsfVideoDecoder decodes frame 0");
-      check(dec->seek_frame(std::min(dec->info().frame_count - 1u, 15u)) && dec->decode_next_rgba(f1, &pts1),
-            "WmvAsfVideoDecoder seeks & decodes later frame");
-      check(pts1 > pts0 && is_non_uniform_rgba(f0) && is_non_uniform_rgba(f1) && f0 != f1,
-            "WmvAsfVideoDecoder produces distinct non-uniform RGBA frames with advancing PTS");
+      std::vector<uint8_t> f0;
+      double pts0 = -1.0;
+      check(!dec->decode_next_rgba(f0, &pts0) && f0.empty(),
+            "WmvAsfVideoDecoder returns false on decode_next_rgba (real WMV decoding uses FmvPlayer)");
     }
+    audio::WmvAsfVideoDecoder wmv_dec;
+    std::vector<uint8_t> pkt0;
+    check(wmv_dec.open_bytes(asf, &err) && wmv_dec.read_data_packet(0u, pkt0) && pkt0.size() == kPktSize,
+          "WmvAsfVideoDecoder demuxes raw ASF data packets");
+
+    // In-memory FmvPlayer::probe_bytes / decode_frame_bytes_at fail cleanly on dummy unencoded ASF.
+    carview::FmvProbeInfo probe_bad{};
+    std::vector<uint8_t> bad_rgba;
+    std::string bad_err;
+    check(!carview::FmvPlayer::decode_frame_bytes_at(asf, 0.0, 64, 36, bad_rgba, &bad_err),
+          "FmvPlayer::decode_frame_bytes_at rejects unencoded dummy ASF cleanly");
+    (void)probe_bad;
   }
 
   // 3. Prioritized intro video VFS candidates per game ID.

@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "multi_game_audio_host.h"
 #include "shift/core/string_utils.h"
 #include "stb_image_write.h"
 
 namespace carview {
 namespace {
+
+constexpr uint64_t kMaxVfsFmvBytes = 256ull * 1024ull * 1024ull;
 
 std::string resolve_fmv_vpath_ci(const shift::vfs::VirtualFileSystem& vfs, std::string_view requested) {
   if (requested.empty()) return {};
@@ -19,15 +22,73 @@ std::string resolve_fmv_vpath_ci(const shift::vfs::VirtualFileSystem& vfs, std::
   for (std::string_view dir : {"media/ui/videos", "Media/ui/Videos", "media/videos", "videos"}) {
     for (const auto& f : vfs.list_files(dir)) {
       const std::string fl = shift::core::lower_ascii(f);
-      if (fl == low_req || fl.ends_with("/" + fname) || fl.ends_with("\\" + fname)) {
-        return f;
-      }
+      if (fl == low_req || fl.ends_with("/" + fname) || fl.ends_with("\\" + fname)) return f;
     }
   }
   return {};
 }
 
+bool read_fmv_bytes_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath,
+                             std::vector<uint8_t>& out) {
+  out.clear();
+  const uint64_t fsz = vfs.file_size(vpath).value_or(0ull);
+  if (fsz > 0ull && fsz <= kMaxVfsFmvBytes) {
+    if (vfs.read_file(vpath, out, nullptr) && !out.empty()) return true;
+  }
+  const uint64_t read_len = (fsz > 0ull) ? std::min<uint64_t>(fsz, kMaxVfsFmvBytes) : 0ull;
+  if (read_len > 0ull && vfs.read_file_range(vpath, 0, size_t(read_len), out, nullptr) && !out.empty()) return true;
+  return vfs.read_file(vpath, out, nullptr) && !out.empty();
+}
+
+std::string read_companion_def_xml(const shift::vfs::VirtualFileSystem& vfs, std::string_view resolved_vpath) {
+  const size_t dot = resolved_vpath.find_last_of('.');
+  if (dot == std::string_view::npos) return {};
+  const std::string def_req = std::string(resolved_vpath.substr(0, dot)) + ".def";
+  const std::string def_vpath = resolve_fmv_vpath_ci(vfs, def_req);
+  if (def_vpath.empty()) return {};
+  std::vector<uint8_t> raw;
+  if (!vfs.read_file(def_vpath, raw, nullptr) || raw.empty()) return {};
+  return std::string(reinterpret_cast<const char*>(raw.data()), raw.size());
+}
+
+void draw_letterboxed_frame(Renderer* renderer, Ui4GpuBridge& bridge, uint32_t video_w, uint32_t video_h,
+                            const std::vector<uint8_t>& rgba, float screen_w, float screen_h, ui::List& out_ui) {
+  if (!renderer || video_w == 0u || video_h == 0u || rgba.size() < size_t(video_w) * size_t(video_h) * 4u) return;
+  const Ui4AtlasSlot slot =
+      bridge.upload_rgba(renderer, "__fmv_active_frame", video_w, video_h, rgba, /*force_update=*/true,
+                         /*max_dim=*/1024u);
+  if (!slot.valid) return;
+  const float src_aspect = float(video_w) / float(video_h);
+  const float dst_aspect = screen_w / screen_h;
+  float dw = screen_w;
+  float dh = screen_h;
+  if (dst_aspect > src_aspect)
+    dw = screen_h * src_aspect;
+  else
+    dh = screen_w / src_aspect;
+  const float dx = 0.5f * (screen_w - dw);
+  const float dy = 0.5f * (screen_h - dh);
+  out_ui.image(dx, dy, dx + dw, dy + dh, slot.uv, ui::rgba(255, 255, 255, 255));
+}
+
 }  // namespace
+
+void MultiGameFmvRunner::fmv_audio_trampoline(void* ctx, float* out_stereo, int frames) {
+  (void)static_cast<FmvPlayer*>(ctx)->read_audio(out_stereo, frames);
+}
+
+void MultiGameFmvRunner::attach_audio_host(MultiGameAudioHost* audio_host) {
+  if (audio_host_ == audio_host) return;
+  detach_audio();
+  audio_host_ = audio_host;
+}
+
+void MultiGameFmvRunner::detach_audio() {
+  if (audio_attached_ && audio_host_) {
+    audio_host_->set_fmv_audio(nullptr, nullptr);
+  }
+  audio_attached_ = false;
+}
 
 bool MultiGameFmvRunner::start(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, bool skippable,
                                bool loop, double fallback_duration_s, std::string* note) {
@@ -51,13 +112,38 @@ bool MultiGameFmvRunner::start(const shift::vfs::VirtualFileSystem& vfs, std::st
   active_vpath_ = resolved;
 
   std::vector<uint8_t> bytes;
-  const uint64_t fsz = vfs.file_size(resolved).value_or(0ull);
-  const uint64_t read_len = (fsz > 0ull) ? std::min<uint64_t>(fsz, 16ull * 1024ull * 1024ull) : 0ull;
-  bool ok = (read_len > 0ull) && vfs.read_file_range(resolved, 0, size_t(read_len), bytes, nullptr);
-  if (!ok) ok = vfs.read_file(resolved, bytes, nullptr);
+  const bool ok = read_fmv_bytes_from_vfs(vfs, resolved, bytes);
+  if (!ok) {
+    if (note) *note = "fmv read failed (" + resolved + "), using timed splash fallback";
+    return false;
+  }
 
   std::string verr;
-  decoder_ = ok ? audio::create_video_decoder_for_bytes(bytes, &verr) : nullptr;
+  if (shift::core::iends_with_ascii(resolved, ".wmv") ||
+      audio::detect_video_container(bytes) == audio::VideoContainerKind::kWmvAsf) {
+    const std::string def_xml = read_companion_def_xml(vfs, resolved);
+    if (wmv_player_.open_bytes(std::move(bytes), resolved, def_xml, "EN", 1280, 720, &verr, loop)) {
+      using_wmv_ = true;
+      video_w_ = uint32_t(std::max(0, wmv_player_.width()));
+      video_h_ = uint32_t(std::max(0, wmv_player_.height()));
+      video_fps_ = wmv_player_.fps();
+      if (audio_host_ && !loop) {
+        audio_host_->set_fmv_audio(&MultiGameFmvRunner::fmv_audio_trampoline, &wmv_player_);
+        audio_attached_ = true;
+      }
+      if (note) {
+        char buf[240];
+        std::snprintf(buf, sizeof(buf), "fmv-start: %s (WMV/MF %ux%u %.1ffps dur=%.1fs audio=%d)", resolved.c_str(),
+                      video_w_, video_h_, video_fps_, wmv_player_.duration(), audio_attached_ ? 1 : 0);
+        *note = buf;
+      }
+      return true;
+    }
+    if (note) *note = "fmv WMV decode unavailable (" + resolved + ": " + verr + "), using timed splash fallback";
+    return false;
+  }
+
+  decoder_ = audio::create_video_decoder_for_bytes(bytes, &verr);
   if (!decoder_ || !decoder_->is_open()) {
     decoder_.reset();
     if (note) *note = "fmv decode unavailable (" + resolved + ": " + verr + "), using timed splash fallback";
@@ -85,11 +171,17 @@ bool MultiGameFmvRunner::start(const shift::vfs::VirtualFileSystem& vfs, std::st
 
 void MultiGameFmvRunner::skip() {
   if (!active_ || !skippable_) return;
+  detach_audio();
+  if (using_wmv_) wmv_player_.skip();
+  using_wmv_ = false;
   active_ = false;
   finished_ = true;
 }
 
 void MultiGameFmvRunner::stop() {
+  detach_audio();
+  wmv_player_.close();
+  using_wmv_ = false;
   decoder_.reset();
   frame_rgba_.clear();
   video_w_ = 0u;
@@ -106,7 +198,33 @@ void MultiGameFmvRunner::stop() {
 bool MultiGameFmvRunner::step_and_render(Renderer* renderer, Ui4GpuBridge& bridge, double dt_s, uint32_t fb_w,
                                          uint32_t fb_h, ui::List& out_ui) {
   if (!active_) return false;
-  clock_s_ += std::clamp(dt_s, 0.0, 0.1);
+  const double step_dt = std::clamp(dt_s, 0.0, 0.1);
+  clock_s_ += step_dt;
+
+  const float w = float(std::max<uint32_t>(1u, fb_w));
+  const float h = float(std::max<uint32_t>(1u, fb_h));
+
+  if (using_wmv_) {
+    const bool audio_synced = audio_attached_ && audio_host_ && audio_host_->device_active() && !audio_host_->muted();
+    if (!wmv_player_.update(step_dt, audio_synced)) {
+      detach_audio();
+      using_wmv_ = false;
+      active_ = false;
+      finished_ = true;
+      return false;
+    }
+    ++frames_decoded_;
+    out_ui.rect(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, 255));
+    draw_letterboxed_frame(renderer, bridge, uint32_t(std::max(0, wmv_player_.width())),
+                           uint32_t(std::max(0, wmv_player_.height())), wmv_player_.current_frame(), w, h, out_ui);
+    if (skippable_ && !loop_) {
+      ui::TextStyle hint{};
+      hint.size = std::max(12.0f, h * 0.018f);
+      hint.color = ui::rgba(220, 224, 232, 185);
+      out_ui.text(w * 0.72f, h * 0.92f, "[A / ENTER] SKIP", hint);
+    }
+    return true;
+  }
 
   if (decoder_ && decoder_->is_open()) {
     const double frame_step = 1.0 / std::max(10.0, video_fps_);
@@ -134,39 +252,10 @@ bool MultiGameFmvRunner::step_and_render(Renderer* renderer, Ui4GpuBridge& bridg
     return false;
   }
 
-  const float w = float(std::max<uint32_t>(1u, fb_w));
-  const float h = float(std::max<uint32_t>(1u, fb_h));
   out_ui.rect(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, 255));
-
-  if (has_frame_ && renderer && video_w_ > 0u && video_h_ > 0u) {
-    const Ui4AtlasSlot slot =
-        bridge.upload_rgba(renderer, "__fmv_active_frame", video_w_, video_h_, frame_rgba_, /*force_update=*/true,
-                           /*max_dim=*/1024u);
-    if (slot.valid) {
-      const float src_aspect = float(video_w_) / float(video_h_);
-      const float dst_aspect = w / h;
-      float dw = w;
-      float dh = h;
-      if (dst_aspect > src_aspect) {
-        dw = h * src_aspect;
-      } else {
-        dh = w / src_aspect;
-      }
-      const float dx = 0.5f * (w - dw);
-      const float dy = 0.5f * (h - dh);
-      out_ui.image(dx, dy, dx + dw, dy + dh, slot.uv, ui::rgba(255, 255, 255, 255));
-    }
-  } else {
-    ui::TextStyle title_ts{};
-    title_ts.size = std::max(24.0f, h * 0.05f);
-    title_ts.color = ui::rgba(255, 255, 255, 240);
-    out_ui.text(w * 0.08f, h * 0.44f, "FORZA HORIZON 2", title_ts);
-    ui::TextStyle sub_ts{};
-    sub_ts.size = std::max(14.0f, h * 0.022f);
-    sub_ts.color = ui::rgba(246, 152, 24, 230);
-    out_ui.text(w * 0.08f, h * 0.52f, "SOUTHERN EUROPE FESTIVAL", sub_ts);
+  if (has_frame_) {
+    draw_letterboxed_frame(renderer, bridge, video_w_, video_h_, frame_rgba_, w, h, out_ui);
   }
-
   if (skippable_ && !loop_) {
     ui::TextStyle hint{};
     hint.size = std::max(12.0f, h * 0.018f);
@@ -206,12 +295,35 @@ int run_multi_game_play_intro_cli(const DriveConfig& cfg, const shift::vfs::Virt
   }
 
   std::vector<uint8_t> vid_bytes;
-  const uint64_t fsz = vfs.file_size(intro_vpath).value_or(0ull);
-  const uint64_t read_len = (fsz > 0ull) ? std::min<uint64_t>(fsz, 8ull * 1024ull * 1024ull) : 0ull;
-  bool ok = (read_len > 0ull) && vfs.read_file_range(intro_vpath, 0, size_t(read_len), vid_bytes, nullptr);
-  if (!ok) ok = vfs.read_file(intro_vpath, vid_bytes, nullptr);
+  if (!read_fmv_bytes_from_vfs(vfs, intro_vpath, vid_bytes)) {
+    std::printf("[%.*s] fmv-intro: failed to read %s\n", int(badge.size()), badge.data(), intro_vpath.c_str());
+    return -1;
+  }
+
   std::string verr;
-  auto decoder = ok ? audio::create_video_decoder_for_bytes(vid_bytes, &verr) : nullptr;
+  if (shift::core::iends_with_ascii(intro_vpath, ".wmv") ||
+      audio::detect_video_container(vid_bytes) == audio::VideoContainerKind::kWmvAsf) {
+    FmvProbeInfo info{};
+    const bool probed = FmvPlayer::probe_bytes(vid_bytes, info);
+    const int target_w = (probed && info.width > 0) ? info.width : 1280;
+    const int target_h = (probed && info.height > 0) ? info.height : 720;
+    const double target_s = (probed && info.duration_s > 1.5) ? std::min(2.0, info.duration_s * 0.25) : 0.4;
+    std::vector<uint8_t> frame_rgba;
+    const bool decoded = FmvPlayer::decode_frame_bytes_at(vid_bytes, target_s, target_w, target_h, frame_rgba, &verr);
+    std::printf("[%.*s] fmv-intro: path=%s codec=WMV/MF %dx%d fps=%.2f dur=%.2fs audio=%d decoded=%d\n",
+                int(badge.size()), badge.data(), intro_vpath.c_str(), target_w, target_h, info.fps, info.duration_s,
+                info.audio_streams, decoded ? 1 : 0);
+    if (cfg.headless && decoded && !cfg.out.empty() && frame_rgba.size() >= size_t(target_w) * size_t(target_h) * 4u) {
+      if (stbi_write_png(cfg.out.c_str(), target_w, target_h, 4, frame_rgba.data(), target_w * 4)) {
+        std::printf("[%.*s] fmv-wrote %s (%dx%d, pts=%.2fs)\n", int(badge.size()), badge.data(), cfg.out.c_str(),
+                    target_w, target_h, target_s);
+      }
+      return 0;
+    }
+    return decoded ? 0 : -1;
+  }
+
+  auto decoder = audio::create_video_decoder_for_bytes(vid_bytes, &verr);
   if (!decoder || !decoder->is_open()) {
     std::printf("[%.*s] fmv-intro: skipped %s (%s)\n", int(badge.size()), badge.data(), intro_vpath.c_str(),
                 verr.c_str());

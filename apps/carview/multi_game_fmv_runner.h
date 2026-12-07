@@ -1,6 +1,7 @@
 // Live and headless FMV runner for multi-game disc videos (.wmv / .bik)
-// (FLOW-201). Decodes real frames via audio::create_video_decoder_for_bytes
-// and uploads RGBA frames into Renderer's GPU UI atlas via Ui4GpuBridge.
+// (FLOW-201). Routes `.wmv` through the unified VFS-streaming FmvPlayer
+// (Media Foundation / FFmpeg with real WMA Pro audio -> MultiGameAudioHost)
+// and `.bik` through audio::Bink1VideoDecoder.
 #pragma once
 
 #include <cstdint>
@@ -11,6 +12,7 @@
 
 #include "audio/video_decoder.h"
 #include "drive_cli.h"
+#include "fmv_player.h"
 #include "renderer.h"
 #include "shift/vfs/vfs.h"
 #include "ui.h"
@@ -18,9 +20,14 @@
 
 namespace carview {
 
+class MultiGameAudioHost;
+
 class MultiGameFmvRunner {
  public:
   MultiGameFmvRunner() = default;
+  ~MultiGameFmvRunner() { stop(); }
+
+  void attach_audio_host(MultiGameAudioHost* audio_host);
 
   bool start(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, bool skippable = true, bool loop = false,
              double fallback_duration_s = 1.5, std::string* note = nullptr);
@@ -42,6 +49,13 @@ class MultiGameFmvRunner {
                        ui::List& out_ui);
 
  private:
+  void detach_audio();
+  static void fmv_audio_trampoline(void* ctx, float* out_stereo, int frames);
+
+  FmvPlayer wmv_player_;
+  MultiGameAudioHost* audio_host_ = nullptr;
+  bool using_wmv_ = false;
+  bool audio_attached_ = false;
   std::unique_ptr<audio::IVideoDecoder> decoder_;
   std::vector<uint8_t> frame_rgba_;
   uint32_t video_w_ = 0;

@@ -20,10 +20,14 @@ union SDL_Event;
 
 namespace carview {
 
+class MultiGameAudioHost;
+
 class Fh2BootFlowHost {
  public:
+  ~Fh2BootFlowHost() { fmv_.stop(); }
+
   void init(const DriveConfig& cfg, const shift::vfs::VirtualFileSystem& vfs, bool is_fh2, bool has_existing_save,
-            std::string_view initial_car_media, MultiGameUi4Host& ui4_host);
+            std::string_view initial_car_media, MultiGameUi4Host& ui4_host, MultiGameAudioHost* audio_host = nullptr);
 
   bool enabled() const { return enabled_; }
   shift::games::fh2::Fh2FlowController& controller() { return flow_; }

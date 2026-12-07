@@ -210,12 +210,6 @@
       "max_func_loc": 361,
       "duplicate_helpers": 2
     },
-    "apps/carview/fmv_player.cpp": {
-      "max_loc": 2230,
-      "max_func_loc": 307,
-      "max_capture_lambda_loc": 43,
-      "max_nesting": 6
-    },
     "apps/carview/focus_audio_state.cpp": {
       "max_func_loc": 148
     },
@@ -844,11 +838,6 @@
       "max_loc": 892,
       "max_nesting": 6
     },
-    "libs/audio/src/video_decoder.cpp": {
-      "max_loc": 886,
-      "max_func_loc": 287,
-      "max_nesting": 6
-    },
     "libs/audio/src/vo_player.cpp": {
       "max_func_loc": 142,
       "max_nesting": 7
@@ -1471,8 +1460,8 @@
       "max_nesting": 7
     },
     "tests/fmv_story_tests.cpp": {
-      "max_loc": 881,
-      "max_func_loc": 236
+      "max_loc": 868,
+      "max_func_loc": 223
     },
     "tests/freeroam_tests.cpp": {
       "max_loc": 1184,
