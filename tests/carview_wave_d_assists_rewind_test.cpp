@@ -12,8 +12,8 @@
 
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
-#include "multi_game_controls.h"
-#include "multi_game_replay_rewind.h"
+#include "runtime/control_mapper.h"
+#include "runtime/replay_rewind.h"
 #include "screens/shell_host.h"
 #include "ui.h"
 

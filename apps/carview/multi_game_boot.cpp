@@ -38,11 +38,6 @@
 #include "games/fm4/fm4_career.h"
 #include "games/fm4/fm4_module.h"
 #include "minimap_hud.h"
-#include "multi_game_asset_audit.h"
-#include "multi_game_cameras.h"
-#include "multi_game_controls.h"
-#include "multi_game_parity_headless.h"
-#include "multi_game_replay_rewind.h"
 #include "race/race_director.h"
 #include "race/racing_line_provider.h"
 #include "render/render_depth.h"
@@ -51,6 +46,10 @@
 #include "render/world_lights.h"
 #include "renderer.h"
 #include "rhi/rhi.h"
+#include "runtime/asset_audit.h"
+#include "runtime/camera_rig.h"
+#include "runtime/control_mapper.h"
+#include "runtime/replay_rewind.h"
 #include "screens/photo_mode_session.h"
 #include "screens/shell_host.h"
 #include "shift/catalog/racing_catalog.h"
@@ -59,6 +58,7 @@
 #include "telemetry_hud.h"
 #include "titles/fh2/fh2_audio_adapter.h"
 #include "titles/fh2/fh2_ftue_screens.h"
+#include "titles/fh2/fh2_parity_hooks.h"
 #include "titles/fh2/fh2_retail_ui.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui.h"
@@ -10406,7 +10406,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                                   fh2_peak_spd_mps, out_dir, cfg.import_dir);
     }
   };
-
+  if (is_fh2) attach_fh2_parity_hooks(parity_cb);
   const int rc = run_multi_game_headless_parity(cfg, renderer, game_id, badge, fb_w, fb_h, parity_cb);
   gpu_host.shutdown();
   return rc;

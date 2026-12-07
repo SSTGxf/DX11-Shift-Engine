@@ -711,11 +711,13 @@ add_test(NAME multi_game_audio_tests COMMAND multi_game_audio_tests)
 # multi-car rewind, replay director/TV cameras, driving assists, 3D racing line & pit-stop helpers.
 if(SHIFT_BUILD_CARVIEW)
   add_executable(multi_game_camera_controls_tests multi_game_camera_controls_tests.cpp
-    ../apps/carview/multi_game_controls.cpp
-    ../apps/carview/multi_game_cameras.cpp
-    ../apps/carview/multi_game_replay_rewind.cpp)
+    ../apps/carview/runtime/control_mapper.cpp
+    ../apps/carview/runtime/camera_rig.cpp
+    ../apps/carview/runtime/replay_buffer.cpp
+    ../apps/carview/runtime/replay_director.cpp
+    ../apps/carview/runtime/driving_assists.cpp)
   target_include_directories(multi_game_camera_controls_tests PRIVATE ../apps/carview)
-  target_link_libraries(multi_game_camera_controls_tests PRIVATE shift_drive shift_race SDL3::SDL3)
+  target_link_libraries(multi_game_camera_controls_tests PRIVATE shift_core shift_drive shift_race SDL3::SDL3)
   if(MSVC)
     target_compile_options(multi_game_camera_controls_tests PRIVATE /W4)
   else()
@@ -764,7 +766,7 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/ui/ui4_overlay_screens.cpp
     ../apps/carview/titles/fh2/fh2_tachometer.cpp
     ../apps/carview/titles/fh2/fh2_tach_and_map.cpp
-    ../apps/carview/multi_game_controls.cpp)
+    ../apps/carview/runtime/control_mapper.cpp)
   target_include_directories(multi_game_ui4_tests PRIVATE ../apps/carview)
   target_link_libraries(multi_game_ui4_tests PRIVATE carview_render shift_ui shift_vfs shift_forzatech360)
   if(MSVC)
@@ -859,8 +861,10 @@ add_test(NAME race_director_wave_d_test COMMAND race_director_wave_d_test)
 
 if(SHIFT_BUILD_CARVIEW)
   add_executable(carview_wave_d_assists_rewind_test carview_wave_d_assists_rewind_test.cpp
-    ../apps/carview/multi_game_controls.cpp
-    ../apps/carview/multi_game_replay_rewind.cpp
+    ../apps/carview/runtime/control_mapper.cpp
+    ../apps/carview/runtime/replay_buffer.cpp
+    ../apps/carview/runtime/replay_director.cpp
+    ../apps/carview/runtime/driving_assists.cpp
     ../apps/carview/ui.cpp)
   target_include_directories(carview_wave_d_assists_rewind_test PRIVATE ../apps/carview)
   target_link_libraries(carview_wave_d_assists_rewind_test PRIVATE carview_shell shift_drive shift_race shift_cars fh1data SDL3::SDL3)
@@ -883,9 +887,9 @@ if(SHIFT_BUILD_CARVIEW)
   add_test(NAME fh2_road_gameplay_test COMMAND fh2_road_gameplay_test)
 
   add_executable(parity_v2_tooling_tests parity_v2_tooling_tests.cpp
-    ../apps/carview/multi_game_preset_config.cpp
-    ../apps/carview/multi_game_asset_audit.cpp
-    ../apps/carview/multi_game_car_filter.cpp
+    ../apps/carview/runtime/preset_config.cpp
+    ../apps/carview/runtime/asset_audit.cpp
+    ../apps/carview/titles/shared/forzatech_car_filter.cpp
     ../apps/carview/render/render_depth.cpp
     ../apps/carview/radio_stream_decoder.cpp
     ../apps/carview/ui4_tree_export.cpp)

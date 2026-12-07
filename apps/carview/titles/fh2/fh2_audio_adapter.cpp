@@ -6,7 +6,7 @@
 #include <cstring>
 
 #include "audio/vfs_audio_host.h"
-#include "multi_game_asset_audit.h"
+#include "runtime/asset_audit.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
 

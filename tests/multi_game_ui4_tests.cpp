@@ -20,7 +20,7 @@
 #include <utility>
 #include <vector>
 
-#include "multi_game_controls.h"
+#include "runtime/control_mapper.h"
 #include "shift/ui/anark_runtime.h"
 #include "shift/vfs/vfs.h"
 #include "ui.h"

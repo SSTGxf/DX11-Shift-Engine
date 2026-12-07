@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-#include "multi_game_replay_rewind.h"
+#include "runtime/replay_rewind.h"
 
 namespace carview {
 

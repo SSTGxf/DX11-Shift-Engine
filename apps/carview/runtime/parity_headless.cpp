@@ -1,4 +1,4 @@
-#include "multi_game_parity_headless.h"
+#include "runtime/parity_headless.h"
 
 #include <algorithm>
 #include <cmath>
@@ -8,14 +8,10 @@
 
 #include "fh1test_runner.h"
 #include "ftue_script_runner.h"
-#include "games/fh2/fh2_audio_master.h"
-#include "games/fh2/fh2_transmission_upgrades.h"
-#include "multi_game_asset_audit.h"
 #include "renderer.h"
+#include "runtime/asset_audit.h"
 #include "shift/core/string_utils.h"
 #include "stb_image_write.h"
-#include "titles/fh2/fh2_audio_adapter.h"
-#include "world/tod.h"
 
 namespace carview {
 namespace {
@@ -25,9 +21,7 @@ namespace fs = std::filesystem;
 std::string format_indexed_png(const std::string& out_path, int idx, bool multi) {
   if (!multi) return out_path;
   std::string base = out_path;
-  if (base.size() >= 4 && base.compare(base.size() - 4, 4, ".png") == 0) {
-    base.resize(base.size() - 4);
-  }
+  if (base.size() >= 4 && base.compare(base.size() - 4, 4, ".png") == 0) base.resize(base.size() - 4);
   char buf[32];
   std::snprintf(buf, sizeof(buf), "-%03d.png", idx);
   return base + buf;
@@ -54,9 +48,7 @@ std::vector<ui::Instance> filter_mask_ui_items(std::span<const ui::Instance> ite
     const float rw = std::fabs(it.rect[2] - it.rect[0]);
     const float rh = std::fabs(it.rect[3] - it.rect[1]);
     const uint8_t alpha = static_cast<uint8_t>((it.color >> 24) & 0xFFu);
-    if (!map_open && it.kind == ui::kRoundRect && rw >= min_full_w && rh >= min_full_h && alpha < 220u) {
-      continue;
-    }
+    if (!map_open && it.kind == ui::kRoundRect && rw >= min_full_w && rh >= min_full_h && alpha < 220u) continue;
     out.push_back(it);
   }
   return out;
@@ -177,16 +169,12 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
   std::vector<audio::LiveAudioTelemetry> audio_frames;
   const bool want_audio = script.has_audio_capture || !cfg.audio_out.empty() || !cfg.audio_tap_path.empty();
   if (want_audio) audio_frames.reserve(size_t(total_frames));
-  Fh2LiveAudioAdapter* live_bridge = (want_audio && game_id == "fh2") ? active_fh2_audio_adapter() : nullptr;
   const fs::path tap_wav_p = !cfg.audio_tap_path.empty()
                                  ? cfg.audio_tap_path
                                  : (!cfg.audio_out.empty() ? cfg.audio_out : (out_dir / "audio_capture.wav"));
-  const bool use_live_fh2 = (live_bridge && live_bridge->fh2_active());
-  if (use_live_fh2) {
-    live_bridge->set_music_gain(0.0f);
-    live_bridge->enable_pcm_tap(tap_wav_p, std::max(10.0, double(total_frames) * dt + 2.0), /*include_preroll=*/true);
-  }
-  const size_t frames_per_step = static_cast<size_t>(std::max(1l, std::lround(drive::Vehicle::kStep * 48000.0)));
+  const bool use_live_tap =
+      want_audio && cb.begin_live_audio_tap &&
+      cb.begin_live_audio_tap(tap_wav_p, std::max(10.0, double(total_frames) * dt + 2.0), /*include_preroll=*/true);
 
   Fh1TestResultSummary summary{};
   summary.script_path = cfg.fh1test_script_path.string();
@@ -214,10 +202,9 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
 
     if (f > 0) {
       for (int ss = 0; ss < substeps; ++ss) {
-        cb.step_sim(int((f - 1) * uint64_t(substeps) + uint64_t(ss) + 1), /*interactive_player=*/true, inp);
-        if (use_live_fh2 && cb.player_vehicle && cb.player_vehicle()) {
-          live_bridge->push_vehicle(*cb.player_vehicle(), false, false);
-          live_bridge->step_offline_frames(frames_per_step);
+        cb.step_sim(int((f - 1) * uint64_t(substeps) + uint64_t(ss) + 1), true, inp);
+        if (use_live_tap && cb.step_live_audio_tap && cb.player_vehicle && cb.player_vehicle()) {
+          cb.step_live_audio_tap(*cb.player_vehicle());
         } else if (want_audio && cb.sample_audio) {
           audio_frames.push_back(cb.sample_audio(inp.handbrake));
         }
@@ -226,17 +213,7 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
     if (phys_ofs && cb.player_vehicle) {
       if (const drive::Vehicle* v = cb.player_vehicle()) {
         std::string line = format_physics_jsonl_line(*v, inp, f, double(f) * dt);
-        if (game_id == "fh2") {
-          const double r_mean = 0.5 * (v->params().tyre_radius[0] + v->params().tyre_radius[2]);
-          const double y_cg = v->position().y + (r_mean > 0.1 ? r_mean : 0.34);
-          const auto yp = line.find("\"y\":");
-          const auto zp = (yp != std::string::npos) ? line.find(",\"z\":", yp) : std::string::npos;
-          if (yp != std::string::npos && zp != std::string::npos) {
-            char ybuf[40];
-            std::snprintf(ybuf, sizeof(ybuf), "\"y\":%.5f", y_cg);
-            line.replace(yp, zp - yp, ybuf);
-          }
-        }
+        if (cb.transform_physics_jsonl) cb.transform_physics_jsonl(*v, line);
         phys_ofs << line << "\n";
       }
     }
@@ -250,13 +227,10 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
   }
   if (want_audio) {
     std::string asum;
-    if (use_live_fh2 && live_bridge->flush_pcm_tap(&asum)) {
+    if (use_live_tap && cb.flush_live_audio_tap && cb.flush_live_audio_tap(&asum)) {
       std::printf("[%s] %s\n", badge.c_str(), asum.c_str());
     } else if (!audio_frames.empty() && cb.write_audio_wav && cb.write_audio_wav(tap_wav_p, audio_frames, asum)) {
-      if (game_id == "fh2") {
-        std::string merr;
-        (void)shift::games::fh2::apply_fh2_retail_master_wav(tap_wav_p, audio_frames, drive::Vehicle::kStep, &merr);
-      }
+      if (cb.postprocess_audio_wav) cb.postprocess_audio_wav(tap_wav_p, audio_frames);
       std::printf("[%s] %s\n", badge.c_str(), asum.c_str());
     }
   }
@@ -293,9 +267,7 @@ std::array<float, 4> project_vehicle_screen_bbox(const drive::Vehicle* v, const 
   if (!any) return {0.25f * float(fb_w), 0.35f * float(fb_h), 0.75f * float(fb_w), 0.85f * float(fb_h)};
   x0 = std::clamp(x0, 0.0f, float(fb_w));
   y0 = std::clamp(y0, 0.0f, float(fb_h));
-  x1 = std::clamp(x1, x0 + 4.0f, float(fb_w));
-  y1 = std::clamp(y1, y0 + 4.0f, float(fb_h));
-  return {x0, y0, x1, y1};
+  return {x0, y0, std::clamp(x1, x0 + 4.0f, float(fb_w)), std::clamp(y1, y0 + 4.0f, float(fb_h))};
 }
 
 int run_temporal_burst_capture(const DriveConfig& cfg, const std::string& game_id, const std::string& badge,
@@ -312,15 +284,13 @@ int run_temporal_burst_capture(const DriveConfig& cfg, const std::string& game_i
          << "  \"frame_count\": " << cfg.burst_frames << ",\n  \"frames\": [\n";
   }
   for (uint32_t f = 0; f < cfg.burst_frames; ++f) {
-    cb.step_sim(int(f + 1u), /*interactive_player=*/false, drive::Input{});
+    cb.step_sim(int(f + 1u), false, drive::Input{});
     MultiGameParityFrame cam{};
     cam.hide_hud = !cfg.hud;
     drive::CameraView orbit_view{};
     const drive::CameraView* use_view = locked_view;
     if (!use_view && cb.player_vehicle && cb.player_vehicle()) {
       const drive::Vec3 p = cb.player_vehicle()->position();
-      // Smooth 6-degree close inspection arc (~0.1 deg/frame @ 60f) so real Z-fighting
-      // flickers sharply without aliasing high-frequency road/foliage textures.
       const double ang = 0.62 + (double(f) / double(std::max<uint32_t>(1u, cfg.burst_frames))) * 0.104719755;
       orbit_view.eye = {p.x + std::sin(ang) * 4.4, p.y + 1.35, p.z + std::cos(ang) * 4.4};
       const double dx = p.x - orbit_view.eye[0];
@@ -400,8 +370,6 @@ void write_audit_if_requested(const DriveConfig& cfg, const std::string& badge) 
   }
 }
 
-}  // namespace
-
 int dispatch_special_headless_mode(const DriveConfig& cfg, Renderer& renderer, const std::string& game_id,
                                    const std::string& badge, uint32_t fb_w, uint32_t fb_h,
                                    const MultiGameHeadlessParityCallbacks& cb, const Fh1CameraLock* cam_lock) {
@@ -417,6 +385,8 @@ int dispatch_special_headless_mode(const DriveConfig& cfg, Renderer& renderer, c
   if (rc >= 0) write_audit_if_requested(cfg, badge);
   return rc;
 }
+
+}  // namespace
 
 int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, const std::string& game_id,
                                    const std::string& badge, uint32_t fb_w, uint32_t fb_h,
@@ -449,22 +419,16 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
   std::ofstream phys_ofs;
   if (!cfg.physics_jsonl_path.empty()) {
     std::error_code ec;
-    if (!cfg.physics_jsonl_path.parent_path().empty()) {
-      fs::create_directories(cfg.physics_jsonl_path.parent_path(), ec);
-    }
+    if (!cfg.physics_jsonl_path.parent_path().empty()) fs::create_directories(cfg.physics_jsonl_path.parent_path(), ec);
     phys_ofs.open(cfg.physics_jsonl_path, std::ios::trunc);
   }
 
   std::vector<audio::LiveAudioTelemetry> audio_frames;
   const fs::path headless_wav = !cfg.audio_tap_path.empty() ? cfg.audio_tap_path : cfg.audio_out;
-  Fh2LiveAudioAdapter* live_bridge = (!headless_wav.empty() && game_id == "fh2") ? active_fh2_audio_adapter() : nullptr;
-  const bool use_live_fh2 = (live_bridge && live_bridge->fh2_active());
-  const size_t frames_per_step = static_cast<size_t>(std::max(1l, std::lround(drive::Vehicle::kStep * 48000.0)));
-  if (use_live_fh2) {
-    live_bridge->enable_pcm_tap(headless_wav, std::max(10.0, total_sec + 2.0), /*include_preroll=*/false);
-  } else if (!headless_wav.empty()) {
-    audio_frames.reserve(size_t(total_steps));
-  }
+  const bool use_live_tap =
+      !headless_wav.empty() && cb.begin_live_audio_tap &&
+      cb.begin_live_audio_tap(headless_wav, std::max(10.0, total_sec + 2.0), /*include_preroll=*/false);
+  if (!use_live_tap && !headless_wav.empty()) audio_frames.reserve(size_t(total_steps));
 
   const drive::CameraView locked_view = cam_lock ? cam_lock->to_camera_view() : drive::CameraView{};
   double peak_kmh = 0.0;
@@ -472,14 +436,11 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
   if (cb.player_vehicle && cb.player_vehicle()) start_pos = cb.player_vehicle()->position();
 
   for (int step = 1; step <= total_steps; ++step) {
-    cb.step_sim(step, /*interactive_player=*/false, drive::Input{});
+    cb.step_sim(step, false, drive::Input{});
     if (cb.player_vehicle) {
       if (const drive::Vehicle* v = cb.player_vehicle()) {
         peak_kmh = std::max(peak_kmh, std::fabs(v->speed()) * 3.6);
-        if (use_live_fh2) {
-          live_bridge->push_vehicle(*v, false, false);
-          live_bridge->step_offline_frames(frames_per_step);
-        }
+        if (use_live_tap && cb.step_live_audio_tap) cb.step_live_audio_tap(*v);
         if (phys_ofs) {
           phys_ofs << format_physics_jsonl_line(*v, drive::Input{}, uint64_t(step),
                                                 double(step) * drive::Vehicle::kStep)
@@ -487,10 +448,7 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
         }
       }
     }
-    if (!use_live_fh2 && !headless_wav.empty() && cb.sample_audio) {
-      audio_frames.push_back(cb.sample_audio(false));
-    }
-
+    if (!use_live_tap && !headless_wav.empty() && cb.sample_audio) audio_frames.push_back(cb.sample_audio(false));
     if (!effective_out.empty() && (step == next_shot_step || (step == total_steps && shots_written == 0))) {
       if (!capture_headless_shot(cfg, renderer, game_id, badge, fb_w, fb_h, step, effective_out, shots_written,
                                  multi_shot, cb, cam_lock ? &locked_view : nullptr)) {
@@ -504,123 +462,24 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
   if (cb.player_vehicle) {
     if (const drive::Vehicle* v = cb.player_vehicle()) {
       const drive::Vec3 end_pos = v->position();
-      const double dist_m = std::hypot(end_pos.x - start_pos.x, end_pos.z - start_pos.z);
       std::printf("[%s] drive complete: t=%.2fs dist=%.2fm speed=%.1fkm/h (peak=%.1fkm/h) rpm=%.0f gear=%d\n",
-                  badge.c_str(), double(total_steps) * drive::Vehicle::kStep, dist_m, std::fabs(v->speed()) * 3.6,
-                  peak_kmh, v->rpm(), v->gear());
+                  badge.c_str(), double(total_steps) * drive::Vehicle::kStep,
+                  std::hypot(end_pos.x - start_pos.x, end_pos.z - start_pos.z), std::fabs(v->speed()) * 3.6, peak_kmh,
+                  v->rpm(), v->gear());
     }
   }
 
   if (!headless_wav.empty()) {
     std::string asum;
-    if (use_live_fh2 && live_bridge->flush_pcm_tap(&asum)) {
+    if (use_live_tap && cb.flush_live_audio_tap && cb.flush_live_audio_tap(&asum)) {
       std::printf("[%s] %s\n", badge.c_str(), asum.c_str());
     } else if (!audio_frames.empty() && cb.write_audio_wav && cb.write_audio_wav(headless_wav, audio_frames, asum)) {
       std::printf("[%s] %s\n", badge.c_str(), asum.c_str());
     }
   }
-  if (!cfg.export_profile_out.empty() && cb.export_profile) {
-    cb.export_profile(cfg.export_profile_out);
-  }
+  if (!cfg.export_profile_out.empty() && cb.export_profile) cb.export_profile(cfg.export_profile_out);
   write_audit_if_requested(cfg, badge);
   return 0;
-}
-
-namespace {
-shift::games::fh2::Fh2TransmissionUpgradeTable& fh2_cached_transmissions() {
-  static shift::games::fh2::Fh2TransmissionUpgradeTable inst;
-  return inst;
-}
-}  // namespace
-
-void init_fh2_parity_runtime(const shift::vfs::VirtualFileSystem& /*vfs*/, sqlite3* catalog_db,
-                             std::string_view /*locale_code*/) {
-  auto& transmissions = fh2_cached_transmissions();
-  (void)transmissions.load(catalog_db);
-  std::printf("[FH2] runtime-upgrades: transmission_rows=%zu\n", transmissions.size());
-}
-
-void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u, drive::CarParams& params) {
-  if (!u.valid) return;
-  if (u.curb_weight_kg > 400.0 && u.curb_weight_kg < 5000.0) {
-    params.mass = u.curb_weight_kg;
-  }
-  if (u.sim_peak_torque_nm > 100.0 && u.sim_peak_torque_nm < 3000.0) {
-    params.torque_scale = u.sim_peak_torque_nm * 1.03;
-    params.engine_braking = std::max(params.engine_braking, u.sim_peak_torque_nm * 0.55);
-  }
-  if (u.sim_redline_rpm > 4000.0 && u.sim_redline_rpm < 14000.0) {
-    params.redline_rpm = u.sim_redline_rpm;
-    params.torque_curve_max_rpm = std::max(params.torque_curve_max_rpm, u.sim_redline_rpm);
-    params.launch_rpm = std::max(params.launch_rpm, u.sim_redline_rpm * 0.62);
-    params.engine_inertia *= 0.88;
-  }
-  // Apply exact fitted List_UpgradeDrivetrainTransmission ratios & shift timing from gamedb.slt.
-  if (const auto* tr = fh2_cached_transmissions().find(u.transmission_part_id)) {
-    if (tr->gear_shift_time > 0.005 && tr->gear_shift_time < 0.8) {
-      params.gear_shift_time = tr->gear_shift_time;
-    }
-    if (tr->final_drive_ratio > 1.5 && tr->final_drive_ratio < 7.0) {
-      params.final_drive = tr->final_drive_ratio;
-    }
-    if (tr->ratios[0] < -0.5) {
-      params.reverse_gear = std::fabs(tr->ratios[0]);
-    }
-    const int n_fwd = std::clamp(tr->num_gears - 1, 0, 8);
-    if (n_fwd >= 4) {
-      std::vector<double> g;
-      g.reserve(static_cast<size_t>(n_fwd));
-      for (int i = 1; i <= n_fwd; ++i) {
-        if (tr->ratios[i] > 0.1) g.push_back(tr->ratios[i]);
-      }
-      if (g.size() >= 4u) params.gears = std::move(g);
-    }
-  }
-  if (u.clutch_level >= 2) {
-    const double cm = (u.clutch_level >= 3) ? 0.35 : 0.65;
-    params.clutch_in_time *= cm;
-    params.clutch_out_time *= cm;
-  }
-  // Tire compound level (0=stock, 1=street, 2=sport, 3=race) raises peak grip, braking, and speed-sensitive lock.
-  const int tc = std::clamp(u.tire_compound_level, 0, 3);
-  const double grip_mult = 1.0 + 0.09 * double(tc);
-  params.long_scale[0] *= grip_mult;
-  params.long_scale[1] *= grip_mult;
-  params.lat_scale[0] *= grip_mult;
-  params.lat_scale[1] *= grip_mult;
-  if (tc > 0) {
-    params.brake_friction_scale *= (1.0 + 0.22 * double(tc));
-    params.brake_torque_slider = std::min(1.0, params.brake_torque_slider + 0.12 * double(tc));
-    params.front_brake_torque *= (1.0 + 0.24 * double(tc));
-    params.rear_brake_torque *= (1.0 + 0.24 * double(tc));
-    params.steer_max_gees *= (1.0 + 0.38 * double(tc));
-    params.steer_min_lock *= (1.0 + 0.16 * double(tc));
-  }
-}
-
-void apply_fh2_retail_render_calibration(const DriveConfig& cfg, const world::TodState& tod_state, PostSettings& ps) {
-  if (cfg.exposure_given > 0.0) return;
-  const float lights = std::clamp(tod_state.switch_on_lights, 0.0f, 1.0f);
-  if (lights <= 0.05f) return;
-  ps.auto_exposure = false;
-  ps.exposure = 1.20f;
-  ps.bloom_scale *= 0.85f;
-}
-
-void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
-                                 const std::string& active_car_label, double driven_m, double peak_spd_mps,
-                                 const std::filesystem::path& out_dir, const std::filesystem::path& import_dir) {
-  if (!has_mirror) {
-    mirror.save.active_car_media = active_car_label;
-    mirror.save.credits = 25000;
-  }
-  mirror.save.total_distance_m += driven_m;
-  mirror.current_car_distance_m += driven_m;
-  mirror.top_speed_mps = std::max(mirror.top_speed_mps, peak_spd_mps);
-  std::string eerr;
-  if (!shift::games::fh2::export_fh2_retail_profile(mirror, out_dir, import_dir, &eerr)) {
-    std::fprintf(stderr, "[FH2] export_fh2_retail_profile warning: %s\n", eerr.c_str());
-  }
 }
 
 int score_car_body_atlas(std::string_view base, std::string_view /*media_name*/, bool loaded_lod0) {

@@ -1,7 +1,8 @@
-#include "multi_game_preset_config.h"
+#include "runtime/preset_config.h"
 
 #include "drive_cli.h"
 #include "shift/core/string_utils.h"
+#include "titles/shared/title_preset_caps.h"
 
 namespace carview {
 
@@ -72,7 +73,7 @@ void apply_multi_game_graphics_preset(DriveConfig& cfg, MultiGameGraphicsPreset 
   cfg.cli_graphics.hud_scale = 100.0f;
   cfg.cli_graphics.safe_zone = 0.0f;
   cfg.cli_graphics.hud_lock_16_9 = true;
-  cfg.cli_graphics.fps_cap = (cfg.game_id == "fh1" || cfg.game_id == "fh2") ? 30 : 60;
+  cfg.cli_graphics.fps_cap = title_presets::retail_360_fps_cap(cfg.game_id);
   cfg.metric_units = true;
   cfg.display_brightness = 50;
   cfg.touch_controls.set_visibility(TouchVisibility::kOff);

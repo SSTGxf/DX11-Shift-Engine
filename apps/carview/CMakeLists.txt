@@ -369,21 +369,24 @@ set(carview_sources
   audio/vfs_engine_bank_loader.cpp
   radio_stream_decoder.cpp
   titles/fh2/fh2_audio_adapter.cpp
-  multi_game_controls.cpp
-  multi_game_cameras.cpp
-  multi_game_replay_rewind.cpp
+  runtime/control_mapper.cpp
+  runtime/camera_rig.cpp
+  runtime/replay_buffer.cpp
+  runtime/replay_director.cpp
+  runtime/driving_assists.cpp
   screens/photo_mode_session.cpp
   fm4_autovista.cpp
-  multi_game_preset_config.cpp
-  multi_game_asset_audit.cpp
-  multi_game_car_filter.cpp
+  runtime/preset_config.cpp
+  runtime/asset_audit.cpp
+  titles/shared/forzatech_car_filter.cpp
   fmv/vfs_fmv_runner.cpp
   titles/fh2/fh2_ftue_screens.cpp
   autopilot_pad.cpp
   ftue_script_parser.cpp
   ftue_script_runner.cpp
   ui4_tree_export.cpp
-  multi_game_parity_headless.cpp
+  runtime/parity_headless.cpp
+  titles/fh2/fh2_parity_hooks.cpp
   multi_game_boot.cpp)
 # Android (M7): libmain.so for SDL's activity (tools/android-apk.py makes the
 # APK); SHIFT_ANDROID_EXECUTABLE keeps the executable run over adb.

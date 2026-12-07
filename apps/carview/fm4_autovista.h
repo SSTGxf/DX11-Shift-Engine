@@ -11,8 +11,8 @@
 #include <string_view>
 
 #include "drive/vehicle.h"
-#include "multi_game_cameras.h"
 #include "render/scene_types.h"
+#include "runtime/camera_rig.h"
 #include "ui.h"
 
 namespace carview {

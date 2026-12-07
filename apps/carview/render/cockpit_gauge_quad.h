@@ -9,9 +9,9 @@
 
 #include <volk.h>
 
-#include "multi_game_cameras.h"
 #include "render/scene_types.h"
 #include "renderer.h"
+#include "runtime/camera_rig.h"
 
 namespace carview {
 

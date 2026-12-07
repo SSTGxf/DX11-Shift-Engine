@@ -4,8 +4,8 @@
 #include <atomic>
 #include <cmath>
 
-#include "multi_game_asset_audit.h"
 #include "renderer.h"
+#include "runtime/asset_audit.h"
 
 namespace carview {
 namespace {

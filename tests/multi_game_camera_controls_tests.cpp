@@ -11,10 +11,10 @@
 
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
-#include "multi_game_cameras.h"
-#include "multi_game_controls.h"
-#include "multi_game_replay_rewind.h"
 #include "race/racing_line_provider.h"
+#include "runtime/camera_rig.h"
+#include "runtime/control_mapper.h"
+#include "runtime/replay_rewind.h"
 
 namespace {
 

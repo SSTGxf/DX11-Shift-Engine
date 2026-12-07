@@ -11,8 +11,8 @@
 #include <vector>
 
 #include "drive_cli.h"
-#include "multi_game_parity_headless.h"
 #include "renderer.h"
+#include "runtime/parity_headless.h"
 
 namespace carview {
 

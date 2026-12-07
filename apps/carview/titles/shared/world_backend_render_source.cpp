@@ -7,9 +7,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include "multi_game_asset_audit.h"
 #include "render/texture_swizzle.h"
 #include "render/world_lights.h"
+#include "runtime/asset_audit.h"
 #include "shift/core/string_utils.h"
 
 namespace carview {

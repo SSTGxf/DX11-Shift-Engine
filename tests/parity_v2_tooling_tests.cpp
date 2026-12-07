@@ -8,12 +8,12 @@
 
 #include "drive_cli.h"
 #include "games/fh2/fh2_live_audio_engine.h"
-#include "multi_game_asset_audit.h"
-#include "multi_game_car_filter.h"
-#include "multi_game_preset_config.h"
 #include "radio_stream_decoder.h"
 #include "render/render_depth.h"
 #include "render/texture_swizzle.h"
+#include "runtime/asset_audit.h"
+#include "runtime/preset_config.h"
+#include "titles/shared/forzatech_car_filter.h"
 #include "ui4_tree_export.h"
 
 namespace {

@@ -1,5 +1,4 @@
-// 6-Camera Driving Suite + 3D Cockpit DigitalGauge Mount + Active Aero / Brake Glow State
-// for Multi-Game Titles (FH2 & FM3: FM3-10, FH2-08).
+// 6-Camera Driving Suite + 3D Cockpit DigitalGauge Mount + Active Aero / Brake Glow State.
 // Pure math + drive::Vehicle interface (no Vulkan/SDL dependency; 100% headless-testable).
 #pragma once
 
@@ -30,9 +29,6 @@ struct DriveCameraView {
   bool is_cockpit = false;
 };
 
-// World-space 4 corners (bottom-left, bottom-right, top-right, top-left as seen by the driver)
-// plus outward unit normal for mounting the live 256x128 DigitalGaugeRttHost texture onto the
-// interior dashboard directly in front of the driver's eye in DriveCameraMode::kCockpit.
 struct CockpitGaugeQuadPose {
   std::array<float, 3> bl{};
   std::array<float, 3> br{};
@@ -41,12 +37,10 @@ struct CockpitGaugeQuadPose {
   std::array<float, 3> normal{};
 };
 
-// Smooth per-vehicle visual effects state (active aero wing/airbrake, glowing brake discs,
-// and exterior lighting flags).
 struct VehicleVisualEffectsState {
-  float active_aero_deploy = 0.0f;  // [0..1] smooth deployment above 110 km/h + airbrake boost under hard braking
-  float brake_glow_front = 0.0f;    // [0..1] front rotor thermal glow
-  float brake_glow_rear = 0.0f;     // [0..1] rear rotor thermal glow
+  float active_aero_deploy = 0.0f;
+  float brake_glow_front = 0.0f;
+  float brake_glow_rear = 0.0f;
   bool brake_lights_on = false;
   bool reverse_lights_on = false;
   bool headlights_on = false;
@@ -73,11 +67,12 @@ class MultiGameCameraRig {
                                                           float brake_temp_rear_c, float hour_of_day, float dt);
 
  private:
+  void step_smoothing(const drive::Vehicle& vehicle, float car_yaw, float speed_mps, float speed_kmh, float clamped_dt);
+
   DriveCameraMode mode_ = DriveCameraMode::kChase;
   bool look_back_ = false;
   bool initialized_ = false;
 
-  // Critically-damped chase yaw & acceleration feel smoothing.
   float smooth_yaw_ = 0.0f;
   float smooth_yaw_vel_ = 0.0f;
   float smooth_speed_fov_ = 0.0f;
@@ -85,7 +80,6 @@ class MultiGameCameraRig {
   float smooth_lat_g_ = 0.0f;
   float prev_speed_mps_ = 0.0f;
 
-  // Interactive orbit camera state (spherical coordinates around car center).
   float orbit_yaw_ = 0.55f;
   float orbit_pitch_ = 0.24f;
   float orbit_distance_ = 5.4f;

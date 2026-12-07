@@ -289,20 +289,6 @@
       "max_nesting": 9,
       "duplicate_helpers": 3
     },
-    "apps/carview/multi_game_cameras.cpp": {
-      "max_func_loc": 162
-    },
-    "apps/carview/multi_game_controls.cpp": {
-      "max_func_loc": 346
-    },
-    "apps/carview/multi_game_replay_rewind.cpp": {
-      "max_loc": 1759,
-      "max_func_loc": 189,
-      "duplicate_helpers": 1
-    },
-    "apps/carview/multi_game_replay_rewind.h": {
-      "max_loc": 516
-    },
     "apps/carview/options_screen.cpp": {
       "max_loc": 782,
       "max_func_loc": 315,
