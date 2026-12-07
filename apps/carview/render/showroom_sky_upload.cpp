@@ -150,11 +150,10 @@ VkResult build_sky_pipelines(VkDevice device, VkPipelineCache cache, VkFormat sc
   dyn_sky.dynamicStateCount = vrs_supported ? 3u : 2u;
   dyn_sky.pDynamicStates = dyn_states;
 
-  const VkPipelineShaderStageCreateInfo sky_stages[2] = {
-      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, sh.sv, "main",
-       &spec_vert},
-      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, sh.sf, "main",
-       &spec_frag}};
+  const VkPipelineShaderStageCreateInfo sky_stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr,
+                                                          0, VK_SHADER_STAGE_VERTEX_BIT, sh.sv, "main", &spec_vert},
+                                                         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr,
+                                                          0, VK_SHADER_STAGE_FRAGMENT_BIT, sh.sf, "main", &spec_frag}};
 
   VkPipelineColorBlendAttachmentState att{};
   att.colorWriteMask =
@@ -312,10 +311,9 @@ bool Showroom::upload_sky(const world::RealTimeSkyAssets& assets, std::string& e
 
   const VkImageView disc_views[6] = {sky_sun_.view,      sky_moons_[0].view, sky_moons_[1].view,
                                      sky_moons_[2].view, sky_moons_[3].view, sky_moons_[4].view};
-  const VkImageView shared_views[10] = {sky_dither_.view,     sky_far_f_.view,      sky_far_b_.view,
-                                        sky_far_mask_.view,   sky_close_ad_f_.view, sky_close_ad_b_.view,
-                                        sky_close_am_f_.view, sky_close_am_b_.view, sky_close_tb_f_.view,
-                                        sky_close_tb_b_.view};
+  const VkImageView shared_views[10] = {
+      sky_dither_.view,     sky_far_f_.view,      sky_far_b_.view,      sky_far_mask_.view,   sky_close_ad_f_.view,
+      sky_close_ad_b_.view, sky_close_am_f_.view, sky_close_am_b_.view, sky_close_tb_f_.view, sky_close_tb_b_.view};
   const VkSampler sky_samp = r_.sampler_ ? r_.sampler_ : sampler_;
   write_sky_descriptor_sets(r_.device_, sky_samp, sky_ubo_.buf.buffer, sizeof(SkyUniforms), sky_sets_, disc_views,
                             shared_views);

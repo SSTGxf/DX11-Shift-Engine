@@ -62,10 +62,12 @@ CarAnimEventsFlags parse_car_anim_events_xml(const std::string& xml) {
     const size_t v1 = tag.find('"', v0);
     if (v1 == std::string::npos) continue;
     const std::string name = tag.substr(v0, v1 - v0);
-    if (name.find("headlight") != std::string::npos) out.has_headlight = true;
+    if (name.find("headlight") != std::string::npos)
+      out.has_headlight = true;
     else if (name.find("wing") != std::string::npos || name.find("spoiler") != std::string::npos)
       out.has_rear_wing = true;
-    else if (name.find("vent") != std::string::npos) out.has_engine_vent = true;
+    else if (name.find("vent") != std::string::npos)
+      out.has_engine_vent = true;
   }
   return out;
 }
@@ -342,7 +344,8 @@ void parse_folder_shader_overrides(cars::Folder& folder, const cars::ShaderSetti
     } else if (ml == "brakeshadersettings.xml") {
       cars::ShaderFinishParams bp = base_fp;
       if (cars::parse_shader_settings_xml_technique(xml_sv, "caliper", bp) ||
-          cars::parse_shader_settings_xml_technique(xml_sv, "brake", bp) || cars::parse_shader_settings_xml(xml_sv, bp)) {
+          cars::parse_shader_settings_xml_technique(xml_sv, "brake", bp) ||
+          cars::parse_shader_settings_xml(xml_sv, bp)) {
         out.brake.params = bp;
         out.brake.has_override = true;
         out.loaded_any = true;
@@ -485,7 +488,8 @@ void select_car_colour_option(const bake::CarInfo& info, ShowroomOptions& option
         found = true;
       }
     }
-    if (!found) notes.push_back("no colour row with the requested sRGB: drawing colour " + std::to_string(options.colour));
+    if (!found)
+      notes.push_back("no colour row with the requested sRGB: drawing colour " + std::to_string(options.colour));
   }
   if (options.match_sequence >= 0) {
     bool found = false;
@@ -552,15 +556,18 @@ bool load_wheel_tyre_shared_packs(const std::filesystem::path& bake_dir, const s
   std::string err;
   if (!try_read_shiftbake(bake_dir, std::filesystem::path("wheels") / (info.wheel_media + ".shiftbake"), wheel, err)) {
     std::string disc_err;
-    if (disc_root.empty() || !Fh1DiscCarCache::instance().load_wheel(disc_root, info.wheel_media, false, wheel, &disc_err)) {
+    if (disc_root.empty() ||
+        !Fh1DiscCarCache::instance().load_wheel(disc_root, info.wheel_media, false, wheel, &disc_err)) {
       error = "wheel " + info.wheel_media + ": " + err + (disc_err.empty() ? "" : " (" + disc_err + ")");
       return false;
     }
   }
   if (tyre.models.empty()) {
-    if (!cached_read_shiftbake(bake_dir, std::filesystem::path("wheels") / (info.tyre_media + ".shiftbake"), tyre, err)) {
+    if (!cached_read_shiftbake(bake_dir, std::filesystem::path("wheels") / (info.tyre_media + ".shiftbake"), tyre,
+                               err)) {
       std::string disc_err;
-      if (disc_root.empty() || !Fh1DiscCarCache::instance().load_wheel(disc_root, info.tyre_media, true, tyre, &disc_err)) {
+      if (disc_root.empty() ||
+          !Fh1DiscCarCache::instance().load_wheel(disc_root, info.tyre_media, true, tyre, &disc_err)) {
         error = !err.empty() ? err : disc_err;
         return false;
       }
@@ -569,17 +576,18 @@ bool load_wheel_tyre_shared_packs(const std::filesystem::path& bake_dir, const s
   if (tyre_textures.textures.empty()) {
     if (info.tyre_texture_media == info.tyre_media && !tyre.textures.empty()) {
       tyre_textures = tyre;
-    } else if (!cached_read_shiftbake(bake_dir, std::filesystem::path("wheels") / (info.tyre_texture_media + ".shiftbake"),
+    } else if (!cached_read_shiftbake(bake_dir,
+                                      std::filesystem::path("wheels") / (info.tyre_texture_media + ".shiftbake"),
                                       tyre_textures, err) &&
-               !cached_read_shiftbake(bake_dir, std::filesystem::path("wheels") / (std::string(cars::kTyreTextures) + ".shiftbake"),
-                                      tyre_textures, err)) {
+               !cached_read_shiftbake(
+                   bake_dir, std::filesystem::path("wheels") / (std::string(cars::kTyreTextures) + ".shiftbake"),
+                   tyre_textures, err)) {
       std::string disc_err;
-      const bool ok_own =
-          !disc_root.empty() &&
-          Fh1DiscCarCache::instance().load_wheel(disc_root, info.tyre_texture_media, true, tyre_textures, &disc_err);
+      const bool ok_own = !disc_root.empty() && Fh1DiscCarCache::instance().load_wheel(
+                                                    disc_root, info.tyre_texture_media, true, tyre_textures, &disc_err);
       const bool ok_shared =
-          ok_own || (!disc_root.empty() &&
-                     Fh1DiscCarCache::instance().load_wheel(disc_root, cars::kTyreTextures, true, tyre_textures, &disc_err));
+          ok_own || (!disc_root.empty() && Fh1DiscCarCache::instance().load_wheel(disc_root, cars::kTyreTextures, true,
+                                                                                  tyre_textures, &disc_err));
       if (!ok_shared) {
         error = !err.empty() ? err : disc_err;
         return false;
@@ -621,12 +629,14 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
 
   std::string err;
   const std::string car_name = lower_ascii(car);
-  const bool loaded_bake = try_read_shiftbake(bake_dir, std::filesystem::path("cars") / (car_name + ".shiftbake"), car_, err);
-  const bool bake_id_mismatch =
-      loaded_bake && options_.car_id > 0 && car_.car.car_id > 0 && car_.car.car_id != options_.car_id && !disc_root.empty();
+  const bool loaded_bake =
+      try_read_shiftbake(bake_dir, std::filesystem::path("cars") / (car_name + ".shiftbake"), car_, err);
+  const bool bake_id_mismatch = loaded_bake && options_.car_id > 0 && car_.car.car_id > 0 &&
+                                car_.car.car_id != options_.car_id && !disc_root.empty();
   if (!loaded_bake || bake_id_mismatch) {
     std::string disc_err;
-    if (disc_root.empty() || !Fh1DiscCarCache::instance().load_car(disc_root, car_name, options_.car_id, car_, &disc_err)) {
+    if (disc_root.empty() ||
+        !Fh1DiscCarCache::instance().load_car(disc_root, car_name, options_.car_id, car_, &disc_err)) {
       if (!loaded_bake) {
         error = car_name + ": " + (!err.empty() ? err : (!disc_err.empty() ? disc_err : "not found"));
         return false;

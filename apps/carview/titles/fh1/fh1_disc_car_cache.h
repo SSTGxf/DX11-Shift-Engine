@@ -26,8 +26,7 @@ class Fh1DiscCarCache {
   std::filesystem::path configured_game_root() const;
 
   bool discover_cars(const std::filesystem::path& game_root, const std::filesystem::path& state_root,
-                     std::map<int64_t, std::string>& out_ids, std::vector<std::string>& out_media,
-                     std::string* error);
+                     std::map<int64_t, std::string>& out_ids, std::vector<std::string>& out_media, std::string* error);
 
   bool load_car(const std::filesystem::path& game_root, const std::string& car_name, int64_t car_id,
                 cars::bake::Bake& out, std::string* error);
@@ -52,8 +51,8 @@ class Fh1DiscCarCache {
   using LruMap = std::unordered_map<std::string, LruList::iterator>;
 
   static std::shared_ptr<const cars::bake::Bake> lru_get(LruList& lru, LruMap& map, const std::string& key);
-  static void lru_put(LruList& lru, LruMap& map, const std::string& key,
-                      std::shared_ptr<const cars::bake::Bake> val, size_t max_entries);
+  static void lru_put(LruList& lru, LruMap& map, const std::string& key, std::shared_ptr<const cars::bake::Bake> val,
+                      size_t max_entries);
 
   void reset_locked();
   bool ensure_init_locked(const std::filesystem::path& req_game, const std::filesystem::path& req_state,

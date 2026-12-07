@@ -394,8 +394,8 @@ size_t apply_hide_sphere(HiddenSphereRec& hs, const std::vector<uint64_t>& keys,
         });
   }
 
-  const bool run_fallback = allow_preexisting_match ? (hs.used_aabb_fallback || (!hs.origin_matched && !origin_hit))
-                                                    : !origin_hit;
+  const bool run_fallback =
+      allow_preexisting_match ? (hs.used_aabb_fallback || (!hs.origin_matched && !origin_hit)) : !origin_hit;
   if (!run_fallback) return hidden;
 
   std::vector<std::array<float, 3>> fb_origins;
@@ -517,8 +517,8 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
     unique_keys.push_back(key);
   }
   if (unique_keys.empty()) return 0;
-  return apply_hide_sphere(active_spheres.back(), unique_keys, draw_bounds, by_draw_key, lookup_index_base,
-                           queue_zero, false);
+  return apply_hide_sphere(active_spheres.back(), unique_keys, draw_bounds, by_draw_key, lookup_index_base, queue_zero,
+                           false);
 }
 
 size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float radius_m,

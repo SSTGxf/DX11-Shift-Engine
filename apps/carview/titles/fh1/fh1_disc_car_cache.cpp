@@ -89,8 +89,8 @@ bool Fh1DiscCarCache::load_car(const std::filesystem::path& game_root, const std
     }
     ref = *found;
     chosen_row = *primary;
-    stock_rows.push_back({primary->id, primary->stock_parts, primary->removed_parts, primary->race_livery,
-                          primary->has_stock_body});
+    stock_rows.push_back(
+        {primary->id, primary->stock_parts, primary->removed_parts, primary->race_livery, primary->has_stock_body});
     if (auto ait = all_rows_.find(key); ait != all_rows_.end()) {
       for (const cars::CarRow* r : ait->second) {
         if (r != primary) {
@@ -255,7 +255,8 @@ bool Fh1DiscCarCache::ensure_init_locked(const std::filesystem::path& req_game, 
   game_root_ = eff_game;
   state_root_ = eff_state;
   std::string err;
-  if (!cars::discover_install(game_root_, state_root_, "", install_, &err) || !cars::load_database(install_, db_, &err)) {
+  if (!cars::discover_install(game_root_, state_root_, "", install_, &err) ||
+      !cars::load_database(install_, db_, &err)) {
     if (error) *error = err;
     return false;
   }

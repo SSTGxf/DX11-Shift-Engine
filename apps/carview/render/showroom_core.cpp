@@ -63,9 +63,8 @@ std::string family_member(const std::string& name) {
     if (ok) return base;
   }
   static constexpr std::string_view kPrefixes[] = {
-      "bumperframef", "bumperframer", "bumperf", "bumperr", "skirtl",  "skirtr",
-      "wingcenter",   "wingendl",     "wingendr", "wing",   "spoiler", "hood",
-      "rollcage",     "fender",
+      "bumperframef", "bumperframer", "bumperf", "bumperr", "skirtl", "skirtr",   "wingcenter",
+      "wingendl",     "wingendr",     "wing",    "spoiler", "hood",   "rollcage", "fender",
   };
   for (std::string_view p : kPrefixes) {
     if (base.size() <= p.size() || base.compare(0, p.size(), p) != 0) continue;
@@ -122,8 +121,7 @@ int32_t best_lod(const bake::Part& part, int32_t min_lod) {
     }
     if (highest_ext >= 1) return highest_ext;
   }
-  const bool lod0_coarse =
-      lods.count(0) && lods.size() > 1 && part.lod0_vertices.size() * 4 < part.lod_vertices.size();
+  const bool lod0_coarse = lods.count(0) && lods.size() > 1 && part.lod0_vertices.size() * 4 < part.lod_vertices.size();
   for (int32_t lod : lods) {
     if (lod == 0 && lod0_coarse) continue;
     if (!stub_pool(lod == 0 ? part.lod0_vertices : part.lod_vertices)) return lod;
@@ -145,7 +143,9 @@ int32_t far_lod_for(const bake::Part& part, int32_t near_lod) {
   return lods.empty() ? -1 : *lods.begin();
 }
 
-bool placeholder(const bake::Part& part) { return best_lod(part) < 0; }
+bool placeholder(const bake::Part& part) {
+  return best_lod(part) < 0;
+}
 
 void Showroom::destroy_sky_and_vfx_resources(VkDevice d) {
   if (stars_pipe_layout_) vkDestroyPipelineLayout(d, stars_pipe_layout_, nullptr);
@@ -279,13 +279,42 @@ Showroom::~Showroom() {
   if (world_clamp_sampler_) vkDestroySampler(d, world_clamp_sampler_, nullptr);
   if (material_pool_) vkDestroyDescriptorPool(d, material_pool_, nullptr);
   if (pool_) vkDestroyDescriptorPool(d, pool_, nullptr);
-  for (VkPipeline p : {opaque_, opaque_after_z_, opaque_drive_, opaque_drive_day_, opaque_drive_clean_,
-                       opaque_drive_night_clean_, opaque_drive_after_z_, opaque_inst_, opaque_inst_day_,
-                       opaque_inst_after_z_, opaque_cutout_, opaque_cutout_after_z_, opaque_fade_, car_z_prepass_,
-                       glass_, glass_mul_, glass_add_, mask_, contact_shadow_pipe_, world_opaque_, world_opaque_day_,
-                       world_opaque_after_z_, world_opaque_dither_, world_opaque_dither_day_, world_z_prepass_,
-                       world_coverage_, world_coverage_day_, world_billboard_, world_alpha_, world_alpha_day_,
-                       world_water_, shadow_world_, shadow_cutout_, shadow_car_, sky_pipe_base_, sky_pipe_layers_,
+  for (VkPipeline p : {opaque_,
+                       opaque_after_z_,
+                       opaque_drive_,
+                       opaque_drive_day_,
+                       opaque_drive_clean_,
+                       opaque_drive_night_clean_,
+                       opaque_drive_after_z_,
+                       opaque_inst_,
+                       opaque_inst_day_,
+                       opaque_inst_after_z_,
+                       opaque_cutout_,
+                       opaque_cutout_after_z_,
+                       opaque_fade_,
+                       car_z_prepass_,
+                       glass_,
+                       glass_mul_,
+                       glass_add_,
+                       mask_,
+                       contact_shadow_pipe_,
+                       world_opaque_,
+                       world_opaque_day_,
+                       world_opaque_after_z_,
+                       world_opaque_dither_,
+                       world_opaque_dither_day_,
+                       world_z_prepass_,
+                       world_coverage_,
+                       world_coverage_day_,
+                       world_billboard_,
+                       world_alpha_,
+                       world_alpha_day_,
+                       world_water_,
+                       shadow_world_,
+                       shadow_cutout_,
+                       shadow_car_,
+                       sky_pipe_base_,
+                       sky_pipe_layers_,
                        stars_pipe_}) {
     if (p) vkDestroyPipeline(d, p, nullptr);
   }

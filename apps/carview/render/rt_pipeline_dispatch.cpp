@@ -78,9 +78,9 @@ void dispatch_compute(VkCommandBuffer cmd, VkPipelineLayout layout, VkPipeline p
 
 struct RtDescBindings {
   const VkWriteDescriptorSetAccelerationStructureKHR* as_write;
-  const VkDescriptorBufferInfo* buffers[6];  // inst, geom, light, ubo, res_prev, res_curr
-  const VkDescriptorImageInfo* samplers[3];  // env, depth, motion
-  const VkDescriptorImageInfo* storage_imgs; // 11 entries
+  const VkDescriptorBufferInfo* buffers[6];   // inst, geom, light, ubo, res_prev, res_curr
+  const VkDescriptorImageInfo* samplers[3];   // env, depth, motion
+  const VkDescriptorImageInfo* storage_imgs;  // 11 entries
 };
 
 void write_rt_descriptor_set(VkDevice device, VkDescriptorSet dst_set, const RtDescBindings& b,

@@ -59,7 +59,9 @@ void clear_storage_image(VkCommandBuffer cmd, VkImage img) {
 }  // namespace
 
 RtPipeline::RtPipeline(Renderer& r) : r_(r) {}
-RtPipeline::~RtPipeline() { shutdown(); }
+RtPipeline::~RtPipeline() {
+  shutdown();
+}
 
 bool RtPipeline::create_compute_pipeline(const uint32_t* spv, size_t spv_bytes, VkPipeline& out, std::string& error) {
   VkDevice d = r_.device_;
@@ -187,8 +189,7 @@ bool RtPipeline::create_geom_descriptors(std::string& error) {
       0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, RtScene::kMaxRtGeomBuffers, VK_SHADER_STAGE_COMPUTE_BIT, nullptr,
   };
   const VkDescriptorBindingFlags gbf = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
-  VkDescriptorSetLayoutBindingFlagsCreateInfo bf{
-      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
+  VkDescriptorSetLayoutBindingFlagsCreateInfo bf{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
   bf.bindingCount = 1;
   bf.pBindingFlags = &gbf;
   VkDescriptorSetLayoutCreateInfo gli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -513,7 +514,9 @@ bool RtPipeline::init(VkDescriptorSetLayout, VkSampler, VkImageView, std::string
   error = "RT disabled at compile time";
   return false;
 }
-bool RtPipeline::prewarm_targets(uint32_t, uint32_t) { return false; }
+bool RtPipeline::prewarm_targets(uint32_t, uint32_t) {
+  return false;
+}
 void RtPipeline::shutdown() {}
 }  // namespace carview
 

@@ -35,7 +35,9 @@ double wrap_mod(double v, double period) {
   return v;
 }
 
-double wrap_unit(double v) { return wrap_mod(v, 1.0); }
+double wrap_unit(double v) {
+  return wrap_mod(v, 1.0);
+}
 
 template <typename Vec3>
 void copy_vec3_w(float dst[4], const Vec3& src, float w) {
@@ -46,8 +48,8 @@ void copy_vec3_w(float dst[4], const Vec3& src, float w) {
 }
 
 template <typename SkyUbo>
-void fill_sky_cloud_and_fog_uniforms(const world::TodState& t, const CloudScrollState& scroll_st,
-                                     bool sky_has_textures, SkyUbo& u) {
+void fill_sky_cloud_and_fog_uniforms(const world::TodState& t, const CloudScrollState& scroll_st, bool sky_has_textures,
+                                     SkyUbo& u) {
   copy_vec3_w(u.far_dense, t.far_dense, t.far_thin_intensity);
   copy_vec3_w(u.far_thin, t.far_thin, t.far_alpha_power);
   u.far_params[0] = t.far_centre_alpha;
@@ -244,16 +246,15 @@ void Showroom::record_sky_draw(VkCommandBuffer cmd) {
     const bool coarse_sky = r_.graphics_settings().vrs;
 #endif
     const VkExtent2D sz = coarse_sky ? VkExtent2D{2, 2} : VkExtent2D{1, 1};
-    const VkFragmentShadingRateCombinerOpKHR ops[2] = {
-        VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+    const VkFragmentShadingRateCombinerOpKHR ops[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
+                                                       VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
     vkCmdSetFragmentShadingRateKHR(cmd, &sz, ops);
   };
 
   const uint32_t dyn_off0 = uint32_t(sky_ubo_.offset(base_slot + 0u));
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_base_);
   set_sky_vrs();
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_layout_, 0, 1, &sky_sets_[disc], 1,
-                          &dyn_off0);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_layout_, 0, 1, &sky_sets_[disc], 1, &dyn_off0);
   vkCmdDraw(cmd, 3, 1, 0, 0);
 
   if (!need_stars) {
@@ -292,8 +293,7 @@ void Showroom::record_sky_draw(VkCommandBuffer cmd) {
   const uint32_t dyn_off1 = uint32_t(sky_ubo_.offset(base_slot + 1u));
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_layers_);
   set_sky_vrs();
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_layout_, 0, 1, &sky_sets_[disc], 1,
-                          &dyn_off1);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_layout_, 0, 1, &sky_sets_[disc], 1, &dyn_off1);
   vkCmdDraw(cmd, 3, 1, 0, 0);
   r_.apply_vrs(cmd);
 }
