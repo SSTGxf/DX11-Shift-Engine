@@ -112,9 +112,9 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
       curv = std::max(std::fabs(a_near), std::fabs(a_far));
     }
   }
-  // Match retail FH2's Castelletto arrival pace (~90 MPH on straights, braking cleanly for the
+  // Match retail FH2's Castelletto arrival pace (~90-98 MPH on straights, braking cleanly for the
   // harbor apartment bend) until the player pulls RT to take manual control.
-  const double target_mps = std::clamp(44.0 / (1.0 + 1.85 * curv), 22.0, 44.0);
+  const double target_mps = std::clamp(45.5 / (1.0 + 1.25 * curv), 27.5, 45.5);
   const double spd = v.velocity().x * fx + v.velocity().z * fz;
   out_in = drive::Input{};
   out_in.steer = steer;

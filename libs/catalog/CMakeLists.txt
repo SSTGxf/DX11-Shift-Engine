@@ -1,5 +1,6 @@
 add_library(shift_catalog STATIC
   src/racing_catalog.cpp
+  src/racing_catalog_visual.cpp
   src/string_table_resolver.cpp)
 set_target_properties(shift_catalog PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(shift_catalog PUBLIC include)

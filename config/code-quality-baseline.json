@@ -803,9 +803,6 @@
       "max_func_loc": 192,
       "max_nesting": 7
     },
-    "libs/catalog/include/shift/catalog/racing_catalog.h": {
-      "max_loc": 504
-    },
     "libs/catalog/src/racing_catalog.cpp": {
       "max_loc": 4041,
       "max_func_loc": 1541,
@@ -1249,7 +1246,7 @@
       "duplicate_helpers": 2
     },
     "libs/world/src/world_backend.cpp": {
-      "max_loc": 4137,
+      "max_loc": 4125,
       "max_func_loc": 708,
       "max_capture_lambda_loc": 98,
       "max_nesting": 13,
@@ -1295,8 +1292,7 @@
       "max_func_loc": 424
     },
     "tests/catalog_physics_upgrades_test.cpp": {
-      "max_loc": 887,
-      "max_func_loc": 462
+      "max_func_loc": 244
     },
     "tests/club_rally_corpus_tests.cpp": {
       "max_func_loc": 486

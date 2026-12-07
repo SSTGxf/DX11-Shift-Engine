@@ -15,6 +15,7 @@
 #include "fh2_pgeo_billboards.h"
 #include "world/world.h"
 #include "world/world_anim.h"
+#include "world_backend_lod.h"
 
 namespace world {
 namespace {
@@ -731,10 +732,7 @@ bool decode_world_texture_from_zip(const shift::vfs::StreamingZipArchive* bin_zi
       } else if (bin_zip->find_by_basename(base_mem, resolved_base)) {
         (void)bin_zip->read_member(resolved_base, base_bytes, nullptr);
       }
-      if (base_bytes.empty() && bix_bytes.size() > 28u) {
-        return fh1::decode_bix(bix_bytes, std::span<const uint8_t>(bix_bytes).subspan(28u), out, error);
-      }
-      return fh1::decode_bix(bix_bytes, base_bytes, out, error);
+      return decode_bix_safe(bix_bytes, base_bytes, out, error);
     }
     if (resolved.ends_with(".bin")) {
       std::vector<uint8_t> caff_bytes;
@@ -827,10 +825,7 @@ bool decode_world_texture_from_vfs(const shift::vfs::VirtualFileSystem* vfs,
       if (resolve_vpath(base_mem, resolved_base)) {
         (void)vfs->read_file(resolved_base, base_bytes, nullptr);
       }
-      if (base_bytes.empty() && bix_bytes.size() > 28u) {
-        return fh1::decode_bix(bix_bytes, std::span<const uint8_t>(bix_bytes).subspan(28u), out, error);
-      }
-      return fh1::decode_bix(bix_bytes, base_bytes, out, error);
+      return decode_bix_safe(bix_bytes, base_bytes, out, error);
     }
     if (resolved.ends_with(".bin")) {
       std::vector<uint8_t> caff_bytes;
@@ -883,10 +878,7 @@ bool decode_world_texture_from_vfs(const shift::vfs::VirtualFileSystem* vfs,
       }
       std::vector<uint8_t> base_bytes;
       (void)vfs->read_nested_member(norm_arch, base_mem, base_bytes, nullptr);
-      if (base_bytes.empty() && bytes.size() > 28u) {
-        return fh1::decode_bix(bytes, std::span<const uint8_t>(bytes).subspan(28u), out, error);
-      }
-      return fh1::decode_bix(bytes, base_bytes, out, error);
+      return decode_bix_safe(bytes, base_bytes, out, error);
     }
     return false;
   };
@@ -961,15 +953,15 @@ void append_rmb_triangles(const fh1::RenderModel& rmb, bool negate_z, std::vecto
   }
 }
 
-void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> raw_bytes,
-                               std::string_view member_name, bool negate_z, bool is_showroom,
-                               const fh1::Placement* placement, const fh1::PvsObjectTable* pvs_table,
-                               const std::vector<uint32_t>* fallback_pvs_tex_ids,
+void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> raw_bytes, std::string_view member_name,
+                               bool negate_z, bool is_showroom, const fh1::Placement* placement,
+                               const fh1::PvsObjectTable* pvs_table, const std::vector<uint32_t>* fallback_pvs_tex_ids,
                                const std::unordered_map<uint32_t, std::string>& zip_tex_map,
                                const shift::vfs::StreamingZipArchive* bin_zip,
-                               std::vector<WorldVisualBatch>& out_batches, WorldBounds& bounds,
-                               size_t& total_tris, size_t max_tris,
-                               const CircuitTrackLighting* lighting = nullptr) {
+                               std::vector<WorldVisualBatch>& out_batches, WorldBounds& bounds, size_t& total_tris,
+                               size_t max_tris, const CircuitTrackLighting* lighting = nullptr,
+                               const WorldBackendLodFilter* cross_chunk_lod = nullptr,
+                               bool is_secondary_chunk = false) {
   if (rmb.materials.empty() && rmb.effects.empty() && rmb.geometry_end < raw_bytes.size()) {
     if (!fh1::parse_render_materials(raw_bytes, rmb, nullptr)) {
       (void)parse_fm3_rmb_materials_fallback(raw_bytes, rmb, zip_tex_map);
@@ -1002,21 +994,7 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
     if (det < 0.0) flip_winding = !flip_winding;
   }
 
-  // Pre-compute the finest (lowest) LOD level present per LOD family inside this .rmb.bin
-  // so coarser LOD01/LOD02 duplicates are never rendered on top of LOD00.
-  std::unordered_map<std::string, int> min_lod_by_family;
-  for (const auto& obj : rmb.objects) {
-    if (obj.vertex_count == 0 || obj.stride < 12) continue;
-    if (!is_sky_model && skipped_visual_object(obj.name, is_showroom)) continue;
-    std::string fam;
-    int lvl = -1;
-    if (fh1::rmb_lod_part(obj.name, fam, lvl) && lvl >= 0) {
-      auto it = min_lod_by_family.find(fam);
-      if (it == min_lod_by_family.end() || lvl < it->second) {
-        min_lod_by_family[fam] = lvl;
-      }
-    }
-  }
+  const auto min_lod_by_family = compute_rmb_min_lod_by_family(rmb, is_sky_model, is_showroom, &skipped_visual_object);
 
   size_t sub_cursor = 0;
   for (const auto& obj : rmb.objects) {
@@ -1025,14 +1003,17 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
     if (obj.vertex_count == 0 || obj.stride < 12) continue;
     if (!is_sky_model && skipped_visual_object(obj.name, is_showroom)) continue;
 
-    std::string lod_fam;
     int lod_lvl = -1;
-    const bool has_lod = fh1::rmb_lod_part(obj.name, lod_fam, lod_lvl) && lod_lvl >= 0;
-    if (has_lod) {
-      auto it = min_lod_by_family.find(lod_fam);
-      if (it != min_lod_by_family.end() && lod_lvl > it->second) continue;
+    const std::string lod_fam = extract_lod_family(obj.name, lod_lvl);
+    if (lod_lvl >= 0) {
+      if (auto it = min_lod_by_family.find(lod_fam); it != min_lod_by_family.end() && lod_lvl > it->second) continue;
     }
-    const uint8_t lod_tier = has_lod ? static_cast<uint8_t>(std::clamp(lod_lvl, 0, 255)) : 0u;
+    if (cross_chunk_lod && !placement && !is_showroom) {
+      std::array<float, 3> ob_min{}, ob_max{};
+      compute_rmb_object_bounds(obj, rmb, ob_min, ob_max);
+      if (cross_chunk_lod->is_object_suppressed(lod_fam, lod_lvl, ob_min, ob_max, is_secondary_chunk)) continue;
+    }
+    const uint8_t lod_tier = (lod_lvl >= 0) ? static_cast<uint8_t>(std::clamp(lod_lvl, 0, 255)) : 0u;
 
     for (size_t si = 0; si < obj.submeshes.size(); ++si) {
       if (max_tris > 0 && total_tris >= max_tris) return;
@@ -2752,8 +2733,10 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
     return &entry;
   };
 
+  const double chunk_lim = std::max(radius_m, 650.0) * 2.4;
   auto emit_rmb_member = [&](const std::string& member_path, const fh1::Placement* placement, bool require_world_space,
-                             bool check_radius) -> bool {
+                             bool check_radius, const WorldBackendLodFilter* cross_chunk_lod = nullptr,
+                             bool is_secondary_chunk = false) -> bool {
     if (total_tris >= kMaxVisualTris) return false;
     if (!placement) {
       if (loaded_world_chunks >= kMaxWorldChunks) return false;
@@ -2764,28 +2747,22 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
 
     CachedRmb* cached = get_cached_rmb(member_path);
     if (!cached) return false;
-    if (require_world_space && !placement && !manifest_.is_showroom && !cached->is_world_space) {
+    if (require_world_space && !placement && !manifest_.is_showroom && !cached->is_world_space) return false;
+    if (check_radius && !placement && !manifest_.is_showroom &&
+        !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim)) {
       return false;
-    }
-    if (check_radius && !placement && !manifest_.is_showroom) {
-      // File frame Z is negated relative to game frame Z.
-      const double min_x = std::min(cached->model.box_min[0], cached->model.box_max[0]);
-      const double max_x = std::max(cached->model.box_min[0], cached->model.box_max[0]);
-      const double min_z = std::min(-cached->model.box_min[2], -cached->model.box_max[2]);
-      const double max_z = std::max(-cached->model.box_min[2], -cached->model.box_max[2]);
-      const double dx = std::max({0.0, min_x - focus_x, focus_x - max_x});
-      const double dz = std::max({0.0, min_z - focus_z, focus_z - max_z});
-      const double lim = std::max(radius_m, 650.0) * 2.4;
-      if (dx * dx + dz * dz > lim * lim) return false;
     }
 
     const size_t before = visual_batches_.size();
     append_rmb_visual_batches(cached->model, cached->raw, member_path, /*negate_z=*/true, manifest_.is_showroom,
                               placement, &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(),
-                              visual_batches_, bounds_, total_tris, kMaxVisualTris, &lighting_);
+                              visual_batches_, bounds_, total_tris, kMaxVisualTris, &lighting_, cross_chunk_lod,
+                              is_secondary_chunk);
     if (visual_batches_.size() > before) {
-      if (placement) ++loaded_placed_props;
-      else ++loaded_world_chunks;
+      if (placement)
+        ++loaded_placed_props;
+      else
+        ++loaded_world_chunks;
       return true;
     }
     return false;
@@ -2820,49 +2797,14 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
       for (int32_t nb : hex_grid_.zone_neighbors(zid)) add_zone(nb, 4u, nullptr);
     }
 
-    std::vector<uint32_t> world_model_ids;
-    std::unordered_set<uint32_t> seen_world_models;
-    auto push_world_model = [&](uint32_t mid) {
-      if (mid > 0u && seen_world_models.insert(mid).second) world_model_ids.push_back(mid);
-    };
-
-    struct PlacedWork {
-      uint32_t mid = 0;
-      double dist2 = 0.0;
-      fh1::Placement placement{};
-    };
-    std::vector<PlacedWork> placed_items;
-    std::unordered_set<uint64_t> seen_placed_keys;
-    auto push_placed = [&](uint32_t mid, double gx, double gy, double gz, const fh1::Placement& pl) {
-      if (mid == 0u) return;
-      if (!std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz)) return;
-      const double dx = gx - focus_x;
-      const double dz = gz - focus_z;
-      const double d2 = dx * dx + dz * dz;
-      if (d2 > prop_rad * prop_rad) return;
-
-      const auto& L = pl.linear;
-      for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < 3; ++c) {
-          if (!std::isfinite(L[size_t(r)][size_t(c)])) return;
-        }
-      }
-      const double det = L[0][0] * (L[1][1] * L[2][2] - L[1][2] * L[2][1]) -
-                         L[0][1] * (L[1][0] * L[2][2] - L[1][2] * L[2][0]) +
-                         L[0][2] * (L[1][0] * L[2][1] - L[1][1] * L[2][0]);
-      if (!std::isfinite(det) || std::fabs(det) < 1e-4 || std::fabs(det) > 1e4) return;
-
-      // Deduplicate identical instances referenced by adjacent hex zones.
-      const int64_t qx = static_cast<int64_t>(std::llround(gx * 2.0));
-      const int64_t qz = static_cast<int64_t>(std::llround(gz * 2.0));
-      const uint64_t key = (uint64_t(mid) << 42u) ^ (uint64_t(qx & 0x1FFFFF) << 21u) ^ uint64_t(qz & 0x1FFFFF);
-      if (!seen_placed_keys.insert(key).second) return;
-      placed_items.push_back({mid, d2, pl});
-    };
+    double focus_y = double(floor_y_);
+    (void)collision_.sample_height(focus_x, focus_z, focus_y);
+    const std::array<double, 3> focus_game{focus_x, focus_y + 1.5, focus_z};
+    PvszStreamWork pvs_work;
+    pvs_work.init(pvs_table_);
 
     std::unordered_set<uint32_t> seen_pgeo_files;
     PgeoBillboardCollector bb_collector;
-    constexpr double kF[3] = {1.0, 1.0, -1.0};
     auto route_visible = [&](const std::vector<uint8_t>& routes, bool has_routes) -> bool {
       if (active_route_ < 0 || !has_routes || routes.empty()) return true;
       for (uint8_t ext_route : routes) {
@@ -2895,9 +2837,12 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
       fh1data::PvszZone z;
       bool has_pvsz_placements = false;
       if (parse_pvsz_zone_flexible(pvsz_bytes, z, has_pvsz_placements)) {
-        for (uint16_t mid : z.primary_model_ids) push_world_model(mid);
+        for (uint16_t mid : z.primary_model_ids)
+          if (mid > 0u && pvs_work.seen_zone_primary.insert(mid).second) pvs_work.zone_primary_mids.push_back(mid);
         if (rz.ring >= 3u)
-          for (uint16_t mid : z.secondary_model_ids) push_world_model(mid);
+          for (uint16_t mid : z.secondary_model_ids)
+            if (mid > 0u && pvs_work.seen_zone_secondary.insert(mid).second)
+              pvs_work.zone_secondary_mids.push_back(mid);
 
         if (!pvs_table_.objects.empty()) {
           const bool have_pl = has_pvsz_placements && (z.placements.size() == z.raw_object_ids.size());
@@ -2909,20 +2854,22 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
             if (have_pl) {
               const auto& pl_rec = z.placements[oi];
               if (!route_visible(pl_rec.routes, pl_rec.has_extra)) continue;
-              if (pl_rec.is_world_space()) {
-                push_world_model(mid);
-              } else if (allow_props) {
-                fh1::Placement pl{};
-                for (int r = 0; r < 3; ++r) {
-                  for (int c = 0; c < 3; ++c) {
-                    pl.linear[size_t(r)][size_t(c)] = double(pl_rec.rotation[size_t(3 * c + r)]) * kF[r];
-                  }
-                  pl.offset[size_t(r)] = kF[r] * double(pl_rec.position[size_t(r)]);
-                }
-                push_placed(mid, double(pl_rec.position[0]), double(pl_rec.position[1]), double(pl_rec.position[2]), pl);
+              if (!pvs_placement_visible_main(pvs_table_, oid, pl_rec, focus_game)) {
+                pvs_work.pvs_rejected.insert(mid);
+                continue;
               }
-            } else {
-              push_world_model(mid);
+              if (pl_rec.is_world_space()) {
+                pvs_work.pvs_accepted.insert(mid);
+                pvs_work.add_primary(mid);
+              } else if (allow_props) {
+                pvs_work.placed_dedup.try_add(pvs_table_, mid, oid, double(pl_rec.position[0]),
+                                              double(pl_rec.position[1]), double(pl_rec.position[2]), focus_x, focus_z,
+                                              prop_rad, pvsz_placement_to_file_placement(pl_rec),
+                                              pvs_work.placed_items);
+              }
+            } else if (pvs_object_allows_main_view(pvs_table_.objects[oid])) {
+              pvs_work.pvs_accepted.insert(mid);
+              pvs_work.add_primary(mid);
             }
           }
         }
@@ -2954,9 +2901,13 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
                 for (const auto& inst : grp.instances) {
                   const fh1::Placement pl = fh1::pgeo_placement(inst);
                   for (uint32_t oid : *lod_ids) {
-                    if (oid >= pvs_table_.objects.size()) continue;
-                    push_placed(pvs_table_.objects[oid].member, double(inst.translation[0]),
-                                double(inst.translation[1]), double(inst.translation[2]), pl);
+                    if (oid >= pvs_table_.objects.size() || !pvs_object_allows_main_view(pvs_table_.objects[oid])) {
+                      continue;
+                    }
+                    pvs_work.placed_dedup.try_add(pvs_table_, pvs_table_.objects[oid].member, oid,
+                                                  double(inst.translation[0]), double(inst.translation[1]),
+                                                  double(inst.translation[2]), focus_x, focus_z, prop_rad, pl,
+                                                  pvs_work.placed_items);
                   }
                 }
               }
@@ -2971,40 +2922,77 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
           const bool have_rec = (old_z.records.size() == old_z.ids.size());
           for (size_t oi = 0; oi < old_z.ids.size(); ++oi) {
             const uint32_t oid = fh1::pvsz_object_id(old_z.ids[oi]);
-            if (oid >= pvs_table_.objects.size()) continue;
+            if (oid >= pvs_table_.objects.size() || !pvs_object_allows_main_view(pvs_table_.objects[oid])) continue;
             const uint32_t mid = pvs_table_.objects[oid].member;
             if (mid == 0u) continue;
             if (have_rec) {
               const auto& rec = old_z.records[oi];
+              if (!pvs_legacy_record_visible_main(pvs_table_, oid, rec, focus_game)) continue;
               if (rec.position[0] == 0.0f && rec.position[1] == 0.0f && rec.position[2] == 0.0f) {
-                push_world_model(mid);
+                pvs_work.add_primary(mid);
               } else if (allow_props && fh1::pvsz_record_rigid(rec)) {
-                push_placed(mid, double(rec.position[0]), double(rec.position[1]), double(rec.position[2]),
-                            fh1::pvsz_placement(rec));
+                pvs_work.placed_dedup.try_add(pvs_table_, mid, oid, double(rec.position[0]), double(rec.position[1]),
+                                              double(rec.position[2]), focus_x, focus_z, prop_rad,
+                                              fh1::pvsz_placement(rec), pvs_work.placed_items);
               }
             } else {
-              push_world_model(mid);
+              pvs_work.add_primary(mid);
             }
           }
         }
       }
     }
 
-    // Emit world-space road/terrain/building chunks first so drivable ground always gets priority.
-    for (uint32_t mid : world_model_ids) {
+    pvs_work.finalize_world_lists();
+
+    // Pass 1: Pre-scan primary world-space chunks to register fine LOD00 AABBs & families.
+    WorldBackendLodFilter lod_filter;
+    std::vector<const std::string*> ready_primary;
+    ready_primary.reserve(pvs_work.primary_world_ids.size());
+    for (uint32_t mid : pvs_work.primary_world_ids) {
+      if (ready_primary.size() >= kMaxWorldChunks) break;
+      auto it = rmb_by_number_.find(mid);
+      if (it == rmb_by_number_.end()) continue;
+      CachedRmb* cached = get_cached_rmb(it->second);
+      if (!cached || !cached->is_world_space || !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim)) {
+        continue;
+      }
+      lod_filter.register_model(cached->model, /*is_primary=*/true, manifest_.is_showroom, &skipped_visual_object);
+      ready_primary.push_back(&it->second);
+    }
+
+    // Pass 2: Emit primary world chunks first, then non-overlapping ring>=3 secondary chunks.
+    for (const std::string* mem : ready_primary) {
+      if (loaded_world_chunks >= kMaxWorldChunks || total_tris >= kMaxVisualTris) break;
+      (void)emit_rmb_member(*mem, nullptr, /*require_world_space=*/true, /*check_radius=*/false, &lod_filter, false);
+    }
+    for (uint32_t mid : pvs_work.secondary_world_ids) {
       if (loaded_world_chunks >= kMaxWorldChunks || total_tris >= kMaxVisualTris) break;
       auto it = rmb_by_number_.find(mid);
       if (it == rmb_by_number_.end()) continue;
-      (void)emit_rmb_member(it->second, nullptr, /*require_world_space=*/true, /*check_radius=*/true);
+      CachedRmb* cached = get_cached_rmb(it->second);
+      if (!cached || !cached->is_world_space || !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim)) {
+        continue;
+      }
+      if (lod_filter.is_secondary_chunk_suppressed(cached->model)) continue;
+      (void)emit_rmb_member(it->second, nullptr, /*require_world_space=*/true, /*check_radius=*/false, &lod_filter,
+                            true);
     }
 
-    // Sort placed props/buildings/trees closest-first and emit within budget.
-    std::sort(placed_items.begin(), placed_items.end(),
-              [](const PlacedWork& a, const PlacedWork& b) { return a.dist2 < b.dist2; });
-    for (const auto& item : placed_items) {
+    // Sort placed props/buildings/trees closest-first (finest LOD first on ties) and emit within budget.
+    std::sort(pvs_work.placed_items.begin(), pvs_work.placed_items.end(),
+              [](const PlacedPropWork& a, const PlacedPropWork& b) {
+                return a.dist2 != b.dist2 ? (a.dist2 < b.dist2) : (a.lod_rank < b.lod_rank);
+              });
+    for (const auto& item : pvs_work.placed_items) {
       if (loaded_placed_props >= kMaxPlacedProps || total_tris >= kMaxVisualTris) break;
       auto it = rmb_by_number_.find(item.mid);
       if (it == rmb_by_number_.end()) continue;
+      CachedRmb* cached = get_cached_rmb(it->second);
+      if (!cached || !pvs_work.placed_dedup.accept_emitted_rmb(item.qx, item.qz, cached->model, manifest_.is_showroom,
+                                                               &skipped_visual_object)) {
+        continue;
+      }
       (void)emit_rmb_member(it->second, &item.placement, /*require_world_space=*/false, /*check_radius=*/false);
     }
     bb_collector.flush_into(visual_batches_);

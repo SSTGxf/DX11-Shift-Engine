@@ -53,7 +53,7 @@ Enforced mechanically by `tools/check-code-quality.py` (in-turn hook, pre-commit
 ## 6. Sub-Agents & Parallel CLI Delegation
 
 - **Proactively parallelize whenever a task splits into 2+ independent workstreams** (implementation across separate files/subsystems, parallel codebase audits, isolated module refactors, unit-test authoring, or parity diagnostics) so work completes significantly faster instead of running everything serially in one thread. Always partition file ownership cleanly so parallel workers never edit the same file concurrently.
-- For Antigravity sub-agents (`invoke_subagent`), always use `Model: "inherit"` so sub-agents run on the active Claude subscription instead of downgrading models (unless a browser sub-agent explicitly requires its default).
+- For Antigravity sub-agents (`invoke_subagent`), use `Model: "inherit"` (active Claude subscription) or Gemini sub-agents (`pro` / `flash` as appropriate for task complexity) — both Claude and Gemini sub-agents are approved for parallel delegation.
 - Leverage the local **Codex CLI** (`codex exec ...` via `codex.ps1`) in parallel for independent implementation, refactoring, and test-authoring tasks on non-overlapping files, then review, build, and verify all changes through the local quality gates before committing.
 
 ## 7. Clean-Room Provenance, Video Inspection & Oracle-First SPVA Parity

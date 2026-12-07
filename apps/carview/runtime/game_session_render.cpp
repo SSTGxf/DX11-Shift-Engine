@@ -82,9 +82,24 @@ void GameSession::sync_post_and_lut(const float vp[16], const CameraProjParams& 
 
   const bool active_lut = has_tod ? has_tod_lut : has_track_lut;
   const bool is_night_preset = caps.use_ibl_preset_for_dusk_lights && (tod_preset == world::IblTodPreset::kNight);
-  const PostSettings ps = build_session_post_settings(
-      *cfg, has_tod, tod_system, tod_state, zone_blender, backend->lighting(), sky_sample, is_night_preset,
-      showroom_mode, active_lut, is_cockpit, vp, cam_proj, dt_sec, sim_time_s, title->post_calibration_fn(*this));
+  PostSettings ps = build_session_post_settings(*cfg, has_tod, tod_system, tod_state, zone_blender, backend->lighting(),
+                                                sky_sample, is_night_preset, showroom_mode, active_lut, is_cockpit, vp,
+                                                cam_proj, dt_sec, sim_time_s, title->post_calibration_fn(*this));
+  if (!showroom_mode && !sys.vehicles.empty() && !cfg->low_preset && !sys.photo_mode.active()) {
+    const double spd_mps = std::fabs(sys.vehicles[0]->speed());
+    float mb = has_tod ? tod_system.post_config.motion_blur_strength(spd_mps) : 0.0f;
+    if (mb <= 0.005f && spd_mps > 16.0) {
+      mb = std::clamp(float((spd_mps - 16.0) / 48.0), 0.0f, 1.0f) * 0.42f;
+    }
+    if (mb > 0.005f) {
+      ps.motion_blur = true;
+      ps.motion_blur_strength = mb;
+      ps.motion_blur_directional = true;
+      ps.motion_blur_center[0] = 0.5f;
+      ps.motion_blur_center[1] = 0.44f;
+      ps.motion_blur_car_protect = is_cockpit ? 2.2f : 6.8f;
+    }
+  }
   sys.renderer.set_post_settings(ps);
 
   if (has_tod) sys.gpu_host.set_moon_phase(tod_clock.moon_phase());

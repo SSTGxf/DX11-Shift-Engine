@@ -653,6 +653,8 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
   return out;
 }
 
+thread_local std::array<double, 2> g_set_world_origin{0.0, 0.0};
+
 }  // namespace
 
 WorldGeometry build_world(const WorldTriangles& world) {
@@ -736,25 +738,25 @@ void Showroom::clear_world_cutout_cache() {
 }
 
 bool Showroom::set_world(const WorldTriangles& world, std::string& error) {
+  g_set_world_origin = {world.origin_x, world.origin_z};
   return set_world(build_world(world), error);
 }
 
 bool Showroom::set_world(WorldGeometry geometry, std::string& error) {
-  if (arena_on() && geometry.textured && !geometry.indices.empty()) {
-    r_.wait_idle();
-    ++world_frame_;
-    drop_pending_world();
-    drop_fading_world(true);
-    StagedWorld st;
-    if (!stage_world(std::move(geometry), st, error, 0, 0)) return false;
-    const bool ok = begin_world(std::move(st), error) && poll_world(true, nullptr);
-    drop_fading_world(true);
-    return ok;
-  }
+  const auto [origin_x, origin_z] = std::exchange(g_set_world_origin, {0.0, 0.0});
   r_.wait_idle();
   ++world_frame_;
   drop_pending_world();
   drop_fading_world(true);
+  if (arena_on() && geometry.textured && !geometry.indices.empty()) {
+    StagedWorld st;
+    if (!stage_world(std::move(geometry), st, error, origin_x, origin_z)) return false;
+    const bool ok = begin_world(std::move(st), error) && poll_world(true, nullptr);
+    drop_fading_world(true);
+    return ok;
+  }
+  world_origin_[0] = origin_x;
+  world_origin_[1] = origin_z;
   r_.destroy_buffer(world_vertices_);
   r_.destroy_buffer(world_indices_);
   world_draws_.clear();
@@ -1593,6 +1595,4 @@ void Showroom::drop_fading_world(bool now) {
   fading_.vertices = {};
   fading_.indices = {};
 }
-
-
 }  // namespace carview

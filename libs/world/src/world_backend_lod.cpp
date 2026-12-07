@@ -1,0 +1,445 @@
+#include "world_backend_lod.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <functional>
+
+#include "shift/core/string_utils.h"
+#include "world/world_pvs.h"
+
+namespace world {
+namespace {
+
+uint64_t hash_mix64(uint64_t x) {
+  x += 0x9e3779b97f4a7c15ull;
+  x = (x ^ (x >> 30u)) * 0xbf58476d1ce4e5b9ull;
+  x = (x ^ (x >> 27u)) * 0x94d049bb133111ebull;
+  return x ^ (x >> 31u);
+}
+
+uint64_t pack_id_pos_key(uint64_t id, int64_t qx, int64_t qz) {
+  const uint64_t h = hash_mix64(id) ^ hash_mix64(static_cast<uint64_t>(qx) + 0x9e3779b97f4a7c15ull);
+  return hash_mix64(h ^ static_cast<uint64_t>(qz));
+}
+
+bool aabb_substantially_covers(const std::array<float, 3>& coarse_min, const std::array<float, 3>& coarse_max,
+                               const std::array<float, 3>& fine_min, const std::array<float, 3>& fine_max) {
+  const float ox = std::min(coarse_max[0], fine_max[0]) - std::max(coarse_min[0], fine_min[0]);
+  const float oy = std::min(coarse_max[1], fine_max[1]) - std::max(coarse_min[1], fine_min[1]);
+  const float oz = std::min(coarse_max[2], fine_max[2]) - std::max(coarse_min[2], fine_min[2]);
+  if (ox <= 2.0f || oz <= 2.0f || oy <= -1.5f) return false;
+  const float fine_area = std::max(fine_max[0] - fine_min[0], 0.0f) * std::max(fine_max[2] - fine_min[2], 0.0f);
+  return fine_area > 1e-3f && (ox * oz) >= 0.35f * fine_area;
+}
+
+bool placement_matrix_valid(const fh1::Placement& pl) {
+  const auto& L = pl.linear;
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c)
+      if (!std::isfinite(L[size_t(r)][size_t(c)])) return false;
+  const double det = L[0][0] * (L[1][1] * L[2][2] - L[1][2] * L[2][1]) -
+                     L[0][1] * (L[1][0] * L[2][2] - L[1][2] * L[2][0]) +
+                     L[0][2] * (L[1][0] * L[2][1] - L[1][1] * L[2][0]);
+  return std::isfinite(det) && std::fabs(det) >= 1e-4 && std::fabs(det) <= 1e4;
+}
+
+bool decode_bix_regions(const fh1::XdsHeader& hdr, std::span<const uint8_t> payload, const std::vector<size_t>& sizes,
+                        uint32_t format_word, fh1::WorldTexture& out, std::string* error) {
+  if (sizes.empty() || payload.size() < sizes[0]) return false;
+  std::vector<std::span<const uint8_t>> regions;
+  regions.reserve(sizes.size());
+  size_t at = 0;
+  for (size_t sz : sizes) {
+    if (at + sz > payload.size()) break;
+    regions.push_back(payload.subspan(at, sz));
+    at += sz;
+  }
+  if (regions.empty()) return false;
+  out.format = fh1::world_texture_format(format_word);
+  out.width = hdr.width;
+  out.height = hdr.height;
+  out.levels = hdr.levels;
+  return fh1::extract_region_blocks(hdr, regions, out.blocks, error);
+}
+
+}  // namespace
+
+bool decode_bix_safe(std::span<const uint8_t> bix_bytes, std::span<const uint8_t> base_bytes, fh1::WorldTexture& out,
+                     std::string* error) {
+  if (!base_bytes.empty()) return fh1::decode_bix(bix_bytes, base_bytes, out, error);
+  out = fh1::WorldTexture{};
+  fh1::BixHeader bh{};
+  if (!fh1::parse_bix_header(bix_bytes, bh, error)) return false;
+  const auto chain = bix_bytes.subspan(28u);
+  if (chain.empty()) {
+    if (error) *error = ".bix missing base payload";
+    return false;
+  }
+  const fh1::XdsHeader full_h = fh1::world_xds_header(bh.width, bh.height, bh.levels, bh.format_word);
+  const std::vector<size_t> full_sizes = fh1::xds_trimmed_regions(full_h);
+  if (full_sizes.empty()) return false;
+  // Single-region (packed-tail) or embedded-base .bix: payload starts at mip 0.
+  if (bh.base_bytes == 0u || full_sizes.size() == 1u) {
+    return decode_bix_regions(full_h, chain, full_sizes, bh.format_word, out, error);
+  }
+  // Separate _b.bix is absent: chain starts at mip 1 (w >> 1, h >> 1), never mip 0.
+  const bool pow2 = (bh.width >= 2u) && ((bh.width & (bh.width - 1u)) == 0u) && (bh.height >= 2u) &&
+                    ((bh.height & (bh.height - 1u)) == 0u);
+  if (!pow2 || bh.levels <= 1u) {
+    if (error) *error = ".bix missing _b.bix base level";
+    return false;
+  }
+  const fh1::XdsHeader mip1_h = fh1::world_xds_header(bh.width >> 1u, bh.height >> 1u, bh.levels - 1u, bh.format_word);
+  const std::vector<size_t> mip1_sizes = fh1::xds_trimmed_regions(mip1_h);
+  if (mip1_sizes.empty() || mip1_sizes.size() + 1u != full_sizes.size()) return false;
+  if (!std::equal(mip1_sizes.begin(), mip1_sizes.end(), full_sizes.begin() + 1)) return false;
+  return decode_bix_regions(mip1_h, chain, mip1_sizes, bh.format_word, out, error);
+}
+
+std::string extract_lod_family(std::string_view name, int& out_lod) {
+  std::string n = shift::core::lower_ascii(name);
+  size_t best_at = std::string::npos;
+  int best_lod = -1;
+  for (size_t at = n.find("lod"); at != std::string::npos; at = n.find("lod", at + 1u)) {
+    if (at >= 4u && n.compare(at - 4u, 4u, "uber") == 0) continue;
+    if (at + 4u < n.size() && std::isdigit(static_cast<unsigned char>(n[at + 3u])) &&
+        std::isdigit(static_cast<unsigned char>(n[at + 4u]))) {
+      best_lod = (n[at + 3u] - '0') * 10 + (n[at + 4u] - '0');
+      best_at = at;
+    }
+  }
+  if (best_at != std::string::npos) {
+    out_lod = best_lod;
+    n[best_at + 3u] = '*';
+    n[best_at + 4u] = '*';
+    return n;
+  }
+  out_lod = -1;
+  return n;
+}
+
+void compute_rmb_object_bounds(const fh1::RmbObject& obj, const fh1::RenderModel& model, std::array<float, 3>& out_min,
+                               std::array<float, 3>& out_max) {
+  const bool valid_he =
+      std::isfinite(obj.centre[0]) && std::isfinite(obj.centre[1]) && std::isfinite(obj.centre[2]) &&
+      std::isfinite(obj.half_extent[0]) && std::isfinite(obj.half_extent[1]) && std::isfinite(obj.half_extent[2]) &&
+      (std::fabs(obj.half_extent[0]) + std::fabs(obj.half_extent[1]) + std::fabs(obj.half_extent[2])) > 1e-4f;
+  if (valid_he) {
+    for (int i = 0; i < 3; ++i) {
+      const float he = std::fabs(obj.half_extent[size_t(i)]);
+      out_min[size_t(i)] = obj.centre[size_t(i)] - he;
+      out_max[size_t(i)] = obj.centre[size_t(i)] + he;
+    }
+    return;
+  }
+  for (int i = 0; i < 3; ++i) {
+    out_min[size_t(i)] = std::min(model.box_min[size_t(i)], model.box_max[size_t(i)]);
+    out_max[size_t(i)] = std::max(model.box_min[size_t(i)], model.box_max[size_t(i)]);
+  }
+}
+
+bool rmb_within_radius(const fh1::RenderModel& model, double focus_x, double focus_z, double limit_m) {
+  // File-frame Z is negated relative to game-frame Z.
+  const double min_x = std::min(model.box_min[0], model.box_max[0]);
+  const double max_x = std::max(model.box_min[0], model.box_max[0]);
+  const double min_z = std::min(-model.box_min[2], -model.box_max[2]);
+  const double max_z = std::max(-model.box_min[2], -model.box_max[2]);
+  const double dx = std::max({0.0, min_x - focus_x, focus_x - max_x});
+  const double dz = std::max({0.0, min_z - focus_z, focus_z - max_z});
+  return (dx * dx + dz * dz) <= (limit_m * limit_m);
+}
+
+std::unordered_map<std::string, int> compute_rmb_min_lod_by_family(const fh1::RenderModel& rmb, bool is_sky_model,
+                                                                   bool is_showroom,
+                                                                   bool (*skip_fn)(std::string_view, bool)) {
+  std::unordered_map<std::string, int> min_lod_by_family;
+  for (const auto& obj : rmb.objects) {
+    if (obj.vertex_count == 0u || obj.stride < 12u) continue;
+    if (!is_sky_model && skip_fn && skip_fn(obj.name, is_showroom)) continue;
+    int lvl = -1;
+    const std::string fam = extract_lod_family(obj.name, lvl);
+    if (lvl >= 0) {
+      auto it = min_lod_by_family.find(fam);
+      if (it == min_lod_by_family.end() || lvl < it->second) {
+        min_lod_by_family[fam] = lvl;
+      }
+    }
+  }
+  return min_lod_by_family;
+}
+
+bool pvs_object_allows_main_view(const fh1::PvsObject& obj) {
+  return PvsEvaluator::view_allows_flags(pvs_object_flags(obj), PvsViewKind::kMain);
+}
+
+bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1data::PvszPlacement& pl,
+                                const std::array<double, 3>& focus_game) {
+  if (obj_id >= pvs_table.objects.size()) return false;
+  const fh1::PvsObject& obj = pvs_table.objects[obj_id];
+  if (obj.member == 0u) return false;
+
+  const uint32_t flags = pvs_object_flags(obj);
+  if (!PvsEvaluator::view_allows_flags(flags, PvsViewKind::kMain)) return false;
+  const auto& d = pl.distances;
+  if (!std::isfinite(d[0]) || !std::isfinite(d[1]) || !std::isfinite(d[2]) ||
+      (d[0] <= 0.0f && d[1] <= 0.0f && d[2] <= 0.0f)) {
+    return true;
+  }
+
+  const size_t obb_idx = pvs_table.model_lists_zero_based ? size_t(obj.member) : size_t(obj.member - 1u);
+  if (obb_idx < pvs_table.model_obbs.size() &&
+      std::all_of(
+          pvs_table.model_obbs[obb_idx].values.begin(), pvs_table.model_obbs[obb_idx].values.end(),
+          [](float v) { return std::isfinite(v); })) {
+    const PvsObb obb = PvsObb::from_model_obb(pvs_table.model_obbs[obb_idx]).transformed_by_placement(pl);
+    return PvsEvaluator::evaluate_lod_tiers(flags, obb.closest_distance_sq_game(focus_game), d, PvsViewKind::kMain);
+  }
+  if (!pl.is_world_space()) {
+    const double dx = focus_game[0] - static_cast<double>(pl.position[0]);
+    const double dy = focus_game[1] - static_cast<double>(pl.position[1]);
+    const double dz = focus_game[2] - static_cast<double>(pl.position[2]);
+    return PvsEvaluator::evaluate_lod_tiers(flags, dx * dx + dy * dy + dz * dz, d, PvsViewKind::kMain);
+  }
+  return true;
+}
+
+bool pvs_legacy_record_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1::PvszRecord& rec,
+                                    const std::array<double, 3>& focus_game) {
+  fh1data::PvszPlacement pl{};
+  pl.distances = fh1data::resolve_pvsz_distances(rec.distances[0], rec.distances[1], rec.distances[2]);
+  pl.position = rec.position;
+  pl.rotation = rec.rotation;
+  return pvs_placement_visible_main(pvs_table, obj_id, pl, focus_game);
+}
+
+uint32_t pvs_lod_chain_root(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id) {
+  if (obj_id >= pvs_table.objects.size()) return obj_id;
+  const uint32_t start_flags = pvs_object_flags(pvs_table.objects[obj_id]);
+  if ((start_flags & pvs_flags::kLodMask) == 0u) return obj_id;
+  uint32_t cur = obj_id;
+  for (int hop = 0; hop < 4; ++hop) {
+    const auto& obj = pvs_table.objects[cur];
+    if (obj.field_2 == 0) break;
+    const int64_t next = static_cast<int64_t>(cur) + static_cast<int64_t>(obj.field_2);
+    if (next < 0 || static_cast<size_t>(next) >= pvs_table.objects.size()) break;
+    const uint32_t next_id = static_cast<uint32_t>(next);
+    if (next_id == cur) break;
+    const auto& next_obj = pvs_table.objects[next_id];
+    if (next_obj.member == 0u || (pvs_object_flags(next_obj) & pvs_flags::kLodMask) == 0u) break;
+    cur = next_id;
+  }
+  return cur;
+}
+
+uint8_t pvs_lod_tier_rank(uint32_t flags) {
+  if ((flags & pvs_flags::kLod0) != 0u) return 0u;
+  if ((flags & pvs_flags::kLod1) != 0u) return 1u;
+  if ((flags & pvs_flags::kLod2) != 0u) return 2u;
+  return 3u;
+}
+
+void PvsMainViewModelMask::build(const fh1::PvsObjectTable& pvs_table) {
+  non_main_only_.clear();
+  if (pvs_table.objects.empty()) return;
+  std::unordered_set<uint32_t> has_main;
+  has_main.reserve(pvs_table.objects.size() / 2u + 16u);
+  for (const auto& obj : pvs_table.objects) {
+    if (obj.member == 0u) continue;
+    if (pvs_object_allows_main_view(obj))
+      has_main.insert(obj.member);
+    else
+      non_main_only_.insert(obj.member);
+  }
+  for (uint32_t mid : has_main) non_main_only_.erase(mid);
+}
+
+bool PvsMainViewModelMask::is_non_main_only(uint32_t model_id) const {
+  return non_main_only_.find(model_id) != non_main_only_.end();
+}
+
+void WorldBackendLodFilter::clear() {
+  by_family_.clear();
+  lod0_boxes_.clear();
+  lod0_chunk_boxes_.clear();
+}
+
+void WorldBackendLodFilter::register_model(const fh1::RenderModel& rmb, bool is_primary, bool is_showroom,
+                                           bool (*skip_fn)(std::string_view, bool)) {
+  bool has_lod0_obj = false;
+  std::array<float, 3> chunk_min{1e30f, 1e30f, 1e30f};
+  std::array<float, 3> chunk_max{-1e30f, -1e30f, -1e30f};
+  for (const auto& obj : rmb.objects) {
+    if (obj.vertex_count == 0u || obj.stride < 12u) continue;
+    if (skip_fn && skip_fn(obj.name, is_showroom)) continue;
+    int lod = -1;
+    const std::string fam = extract_lod_family(obj.name, lod);
+    std::array<float, 3> bmin{}, bmax{};
+    compute_rmb_object_bounds(obj, rmb, bmin, bmax);
+    if (lod >= 0) {
+      by_family_[fam].push_back({lod, bmin, bmax});
+    }
+    if (is_primary && lod == 0) {
+      lod0_boxes_.push_back({0, bmin, bmax});
+      has_lod0_obj = true;
+      for (int k = 0; k < 3; ++k) {
+        chunk_min[size_t(k)] = std::min(chunk_min[size_t(k)], bmin[size_t(k)]);
+        chunk_max[size_t(k)] = std::max(chunk_max[size_t(k)], bmax[size_t(k)]);
+      }
+    }
+  }
+  if (has_lod0_obj) {
+    lod0_chunk_boxes_.push_back({0, chunk_min, chunk_max});
+  }
+}
+
+bool WorldBackendLodFilter::overlaps_fine_lod0(const std::array<float, 3>& box_min,
+                                               const std::array<float, 3>& box_max) const {
+  for (const auto& fine : lod0_boxes_) {
+    if (aabb_substantially_covers(box_min, box_max, fine.box_min, fine.box_max)) return true;
+  }
+  return false;
+}
+
+bool WorldBackendLodFilter::is_object_suppressed(const std::string& family, int lod,
+                                                 const std::array<float, 3>& box_min,
+                                                 const std::array<float, 3>& box_max, bool is_secondary_chunk,
+                                                 float max_gap) const {
+  if (lod >= 0) {
+    const auto it = by_family_.find(family);
+    if (it != by_family_.end()) {
+      const float gap2 = max_gap * max_gap;
+      for (const auto& e : it->second) {
+        if (e.lod >= lod) continue;
+        float d2 = 0.0f;
+        for (int i = 0; i < 3; ++i) {
+          const float g =
+              std::max({0.0f, box_min[size_t(i)] - e.box_max[size_t(i)], e.box_min[size_t(i)] - box_max[size_t(i)]});
+          d2 += g * g;
+        }
+        if (d2 <= gap2) return true;
+      }
+    }
+  }
+  if (lod >= 1 || is_secondary_chunk) {
+    if (overlaps_fine_lod0(box_min, box_max)) return true;
+  }
+  return false;
+}
+
+bool WorldBackendLodFilter::is_secondary_chunk_suppressed(const fh1::RenderModel& rmb) const {
+  if (lod0_chunk_boxes_.empty()) return false;
+  std::array<float, 3> cmin{}, cmax{};
+  for (int i = 0; i < 3; ++i) {
+    cmin[size_t(i)] = std::min(rmb.box_min[size_t(i)], rmb.box_max[size_t(i)]);
+    cmax[size_t(i)] = std::max(rmb.box_min[size_t(i)], rmb.box_max[size_t(i)]);
+  }
+  for (const auto& fine : lod0_chunk_boxes_) {
+    if (aabb_substantially_covers(cmin, cmax, fine.box_min, fine.box_max)) return true;
+  }
+  return false;
+}
+
+bool PlacedLodDeduplicator::try_add(const fh1::PvsObjectTable& pvs_table, uint32_t mid, uint32_t oid, double gx,
+                                    double gy, double gz, double focus_x, double focus_z, double prop_rad,
+                                    const fh1::Placement& pl, std::vector<PlacedPropWork>& items) {
+  if (mid == 0u || !std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz)) return false;
+  const double dx = gx - focus_x;
+  const double dz = gz - focus_z;
+  const double d2 = dx * dx + dz * dz;
+  if (d2 > prop_rad * prop_rad || !placement_matrix_valid(pl)) return false;
+
+  const int64_t qx = static_cast<int64_t>(std::llround(gx * 2.0));
+  const int64_t qz = static_cast<int64_t>(std::llround(gz * 2.0));
+  const uint64_t mid_key = pack_id_pos_key(mid, qx, qz);
+  if (!seen_mid_pos_.insert(mid_key).second) return false;
+
+  uint8_t rank = 3u;
+  if (oid < pvs_table.objects.size()) {
+    const uint32_t flags = pvs_object_flags(pvs_table.objects[oid]);
+    rank = pvs_lod_tier_rank(flags);
+    if ((flags & pvs_flags::kLodMask) != 0u) {
+      const uint32_t root_oid = pvs_lod_chain_root(pvs_table, oid);
+      const uint64_t root_key = pack_id_pos_key(root_oid, qx, qz);
+      auto it = lod_root_pos_to_index_.find(root_key);
+      if (it != lod_root_pos_to_index_.end()) {
+        auto& prev = items[it->second];
+        if (rank < prev.lod_rank) {
+          prev = PlacedPropWork{mid, oid, rank, qx, qz, d2, pl};
+        }
+        return false;
+      }
+      lod_root_pos_to_index_.emplace(root_key, items.size());
+    }
+  }
+
+  items.push_back(PlacedPropWork{mid, oid, rank, qx, qz, d2, pl});
+  return true;
+}
+
+bool PlacedLodDeduplicator::accept_emitted_rmb(int64_t qx, int64_t qz, const fh1::RenderModel& rmb, bool is_showroom,
+                                               bool (*skip_fn)(std::string_view, bool)) {
+  bool any_untiered = false;
+  bool any_tiered = false;
+  bool any_tiered_accepted = false;
+  std::vector<std::pair<uint64_t, int>> to_record;
+
+  for (const auto& obj : rmb.objects) {
+    if (obj.vertex_count == 0u || obj.stride < 12u) continue;
+    if (skip_fn && skip_fn(obj.name, is_showroom)) continue;
+    int lvl = -1;
+    const std::string fam = extract_lod_family(obj.name, lvl);
+    if (lvl < 0) {
+      any_untiered = true;
+      continue;
+    }
+    any_tiered = true;
+    const uint64_t fam_hash = static_cast<uint64_t>(std::hash<std::string>{}(fam));
+    const uint64_t key = pack_id_pos_key(fam_hash, qx, qz);
+    auto it = emitted_family_pos_lod_.find(key);
+    if (it == emitted_family_pos_lod_.end() || lvl < it->second) {
+      any_tiered_accepted = true;
+      to_record.emplace_back(key, lvl);
+    }
+  }
+
+  if (any_tiered && !any_tiered_accepted && !any_untiered) return false;
+  for (const auto& [k, lvl] : to_record) {
+    auto it = emitted_family_pos_lod_.find(k);
+    if (it == emitted_family_pos_lod_.end() || lvl < it->second) emitted_family_pos_lod_[k] = lvl;
+  }
+  return true;
+}
+
+fh1::Placement pvsz_placement_to_file_placement(const fh1data::PvszPlacement& pl_rec) {
+  constexpr double kF[3] = {1.0, 1.0, -1.0};
+  fh1::Placement pl{};
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) pl.linear[size_t(r)][size_t(c)] = double(pl_rec.rotation[size_t(3 * c + r)]) * kF[r];
+    pl.offset[size_t(r)] = kF[r] * double(pl_rec.position[size_t(r)]);
+  }
+  return pl;
+}
+
+void PvszStreamWork::init(const fh1::PvsObjectTable& pvs_table) {
+  main_mask.build(pvs_table);
+}
+
+void PvszStreamWork::add_primary(uint32_t mid) {
+  if (mid > 0u && seen_primary.insert(mid).second) primary_world_ids.push_back(mid);
+}
+
+void PvszStreamWork::finalize_world_lists() {
+  for (uint32_t mid : zone_primary_mids) {
+    if (!main_mask.is_non_main_only(mid) && (!pvs_rejected.count(mid) || pvs_accepted.count(mid))) add_primary(mid);
+  }
+  secondary_world_ids.clear();
+  for (uint32_t mid : zone_secondary_mids) {
+    if (!seen_primary.count(mid) && !main_mask.is_non_main_only(mid) &&
+        (!pvs_rejected.count(mid) || pvs_accepted.count(mid))) {
+      secondary_world_ids.push_back(mid);
+    }
+  }
+}
+
+}  // namespace world

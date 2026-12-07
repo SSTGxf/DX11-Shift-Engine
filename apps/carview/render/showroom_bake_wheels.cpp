@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <set>
 #include <string>
 #include <vector>
@@ -17,6 +18,20 @@ namespace carview {
 namespace {
 
 using shift::core::istarts_with_ascii;
+
+std::array<float, 2> wheel_vertex_x_bounds(const bake::Model& rim) {
+  std::array<float, 2> bounds{std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()};
+  for (const auto& part : rim.parts) {
+    const auto& vertices = part.lod0_vertices.empty() ? part.lod_vertices : part.lod0_vertices;
+    for (const auto& vertex : vertices) {
+      const float x = vertex.position[0];
+      if (!std::isfinite(x)) continue;
+      bounds[0] = std::min(bounds[0], x);
+      bounds[1] = std::max(bounds[1], x);
+    }
+  }
+  return bounds;
+}
 
 bool is_wing_linkage_part(const std::string& p) {
   return istarts_with_ascii(p, "winga_arm") || istarts_with_ascii(p, "winga_piston") ||
@@ -258,6 +273,10 @@ void Showroom::assemble_wheel_and_tyre_draws(const std::array<int64_t, 2>& stock
     header_ok = rim->header_kind == 3 && finite(hb[1]) && finite(hb[3]) && hb[1] - hb[3] > 0.01f;
     extent_ok = header_ok && finite(hb[0]) && finite(hb[2]) && hb[0] - hb[2] > 0.01f;
   }
+  const auto vertex_bounds =
+      rim && (!header_ok || !extent_ok) ? wheel_vertex_x_bounds(*rim) : std::array<float, 2>{0, 0};
+  const float vertex_width = vertex_bounds[1] - vertex_bounds[0];
+  const bool vertex_bounds_ok = std::isfinite(vertex_width) && vertex_width > 0.0001f;
 
   for (int c = 0; c < 4; ++c) {
     const int axle = c < 2 ? 0 : 1;
@@ -268,7 +287,10 @@ void Showroom::assemble_wheel_and_tyre_draws(const std::array<int64_t, 2>& stock
                                                           stock_aspect[size_t(axle)], info.rim_inches[size_t(axle)],
                                                           info.tyre_width_mm[size_t(axle)]);
     const float w_rim = (inches - 14.0f) / 10.0f;
-    const float rim_scale = rim && header_ok ? width_m / (rim->header_bounds[1] - rim->header_bounds[3]) : 1.0f;
+    const float design_width = vertex_bounds_ok   ? vertex_width
+                               : rim && header_ok ? rim->header_bounds[1] - rim->header_bounds[3]
+                                                  : 0;
+    const float rim_scale = design_width > 0 ? width_m / design_width : 1.0f;
     pending_wheel_ = c;
     pending_spins_ = true;
     pending_rotor_ = false;
@@ -286,8 +308,14 @@ void Showroom::assemble_wheel_and_tyre_draws(const std::array<int64_t, 2>& stock
     if (tyre) {
       const float w_outer = (outer - 0.2850f) / 0.1301f;
       const auto& hb = rim ? rim->header_bounds : std::array<float, 4>{};
-      const float extent = extent_ok ? hb[0] - hb[2] : header_ok ? hb[1] - hb[3] : width_m;
-      const float centre = extent_ok ? (hb[0] + hb[2]) / 2.0f : header_ok ? (hb[1] + hb[3]) / 2.0f : 0.0f;
+      const float extent = vertex_bounds_ok   ? vertex_width
+                           : extent_ok        ? hb[0] - hb[2]
+                           : design_width > 0 ? design_width
+                                              : width_m;
+      const float centre = vertex_bounds_ok ? 0.5f * (vertex_bounds[0] + vertex_bounds[1])
+                           : extent_ok      ? (hb[0] + hb[2]) / 2.0f
+                           : header_ok      ? (hb[1] + hb[3]) / 2.0f
+                                            : 0.0f;
       float m4[16];
       build_wheel_hub_matrix(c, rim_scale * extent, rim_scale * centre, camber_rad_[c],
                              info.wheel_centres_body[size_t(c)], body_to_model_, pending_local_, m4);

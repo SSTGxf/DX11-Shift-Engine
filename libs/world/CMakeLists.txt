@@ -10,6 +10,7 @@ add_library(shift_world STATIC
   src/world_pvs.cpp
   src/cell_streamer.cpp
   src/world_backend.cpp
+  src/world_backend_lod.cpp
   src/fh2_pgeo_billboards.cpp
   src/sky_lighting.cpp
   src/material_profile.cpp)

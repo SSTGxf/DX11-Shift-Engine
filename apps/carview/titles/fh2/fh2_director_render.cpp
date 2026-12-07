@@ -318,12 +318,14 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
     const drive::Vec3 vp = s.sys.vehicles[0]->position();
     if (std::hypot(vp.x - map_waypoint_pos_[0], vp.z - map_waypoint_pos_[2]) < 35.0) map_waypoint_active_ = false;
   }
+  const bool in_arrival =
+      boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
   const bool active_event_mode =
       (s.total_cars > 1u) || (s.mode_lo == "race") || (s.mode_lo == "championship") || (s.mode_lo == "showcase") ||
       (s.mode_lo == "bucketlist") || showcase_dir_.active() || intro_active_ ||
       (fh2_session_ && (fh2_session_->championship().is_active() || fh2_session_->bucket_list().is_active()));
   const bool suppress_ribbon =
-      s.sys.photo_mode.active() || (!active_event_mode && !map_waypoint_active_ && !h2h_.active());
+      s.sys.photo_mode.active() || (!active_event_mode && !map_waypoint_active_ && !h2h_.active() && !in_arrival);
   CheckpointArchGpuPose h2h_fin_arch{};
   const CheckpointArchGpuPose* h2h_arch_ptr = nullptr;
   if (h2h_.active()) {
@@ -389,9 +391,7 @@ void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverl
     ov.board_toast_detail = board_toast_detail_;
   }
   const bool suppress_arrival_skill =
-      boot_flow_.enabled() &&
-      boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive &&
-      boot_flow_.controller().snapshot().stage_elapsed_s < 12.0;
+      boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
   if (skill_chain_.base_score > 0 && !suppress_arrival_skill) {
     const bool song_active = fh2_session_ ? fh2_session_->hud_summary().skill_song_active : false;
     ov.show_skill_chain = true;
@@ -401,7 +401,7 @@ void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverl
     ov.skill_chain_timer_01 = skill_chain_.combo_timer_remaining_01();
     ov.skill_chain_song_active = song_active;
   }
-  if (skill_chain_.banked_toast_timer > 0.0f && !skill_chain_.banked_toast_title.empty()) {
+  if (!suppress_arrival_skill && skill_chain_.banked_toast_timer > 0.0f && !skill_chain_.banked_toast_title.empty()) {
     ov.show_skill_banked_toast = true;
     ov.skill_banked_alpha = std::clamp(std::min(skill_chain_.banked_toast_timer / 0.40f, 1.0f), 0.0f, 1.0f);
     ov.skill_banked_title = skill_chain_.banked_toast_title;
@@ -645,6 +645,29 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double /*anim_
       return;
     }
     boot_flow_.render_hud_objective_banner(fb_w, fb_h, out_ui);
+    if (in_arrival && arrival_el >= 2.0 && arrival_el <= 5.2) {
+      const float w = float(std::max<uint32_t>(1u, fb_w));
+      const float h = float(std::max<uint32_t>(1u, fb_h));
+      const float sc = std::min(w / 1280.0f, h / 720.0f);
+      const float fin = std::clamp(float((arrival_el - 2.0) / 0.40), 0.0f, 1.0f);
+      const float fout = std::clamp(float((5.2 - arrival_el) / 0.55), 0.0f, 1.0f);
+      const uint8_t a = static_cast<uint8_t>(std::lround(std::min(fin, fout) * 250.0f));
+      const uint8_t sa = static_cast<uint8_t>(std::lround(std::min(fin, fout) * 185.0f));
+      ui::TextStyle sub{};
+      sub.font = ui::Font::kB;
+      sub.size = 20.0f * sc;
+      sub.align = ui::Align::kCenter;
+      sub.color = ui::rgba(0, 0, 0, sa);
+      out_ui.text(w * 0.5f + 1.5f * sc, h * 0.265f + 1.5f * sc, "RACE TO", sub);
+      sub.color = ui::rgba(255, 255, 255, a);
+      out_ui.text(w * 0.5f, h * 0.265f, "RACE TO", sub);
+      ui::TextStyle big = sub;
+      big.size = 42.0f * sc;
+      big.color = ui::rgba(0, 0, 0, sa);
+      out_ui.text(w * 0.5f + 2.0f * sc, h * 0.298f + 2.0f * sc, "THE FESTIVAL", big);
+      big.color = ui::rgba(255, 255, 255, a);
+      out_ui.text(w * 0.5f, h * 0.298f, "THE FESTIVAL", big);
+    }
     if (arrival_handoff_active_ && in_arrival) {
       const float w = float(std::max<uint32_t>(1u, fb_w));
       const float h = float(std::max<uint32_t>(1u, fb_h));

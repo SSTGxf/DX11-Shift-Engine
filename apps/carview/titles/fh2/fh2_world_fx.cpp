@@ -237,80 +237,86 @@ void build_fh2_gps_ribbon_mesh(const std::vector<Fh2GpsPathSample>& samples, con
                                double near_m, double far_m, float time_sec, std::vector<world::SkidVertex>& out_tris) {
   if (samples.size() < 2u || far_m <= near_m + 1.0) return;
 
-  constexpr float kHalfWidthM = 1.10f;
+  constexpr double kStepM = 3.8;
+  constexpr double kHalfWidthM = 1.15;
+  constexpr double kArrowLenM = 2.45;
   constexpr double kLiftY = 0.14;
-  constexpr float kBaseR = 0.14f;
-  constexpr float kBaseG = 0.78f;
-  constexpr float kBaseB = 1.00f;
-  constexpr float kBaseA = 0.72f;
+  constexpr float kBaseR = 0.18f;
+  constexpr float kBaseG = 0.94f;
+  constexpr float kBaseB = 0.24f;
+  constexpr float kBaseA = 0.86f;
 
   auto smoothstep01 = [](float t) -> float {
     const float c = std::clamp(t, 0.0f, 1.0f);
     return c * c * (3.0f - 2.0f * c);
   };
   auto to_u8 = [](float v) -> uint8_t { return static_cast<uint8_t>(std::clamp(v * 255.0f, 0.0f, 255.0f)); };
+  double track_y = samples.front().y;
+  {
+    double h0 = track_y;
+    if (col.sample_height(samples.front().x, samples.front().z, h0) && std::isfinite(h0)) track_y = h0;
+  }
+  auto safe_y = [&](double x, double z) -> float {
+    double hy = track_y;
+    if (col.sample_height(x, z, hy) && std::isfinite(hy)) {
+      if (std::fabs(hy - track_y) <= 4.5) return float(hy + kLiftY);
+      return float(std::clamp(hy, track_y - 2.5, track_y + 2.5) + kLiftY);
+    }
+    return float(track_y + kLiftY);
+  };
 
-  const double eff_far = std::min(far_m, samples.back().s_m);
+  const double eff_far = std::min(far_m, samples.back().s_m - kArrowLenM);
   if (eff_far <= near_m + 1.0) return;
 
-  std::vector<std::array<world::SkidVertex, 2>> strip;
-  strip.reserve(samples.size());
-
-  for (const auto& pt : samples) {
-    if (pt.s_m < near_m - 0.5 || pt.s_m > eff_far + 0.5) continue;
-    const double tlen = std::hypot(pt.tx, pt.tz);
-    const double tx = (tlen > 1e-5) ? (pt.tx / tlen) : 0.0;
-    const double tz = (tlen > 1e-5) ? (pt.tz / tlen) : 1.0;
+  size_t si = 0u;
+  for (double s = near_m; s <= eff_far; s += kStepM) {
+    while (si + 2u < samples.size() && samples[si + 1u].s_m < s) ++si;
+    const auto& a = samples[si];
+    const auto& b = samples[si + 1u];
+    const double seg = std::max(1e-4, b.s_m - a.s_m);
+    const double u = std::clamp((s - a.s_m) / seg, 0.0, 1.0);
+    const double px = a.x + (b.x - a.x) * u;
+    const double pz = a.z + (b.z - a.z) * u;
+    {
+      double cy = track_y;
+      if (col.sample_height(px, pz, cy) && std::isfinite(cy) && std::fabs(cy - track_y) <= 4.5) track_y = cy;
+    }
+    double tx = a.tx + (b.tx - a.tx) * u;
+    double tz = a.tz + (b.tz - a.tz) * u;
+    const double tl = std::hypot(tx, tz);
+    if (tl > 1e-5) {
+      tx /= tl;
+      tz /= tl;
+    } else {
+      tx = 0.0;
+      tz = 1.0;
+    }
     const auto rgt = traffic::right_of(tx, tz);
-    const double rx = rgt[0] * double(kHalfWidthM);
-    const double rz = rgt[1] * double(kHalfWidthM);
+    const double rx = rgt[0] * kHalfWidthM;
+    const double rz = rgt[1] * kHalfWidthM;
 
-    double cy = pt.y;
-    (void)col.sample_height(pt.x, pt.z, cy);
-    if (!std::isfinite(cy)) cy = pt.y;
-
-    const double lx = pt.x - rx;
-    const double lz = pt.z - rz;
-    double ly = cy;
-    if (!col.sample_height(lx, lz, ly) || !std::isfinite(ly)) ly = cy;
-    ly = std::clamp(ly, cy - 0.35, cy + 0.35);
-
-    const double rx_pos = pt.x + rx;
-    const double rz_pos = pt.z + rz;
-    double ry = cy;
-    if (!col.sample_height(rx_pos, rz_pos, ry) || !std::isfinite(ry)) ry = cy;
-    ry = std::clamp(ry, cy - 0.35, cy + 0.35);
-
-    const float fade_near = smoothstep01(float((pt.s_m - near_m) / 10.0));
-    const float fade_far = smoothstep01(float((eff_far - pt.s_m) / 24.0));
-    const float pulse = 0.90f + 0.10f * std::sin(float(pt.s_m) * 0.42f - time_sec * 5.2f);
+    const float fade_near = smoothstep01(float((s - near_m + 2.5) / 5.5));
+    const float fade_far = smoothstep01(float((eff_far - s) / 28.0));
+    const float pulse = 0.92f + 0.08f * std::sin(float(s) * 0.45f - time_sec * 5.0f);
     const std::array<uint8_t, 4> col_u8{to_u8(kBaseR * pulse), to_u8(kBaseG * pulse), to_u8(kBaseB * pulse),
                                         to_u8(kBaseA * fade_near * fade_far)};
-    const float v_coord = float(pt.s_m / 6.0);
 
-    world::SkidVertex vl{};
-    vl.pos = {float(lx), float(ly + kLiftY), float(lz)};
-    vl.normal = {0.0f, 1.0f, 0.0f};
-    vl.uv = {0.0f, v_coord};
-    vl.rgba = col_u8;
+    const double tip_x = px + tx * kArrowLenM;
+    const double tip_z = pz + tz * kArrowLenM;
+    const double base_lx = px - rx;
+    const double base_lz = pz - rz;
+    const double base_rx = px + rx;
+    const double base_rz = pz + rz;
 
-    world::SkidVertex vr{};
-    vr.pos = {float(rx_pos), float(ry + kLiftY), float(rz_pos)};
-    vr.normal = {0.0f, 1.0f, 0.0f};
-    vr.uv = {1.0f, v_coord};
-    vr.rgba = col_u8;
-    strip.push_back({vl, vr});
-  }
-
-  if (strip.size() < 2u) return;
-  out_tris.reserve(out_tris.size() + (strip.size() - 1u) * 6u);
-  for (size_t i = 0; i + 1u < strip.size(); ++i) {
-    out_tris.push_back(strip[i][0]);
-    out_tris.push_back(strip[i][1]);
-    out_tris.push_back(strip[i + 1u][0]);
-    out_tris.push_back(strip[i][1]);
-    out_tris.push_back(strip[i + 1u][1]);
-    out_tris.push_back(strip[i + 1u][0]);
+    world::SkidVertex v_tip{
+        {float(tip_x), safe_y(tip_x, tip_z), float(tip_z)}, {0.0f, 1.0f, 0.0f}, {0.5f, 1.0f}, col_u8};
+    world::SkidVertex v_l{
+        {float(base_lx), safe_y(base_lx, base_lz), float(base_lz)}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}, col_u8};
+    world::SkidVertex v_r{
+        {float(base_rx), safe_y(base_rx, base_rz), float(base_rz)}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f}, col_u8};
+    out_tris.push_back(v_l);
+    out_tris.push_back(v_r);
+    out_tris.push_back(v_tip);
   }
 }
 

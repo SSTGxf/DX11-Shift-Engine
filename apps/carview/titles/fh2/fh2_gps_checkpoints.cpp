@@ -343,7 +343,7 @@ void build_event_nav_checkpoints(const drive::Vec3& ppos, double pfx, double pfz
   }
 
   if (!suppress_ribbon) {
-    build_fh2_gps_ribbon_mesh(path_samples, col, 12.0, 160.0, time_sec, out_gps_tris);
+    build_fh2_gps_ribbon_mesh(path_samples, col, 4.5, 160.0, time_sec, out_gps_tris);
   }
   append_fh2_checkpoint_smoke_flares(out_checkpoints, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
                                      alpha_sprites, add_sprites);
@@ -503,17 +503,19 @@ void build_fh2_checkpoints_and_gps(
     return;
   }
 
-  if (dst.has_dest) {
+  if (dst.has_dest || !suppress_ribbon) {
     std::vector<Fh2GpsPathSample> path_samples;
     double unused_phase = 0.0;
     bool unused_used = false;
     if (!dst.has_gps_nav_route || !resample_fh2_polyline_xz(dst.gps_nav_poly, ppos.y, 165.0, 4.0, path_samples)) {
-      sample_fh2_nav_forward_chain(roads_ptr, ppos, pfx, pfz, true, dst.dest_x, dst.dest_z, 155.0, 4.0, path_samples,
-                                   unused_phase, unused_used);
+      sample_fh2_nav_forward_chain(roads_ptr, ppos, pfx, pfz, dst.has_dest, dst.dest_x, dst.dest_z, 155.0, 4.0,
+                                   path_samples, unused_phase, unused_used);
     }
     if (!suppress_ribbon && path_samples.size() >= 2u) {
-      build_fh2_gps_ribbon_mesh(path_samples, col, 10.0, 140.0, time_sec, out_gps_tris);
+      build_fh2_gps_ribbon_mesh(path_samples, col, 4.5, 135.0, time_sec, out_gps_tris);
     }
+  }
+  if (dst.has_dest) {
     const double dest_dist = std::hypot(dst.dest_x - ppos.x, dst.dest_z - ppos.z);
     if (dest_dist <= 280.0 && dest_dist >= 10.0) {
       double fx = (dst.dest_x - ppos.x) / dest_dist;

@@ -373,6 +373,54 @@ bool load_wheel_or_tyre_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::
   return !out.models.empty() || !out.textures.empty();
 }
 
+void apply_visual_dimensions(const shift::catalog::CatalogCarVisualGeometry& vg, cars::bake::CarInfo& info) {
+  info.wheel_media = vg.wheel_media;
+  info.ride_height = {0.13f, 0.14f};
+  for (size_t axle = 0; axle < 2; ++axle) {
+    if (vg.tyre_width_mm[axle] && *vg.tyre_width_mm[axle] > 0 && *vg.tyre_width_mm[axle] < 2000)
+      info.tyre_width_mm[axle] = std::lround(*vg.tyre_width_mm[axle]);
+    if (vg.tyre_aspect[axle] && *vg.tyre_aspect[axle] > 0 && *vg.tyre_aspect[axle] < 200)
+      info.tyre_aspect[axle] = std::lround(*vg.tyre_aspect[axle]);
+    if (vg.rim_inches[axle] && *vg.rim_inches[axle] > 0 && *vg.rim_inches[axle] < 100)
+      info.rim_inches[axle] = std::lround(*vg.rim_inches[axle]);
+    if (vg.ride_height[axle] && *vg.ride_height[axle] > 0 && *vg.ride_height[axle] < 1)
+      info.ride_height[axle] = *vg.ride_height[axle];
+    if (vg.caliper_rgb[axle]) info.caliper_rgb[axle] = *vg.caliper_rgb[axle];
+    if (vg.caliper_angle[axle]) info.caliper_angle[axle] = *vg.caliper_angle[axle];
+  }
+  for (size_t part = 5; part <= 9; ++part) {
+    if (vg.has_part_position[part]) info.part_positions[part] = vg.part_positions[part];
+  }
+}
+
+void apply_visual_stance(const shift::catalog::CatalogCarVisualGeometry& vg, cars::bake::CarInfo& info, float hx,
+                         float hz, float bottom_y) {
+  info.body_bottom_y = vg.bottom_center_wheelbase_pos_y.value_or(bottom_y);
+  info.lift = std::clamp(0.5f * (info.ride_height[0] + info.ride_height[1]) - info.body_bottom_y, -1.0f, 1.0f);
+  const bool has_wheelbase = vg.wheelbase && *vg.wheelbase > 0.5f && *vg.wheelbase < 10.0f;
+  info.wheelbase = has_wheelbase ? *vg.wheelbase : 1.16f * hz;
+  info.pitch = std::atan((info.ride_height[1] - info.ride_height[0]) / info.wheelbase);
+  const float cs = std::cos(info.pitch), sn = std::sin(info.pitch);
+  constexpr size_t rows[] = {5, 6, 8, 7};
+  for (size_t w = 0; w < 4; ++w) {
+    const size_t axle = w < 2 ? 0 : 1;
+    const float width_m = float(info.tyre_width_mm[axle]) / 1000.0f;
+    const float outer = float(info.rim_inches[axle]) * 0.0127f + width_m * float(info.tyre_aspect[axle]) / 100.0f;
+    const bool has_track = vg.track_outer[axle] && *vg.track_outer[axle] > width_m && *vg.track_outer[axle] < 5;
+    const float offset = vg.track_offset[axle].value_or(0.0f);
+    const float track_x =
+        has_track ? 0.5f * (*vg.track_outer[axle] - width_m) + offset : std::max(0.58f, hx - 0.5f * width_m - 0.03f);
+    info.track_outer[axle] = has_track ? *vg.track_outer[axle] + 2.0f * offset : 2.0f * track_x + width_m;
+    info.has_track_offsets = info.has_track_offsets || vg.track_offset[axle].has_value();
+    const float z =
+        vg.has_part_position[rows[w]] ? vg.part_positions[rows[w]][2] : (w < 2 ? 0.5f : -0.5f) * info.wheelbase;
+    const float x = (w % 2 == 0 ? -1.0f : 1.0f) * track_x;
+    info.wheel_centres_body[w] = {x, outer, z};
+    const float y = outer - info.lift;
+    info.wheel_centres[w] = {x, cs * y + sn * z, sn * y - cs * z};
+  }
+}
+
 void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::IRacingCatalog& catalog,
                                 cars::bake::Bake& car_bake, float& out_lift_y, std::array<float, 3>& out_half_extents) {
   auto& info = car_bake.car;
@@ -389,6 +437,9 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
     if (!entry->display_name.empty()) info.display_name = entry->display_name;
     info.car_id = entry->id;
   }
+  shift::catalog::CatalogCarVisualGeometry vg;
+  (void)catalog.query_car_visual_geometry(info.car_id, vg);
+  apply_visual_dimensions(vg, info);
 
   std::set<std::string> own;
   for (const auto& t : car_bake.textures) own.insert(t.name);
@@ -422,21 +473,9 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
     const float hz = std::clamp(0.5f * (bmax[2] - bmin[2]), 1.60f, 3.10f);
     out_half_extents = {hx, hy, hz};
     info.has_body = true;
-    info.body_bottom_y = bmin[1];
-    info.ride_height = {0.13f, 0.14f};
-    info.lift = (bmin[1] < 0.13f) ? std::clamp(0.13f - bmin[1], 0.0f, 0.32f) : 0.0f;
+    apply_visual_stance(vg, info, hx, hz, bmin[1]);
     out_lift_y = info.lift;
-    const float wx = std::max(0.58f, hx - 0.21f);
-    const float wy = 0.34f;
-    const float wf = hz * 0.60f;
-    const float wr = -hz * 0.60f;
-    info.wheelbase = wf - wr;
-    info.wheel_centres_body = {{{-wx, wy, wf}, {wx, wy, wf}, {-wx, wy, wr}, {wx, wy, wr}}};
-    for (size_t w = 0; w < 4u; ++w) {
-      info.wheel_centres[w] = {info.wheel_centres_body[w][0], info.wheel_centres_body[w][1] - info.lift,
-                               -info.wheel_centres_body[w][2]};
-    }
-    info.part_positions[9] = {-hx * 0.38f, bmin[1] + hy * 0.42f, -0.05f};
+    if (!vg.has_part_position[9]) info.part_positions[9] = {-hx * 0.38f, bmin[1] + hy * 0.42f, -0.05f};
   }
 }
 

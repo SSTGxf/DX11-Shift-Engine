@@ -277,7 +277,6 @@ struct ForzaSqliteCatalog::SqliteState {
   sqlite3* db = nullptr;
   std::unordered_map<std::string, std::string> table_exact;  // lower -> exact name
   std::unordered_map<std::string, std::vector<std::string>> cols_by_table_lower;
-
   ~SqliteState() { close(); }
   void close() {
     if (db) {
@@ -287,7 +286,6 @@ struct ForzaSqliteCatalog::SqliteState {
     table_exact.clear();
     cols_by_table_lower.clear();
   }
-
   void index_schema() {
     table_exact.clear();
     cols_by_table_lower.clear();
@@ -302,7 +300,9 @@ struct ForzaSqliteCatalog::SqliteState {
 
 ForzaSqliteCatalog::ForzaSqliteCatalog() : state_(std::make_unique<SqliteState>()) {}
 ForzaSqliteCatalog::~ForzaSqliteCatalog() = default;
-
+sqlite3* ForzaSqliteCatalog::visual_database() const {
+  return state_->db;
+}
 bool ForzaSqliteCatalog::open_bytes(std::span<const uint8_t> db_bytes, std::string_view profile_hint,
                                     std::string* error) {
   state_->close();

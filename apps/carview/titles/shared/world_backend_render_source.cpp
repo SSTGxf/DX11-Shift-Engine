@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -66,7 +67,8 @@ class WorldTextureCollector {
     const SlotKey key{id, shift::core::lower_ascii(hint), srgb};
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
 
-    if (out_.textures.size() >= kMultiGameMaxWorldTextures) {
+    constexpr size_t kMaxCollectorTextures = std::min<size_t>(kMultiGameMaxWorldTextures, 4090u);
+    if (out_.textures.size() >= kMaxCollectorTextures) {
       ++active_multi_game_asset_audit().world_textures_dropped_by_cap;
       cache_[key] = kNoWorldTexture;
       return kNoWorldTexture;
@@ -103,7 +105,7 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
   WorldTriangles::Material m{};
   const bool is_water = (b.material_flags & world::kMatWater) != 0u;
   const bool is_cutout = (b.blend_mode == 1u) || ((b.material_flags & (world::kMatCutout | world::kMatFoliage)) != 0u);
-  const bool is_decal = (b.material_flags & world::kMatDecal) != 0u;
+  const bool is_decal = ((b.material_flags & world::kMatDecal) != 0u) || (b.blend_mode == 2u && !is_water);
 
   m.texture = tex.resolve(b.tex_record_id, b.tex_member_hint, /*srgb=*/true, is_cutout);
   m.layer_b = tex.resolve(b.layer_b_tex_id, b.layer_b_tex_hint, /*srgb=*/!(is_water || b.has_water_normal_b), false);
@@ -229,6 +231,46 @@ void build_fallback_collision_world(const world::IWorldBackend& backend, const w
   }
 }
 
+uint32_t float_bits(float v) {
+  if (v == 0.0f) v = 0.0f;
+  uint32_t bits = 0;
+  std::memcpy(&bits, &v, sizeof(bits));
+  return bits;
+}
+
+struct MaterialKey {
+  std::array<uint32_t, 8> tex{};
+  std::array<uint8_t, 11> flags{};
+  std::array<uint32_t, 9> fbits{};
+  bool operator==(const MaterialKey&) const = default;
+};
+
+MaterialKey make_material_key(const WorldTriangles::Material& m) {
+  MaterialKey k{};
+  k.tex = {m.texture, m.layer_b, m.splat, m.light_map, m.normal_map, m.ao_map, m.layer_c, m.spec_map};
+  k.flags = {m.blend,     m.far,      m.decal,   m.layers, m.is_emissive_map, m.is_water,
+             m.anim_flag, m.is_grass, m.is_road, m.fade,   m.interior};
+  k.fbits = {float_bits(m.tiling[0]),         float_bits(m.tiling[1]),         float_bits(m.tiling[2]),
+             float_bits(m.tiling[3]),         float_bits(m.tiling_c[0]),       float_bits(m.tiling_c[1]),
+             float_bits(m.decal_noise_c4[0]), float_bits(m.decal_noise_c4[1]), float_bits(m.emissive_force)};
+  return k;
+}
+
+struct MaterialKeyHash {
+  size_t operator()(const MaterialKey& k) const {
+    uint64_t h = 0x9e3779b97f4a7c15ull;
+    auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
+    for (uint32_t v : k.tex) mix(v);
+    uint64_t packed = 0;
+    for (size_t i = 0; i < k.flags.size(); ++i) {
+      packed ^= uint64_t(k.flags[i]) << ((i & 7u) * 8u);
+    }
+    mix(packed);
+    for (uint32_t v : k.fbits) mix(v);
+    return static_cast<size_t>(h);
+  }
+};
+
 }  // namespace
 
 bool build_world_triangles_from_backend(const world::IWorldBackend& backend, const world::MaterialProfile& mat,
@@ -276,13 +318,23 @@ bool build_world_triangles_from_backend(const world::IWorldBackend& backend, con
   out_triangles.group.reserve(est_tris);
   out_triangles.material.reserve(est_tris);
   out_triangles.instance.reserve(est_tris);
-  out_triangles.materials.reserve(order.size());
+  out_triangles.materials.reserve(std::min<size_t>(order.size(), 2048u));
 
   WorldTextureCollector tex_collector(backend, out_triangles, out_xds_textures_used);
+  std::unordered_map<MaterialKey, uint32_t, MaterialKeyHash> material_map;
+  material_map.reserve(std::min<size_t>(order.size(), 2048u));
   for (size_t idx : order) {
     const auto& b = batches[idx];
-    const uint32_t mat_idx = uint32_t(out_triangles.materials.size());
-    out_triangles.materials.push_back(build_batch_material(b, tex_collector));
+    WorldTriangles::Material bm = build_batch_material(b, tex_collector);
+    const MaterialKey mk = make_material_key(bm);
+    uint32_t mat_idx = 0;
+    if (auto it = material_map.find(mk); it != material_map.end()) {
+      mat_idx = it->second;
+    } else {
+      mat_idx = uint32_t(out_triangles.materials.size());
+      material_map.emplace(mk, mat_idx);
+      out_triangles.materials.push_back(std::move(bm));
+    }
     append_batch_triangles(b, mat_idx, origin_x, origin_z, out_triangles, out_world_tris);
   }
   return true;
