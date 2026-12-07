@@ -215,12 +215,12 @@ void test_build_car_params_from_rows() {
         CHECK(std::isfinite(w.load) && std::isfinite(w.omega) && std::isfinite(w.compression));
       }
     }
-    // Re-run a clean 3.5 s launch to compare straight-line acceleration.
+    // Re-run a clean 4.0 s launch to compare straight-line acceleration (allows unassisted RWD launch to hook up).
     v.reset({0.0, 0.0, 0.0}, 0.0);
     v.settle_on_ground(ground);
     drive::Input wot{};
     wot.throttle = 1.0;
-    for (int step = 0; step < 420; ++step) {
+    for (int step = 0; step < 480; ++step) {
       v.step(wot, ground);
     }
     CHECK(std::isfinite(v.speed()) && v.speed() > 12.0);

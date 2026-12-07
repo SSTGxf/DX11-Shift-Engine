@@ -27,6 +27,12 @@ void check(bool cond, const char* msg, int line) {
 }
 
 #define CHECK(c) check((c), #c, __LINE__)
+drive::CarParams rolling_car_params() {
+  drive::CarParams p{};
+  p.tyre_radius = {0.32, 0.32, 0.32, 0.32};
+  p.wheel_centres = {{{-0.78, 0.32, 1.3}, {0.78, 0.32, 1.3}, {-0.79, 0.32, -1.25}, {0.79, 0.32, -1.25}}};
+  return p;
+}
 
 void test_break_rules_and_pool() {
   world::PropPhysicsDef flyer{};
@@ -360,11 +366,10 @@ void test_solid_festival_barriers_and_ground_height() {
 
   drive::FlatGround ground(0.0);
   drive::CarParams cp{};
-  drive::Vehicle car(cp);
+  drive::Vehicle car(rolling_car_params());
   car.launch({0.0, 0.4, 3.0}, 0.0, 14.0);
   std::vector<world::SmashEvent> evs;
-  double max_y = 0.0;
-  double max_vy = 0.0;
+  double max_y = 0.0, max_vy = 0.0;
   auto speed_of = [](const drive::Vehicle& v) { return std::sqrt(drive::dot(v.velocity(), v.velocity())); };
   for (int i = 0; i < 80; ++i) {
     car.step({0.0, 0.4, 0.0, false}, world::SmashableGround(ground, sw, speed_of(car)));
@@ -540,16 +545,11 @@ void test_road_sign_debris_and_barn_door_no_launch() {
     sw.add_prop(pl, &sign);
 
     drive::FlatGround ground(0.0);
-    drive::CarParams cp{};
-    drive::Vehicle car(cp);
+    drive::Vehicle car(rolling_car_params());
     car.launch({0.0, 0.0, 2.0}, 0.0, 24.0);
-
     std::vector<world::SmashEvent> evs;
-    bool smashed = false;
-    bool entered_chase_lens_corridor = false;
-    float min_x = 0.0f;
-    float final_y = 0.0f;
-    float final_z = 0.0f;
+    bool smashed = false, entered_chase_lens_corridor = false;
+    float min_x = 0.0f, final_y = 0.0f, final_z = 0.0f;
     std::vector<world::DebrisVertex> mesh;
 
     for (int i = 0; i < 220; ++i) {

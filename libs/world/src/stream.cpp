@@ -150,6 +150,33 @@ bool recover(const Streamer& streamer, drive::Vehicle& vehicle, Spawn* where) {
   return true;
 }
 
+namespace {
+
+bool has_spawn_clearance(const drive::Ground& query_ground, double px, double py, double pz) {
+  // Reject low ceilings / arch bases (< 2.8 m vertical headroom).
+  drive::Hit up;
+  if (query_ground.raycast({px, py + 0.35, pz}, {0, 1, 0}, 2.8, up)) return false;
+  // Reject enclosing walls/pillars within 1.65 m horizontally (keeps 2-lane guardrails from displacing road spawns),
+  // and reject enclosed box/pillar interiors where all 4 cardinal directions hit vertical walls within 3.2 m.
+  constexpr double kPi = 3.14159265358979323846;
+  for (double hy : {0.65, 1.35}) {
+    int cardinal_hits = 0;
+    for (int i = 0; i < 8; ++i) {
+      const double a = i * (kPi * 0.25);
+      drive::Hit side;
+      if (query_ground.raycast({px, py + hy, pz}, {std::sin(a), 0, std::cos(a)}, 3.2, side) &&
+          std::fabs(side.normal.y) < 0.70) {
+        if (side.distance <= 1.65) return false;
+        if ((i % 2) == 0) ++cardinal_hits;
+      }
+    }
+    if (cardinal_hits >= 4) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
 bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, double& x, double& y, double& z,
                                bool has_hint_y, double hint_y) {
   // When .fiz primary collision is active, query primary_ directly so non-.fiz visual fallback never passes.
@@ -209,22 +236,7 @@ bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, do
   };
 
   auto has_clearance = [&](double px, double py, double pz) -> bool {
-    // Reject low ceilings / arch bases (< 2.8 m vertical headroom).
-    drive::Hit up;
-    if (query_ground.raycast({px, py + 0.35, pz}, {0, 1, 0}, 2.8, up)) return false;
-    // Reject enclosing walls/pillars within 1.65 m horizontally (keeps 2-lane guardrails from displacing road spawns).
-    constexpr double kPi = 3.14159265358979323846;
-    for (double hy : {0.65, 1.35}) {
-      for (int i = 0; i < 8; ++i) {
-        const double a = i * (kPi * 0.25);
-        drive::Hit side;
-        if (query_ground.raycast({px, py + hy, pz}, {std::sin(a), 0, std::cos(a)}, 1.65, side) &&
-            std::fabs(side.normal.y) < 0.70) {
-          return false;
-        }
-      }
-    }
-    return true;
+    return has_spawn_clearance(query_ground, px, py, pz);
   };
 
   // First check the exact requested point: if unobstructed with open sky (or valid headroom under

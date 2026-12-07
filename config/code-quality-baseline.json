@@ -1501,7 +1501,7 @@
     },
     "tests/smashables_tests.cpp": {
       "max_loc": 966,
-      "max_func_loc": 186
+      "max_func_loc": 185
     },
     "tests/tod_tests.cpp": {
       "max_func_loc": 202
