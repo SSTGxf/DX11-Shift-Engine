@@ -425,10 +425,9 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/cutscene_runtime.cpp
     ../games/fh1/gameplay/first_time_career_ui.cpp
     ../games/fh1/gameplay/campaign_ui.cpp
-    ../apps/carview/audio_host.cpp
     ../apps/carview/fmv_player.cpp)
   target_include_directories(campaign_flow_tests PRIVATE ../apps/carview "${PROJECT_SOURCE_DIR}")
-  target_link_libraries(campaign_flow_tests PRIVATE carview_render carview_hud shift_race shift_cutscene shift_audio shift_drive
+  target_link_libraries(campaign_flow_tests PRIVATE carview_render carview_hud carview_audio shift_race shift_cutscene shift_audio shift_drive
                         shift_cars)
   add_test(NAME campaign_flow_tests COMMAND campaign_flow_tests)
 

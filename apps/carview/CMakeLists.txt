@@ -213,6 +213,16 @@ target_link_libraries(carview_hud PUBLIC fh1data shift_freeroam shift_race shift
 
 add_subdirectory("${PROJECT_SOURCE_DIR}/games/fh1/gameplay" "${CMAKE_CURRENT_BINARY_DIR}/fh1_gameplay")
 
+add_library(carview_audio STATIC
+  audio/audio_config.cpp
+  audio/audio_host_car.cpp
+  audio/audio_host_core.cpp
+  audio/audio_host_radio.cpp
+  audio/audio_host_world_sfx.cpp
+  titles/fh1/fh1_audio_sources.cpp)
+target_include_directories(carview_audio PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(carview_audio PUBLIC shift_audio shift_drive shift_cars shift_core SDL3::SDL3-static)
+
 set(carview_sources
   main.cpp
   car_model.cpp
@@ -271,7 +281,6 @@ set(carview_sources
   autoplay.cpp
   replay_view.cpp
   achievements.cpp
-  audio_host.cpp
   drive_first_time_career.cpp
   drive_autoplay.cpp
   cutscene_runtime.cpp
@@ -356,7 +365,7 @@ else()
       INSTALL_RPATH "@executable_path/../Frameworks")
   endif()
 endif()
-target_link_libraries(carview PRIVATE carview_render carview_hud shift_core shift_vfs shift_catalog shift_ui shift_game_fh1 shift_game_fh1_gameplay shift_game_fh2 shift_game_fm3 shift_game_fm4 shift_game_demo_arcade shift_drive shift_world shift_audio shift_traffic shift_freeroam shift_race shift_cutscene shift_profile shift_garage shift_stb shift_sqlite3)
+target_link_libraries(carview PRIVATE carview_render carview_hud carview_audio shift_core shift_vfs shift_catalog shift_ui shift_game_fh1 shift_game_fh1_gameplay shift_game_fh2 shift_game_fm3 shift_game_fm4 shift_game_demo_arcade shift_drive shift_world shift_audio shift_traffic shift_freeroam shift_race shift_cutscene shift_profile shift_garage shift_stb shift_sqlite3)
 if(EXISTS "${PROJECT_SOURCE_DIR}/config/gamecontrollerdb.txt" AND NOT (ANDROID AND NOT SHIFT_ANDROID_EXECUTABLE))
   add_custom_command(TARGET carview POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different

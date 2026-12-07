@@ -29,11 +29,6 @@
     "apps/carview/android/jni/android_setup_jni.cpp": {
       "duplicate_helpers": 1
     },
-    "apps/carview/audio_host.cpp": {
-      "max_loc": 2174,
-      "max_func_loc": 184,
-      "max_nesting": 6
-    },
     "apps/carview/audio_host.h": {
       "max_loc": 466,
       "max_includes": 21
