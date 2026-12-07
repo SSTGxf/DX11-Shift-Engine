@@ -581,6 +581,7 @@ def evaluate_tiers(
     asset_audit: dict[str, Any] | None,
     audio_raw: dict[str, Any] | None,
     ui_raw: dict[str, Any] | None,
+    live_slices: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Lexicographic Tier-0 / Tier-1 / Tier-2 gating preventing vanity scores on unplayable builds."""
     tier0_reasons: list[str] = []
@@ -638,20 +639,28 @@ def evaluate_tiers(
 
     tier0_cap = float(tiers_cfg.get("tier0_cap_pct", 15.0))
     tier1_cap = float(tiers_cfg.get("tier1_cap_pct", 40.0))
+    live_slice_pass_rate: float | None = None
+    if isinstance(live_slices, dict) and int(live_slices.get("slices_total", 0)) > 0:
+        live_slice_pass_rate = float(live_slices.get("pass_rate_pct", 0.0))
+        effective_behavioral = 0.5 * raw_archival_pct + 0.5 * live_slice_pass_rate
+    else:
+        effective_behavioral = raw_archival_pct
+
     if not tier0_passed:
         verdict = "UNPLAYABLE"
-        headline_pct = min(raw_archival_pct, tier0_cap)
+        headline_pct = min(effective_behavioral, tier0_cap)
     elif not tier1_passed:
         verdict = "BROKEN_STABILITY"
-        headline_pct = min(raw_archival_pct, tier1_cap)
+        headline_pct = min(effective_behavioral, tier1_cap)
     else:
         verdict = "TIER2_ELIGIBLE"
-        headline_pct = raw_archival_pct
+        headline_pct = effective_behavioral
 
     return {
         "verdict": verdict,
         "headline_pct": round(headline_pct, 2),
         "raw_archival_pct": round(raw_archival_pct, 2),
+        "live_slice_pass_rate_pct": round(live_slice_pass_rate, 2) if live_slice_pass_rate is not None else None,
         "tier0_passed": tier0_passed,
         "tier0_reasons": tier0_reasons,
         "tier1_passed": tier1_passed,
@@ -934,13 +943,28 @@ def run_self_test() -> int:
     assert len(fh1_p2["invalid_entries"]) == 0, f"invalid FH1 contracts: {fh1_p2['invalid_entries']}"
     assert len(fh1_p2["downgraded_entries"]) == 0, f"downgraded FH1 contracts: {fh1_p2['downgraded_entries']}"
 
+    tiers_cfg = reg.get("tiers", {})
+    t_live_fail = evaluate_tiers(
+        "fh2",
+        {"p1_coverage": {"staged_unwired_files": []}},
+        80.0,
+        tiers_cfg,
+        ftue_smoke={"boot_flow_passed": True, "crashes": 0},
+        flicker={"passed": True},
+        asset_audit={"passed": True, "cars_swept": 32},
+        audio_raw={"capture_source": "live_sdl_tap"},
+        ui_raw={"synthetic_ui_anchors": False},
+        live_slices={"slices_total": 1, "slices_passed": 0, "pass_rate_pct": 0.0},
+    )
+    assert t_live_fail["headline_pct"] == 40.0, t_live_fail
+
     print(
         f"scorecard self-test PASSED: synthetic_p2={p2_res['score_pct']}% (invalid=1, downgraded=2), "
         f"p3_indep_gate_fail={p3_fail}, p5_nobox_fail={p5_fail_nobox}, p6_low_env_fail={p6_fail_env}, "
+        f"live_slice_0pct_cap={t_live_fail['headline_pct']}%, "
         f"fh1_contracts={fh1_p2['verified']}v+{fh1_p2['partial']}p/{fh1_p2['contracts_total']} ({fh1_p2['score_pct']}%)"
     )
     # 5. Lexicographic Tier Gating: 81.77% raw MUST be capped at <=15% when Tier 0 fails and <=40% when Tier 1 fails!
-    tiers_cfg = reg.get("tiers", {})
     t_unplayable = evaluate_tiers(
         "fh2",
         {"p1_coverage": {"staged_unwired_files": []}},
@@ -1104,20 +1128,26 @@ def main() -> None:
                     failed_gates.append(f"{k} ({gdetail})")
 
     behavioral_pct = (behav_num / behav_den) if behav_den > 0 else 0.0
+    live_slices = load_json_if(pdir / "live_slices.json")
     tiers_cfg = reg.get("tiers", {})
     tier_info = evaluate_tiers(
-        args.game, pillars, behavioral_pct, tiers_cfg, ftue_smoke, flicker, asset_audit, p6, p5
+        args.game, pillars, behavioral_pct, tiers_cfg, ftue_smoke, flicker, asset_audit, p6, p5, live_slices=live_slices
     )
     overall_gates_passed = (
         bool(measured_gate_results)
         and all(measured_gate_results)
         and tier_info["tier0_passed"]
         and tier_info["tier1_passed"]
+        and (live_slices is None or float(live_slices.get("pass_rate_pct", 0.0)) >= 100.0)
     )
     if not tier_info["tier0_passed"]:
         failed_gates.append("tier0 (" + "; ".join(tier_info["tier0_reasons"]) + ")")
     if not tier_info["tier1_passed"]:
         failed_gates.append("tier1 (" + "; ".join(tier_info["tier1_reasons"]) + ")")
+    if live_slices and float(live_slices.get("pass_rate_pct", 0.0)) < 100.0:
+        failed_gates.append(
+            f"live_slices ({live_slices.get('slices_passed', 0)}/{live_slices.get('slices_total', 0)} passed)"
+        )
 
     scorecard = {
         "game": args.game,
@@ -1126,8 +1156,10 @@ def main() -> None:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "verdict": tier_info["verdict"],
         "headline_pct": tier_info["headline_pct"],
+        "behavioral_pct": round(behavioral_pct, 2),
+        "live_slices": live_slices,
         "overall_archival_pct": round(archival_sum, 2),
-        "overall_measured_pct": round(meas_num / meas_den, 2) if meas_den > 0 else 0.0,
+        "overall_measured_pct": round(behavioral_pct, 2),
         "overall_gates_passed": overall_gates_passed,
         "failed_gates": failed_gates,
         "tiers": tier_info,

@@ -12,6 +12,8 @@
 #include "render/render_depth.h"
 #include "render/texture_swizzle.h"
 #include "runtime/asset_audit.h"
+#include "runtime/live_telemetry_writer.h"
+#include "runtime/oracle_pad_source.h"
 #include "runtime/preset_config.h"
 #include "titles/shared/forzatech_car_filter.h"
 #include "ui4_tree_export.h"
@@ -225,6 +227,60 @@ void test_wave_c_live_audio_contour_and_full_radio_decode() {
   EXPECT(stereo_out.size() == ninety_sec_frames * 2u);
 }
 
+void test_oracle_pad_bridge_and_live_telemetry() {
+  carview::OraclePadSource pad;
+  EXPECT(pad.init("Local\\ShiftUnitTestNonExistentPad"));
+  EXPECT(pad.enabled());
+
+  std::vector<SDL_Event> evs;
+  carview::OraclePadShmState s1{};
+  s1.seq = 1;
+  s1.buttons = 0x1010u;  // A (SOUTH) + START
+  s1.rt = 255;
+  s1.lt = 64;
+  s1.lx = 16384;
+  pad.feed_state(s1, evs);
+  bool saw_a_down = false;
+  bool saw_start_down = false;
+  for (const auto& e : evs) {
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) saw_a_down = true;
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_START) saw_start_down = true;
+  }
+  EXPECT(saw_a_down && saw_start_down);
+
+  carview::MultiGameControlActions act{};
+  pad.apply_continuous(12.0, 1, act);
+  EXPECT(act.drive_input.throttle > 0.99);
+  EXPECT(act.drive_input.brake > 0.24 && act.drive_input.brake < 0.26);
+  EXPECT(act.drive_input.steer > 0.10);
+  EXPECT(act.drive_input.handbrake);
+
+  evs.clear();
+  carview::OraclePadShmState s2{};
+  s2.seq = 2;
+  pad.feed_state(s2, evs);
+  bool saw_a_up = false;
+  for (const auto& e : evs) {
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_UP && e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) saw_a_up = true;
+  }
+  EXPECT(saw_a_up);
+  pad.shutdown();
+
+  const auto tmp_jsonl = std::filesystem::temp_directory_path() / "shift_live_tel_unit_test.jsonl";
+  {
+    carview::LiveTelemetryWriter w;
+    EXPECT(w.open(tmp_jsonl));
+    w.write_sample({1.25, 75u, "hud", false, "LAM_Huracan_15", 1.0, 2.0, 3.0, 112.5, 6400.0, 3, true, "Horizon Pulse"});
+  }
+  std::ifstream ifs(tmp_jsonl);
+  std::string line;
+  EXPECT(static_cast<bool>(std::getline(ifs, line)));
+  EXPECT(line.find("\"car\":\"LAM_Huracan_15\"") != std::string::npos);
+  EXPECT(line.find("\"xma_engine\":true") != std::string::npos);
+  std::error_code ec;
+  std::filesystem::remove(tmp_jsonl, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -233,6 +289,7 @@ int main() {
   test_real_ui4_tree_export();
   test_wave_b_car_filter_depth_and_swizzle();
   test_wave_c_live_audio_contour_and_full_radio_decode();
+  test_oracle_pad_bridge_and_live_telemetry();
   if (g_failures > 0) {
     std::cerr << g_failures << " test assertion(s) failed.\n";
     return 1;

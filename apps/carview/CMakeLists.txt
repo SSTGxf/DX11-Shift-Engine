@@ -405,6 +405,8 @@ set(carview_sources
   runtime/game_session_render.cpp
   runtime/game_session_input.cpp
   runtime/game_session_loop.cpp
+  runtime/oracle_pad_source.cpp
+  runtime/live_telemetry_writer.cpp
   titles/shared/title_director_registry.cpp
   titles/fh1/fh1_director.cpp
   titles/demo_arcade/demo_arcade_director.cpp

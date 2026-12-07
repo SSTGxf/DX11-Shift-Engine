@@ -10,6 +10,8 @@
 #include "fmv/vfs_fmv_runner.h"
 #include "render/render_depth.h"
 #include "runtime/game_session.h"
+#include "runtime/live_telemetry_writer.h"
+#include "runtime/oracle_pad_source.h"
 #include "runtime/parity_headless.h"
 #include "ui4_tree_export.h"
 
@@ -382,6 +384,10 @@ void eval_headless_parity_camera(GameSession& s, int step, const drive::CameraVi
 int GameSession::run_interactive_loop() {
   sys.input_host.init();
   sys.input_host.set_steering_mode(int(sys.assists_cfg.steering_mode));
+  OraclePadSource oracle_pad;
+  (void)oracle_pad.init_from_env();
+  LiveTelemetryWriter live_tel;
+  if (!cfg->physics_jsonl_path.empty()) (void)live_tel.open(cfg->physics_jsonl_path);
   if (sys.input_host.has_gamepad()) {
     std::printf("[%s] input: gamepad connected (%s)\n", badge.c_str(), sys.input_host.gamepad_name().c_str());
   }
@@ -401,7 +407,7 @@ int GameSession::run_interactive_loop() {
 
     MultiGameControlActions actions{};
     bool post_race_restart_key = false;
-    process_interactive_input(actions, running, float(dt), photo_seq, post_race_restart_key);
+    process_interactive_input(actions, running, float(dt), photo_seq, post_race_restart_key, &oracle_pad);
 
     const MultiGameUiScreen scr = sys.ui4_host.active_screen();
     const bool sim_paused = (scr == MultiGameUiScreen::kPause) || (scr == MultiGameUiScreen::kControls) ||
@@ -437,9 +443,18 @@ int GameSession::run_interactive_loop() {
     if (!sys.vehicles.empty()) title->push_vehicle_audio(*this, *sys.vehicles[0]);
 
     render_interactive_frame(*this, actions, dt, elapsed_sec, sim_paused, photo_seq, running);
+    if (live_tel.is_open()) {
+      const drive::Vec3 p0 = sys.vehicles.empty() ? drive::Vec3{} : sys.vehicles[0]->position();
+      const double spd_kmh = sys.vehicles.empty() ? 0.0 : std::fabs(sys.vehicles[0]->speed()) * 3.6;
+      live_tel.write_sample({double(elapsed_sec), frames, multi_game_ui_screen_name(sys.ui4_host.active_screen()),
+                             sys.game_shell.is_open(), car_stats.media_name, p0.x, p0.y, p0.z, spd_kmh, atel.rpm,
+                             atel.gear, sys.audio_host.using_real_xma_engine(), last_radio_label});
+    }
     if (cfg->window_frames_limit > 0 && ++frames >= cfg->window_frames_limit) running = false;
   }
 
+  live_tel.close();
+  oracle_pad.shutdown();
   title->save_session(*this);
   title->shutdown_title_audio(*this);
   sys.input_host.shutdown();

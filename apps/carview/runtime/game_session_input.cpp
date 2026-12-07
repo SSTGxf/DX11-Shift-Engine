@@ -1,4 +1,5 @@
 #include "runtime/game_session.h"
+#include "runtime/oracle_pad_source.h"
 
 #include <algorithm>
 #include <cmath>
@@ -128,47 +129,63 @@ void GameSession::dispatch_overlay_nav(ShellNavInput nav) {
   }
 }
 
+void dispatch_interactive_sdl_event(GameSession& s, const SDL_Event& ev, MultiGameControlActions& actions,
+                                    bool& running, bool& post_race_restart_key, int cur_px_w, int cur_px_h) {
+  if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) s.sys.renderer.set_window_focused(true);
+  if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) s.sys.renderer.set_window_focused(false);
+  const bool overlay_open_ev = !s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() != MultiGameUiScreen::kHud;
+  bool consumed = false;
+  s.title->on_sdl_event(s, ev, overlay_open_ev, cur_px_w, cur_px_h, running, consumed);
+  if (consumed) return;
+  if (!s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() == MultiGameUiScreen::kTitle) {
+    const bool dk = (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat &&
+                     (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER || ev.key.key == SDLK_SPACE));
+    const bool dp = (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                     (ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH || ev.gbutton.button == SDL_GAMEPAD_BUTTON_START));
+    const bool dm = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.which != SDL_TOUCH_MOUSEID &&
+                     ev.button.button == SDL_BUTTON_LEFT);
+    if (dk || dp || dm) {
+      s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
+      return;
+    }
+  }
+  if (!s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() == MultiGameUiScreen::kPostRace &&
+      ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && ev.key.scancode == SDL_SCANCODE_R) {
+    post_race_restart_key = true;
+    return;
+  }
+  s.sys.input_host.handle_event(ev, actions, s.sys.game_shell.is_open() || overlay_open_ev);
+}
+
 void poll_interactive_sdl_events(GameSession& s, MultiGameControlActions& actions, bool& running,
-                                 bool& post_race_restart_key, int cur_px_w, int cur_px_h) {
+                                 bool& post_race_restart_key, int cur_px_w, int cur_px_h, OraclePadSource* oracle_pad) {
   SDL_Event ev;
   while (SDL_PollEvent(&ev)) {
-    if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) s.sys.renderer.set_window_focused(true);
-    if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) s.sys.renderer.set_window_focused(false);
-    const bool overlay_open_ev =
-        !s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() != MultiGameUiScreen::kHud;
-    if (!s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() == MultiGameUiScreen::kTitle) {
-      const bool dk = (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat &&
-                       (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER || ev.key.key == SDLK_SPACE));
-      const bool dp = (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && (ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH ||
-                                                                    ev.gbutton.button == SDL_GAMEPAD_BUTTON_START));
-      const bool dm = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.which != SDL_TOUCH_MOUSEID &&
-                       ev.button.button == SDL_BUTTON_LEFT);
-      if (dk || dp || dm) {
-        s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
-        continue;
-      }
+    dispatch_interactive_sdl_event(s, ev, actions, running, post_race_restart_key, cur_px_w, cur_px_h);
+  }
+  if (oracle_pad && oracle_pad->enabled()) {
+    std::vector<SDL_Event> synth;
+    oracle_pad->poll_events(synth);
+    for (const SDL_Event& sev : synth) {
+      dispatch_interactive_sdl_event(s, sev, actions, running, post_race_restart_key, cur_px_w, cur_px_h);
     }
-    if (!s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() == MultiGameUiScreen::kPostRace &&
-        ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && ev.key.scancode == SDL_SCANCODE_R) {
-      post_race_restart_key = true;
-      continue;
-    }
-    bool consumed = false;
-    s.title->on_sdl_event(s, ev, overlay_open_ev, cur_px_w, cur_px_h, running, consumed);
-    if (consumed) continue;
-    s.sys.input_host.handle_event(ev, actions, s.sys.game_shell.is_open() || overlay_open_ev);
   }
 }
 
 void GameSession::process_interactive_input(MultiGameControlActions& actions, bool& running, float dt_sec,
-                                            uint32_t& /*photo_seq*/, bool& post_race_restart_key) {
+                                            uint32_t& /*photo_seq*/, bool& post_race_restart_key,
+                                            OraclePadSource* oracle_pad) {
   title->begin_interactive_frame(*this);
   int cur_px_w = int(fb_w), cur_px_h = int(fb_h);
   if (win) SDL_GetWindowSizeInPixels(win, &cur_px_w, &cur_px_h);
-  poll_interactive_sdl_events(*this, actions, running, post_race_restart_key, cur_px_w, cur_px_h);
+  poll_interactive_sdl_events(*this, actions, running, post_race_restart_key, cur_px_w, cur_px_h, oracle_pad);
 
   sys.input_host.set_steering_mode(int(sys.assists_cfg.steering_mode));
-  sys.input_host.sample_continuous(sys.vehicles.empty() ? 0.0 : std::fabs(sys.vehicles[0]->speed()), actions);
+  const double player_speed = sys.vehicles.empty() ? 0.0 : std::fabs(sys.vehicles[0]->speed());
+  sys.input_host.sample_continuous(player_speed, actions);
+  if (oracle_pad && oracle_pad->enabled()) {
+    oracle_pad->apply_continuous(player_speed, int(sys.assists_cfg.steering_mode), actions);
+  }
   if (actions.quit) running = false;
   if (actions.cycle_telemetry) {
     int next_p = int(tel_page) + 1;

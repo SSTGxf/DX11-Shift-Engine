@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "slice_id": "slice0_cold_boot",
+  "title": "Slice 0: Cold Boot -> Splash FMV -> Title Screen -> ToneVideo -> Loading -> Arrival",
+  "game": "fh2",
+  "seed": "fresh",
+  "resolution": [1280, 720],
+  "duration_s": 28.0,
+  "audio_capture_s": 24.0,
+  "gates": {
+    "min_mean_ms_ssim": 0.72,
+    "max_mean_delta_e00": 18.0,
+    "max_lufs_delta_db": 6.0,
+    "min_audio_envelope_corr": 0.45,
+    "max_audio_octave_delta_db": 8.0,
+    "require_non_silent_audio": true,
+    "require_non_black_frames": true
+  },
+  "events": [
+    { "t_s": 4.0,  "action": "tap", "buttons": ["A"],     "hold_s": 0.12, "note": "Skip splash FMV to Title Screen" },
+    { "t_s": 8.0,  "action": "tap", "buttons": ["A"],     "hold_s": 0.12, "note": "Dismiss any second splash/disclaimer" },
+    { "t_s": 13.0, "action": "tap", "buttons": ["START"], "hold_s": 0.14, "note": "Press START on Title Screen -> ToneVideo" },
+    { "t_s": 17.5, "action": "tap", "buttons": ["A"],     "hold_s": 0.12, "note": "Skip ToneVideo -> Loading" },
+    { "t_s": 22.0, "action": "tap", "buttons": ["A"],     "hold_s": 0.12, "note": "Confirm through loading/prompt if needed" }
+  ],
+  "checkpoints": [
+    { "id": "cp01_boot_splash",   "t_s": 2.5,  "label": "Boot Splash / Intro FMV",   "expect_non_black": true },
+    { "id": "cp02_title_screen",  "t_s": 11.5, "label": "Title Screen (Press Start)", "expect_non_black": true },
+    { "id": "cp03_tone_video",    "t_s": 15.5, "label": "ToneVideo FMV Playback",     "expect_non_black": true },
+    { "id": "cp04_loading",       "t_s": 19.5, "label": "Loading Screen",             "expect_non_black": true },
+    { "id": "cp05_arrival_ready", "t_s": 26.5, "label": "Arrival Drive Ready",        "expect_non_black": true }
+  ]
+}

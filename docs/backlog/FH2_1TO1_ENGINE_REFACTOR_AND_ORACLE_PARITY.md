@@ -1,6 +1,6 @@
 # Main Project Goal: Modular Multi-Game Racing Engine & 1:1 FH2 Oracle Parity
 
-**Status:** Active Main Goal — **Wave 0 / Phase 1 Complete**; ready for **Phase 2 (`lavender_shift.exe` Side-by-Side Parity Harness)** (replaces `PORT_FH2_360.md`, `FH2_P4_P5_P6_ARCH_PLAN.md`, `PARITY_V2_AND_FTUE_30MIN_PLAN.md`, and `MULTI_GAME_BACKLOG.md`)
+**Status:** Active Main Goal — **Wave 0 (Phase 1) & Wave 1 (Phase 2) Complete**; ready for **Phase 3 (1:1 FH2 Vertical Slices: Slice 0 → Slice 4 against `lavender_shift.exe`)** (replaces `PORT_FH2_360.md`, `FH2_P4_P5_P6_ARCH_PLAN.md`, `PARITY_V2_AND_FTUE_30MIN_PLAN.md`, and `MULTI_GAME_BACKLOG.md`)
 **Primary Target:** Forza Horizon 2 (Xbox 360, `4D530AA4`) 1:1 playable port against the live recomp oracle (`lavender_shift.exe`)
 **Engine Principle:** `shift-engine` is a general-purpose multi-game racing engine (originally derived from the FH1 open re-implementation). Shared racing-game systems (ONE global renderer, ONE audio host + SFX engine, ONE FMV player, ONE UI4 runtime + shared screens suite, and ONE core drive/simulation/rewind loop) live in reusable core/runtime modules; game-specific content, flows, UI bindings, and career rules live strictly under `games/<title>/` and `apps/carview/titles/<title>/`. **FH1, FH2, FM3, FM4, and Demo Arcade all converge onto this single shared engine** (see [WAVE0_ENGINE_CLEANUP_PLAN.md](WAVE0_ENGINE_CLEANUP_PLAN.md)).
 
@@ -57,23 +57,23 @@ Completed in Wave 0 ([WAVE0_ENGINE_CLEANUP_PLAN.md](WAVE0_ENGINE_CLEANUP_PLAN.md
 
 ---
 
-## Phase 2 — Real Oracle-vs-Shift Side-by-Side Parity Harness
+## Phase 2 — Real Oracle-vs-Shift Side-by-Side Parity Harness *(Complete — Wave 1)*
 
-Build `tools/parity/compare-live-session.py` using the live recomp oracle in `.local/truth/fh2/oracle-bin/` (`lavender_shift.exe`, `xinput1_4.dll`, `wasapi_pid_capture.exe`):
+Built and verified end-to-end against `.local/truth/fh2/oracle-bin/` (`lavender_shift.exe`, `xinput1_4.dll`, `wasapi_pid_capture.exe`):
 
-1. **Unified Input Timeline (`.xpad.json`):** Pure timestamped Xbox 360 XInput frames (`buttons`, `lt`, `rt`, `lx`, `ly`, `rx`, `ry`) — **zero `jump_stage`, zero `trigger_event`**.
-2. **Dual Live Execution:**
-   - **Oracle Run:** Launches `lavender_shift.exe` from a clean pinned seed, injects inputs via `Local\FH2OraclePad`, records frames at every checkpoint + continuous stereo WAV via `wasapi_pid_capture.exe` + memory telemetry + post-run save.
-   - **Shift Run:** Launches **live windowed `carview.exe`** from the identical seed, injects the exact same XInput stream inside `runtime_live_loop.cpp`, records frames at matching timestamps + continuous stereo WAV via live `sdl_audio_callback` PCM tap + UI4 tree JSON + telemetry + post-run save.
-3. **Side-by-Side Report (`report.html` + `session_parity.json`):**
-   - Visual filmstrip showing **Oracle vs Shift + pixel diff heatmap** at every checkpoint.
-   - Playable side-by-side **Oracle vs Shift WAV audio** with LUFS, 10-octave spectral delta, centroid error, and envelope correlation.
-   - Physics pose/speed/camera divergence curves & binary save diff.
-   - **Hard-fail triggers:** Any synthetic/fallback video frame, silent/missing FMV or engine audio, missing UI4 scene, car overlap, fallback texture, or visual/audio/physics threshold miss fails the slice immediately.
-4. **Honest Scorecard:** Remove static P1/P2 registry counts from headline percentages; headline parity reflects **verified live Oracle-vs-Shift slice pass rate + behavioral P3/P4/P5/P6 metrics**.
+1. **Unified Input Timeline (`.xpad.json`):** Pure timestamped Xbox 360 XInput frames (`buttons`, `lt`, `rt`, `lx`, `ly`, `rx`, `ry`) validated by `tools/parity/compare-live-session.py` — **zero `jump_stage`, zero `trigger_event`**. First slice timeline: `config/parity/slice0_cold_boot.xpad.json`.
+2. **Dual Live Execution (`apps/carview/runtime/oracle_pad_source.{h,cpp}` + `live_telemetry_writer.{h,cpp}` + `tools/parity/compare-live-session.py`):**
+   - **Oracle Run:** Launches `lavender_shift.exe` from a clean pinned seed, injects inputs via `Local\FH2OraclePad` (16-byte `<IHBBhhhh`), captures client-area PNG frames at every checkpoint + continuous stereo 48 kHz WAV via `wasapi_pid_capture.exe`.
+   - **Shift Run:** Launches **live windowed `carview.exe`** (`SHIFT_ORACLE_PAD=1`, `--audio-tap`, `--physics-jsonl`), injects the exact same `Local\FH2OraclePad` stream inside `game_session_loop.cpp` / `game_session_input.cpp`, captures client-area PNG frames at matching timestamps + continuous stereo WAV via `wasapi_pid_capture.exe` (plus SDL audio tap) + per-frame live telemetry JSONL (`2,790` frames on Slice 0).
+3. **Side-by-Side Report (`report.html` + `session_parity.json` + `parity/fh2/live_slices.json`):**
+   - Visual filmstrip showing **Oracle vs Shift + pixel diff heatmap** at every checkpoint (`MS-SSIM`, `SSIM`, `CIELAB ΔE00`, `PSNR`).
+   - Playable side-by-side **Oracle vs Shift WAV audio** with LUFS, RMS dBFS, 10-octave spectral delta, centroid error, onset delta, and envelope correlation.
+   - **Hard-fail triggers:** Black/missing frames, silent/missing audio, process crashes, or visual/audio gate misses fail the slice immediately.
+4. **Honest Scorecard (`tools/parity/scorecard.py`):** Static P1/P2 registry counts removed from `overall_measured_pct` and `headline_pct`; headline parity reflects behavioral P3–P6 + `parity/<game>/live_slices.json` live pass rate (`scorecard.py --game fh2` now honestly reports **`BROKEN_STABILITY — Headline: 37.84%`** instead of the old ~82% inflated average).
 
-**Phase 2 Done Gate:**
-- `compare-live-session.py` runs end-to-end on Slice 0 against `lavender_shift.exe` and produces an honest, visual side-by-side `report.html` showing every remaining mismatch clearly.
+**Phase 2 Done Gate (Met — Slice 0 Baseline Recorded):**
+- `compare-live-session.py --timeline config/parity/slice0_cold_boot.xpad.json --record-slice` ran cleanly end-to-end against both `lavender_shift.exe` (booted 4.61s) and live `carview.exe` (booted 2.21s) with 0 crashes, producing `.local/truth/fh2/reports/live_sessions/slice0_cold_boot/report.html` and recording `parity/fh2/live_slices.json`.
+- Honest Slice 0 baseline mismatches exposed for Phase 3 to fix: `mean_ms_ssim=0.2861`, `mean_delta_e00=26.44`, `audio_score=40.55%` (`lufs_delta=+4.16 dB`, `envelope_corr=0.0`, `max_oct_band_delta=18.13 dB`), `hard_fails=2` (`cp01_boot_splash` black `luma=0.0` while Oracle already displays `FORZA HORIZON 2 / PRESS START`; `cp04_loading` black `luma=0.08`), plus visible text overlap on Shift's `"DESTINATION HUBS"` loading card (`cp05_arrival_ready`).
 
 ---
 
@@ -94,5 +94,5 @@ Each slice is iterated against `compare-live-session.py` until Oracle and Shift 
 ## Immediate Execution Order
 
 1. **Done (Wave 0):** Phase 1 — `multi_game_boot.{h,cpp}` and all parallel `multi_game_*` files retired into `apps/carview/{render,audio,fmv,ui,screens,runtime}/` + `apps/carview/titles/<id>/`, `Q013`–`Q017` enforced, FH2 cold-boot FMV & `Fh2FlowActions` wired live, and full CTest suite green (`105/105`).
-2. **Now (Wave 1):** Phase 2 — Build `tools/parity/compare-live-session.py` driving `lavender_shift.exe` and live `carview.exe` from the exact same XInput script.
-3. **Next:** Grind **Slice 0 → Slice 1 → Slice 2 → Slice 3 → Slice 4** strictly one by one against `lavender_shift.exe`.
+2. **Done (Wave 1):** Phase 2 — `Local\FH2OraclePad` bridge + live telemetry wired into `carview.exe`, `tools/parity/compare-live-session.py` verified end-to-end on Slice 0 against `lavender_shift.exe`, `parity/fh2/live_slices.json` recorded, and `scorecard.py` updated to honest behavioral + live-slice scoring (`37.84%`).
+3. **Next (Wave 2):** Grind **Slice 0 → Slice 1 → Slice 2 → Slice 3 → Slice 4** strictly one by one against `lavender_shift.exe`, starting with Slice 0 boot timing, `PressStart` / `ToneVideo` flow, loading card layout, and audio onset/mix alignment.

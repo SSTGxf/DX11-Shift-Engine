@@ -892,6 +892,9 @@ if(SHIFT_BUILD_CARVIEW)
   add_executable(parity_v2_tooling_tests parity_v2_tooling_tests.cpp
     ../apps/carview/runtime/preset_config.cpp
     ../apps/carview/runtime/asset_audit.cpp
+    ../apps/carview/runtime/control_mapper.cpp
+    ../apps/carview/runtime/oracle_pad_source.cpp
+    ../apps/carview/runtime/live_telemetry_writer.cpp
     ../apps/carview/titles/shared/forzatech_car_filter.cpp
     ../apps/carview/render/render_depth.cpp
     ../apps/carview/radio_stream_decoder.cpp

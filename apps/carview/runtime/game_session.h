@@ -24,6 +24,7 @@ namespace carview {
 struct DriveApp;
 struct Fh1UiTextNode;
 struct MultiGameParityFrame;
+class OraclePadSource;
 
 struct GameSession {
   const DriveConfig* cfg = nullptr;
@@ -225,7 +226,7 @@ struct GameSession {
   // Interactive Input & Main Loops (game_session_input.cpp + game_session_loop.cpp)
   void dispatch_overlay_nav(ShellNavInput nav);
   void process_interactive_input(MultiGameControlActions& actions, bool& running, float dt_sec, uint32_t& photo_seq,
-                                 bool& post_race_restart_key);
+                                 bool& post_race_restart_key, OraclePadSource* oracle_pad = nullptr);
   int run_interactive_loop();
   int run_headless_loop();
 };
