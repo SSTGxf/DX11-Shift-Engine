@@ -1,6 +1,6 @@
 # Main Project Goal: Modular Multi-Game Racing Engine & 1:1 FH2 Oracle Parity
 
-**Status:** Active Main Goal (replaces `PORT_FH2_360.md`, `FH2_P4_P5_P6_ARCH_PLAN.md`, `PARITY_V2_AND_FTUE_30MIN_PLAN.md`, and `MULTI_GAME_BACKLOG.md`)
+**Status:** Active Main Goal — **Wave 0 / Phase 1 Complete**; ready for **Phase 2 (`lavender_shift.exe` Side-by-Side Parity Harness)** (replaces `PORT_FH2_360.md`, `FH2_P4_P5_P6_ARCH_PLAN.md`, `PARITY_V2_AND_FTUE_30MIN_PLAN.md`, and `MULTI_GAME_BACKLOG.md`)
 **Primary Target:** Forza Horizon 2 (Xbox 360, `4D530AA4`) 1:1 playable port against the live recomp oracle (`lavender_shift.exe`)
 **Engine Principle:** `shift-engine` is a general-purpose multi-game racing engine (originally derived from the FH1 open re-implementation). Shared racing-game systems (ONE global renderer, ONE audio host + SFX engine, ONE FMV player, ONE UI4 runtime + shared screens suite, and ONE core drive/simulation/rewind loop) live in reusable core/runtime modules; game-specific content, flows, UI bindings, and career rules live strictly under `games/<title>/` and `apps/carview/titles/<title>/`. **FH1, FH2, FM3, FM4, and Demo Arcade all converge onto this single shared engine** (see [WAVE0_ENGINE_CLEANUP_PLAN.md](WAVE0_ENGINE_CLEANUP_PLAN.md)).
 
@@ -32,32 +32,28 @@ Audit of the current codebase and parity harness identified two root causes bloc
 
 ---
 
-## Phase 1 — Dismantle `multi_game_boot.cpp` into Shared Engine + Per-Game Hooks
+## Phase 1 — Dismantle `multi_game_boot.cpp` into Shared Engine + Per-Game Hooks *(Complete — Wave 0)*
 
-Decompose `apps/carview/multi_game_boot.cpp` (10,427 LOC → `<250 LOC` thin entry dispatcher) into clean, reusable racing-engine modules plus isolated game hooks:
+Completed in Wave 0 ([WAVE0_ENGINE_CLEANUP_PLAN.md](WAVE0_ENGINE_CLEANUP_PLAN.md)): `apps/carview/multi_game_boot.{h,cpp}` and all parallel `multi_game_*` files are deleted, `apps/carview/showroom_main.cpp` (32 LOC) dispatches every title through `run_game_session(app, *mod)`, and the codebase now follows the converged module layout:
 
-### 1.1 Shared Racing Engine Modules (`apps/carview/runtime_*.{h,cpp}`)
-| Module | Responsibility |
+### 1.1 Shared Racing Engine Modules (`apps/carview/{render,audio,fmv,ui,screens,runtime}/`)
+| Subsystem | Converged Modules (all `<= 750 LOC`, `Q015`-clean) |
 | --- | --- |
-| `runtime_game_hooks.h` | Polymorphic `IGameRuntimeHooks` (`on_boot`, `on_input`, `on_tick`, `on_render_ui`, `on_car_swap`, `on_race_finish`, `on_save`) implemented cleanly per title (`games/fh2/`, `games/fm3/`, `games/fm4/`, future titles). |
-| `runtime_session.{h,cpp}` | `GameRuntimeSession` owning VFS, `IRacingCatalog`, `IWorldBackend`, `ISkyLightingModel`, `Renderer`, `MultiGameGpuHost`, vehicles, `RaceDirector`, audio host/bridge, `MultiGameUi4Host`, and **shared FFmpeg `FmvPlayer`** (real WMV9/VC-1 + WMA Pro audio + `.def` + subtitles — zero synthetic byte visualizer). |
-| `runtime_world_loader.{h,cpp}` | Shared VFS mount, catalog/string-table init, world/sky/GPU/car upload, and real live car/track/hub hot-swap (`swap_player_car`, `teleport_player_spawn`). |
-| `runtime_post_and_sky.{h,cpp}` | Shared ToD, color LUT loading, sun view projection, and post-processing calibration (`build_multi_game_post_settings`, `try_load_track_lut_from_vfs`). |
-| `runtime_vfx_and_rewind.{h,cpp}` | Shared tyre smoke/dust/sparks/backfire VFX library, multi-car OBB contacts, and 15 s multi-car Rewind/Replay. |
-| `runtime_hud_composer.{h,cpp}` | Shared GPU HUD compositor (mirror, minimap, standings, telemetry, radio/VO bar) delegating title-specific HUD/UI chrome to `IGameRuntimeHooks`. |
-| `runtime_live_loop.{h,cpp}` | Single unified live SDL3 window/input/sim/render loop supporting both real controllers and live `Local\FH2OraclePad` / scripted XInput injection (eliminating headless-only divergence). |
+| `runtime/` | `game_session_director.h` (`ITitleSessionDirector` + `TitleSessionCaps`), `game_session_systems.h`, `game_session.{h,cpp}` split across `game_session_{init,world,vehicles,sim,shell,render,input,loop}.cpp`, `camera_rig.*`, `control_mapper.*`, `replay_rewind.*`, `parity_headless.*`, `session_hud.*`, `session_post.*`, `preset_config.*`, `asset_audit.*`. |
+| `render/` | `scene_host.*`, `showroom_camera.*`, `render_depth.*`, `world_lights.*`, `procedural_vfx.*`, `cockpit_gauge_quad.*`, `color_grading.*`, `texture_swizzle.*`. |
+| `audio/` & `fmv/` | `vfs_audio_host.*`, `vfs_engine_bank_loader.*`, `vfs_fmv_runner.*`, `fmv_player_core.cpp` (real WMV9/MF + WMA Pro audio, zero synthetic fallback via `Q016`). |
+| `ui/` & `screens/` | `ui4_atlas.*`, `ui4_scene_emitter.*`, `ui4_scene_host.*`, `ui4_overlay_screens.*`, `shell_host.*`, `photo_mode_session.*`. |
 
-### 1.2 FH2-Specific Runtime Modules (`games/fh2/` + `apps/carview/fh2_*.{h,cpp}`)
-- `fh2_mode_director.{h,cpp}` — Extracts the ~4,000 LOC of FH2-only Road Trip, Championship, Bucket List, H2H, Car Meet, Barn Finds, Speed Traps, Bonus Boards, Skill Chains, GPS ribbon & checkpoints out of `multi_game_boot.cpp`.
-- `fh2_boot_sequence.{h,cpp}` — Real live FH2 boot & campaign controller using shared FFmpeg `FmvPlayer` (with audio!), wiring `request_car_swap`, `request_coastal_spawn`, `is_blocking_driving()`, and real `RaceDirector` finish triggers into `GameRuntimeSession`.
-- `fh2_ui4_screens.{h,cpp}` — Real disc Anark UI4 scene execution (`SceneScreen` / `SceneTimeline` / `AnarkUiRuntime`) replacing hand-coded rectangle mockups screen by screen.
+### 1.2 Per-Title Directors (`apps/carview/titles/<title>/` + `games/<title>/`)
+- `titles/shared/title_director_registry.cpp` — Sole `game_id` factory mapping every title to its `ITitleSessionDirector`.
+- `titles/fh2/fh2_director.{h,cpp}` (`fh2_director_{init,world,events,shell,sim,input,render}.cpp`), `fh2_retail_*`, `fh2_road_*`, `fh2_ftue_screens.*`, `fh2_audio_adapter.*`, `fh2_parity_hooks.*` — All `Fh2FlowActions` outputs (`request_car_swap`, `request_coastal_spawn`, `is_blocking_driving()`, `request_fmv_vpath`, real `RaceDirector` finish/position) wired live; self-faking `jump_stage`/`trigger_event` directives removed and blocked by `Q016`.
+- `titles/fh1/`, `titles/fm3/`, `titles/fm4/`, `titles/demo_arcade/` — Isolated per-title directors (including FM4 Autovista under `titles/fm4/`).
 
-**Phase 1 Done Gate:**
-- `multi_game_boot.cpp` is `<250 LOC` and graduated off `config/code-quality-baseline.json`.
-- All shared `runtime_*` and `fh2_*` units are `<= 750 LOC` (`<= 120 LOC` per function) and pass `check-code-quality.py --ci --verify-baseline origin/main`.
-- Real WMV9 + WMA Pro FMV audio plays in live FH2 boot (synthetic visualizer removed from passing).
-- All live FH2 flow actions (`request_car_swap`, `request_coastal_spawn`, `is_blocking_driving`, race finish) execute for real inside `runtime_live_loop.cpp`.
-- All FH1, FH2, FM3, FM4, and launcher CTests pass with zero regressions.
+**Phase 1 Done Gate (All Met):**
+- `multi_game_boot.{h,cpp}` and all `multi_game_*` files deleted (`0` remain); `config/code-quality-baseline.json` tightened from `400` to `373` files.
+- All shared `apps/carview/{render,audio,fmv,ui,screens,runtime}/` units pass `check-code-quality.py --self-test --ci --verify-baseline origin/main` with `Q013`–`Q017` active.
+- Real WMV9 + WMA Pro FMV (`Forza_Intro.wmv` 1280×720 30fps `audio=1`) verified in live FH2 cold boot (`fh2_first30_m0.shftue`: `4/4` assertions passed, `0` errors).
+- Full non-corpus CTest suite at **105/105 (100% green)** across FH1, FH2, FM3, FM4, and launcher targets.
 
 ---
 
@@ -97,6 +93,6 @@ Each slice is iterated against `compare-live-session.py` until Oracle and Shift 
 
 ## Immediate Execution Order
 
-1. **Now:** Phase 1.1 & 1.2 — Extract shared `runtime_*` modules + `fh2_*` modules out of `multi_game_boot.cpp` in clean incremental commits (keeping build & CTests green on every commit), wire real FFmpeg `FmvPlayer` and fix live `Fh2BootFlowHost` actions.
-2. **Next:** Phase 2 — Build `tools/parity/compare-live-session.py` driving `lavender_shift.exe` and live `carview.exe` from the exact same XInput script.
-3. **Then:** Grind **Slice 0 → Slice 1 → Slice 2 → Slice 3 → Slice 4** strictly one by one against `lavender_shift.exe`.
+1. **Done (Wave 0):** Phase 1 — `multi_game_boot.{h,cpp}` and all parallel `multi_game_*` files retired into `apps/carview/{render,audio,fmv,ui,screens,runtime}/` + `apps/carview/titles/<id>/`, `Q013`–`Q017` enforced, FH2 cold-boot FMV & `Fh2FlowActions` wired live, and full CTest suite green (`105/105`).
+2. **Now (Wave 1):** Phase 2 — Build `tools/parity/compare-live-session.py` driving `lavender_shift.exe` and live `carview.exe` from the exact same XInput script.
+3. **Next:** Grind **Slice 0 → Slice 1 → Slice 2 → Slice 3 → Slice 4** strictly one by one against `lavender_shift.exe`.
