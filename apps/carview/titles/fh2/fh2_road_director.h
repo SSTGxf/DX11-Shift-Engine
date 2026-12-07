@@ -3,10 +3,7 @@
 //                            impulse physics, stun/spinout recovery, and Rewind snapshots.
 //  2. Fh2HeadToHeadDuel    - Physical rival drive::Vehicle steered by race::UnifiedSplineAiBrain
 //                            along a road/destination spline to a 3D finish arch, with Rewind snapshots.
-//  3. Fh2SkillChainTracker - Full retail FH2 Skill Chain evaluator (Speed, Drift/E-Drift, Near Miss,
-//                            Air/Kangaroo, Wreckage/Landscaping, Burnout/Donut, Drafting,
-//                            Clean Pass/Trading Paint), Extra Life perk shield, collision chain break,
-//                            Skill Song 2x multiplier, and Rewind snapshots.
+//  3. Fh2SkillChainTracker - Full retail FH2 Skill Chain evaluator (in titles/fh2/fh2_skill_chain.h).
 // Clean-room C++20; zero Vulkan/SDL dependencies; 100% headless-testable.
 #pragma once
 
@@ -17,13 +14,12 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
-#include <utility>
 #include <vector>
 
 #include "drive/vehicle.h"
 #include "race/race_director.h"
 #include "race/racing_line_provider.h"
+#include "titles/fh2/fh2_skill_chain.h"
 #include "traffic/roads.h"
 #include "world/world_backend.h"
 
@@ -39,18 +35,6 @@ void ground_road_vehicle_4wheels(const world::ICollisionWorld& col, double x, do
 // ---------------------------------------------------------------------------
 // 1. Collidable Fh2RoadAiSystem (Traffic + Roaming Drivatars)
 // ---------------------------------------------------------------------------
-
-struct RoadCollisionEvent {
-  double relative_speed_mps = 0.0;
-  double impulse_ns = 0.0;
-  bool is_drivatar = false;
-  size_t actor_index = 0;
-  uint32_t actor_id = 0;
-  bool involves_player = false;
-  size_t race_ai_index = 0;
-  drive::Vec3 contact_point{};
-  drive::Vec3 contact_normal{};
-};
 
 struct Fh2TrafficAgent {
   uint32_t id = 0;
@@ -134,8 +118,6 @@ class Fh2RoadAiSystem {
             double player_heading, double player_speed);
 
   // Resolves 3D OBB collisions between player + active race AI vehicles and all active traffic/Drivatar actors.
-  // Applies realistic positional separation and momentum/angular impulse to both sides, knocks struck road cars
-  // into a damped skid/spinout stun state (2.5-4.0 s), and appends collision events to `out_events`.
   void resolve_player_and_ai_collisions(drive::Vehicle& player, std::span<drive::Vehicle*> race_ai, double sim_time_s,
                                         std::vector<RoadCollisionEvent>& out_events);
 
@@ -156,6 +138,34 @@ class Fh2RoadAiSystem {
   static double wrap_angle(double a);
   static double lerp_angle(double a, double b, double t);
   uint32_t next_rand_u32();
+
+  bool has_spawn_clearance(const drive::Vec3& player_pos, double x, double z, double min_player_d,
+                           double min_car_d) const;
+  static bool place_agent_on_road(const traffic::Roads* roads, const world::ICollisionWorld& col,
+                                  const drive::Vec3& player_pos, int road_idx, double s, int dir, double lat,
+                                  drive::Vec3& out_pos, drive::Quat& out_ori, double& out_head);
+  bool try_add_traffic_at_walk(const traffic::Roads* roads, const world::ICollisionWorld& col,
+                               const drive::Vec3& player_pos, int player_road, double player_s, double dist_along,
+                               int walk_dir, int travel_dir, double speed_mps);
+  void populate_traffic_from_segments(const traffic::Roads& roads, const world::ICollisionWorld& col,
+                                      const drive::Vec3& player_pos);
+  void populate_traffic_fallback(const world::ICollisionWorld& col, const drive::Vec3& player_pos,
+                                 double player_heading);
+  void populate_drivatars(const traffic::Roads* roads, const world::ICollisionWorld& col, const drive::Vec3& player_pos,
+                          double player_heading, int player_road, double player_s, int player_dir);
+
+  bool nearest_obstacle_ahead(uint32_t self_id, const drive::Vec3& pos, double heading, const drive::Vec3& player_pos,
+                              double player_heading, double player_speed, double& out_gap, double& out_speed) const;
+  void recycle_agent(const traffic::Roads* roads, const world::ICollisionWorld& col, const drive::Vec3& player_pos,
+                     double player_heading, uint32_t id, int& road_io, double& s_io, int& dir_io, drive::Vec3& pos_io,
+                     drive::Vec3& vel_io, drive::Quat& ori_io, double& head_io, double& yaw_rate_io, double& stun_io,
+                     double& spin_io, double cruise_spd, double min_r, double max_r);
+  void step_traffic_agent(double dt, const traffic::Roads* roads, const world::ICollisionWorld& col,
+                          const drive::Vec3& player_pos, double player_heading, double player_speed,
+                          Fh2TrafficAgent& t);
+  void step_drivatar_agent(double dt, const traffic::Roads* roads, const world::ICollisionWorld& col,
+                           const drive::Vec3& player_pos, double player_heading, double player_speed,
+                           Fh2DrivatarAgent& dr);
 
   std::vector<Fh2TrafficAgent> traffic_;
   std::vector<Fh2DrivatarAgent> drivatars_;
@@ -203,8 +213,6 @@ class Fh2HeadToHeadDuel {
              const drive::Vec3& finish_pos, const std::vector<std::array<float, 3>>& route_pts, std::string rival_name,
              int64_t stake_cr, uint8_t ai_difficulty);
 
-  // Steps the physical rival drive::Vehicle at Vehicle::kStep driven by UnifiedSplineAiBrain,
-  // updates live distances/lead, and detects winner crossing within kFinishArchRadiusM (18 m).
   void step(double dt_s, const drive::Ground& ground, const drive::Vehicle& player);
 
   void cancel();
@@ -262,180 +270,6 @@ class Fh2HeadToHeadDuel {
   std::unique_ptr<drive::Vehicle> rival_vehicle_;
   std::unique_ptr<race::OwtRacingLineProvider> line_provider_;
   std::unique_ptr<race::UnifiedSplineAiBrain> ai_brain_;
-};
-
-// ---------------------------------------------------------------------------
-// 3. Full Retail Fh2SkillChainTracker
-// ---------------------------------------------------------------------------
-
-struct SkillChainBankEvent {
-  bool banked = false;
-  int64_t base_score = 0;
-  double base_multiplier = 1.0;
-  double effective_multiplier = 1.0;
-  bool skill_song_active = false;
-  int64_t total_banked_score = 0;
-};
-
-struct SkillChainStepContext {
-  const drive::Vehicle* player = nullptr;
-  const Fh2RoadAiSystem* road_ai = nullptr;
-  std::span<const drive::Vehicle* const> opponents{};
-  std::span<const RoadCollisionEvent> collisions{};
-  double sim_time_s = 0.0;
-  double perk_max_mult_bonus = 0.0;  // 0.0 -> 5.0x base cap; 1.0 -> 6.0x base cap
-  bool skill_song_active = false;
-  bool has_extra_life_perk = false;
-  bool auto_bank_on_idle = true;
-};
-
-struct OpponentPassState {
-  double last_lon_m = 0.0;
-  bool valid = false;
-  bool was_ahead = false;
-  double pass_cooldown_s = 0.0;
-  double recent_brush_timer_s = 0.0;
-};
-
-struct SkillChainSnapshot {
-  int64_t base_score = 0;
-  double multiplier = 1.0;
-  double combo_timer_s = 0.0;
-  bool skill_song_active = false;
-  double perk_max_mult_bonus = 0.0;
-  std::string last_skill_label;
-  int last_skill_pts = 0;
-  bool chain_broken_event = false;
-  bool extra_life_used = false;
-  double step_skill_delta = 0.0;
-  double step_drift_delta = 0.0;
-  int step_near_miss_delta = 0;
-  float banked_toast_timer = 0.0f;
-  std::string banked_toast_title;
-  std::string banked_toast_detail;
-
-  double sim_time_s = 0.0;
-  double speed_sustain_s = 0.0;
-  double speed_cd_s = 0.0;
-  double drift_sustain_s = 0.0;
-  double drift_cd_s = 0.0;
-  double airborne_s = 0.0;
-  double kangaroo_cd_s = 0.0;
-  std::vector<double> air_landing_times;
-  int smash_combo_count = 0;
-  double smash_combo_timer_s = 0.0;
-  double burnout_sustain_s = 0.0;
-  double burnout_cd_s = 0.0;
-  double donut_accum_rad = 0.0;
-  double donut_cd_s = 0.0;
-  int donut_tier = 0;
-  double draft_sustain_s = 0.0;
-  double draft_cd_s = 0.0;
-  std::vector<std::pair<uint64_t, double>> near_miss_cooldowns;
-  std::vector<OpponentPassState> opponent_states;
-  bool impact_count_init = false;
-  uint64_t last_body_impact_count = 0;
-};
-
-class Fh2SkillChainTracker {
- public:
-  static constexpr double kBankIdleSec = 5.0;
-  static constexpr double kBaseMaxMultiplier = 5.0;
-  static constexpr double kHardCollisionThresholdMps = 11.0;  // ~40 km/h
-  static constexpr double kNearMissMaxGapM = 3.5;
-  static constexpr double kNearMissMinSpeedKmh = 65.0;
-  static constexpr double kAirMinDurationSec = 0.35;
-  static constexpr double kDraftMaxDistM = 18.0;
-  static constexpr double kDraftMinSpeedKmh = 110.0;
-
-  // Live chain & HUD state.
-  int64_t base_score = 0;
-  double multiplier = 1.0;
-  double combo_timer_s = 0.0;
-  bool skill_song_active = false;
-  std::string last_skill_label;
-  int last_skill_pts = 0;
-  bool chain_broken_event = false;
-  bool extra_life_used = false;
-
-  // Per-step deltas for Bucket Lists and Fh2OpenWorldSession.
-  double step_skill_delta = 0.0;
-  double step_drift_delta = 0.0;
-  int step_near_miss_delta = 0;
-
-  // HUD toast state for Banking / Extra Life / Chain Broken.
-  float banked_toast_timer = 0.0f;
-  std::string banked_toast_title;
-  std::string banked_toast_detail;
-
-  void reset_chain();
-  void reset_all();
-
-  void set_perk_max_mult_bonus(double bonus);
-  void set_skill_song_active(bool active) { skill_song_active = active; }
-
-  double max_base_multiplier() const { return kBaseMaxMultiplier + std::max(0.0, perk_max_mult_bonus_); }
-  double effective_multiplier() const { return multiplier * (skill_song_active ? 2.0 : 1.0); }
-  float combo_timer_remaining_01() const;
-
-  void award_skill(std::string_view label, int pts, double mult_step);
-
-  // Evaluates all FH2 driving skills, collision breaks, and idle banking for one step.
-  SkillChainBankEvent step(double dt_s, const SkillChainStepContext& ctx);
-
-  // Triggered when the player smashes fences, props, or bushes.
-  void on_smashable_broken(int points, bool is_landscaping);
-
-  // Evaluates a hard impact (>= 11.0 m/s): consumes Extra Life perk once per chain if owned,
-  // otherwise breaks the active chain and sets `chain_broken_event = true`.
-  // Returns true if the active chain was broken.
-  bool on_hard_collision(double rel_speed_mps, bool has_extra_life_perk);
-
-  // Records a light side-by-side paint brush against an active race/H2H opponent so an overtake
-  // triggers "TRADING PAINT" instead of "CLEAN PASS".
-  void on_opponent_paint_brush(size_t opponent_index, double rel_speed_mps);
-
-  // Immediately banks the current active chain (if base_score > 0) and resets it.
-  SkillChainBankEvent bank_now();
-
-  SkillChainSnapshot capture_snapshot() const;
-  void restore_snapshot(const SkillChainSnapshot& snap);
-
- private:
-  bool can_near_miss(uint64_t key) const;
-  void mark_near_miss(uint64_t key, double cooldown_s = 4.0);
-  void tick_internal_timers(double dt_s);
-
-  double perk_max_mult_bonus_ = 0.0;
-  double sim_time_s_ = 0.0;
-
-  double speed_sustain_s_ = 0.0;
-  double speed_cd_s_ = 0.0;
-
-  double drift_sustain_s_ = 0.0;
-  double drift_cd_s_ = 0.0;
-
-  double airborne_s_ = 0.0;
-  double kangaroo_cd_s_ = 0.0;
-  std::vector<double> air_landing_times_;
-
-  int smash_combo_count_ = 0;
-  double smash_combo_timer_s_ = 0.0;
-
-  double burnout_sustain_s_ = 0.0;
-  double burnout_cd_s_ = 0.0;
-  double donut_accum_rad_ = 0.0;
-  double donut_cd_s_ = 0.0;
-  int donut_tier_ = 0;
-
-  double draft_sustain_s_ = 0.0;
-  double draft_cd_s_ = 0.0;
-
-  std::vector<std::pair<uint64_t, double>> near_miss_cooldowns_;
-  std::vector<OpponentPassState> opponent_states_;
-
-  bool impact_count_init_ = false;
-  uint64_t last_body_impact_count_ = 0;
 };
 
 }  // namespace carview

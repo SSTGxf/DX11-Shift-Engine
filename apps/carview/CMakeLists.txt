@@ -356,7 +356,10 @@ set(carview_sources
   titles/fh2/fh2_retail_career_scenes.cpp
   titles/fh2/fh2_retail_shop_scenes.cpp
   titles/fh2/fh2_retail_ui_tiles.cpp
-  fh2_road_gameplay.cpp
+  titles/fh2/fh2_road_collision.cpp
+  titles/fh2/fh2_road_ai.cpp
+  titles/fh2/fh2_head_to_head.cpp
+  titles/fh2/fh2_skill_chain.cpp
   wave_d_physics_bridge.cpp
   telemetry_hud.cpp
   minimap_hud.cpp
@@ -375,7 +378,8 @@ set(carview_sources
   runtime/replay_director.cpp
   runtime/driving_assists.cpp
   screens/photo_mode_session.cpp
-  fm4_autovista.cpp
+  titles/fm4/fm4_autovista.cpp
+  titles/fm4/fm4_autovista_ui.cpp
   runtime/preset_config.cpp
   runtime/asset_audit.cpp
   titles/shared/forzatech_car_filter.cpp

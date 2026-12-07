@@ -191,20 +191,6 @@
     "apps/carview/engine_overlay_ui.cpp": {
       "max_func_loc": 194
     },
-    "apps/carview/fh2_road_gameplay.cpp": {
-      "max_loc": 2019,
-      "max_func_loc": 330,
-      "max_capture_lambda_loc": 50,
-      "max_nesting": 6
-    },
-    "apps/carview/fh2_road_gameplay.h": {
-      "max_loc": 441
-    },
-    "apps/carview/fm4_autovista.cpp": {
-      "max_loc": 978,
-      "max_func_loc": 361,
-      "duplicate_helpers": 2
-    },
     "apps/carview/focus_audio_state.cpp": {
       "max_func_loc": 148
     },

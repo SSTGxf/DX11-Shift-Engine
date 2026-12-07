@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "drive/vehicle.h"
-#include "fh2_road_gameplay.h"
+#include "titles/fh2/fh2_road_director.h"
 
 namespace {
 

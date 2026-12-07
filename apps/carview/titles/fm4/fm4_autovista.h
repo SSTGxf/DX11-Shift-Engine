@@ -72,9 +72,8 @@ class Fm4AutovistaController {
   void build_camera(const drive::Vec3& car_pos, const drive::Quat& car_rot, uint32_t fb_w, uint32_t fb_h,
                     float out_vp[16], std::array<float, 3>& out_eye) const;
   float engine_rev_rpm_norm() const;
-  void build_hud(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, const float view_proj[16],
-                 const drive::Vec3& car_pos, const drive::Quat& car_rot,
-                 const AutovistaVehicleSpecs& specs) const;
+  void build_hud(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, const float view_proj[16], const drive::Vec3& car_pos,
+                 const drive::Quat& car_rot, const AutovistaVehicleSpecs& specs) const;
 
   int active_hotspot() const { return active_hotspot_; }
   const char* active_hotspot_title() const { return autovista_hotspot_name(active_hotspot_); }
@@ -102,9 +101,16 @@ class Fm4AutovistaController {
   };
 
   void apply_hotspot_targets(int index, bool snap);
-  void project_pins(const float view_proj[16], const drive::Vec3& car_pos, const drive::Quat& car_rot,
-                    uint32_t fb_w, uint32_t fb_h, const RectF& tl_rect, const RectF& bl_rect,
-                    const RectF& br_rect) const;
+  void project_pins(const float view_proj[16], const drive::Vec3& car_pos, const drive::Quat& car_rot, uint32_t fb_w,
+                    uint32_t fb_h, const RectF& tl_rect, const RectF& bl_rect, const RectF& br_rect) const;
+  void separate_projected_pins(float min_y, float max_y, float ui_scale, const RectF& bl_rect,
+                               const RectF& br_rect) const;
+
+  void build_hud_pins(ui::List& out_ui, float vw) const;
+  void build_hud_header_card(ui::List& out_ui, const RectF& card, float ui_scale,
+                             const AutovistaVehicleSpecs& specs) const;
+  void build_hud_commentary_card(ui::List& out_ui, const RectF& card) const;
+  void build_hud_specs_card(ui::List& out_ui, const RectF& card, const AutovistaVehicleSpecs& specs) const;
 
   int active_hotspot_ = kExterior;
   bool all_panels_open_ = false;

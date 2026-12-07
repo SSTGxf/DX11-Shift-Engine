@@ -876,7 +876,10 @@ if(SHIFT_BUILD_CARVIEW)
   add_test(NAME carview_wave_d_assists_rewind_test COMMAND carview_wave_d_assists_rewind_test)
 
   add_executable(fh2_road_gameplay_test fh2_road_gameplay_test.cpp
-    ../apps/carview/fh2_road_gameplay.cpp)
+    ../apps/carview/titles/fh2/fh2_road_collision.cpp
+    ../apps/carview/titles/fh2/fh2_road_ai.cpp
+    ../apps/carview/titles/fh2/fh2_head_to_head.cpp
+    ../apps/carview/titles/fh2/fh2_skill_chain.cpp)
   target_include_directories(fh2_road_gameplay_test PRIVATE ../apps/carview)
   target_link_libraries(fh2_road_gameplay_test PRIVATE shift_drive shift_race shift_traffic shift_world)
   if(MSVC)
