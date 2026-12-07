@@ -885,17 +885,23 @@ int parse_bucket_slot_number(std::string_view low) {
   return 0;
 }
 
+constexpr std::array<const char*, 6> kFallbackBucketHeroCars = {
+    "LAM_Huracan_15", "FER_LaFerrari_13", "MCL_P1_13", "AUD_R8V10Plus_13", "POR_918Spyder_14", "NIS_GTR_12",
+};
+
+constexpr std::array<const char*, 10> kFallbackBarnCars = {
+    "FER_250GTO_62", "MAS_Tipo61_61", "REN_AlpineA110_73",  "VOL_Type2_63",      "JAG_XK120_54",
+    "FER_250GT_57",  "LAM_Miura_67",  "FOR_CapriRS3100_73", "ALF_33Stradale_68", "BUG_EB110_92",
+};
+
 Fh2BucketListDef& ensure_bucket_entry(std::vector<Fh2BucketListDef>& out, int id) {
   for (auto& b : out) {
     if (b.id == id) return b;
   }
-  static constexpr std::array<const char*, 6> kHeroCars = {
-      "LAM_Huracan_15", "FER_LaFerrari_13", "MCL_P1_13", "AUD_R8V10Plus_13", "POR_918Spyder_14", "NIS_GTR_12",
-  };
   Fh2BucketListDef def{};
   def.id = id;
   def.name = "Bucket List #" + std::to_string(id);
-  def.hero_car_media = kHeroCars[static_cast<size_t>((id - 1) % 6)];
+  def.hero_car_media = kFallbackBucketHeroCars[static_cast<size_t>((id - 1) % kFallbackBucketHeroCars.size())];
   def.trigger_radius_m = 25.0;
   def.objective = static_cast<Fh2BucketListObjective>((id - 1) % 5);
   switch (def.objective) {
@@ -1259,11 +1265,6 @@ void apply_gameobjs_barn_finds(const std::vector<Fh2GameObjPlacement>& objs, std
     return natural_less(lower_ascii(a.gameplay_id), lower_ascii(b.gameplay_id));
   });
 
-  static constexpr std::array<const char*, 10> kBarnCars = {
-      "FER_250GTO_62",  "MAS_Tipo61_61",  "REN_AlpineA110_73", "VOL_Type2_63",     "JAG_XK120_54",
-      "FER_250GT_57",   "LAM_Miura_67",   "FOR_CapriRS3100_73", "ALF_33Stradale_68", "BUG_EB110_92",
-  };
-
   for (size_t i = 0; i < unique_barns.size(); ++i) {
     const auto& pl = unique_barns[i];
     const std::string low_id = lower_ascii(pl.gameplay_id);
@@ -1304,7 +1305,7 @@ void apply_gameobjs_barn_finds(const std::vector<Fh2GameObjPlacement>& objs, std
       b.id = static_cast<int>(barns.size());
       b.key = low_id;
       b.car_id = 7001 + b.id;
-      b.car_media = kBarnCars[i % kBarnCars.size()];
+      b.car_media = kFallbackBarnCars[i % kFallbackBarnCars.size()];
       b.car_name = b.car_media;
       b.position = pl.position;
       b.yaw_rad = pl.yaw_rad;
@@ -2380,15 +2381,12 @@ void Fh2Catalog::populate_canonical_fallbacks() {
   }
 
   // 7. 30 Bucket List challenges (all 5 objective types covered).
-  static constexpr std::array<const char*, 6> kHeroCars = {
-      "LAM_Huracan_15", "FER_LaFerrari_13", "MCL_P1_13", "AUD_R8V10Plus_13", "POR_918Spyder_14", "NIS_GTR_12",
-  };
   for (int id = 1; id <= 30; ++id) {
     if (find_bucket_list(id)) continue;
     Fh2BucketListDef b;
     b.id = id;
     b.name = "Bucket List #" + std::to_string(id);
-    b.hero_car_media = kHeroCars[static_cast<size_t>((id - 1) % 6)];
+    b.hero_car_media = kFallbackBucketHeroCars[static_cast<size_t>((id - 1) % kFallbackBucketHeroCars.size())];
     const auto& hub = hubs[static_cast<size_t>((id - 1) % hubs.size())];
     b.start_pos = {hub.position[0] + static_cast<double>(id * 45), hub.position[1],
                    hub.position[2] - static_cast<double>(id * 20)};
@@ -2456,17 +2454,13 @@ void Fh2Catalog::populate_canonical_fallbacks() {
   }
 
   // 9. 10 Barn Finds.
-  static constexpr std::array<const char*, 10> kBarnCars = {
-      "FER_250GTO_62",  "MAS_Tipo61_61",  "REN_AlpineA110_73", "VOL_Type2_63",   "JAG_XK120_54",
-      "FER_250GT_57",   "LAM_Miura_67",   "FOR_CapriRS3100_73", "ALF_33Stradale_68", "BUG_EB110_92",
-  };
   for (int i = static_cast<int>(barn_finds.size()); i < 10; ++i) {
     Fh2BarnFindDef barn;
     barn.id = i;
     barn.key = "barnfind_" + std::to_string(i + 1);
     barn.car_id = 7001 + i;
-    barn.car_media = kBarnCars[static_cast<size_t>(i)];
-    barn.car_name = kBarnCars[static_cast<size_t>(i)];
+    barn.car_media = kFallbackBarnCars[static_cast<size_t>(i)];
+    barn.car_name = kFallbackBarnCars[static_cast<size_t>(i)];
     const auto& hub = hubs[static_cast<size_t>(i % hubs.size())];
     barn.position = {hub.position[0] - 220.0 - i * 35.0, hub.position[1], hub.position[2] + 180.0 + i * 25.0};
     barn.rumour_center = {barn.position[0] + 45.0, barn.position[1], barn.position[2] - 35.0};

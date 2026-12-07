@@ -199,39 +199,6 @@ std::string title_case_word(std::string_view word) {
   return out;
 }
 
-std::string lookup_make_prefix(std::string_view code) {
-  const std::string up = shift::core::upper_ascii(code);
-  static constexpr std::pair<std::string_view, std::string_view> kMakes[] = {
-      {"ABA", "Abarth"},       {"ACU", "Acura"},       {"ALF", "Alfa Romeo"}, {"AMC", "AMC"},
-      {"ARI", "Ariel"},        {"AST", "Aston Martin"},{"AUD", "Audi"},       {"BEN", "Bentley"},
-      {"BMW", "BMW"},          {"BUC", "Buick"},       {"BUG", "Bugatti"},    {"BUI", "Buick"},
-      {"CAD", "Cadillac"},     {"CAT", "Caterham"},    {"CHE", "Chevrolet"},  {"CHR", "Chrysler"},
-      {"CIT", "Citroen"},      {"DAT", "Datsun"},      {"DEL", "DeLorean"},   {"DEV", "Devon"},
-      {"DOD", "Dodge"},        {"EAG", "Eagle"},       {"FER", "Ferrari"},    {"FIA", "Fiat"},
-      {"FOR", "Ford"},         {"GMC", "GMC"},         {"GUM", "Gumpert"},    {"HEN", "Hennessey"},
-      {"HOL", "Holden"},       {"HON", "Honda"},       {"HSV", "HSV"},        {"HUM", "Hummer"},
-      {"HYU", "Hyundai"},      {"INF", "Infiniti"},    {"JAG", "Jaguar"},     {"JEE", "Jeep"},
-      {"KIA", "Kia"},          {"KOE", "Koenigsegg"},  {"KTM", "KTM"},        {"LAM", "Lamborghini"},
-      {"LAN", "Lancia"},       {"LRV", "Land Rover"},  {"LEX", "Lexus"},      {"LIN", "Lincoln"},
-      {"LOT", "Lotus"},        {"MAS", "Maserati"},    {"MAZ", "Mazda"},      {"MCL", "McLaren"},
-      {"MER", "Mercedes-Benz"},{"MG", "MG"},          {"MIN", "MINI"},
-      {"MIT", "Mitsubishi"},   {"MOR", "Morgan"},      {"MOS", "Mosler"},     {"NIS", "Nissan"},
-      {"NOB", "Noble"},        {"OLD", "Oldsmobile"},  {"OPE", "Opel"},       {"PAG", "Pagani"},
-      {"PAN", "Panoz"},        {"PEU", "Peugeot"},     {"PLY", "Plymouth"},   {"PON", "Pontiac"},
-      {"POR", "Porsche"},      {"RAD", "Radical"},     {"RAM", "RAM"},        {"REN", "Renault"},
-      {"ROS", "Rossion"},      {"RUF", "RUF"},         {"SAA", "Saab"},       {"SAL", "Saleen"},
-      {"SAT", "Saturn"},       {"SCI", "Scion"},       {"SEA", "SEAT"},       {"SHE", "Shelby"},
-      {"SPY", "Spyker"},       {"SRT", "SRT"},         {"SSC", "SSC"},        {"SUB", "Subaru"},
-      {"SUZ", "Suzuki"},       {"TES", "Tesla"},       {"TOY", "Toyota"},     {"TVR", "TVR"},
-      {"ULT", "Ultima"},       {"VAU", "Vauxhall"},    {"VIP", "Viper"},      {"VOL", "Volvo"},
-      {"VW", "Volkswagen"},    {"WIE", "Wiesmann"},
-  };
-  for (const auto& [k, full] : kMakes) {
-    if (up == k) return std::string(full);
-  }
-  return {};
-}
-
 std::vector<std::string_view> split_tokens(std::string_view s, char delim) {
   std::vector<std::string_view> parts;
   size_t pos = 0;
@@ -287,10 +254,36 @@ std::string format_slug_human(std::string_view slug) {
 
 }  // namespace
 
+void StringTableResolver::register_make(std::string_view code, std::string_view display_name,
+                                        std::string_view icon_path) {
+  const std::string key = shift::core::upper_ascii(shift::core::trim_ascii(code));
+  if (key.empty()) return;
+  const std::string_view disp = shift::core::trim_ascii(display_name);
+  std::string resolved = disp.empty()              ? std::string{}
+                         : is_unresolved_key(disp) ? resolve(disp).value_or(std::string{})
+                                                   : sanitize_for_ui(disp);
+  auto& entry = makes_by_code_[key];
+  if (!resolved.empty()) entry.display_name = std::move(resolved);
+  if (!icon_path.empty()) entry.icon_path = std::string(shift::core::trim_ascii(icon_path));
+}
+
+std::optional<std::string> StringTableResolver::lookup_make_name(std::string_view code) const {
+  const auto it = makes_by_code_.find(shift::core::upper_ascii(shift::core::trim_ascii(code)));
+  return (it != makes_by_code_.end() && !it->second.display_name.empty()) ? std::optional(it->second.display_name)
+                                                                          : std::nullopt;
+}
+
+std::optional<std::string> StringTableResolver::lookup_make_icon(std::string_view code) const {
+  const auto it = makes_by_code_.find(shift::core::upper_ascii(shift::core::trim_ascii(code)));
+  return (it != makes_by_code_.end() && !it->second.icon_path.empty()) ? std::optional(it->second.icon_path)
+                                                                       : std::nullopt;
+}
+
 void StringTableResolver::clear() {
   tables_ = fh1::StringTables{};
   table_names_by_hash_.clear();
   ordered_table_hashes_.clear();
+  makes_by_code_.clear();
   entry_count_ = 0;
 }
 
@@ -750,7 +743,7 @@ std::string StringTableResolver::resolve_make_name(std::string_view raw_display,
   if (!media_trimmed.empty() && !is_unresolved_key(media_trimmed)) {
     const auto parts = split_tokens(media_trimmed, '_');
     if (!parts.empty()) {
-      if (std::string mapped = lookup_make_prefix(parts[0]); !mapped.empty()) return mapped;
+      if (auto mapped = lookup_make_name(parts[0]); mapped && !mapped->empty()) return *mapped;
       std::string formatted = title_case_word(parts[0]);
       if (!formatted.empty()) return formatted;
     }
@@ -794,8 +787,11 @@ std::string StringTableResolver::resolve_car_name(std::string_view raw_display, 
     if (!parts.empty()) {
       std::string mk = resolved_make;
       if (mk.empty()) {
-        mk = lookup_make_prefix(parts[0]);
-        if (mk.empty()) mk = title_case_word(parts[0]);
+        if (auto mapped = lookup_make_name(parts[0]); mapped && !mapped->empty()) {
+          mk = std::move(*mapped);
+        } else {
+          mk = title_case_word(parts[0]);
+        }
       }
       std::string out = mk;
       for (size_t i = 1; i < parts.size(); ++i) {

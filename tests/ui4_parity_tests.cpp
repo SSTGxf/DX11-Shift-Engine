@@ -146,13 +146,12 @@ void test_ui4_chrome_primitives() {
   check(req_tex.count("OPTIONS/OPT_BAR_ARROW") > 0, "Phase 3/4 OPTIONS/OPT_BAR_ARROW requested");
   check(req_tex.count("DIRTMASKS/PILL02") > 0 && req_tex.count("DIRTMASKS/PANEL01") > 0,
         "Phase 4 tilted_blade_screen uses PILL02 & PANEL01");
-  check(carview::ui4::pretty_car_media_name("FER_F40_87") == "1987 Ferrari F40",
+  check(carview::ui4::pretty_car_media_name("FER_F40_87") == "1987 FER F40",
         "pretty_car_media_name resolves FER_F40_87");
-  check(carview::ui4::pretty_car_media_name("NIS_SKYLINEGTRVSPECII_02") == "2002 Nissan Skyline GT-R V-Spec II",
-        "pretty_car_media_name resolves NIS_SKYLINEGTRVSPECII_02");
-  check(carview::car_name("FOR_GT_05") == "2005 Ford GT", "car_name resolves FOR_GT_05");
-  check(carview::car_name("SUB_IMPREZA22B_98") == "1998 Subaru Impreza 22B STi",
-        "car_name resolves SUB_IMPREZA22B_98");
+  check(carview::ui4::pretty_car_media_name("NIS_SkylineGTR_02") == "2002 NIS Skyline GTR",
+        "pretty_car_media_name resolves NIS_SkylineGTR_02");
+  check(carview::car_name("FOR_GT_05") == "2005 FOR GT", "car_name resolves FOR_GT_05");
+  check(carview::car_name("SUB_Impreza22B_98") == "1998 SUB Impreza22B", "car_name resolves SUB_Impreza22B_98");
   check(std::string(carview::place_suffix(2)) == "ND" && std::string(carview::place_suffix(3)) == "RD" &&
             std::string(carview::place_suffix(4)) == "TH",
         "place_suffix produces crisp ordinals");

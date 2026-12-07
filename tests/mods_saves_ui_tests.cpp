@@ -157,8 +157,8 @@ void test_mods_page(carview::ModsSession& session, carview::ModsPage& page) {
   CHECK(lit(l) > 80000);
   CHECK(requested.count("DIRTMASKS/PILL02") > 0);
   CHECK(requested.count("DIRTMASKS/PANEL01") > 0);
-  CHECK(carview::ui4::pretty_car_media_name("FER_F40_87") == "1987 Ferrari F40");
-  CHECK(carview::ui4::pretty_car_media_name("NIS_SKYLINEGTRVSPECII_02") == "2002 Nissan Skyline GT-R V-Spec II");
+  CHECK(carview::ui4::pretty_car_media_name("FER_F40_87") == "1987 FER F40");
+  CHECK(carview::ui4::pretty_car_media_name("NIS_SkylineGTR_02") == "2002 NIS Skyline GTR");
   page.nav(carview::Nav::kBack);
   CHECK(!page.is_open());
   page.open(session);

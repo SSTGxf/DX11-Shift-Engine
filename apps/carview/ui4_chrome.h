@@ -53,6 +53,7 @@ inline constexpr float kTiltRad = -0.05236f;
 // automatically by carview::set_ui_textures / carview::set_ui_scenes).
 void set_texture_loader(std::function<bool(const std::string&, std::array<float, 4>&)> fn);
 void set_scene_loader(std::function<const fh1::UiScene*(const std::string&)> fn);
+void set_make_name_resolver(std::function<std::string(std::string_view)> fn);
 bool texture(const std::string& path, std::array<float, 4>& uv);
 const fh1::UiScene* scene(const std::string& name);
 

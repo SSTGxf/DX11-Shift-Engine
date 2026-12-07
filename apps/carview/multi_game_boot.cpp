@@ -2939,6 +2939,14 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   const std::string canonical_lang = shift::catalog::StringTableResolver::canonical_locale_code(req_lang);
   if (!is_third_party) {
     (void)loc.load_from_vfs(vfs, req_lang);
+    if (catalog) {
+      for (const auto& m : catalog->makes()) loc.register_make(m.manufacturer_code, m.display_name, m.icon_path);
+    }
+    carview::ui4::set_make_name_resolver(
+        [&loc](std::string_view code) { return loc.lookup_make_name(code).value_or(std::string{}); });
+    struct ResetMakeResolver {
+      ~ResetMakeResolver() { carview::ui4::set_make_name_resolver({}); }
+    } reset_make_resolver;
     std::printf("[%s] locale: requested=%s canonical=%s tables=%zu entries=%zu\n", badge.c_str(), req_lang.c_str(),
                 canonical_lang.c_str(), loc.table_count(), loc.entry_count());
     ui::set_text_lookup([&loc](const std::string& ref) -> std::string {
@@ -4360,26 +4368,6 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     // Load up to 5 distinct real .carbin traffic/road cars + 5 distinct real .carbin Drivatar sports/supercars.
     if (!swappable_cars.empty()) {
       const std::string player_lo = lower_ascii(car_stats.media_name);
-      auto is_supercar_media = [](const std::string& lo) {
-        return lo.rfind("fer_", 0) == 0 || lo.rfind("lam_", 0) == 0 || lo.rfind("mcl_", 0) == 0 ||
-               lo.rfind("por_", 0) == 0 || lo.rfind("ast_", 0) == 0 || lo.rfind("bug_", 0) == 0 ||
-               lo.rfind("pag_", 0) == 0 || lo.rfind("koe_", 0) == 0 || lo.rfind("mas_", 0) == 0 ||
-               lo.rfind("jag_", 0) == 0 || lo.find("r8") != std::string::npos ||
-               lo.find("gtr") != std::string::npos || lo.find("corvette") != std::string::npos ||
-               lo.find("viper") != std::string::npos || lo.find("sls") != std::string::npos ||
-               lo.find("amg") != std::string::npos || lo.find("4c") != std::string::npos ||
-               lo.find("m4") != std::string::npos || lo.find("m3") != std::string::npos;
-      };
-      auto is_road_traffic_media = [](const std::string& lo) {
-        return lo.rfind("vw_", 0) == 0 || lo.rfind("fia_", 0) == 0 || lo.rfind("ren_", 0) == 0 ||
-               lo.rfind("peu_", 0) == 0 || lo.rfind("cit_", 0) == 0 || lo.rfind("ope_", 0) == 0 ||
-               lo.rfind("min_", 0) == 0 || lo.rfind("for_", 0) == 0 || lo.rfind("vol_", 0) == 0 ||
-               lo.rfind("hon_", 0) == 0 || lo.rfind("toy_", 0) == 0 || lo.rfind("maz_", 0) == 0 ||
-               lo.rfind("sub_", 0) == 0 || lo.rfind("jee_", 0) == 0 || lo.rfind("lan_", 0) == 0 ||
-               lo.rfind("alf_", 0) == 0 || lo.rfind("aud_", 0) == 0 || lo.rfind("bmw_", 0) == 0 ||
-               lo.rfind("mer_", 0) == 0;
-      };
-
       std::vector<std::string> road_cands;
       std::vector<std::string> sport_cands;
       std::vector<std::string> general_cands;
@@ -4387,9 +4375,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const std::string lo = lower_ascii(cname);
         if (lo.empty() || lo == "null" || lo == player_lo) continue;
         const auto* cc = catalog->find_car_by_media(cname);
-        if (is_supercar_media(lo) || (cc && cc->class_id >= 4)) {
+        if (cc && (cc->class_id >= 4 || cc->performance_index >= 650)) {
           sport_cands.push_back(cname);
-        } else if (is_road_traffic_media(lo) || (cc && cc->class_id > 0 && cc->class_id <= 3)) {
+        } else if (cc && cc->class_id > 0 && cc->class_id <= 3) {
           road_cands.push_back(cname);
         } else {
           general_cands.push_back(cname);

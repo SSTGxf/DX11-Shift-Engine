@@ -601,7 +601,7 @@ void test_fm4_stfs_mount_priority_and_filtering() {
   CHECK(viper->performance_index >= 100 && viper->performance_index <= 999);
   CHECK(viper->curb_weight > 500.0);
   const auto* viper_make = cat->find_make(viper->make_id);
-  CHECK(viper_make != nullptr && viper_make->display_name == "SRT");
+  CHECK(viper_make != nullptr && viper_make->manufacturer_code == "VIP" && !viper_make->display_name.empty());
 
   // Synthesized track (PhysicsTrack -> Benchmark High Speed Ring).
   CHECK(cat->tracks()[0].media_name == "physicstrack");

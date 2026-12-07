@@ -77,6 +77,14 @@ class StringTableResolver {
   // `fallback` string when missing; never returns raw `_&<N>` or `IDS_*`.
   std::string resolve_track_or_event_name(std::string_view raw_display, std::string_view fallback) const;
 
+  // Registers a manufacturer entry from the title's catalog (`List_CarMake`)
+  // so make codes (e.g. "FOR" -> "Ford") and icon paths resolve from disc DB
+  // metadata instead of hardcoded brand tables.
+  void register_make(std::string_view manufacturer_code, std::string_view display_name,
+                     std::string_view icon_path = {});
+  std::optional<std::string> lookup_make_name(std::string_view manufacturer_code) const;
+  std::optional<std::string> lookup_make_icon(std::string_view manufacturer_code) const;
+
   void clear();
   bool has_table(std::string_view table_name) const;
   size_t table_count() const;
@@ -98,9 +106,15 @@ class StringTableResolver {
   std::optional<std::string> lookup_packed(uint16_t table_hash, uint16_t key_hash) const;
   void rebuild_lookup_order();
 
+  struct MakeEntry {
+    std::string display_name;
+    std::string icon_path;
+  };
+
   fh1::StringTables tables_;
   std::unordered_map<uint16_t, std::string> table_names_by_hash_;
   std::vector<uint16_t> ordered_table_hashes_;
+  std::unordered_map<std::string, MakeEntry> makes_by_code_;
   size_t entry_count_ = 0;
 };
 

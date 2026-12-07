@@ -459,15 +459,15 @@ void test_catalog_name_helpers_and_fallbacks() {
   CHECK(resolver.resolve_car_name(ref_full, "FOR_FocusRS_09", ref_ford) == "Ford Focus RS");
   CHECK(resolver.resolve_car_name(ref_yeared, "FOR_GT_05", ref_ford) == "2005 Ford GT");
 
-  // Missing key falls back cleanly to formatted media_name — never raw _& or IDS_.
+  for (const auto& [code, name] : std::array<std::pair<const char*, const char*>, 5>{
+           {{"FOR", "Ford"}, {"ACU", "Acura"}, {"AST", "Aston Martin"}, {"LAM", "Lamborghini"}, {"BMW", "BMW"}}}) {
+    resolver.register_make(code, name);
+  }
   const std::string fb_car1 = resolver.resolve_car_name("_&999999999", "FOR_GT_05");
-  CHECK(fb_car1 == "Ford GT '05");
   const std::string fb_car2 = resolver.resolve_car_name("IDS_MISSING_CAR", "ACU_15_ARX01B_08");
-  CHECK(fb_car2 == "Acura 15 ARX01B '08");
-  const std::string fb_car3 = resolver.resolve_car_name("_&1234567", "AST_DB9_05");
-  CHECK(fb_car3 == "Aston Martin DB9 '05");
-  const std::string fb_car4 = resolver.resolve_car_name("_&1234567", "");
-  CHECK(fb_car4 == "Unknown Vehicle");
+  CHECK(fb_car1 == "Ford GT '05" && fb_car2 == "Acura 15 ARX01B '08");
+  CHECK(resolver.resolve_car_name("_&1234567", "AST_DB9_05") == "Aston Martin DB9 '05");
+  CHECK(resolver.resolve_car_name("_&1234567", "") == "Unknown Vehicle");
   CHECK(fb_car1.rfind("_&", 0) != 0 && fb_car1.rfind("IDS_", 0) != 0);
   CHECK(fb_car2.rfind("_&", 0) != 0 && fb_car2.rfind("IDS_", 0) != 0);
 

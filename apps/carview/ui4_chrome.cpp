@@ -24,6 +24,11 @@ std::function<const fh1::UiScene*(const std::string&)>& scene_fn() {
   return f;
 }
 
+std::function<std::string(std::string_view)>& make_name_fn() {
+  static std::function<std::string(std::string_view)> f;
+  return f;
+}
+
 struct Ui4RetailAudit {
   std::mutex mtx;
   RetailChromeAuditStats stats;
@@ -315,6 +320,10 @@ void set_texture_loader(std::function<bool(const std::string&, std::array<float,
 
 void set_scene_loader(std::function<const fh1::UiScene*(const std::string&)> fn) {
   scene_fn() = std::move(fn);
+}
+
+void set_make_name_resolver(std::function<std::string(std::string_view)> fn) {
+  make_name_fn() = std::move(fn);
 }
 
 bool texture(const std::string& path, std::array<float, 4>& uv) {
@@ -1472,45 +1481,21 @@ bool manufacturer_logo(ui::List& l, float x0, float y0, float x1, float y1, std:
   const std::string key = alnum_lower(make_name);
   if (key.empty() || key == "allaffordable" || key == "firstcartutorial") return false;
 
-  // Map common database display/icon names to Textures.zip UI4/Logos/Manufacturer_Logos/L_MAN_*_Logo.
-  static const std::pair<const char*, const char*> kAliases[] = {
-      {"abarth", "Abarth"},         {"acura", "Acura"},           {"alfaromeo", "AlfaRomeo"},
-      {"amc", "AMC"},               {"amg", "AMG"},               {"ascari", "Ascari"},
-      {"astonmartin", "AstonMartin"}, {"audi", "Audi"},           {"bentley", "Bentley"},
-      {"bmw", "BMW"},               {"bugatti", "Bugatti"},       {"buick", "Buick"},
-      {"cadillac", "Cadillac"},     {"chevrolet", "Chevrolet"},   {"chrysler", "Chrysler"},
-      {"citroen", "Citroen"},       {"dodge", "Dodge"},           {"eagle", "Eagle"},
-      {"ferrari", "Ferrari"},       {"fiat", "Fiat"},             {"ford", "Ford"},
-      {"gmc", "GMC"},               {"gumpert", "Gumpert"},       {"hennessey", "Hennessey"},
-      {"honda", "Honda"},           {"hummer", "Hummer"},         {"hyundai", "Hyundai"},
-      {"infiniti", "Infiniti"},     {"jaguar", "Jaguar"},         {"jeep", "Jeep"},
-      {"koenigsegg", "Koenigsegg"}, {"lamborghini", "Lamborghini"}, {"lancia", "Lancia"},
-      {"landrover", "LandRover"},   {"lexus", "Lexus"},           {"lotus", "Lotus"},
-      {"maserati", "Maserati"},     {"mazda", "Mazda"},           {"mclaren", "McLaren"},
-      {"mercedes", "Mercedes"},     {"mercedesbenz", "Mercedes"}, {"mini", "MINI"},
-      {"mitsubishi", "Mitsubishi"}, {"nissan", "Nissan"},         {"noble", "Noble"},
-      {"oldsmobile", "Oldsmobile"}, {"pagani", "Pagani"},         {"peugeot", "Peugeot"},
-      {"plymouth", "Plymouth"},     {"pontiac", "Pontiac"},       {"radical", "Radical"},
-      {"ram", "Ram"},               {"renault", "Renault"},       {"ruf", "RUF"},
-      {"saleen", "Saleen"},         {"scion", "Scion"},           {"shelby", "Shelby"},
-      {"srt", "SRT"},               {"ssc", "SSC"},               {"subaru", "Subaru"},
-      {"toyota", "Toyota"},         {"tvr", "TVR"},               {"ultima", "Ultima"},
-      {"vauxhall", "Vauxhall"},     {"viper", "Viper"},           {"volkswagen", "Volkswagen"},
-      {"vw", "Volkswagen"},         {"volvo", "Volvo"},
-  };
-
-  std::string token;
-  for (const auto& [k, v] : kAliases) {
-    if (key == k) {
-      token = v;
-      break;
-    }
+  std::string compact;
+  compact.reserve(make_name.size());
+  for (char c : make_name) {
+    if (std::isalnum(static_cast<unsigned char>(c))) compact.push_back(c);
   }
-  if (token.empty()) token = std::string(make_name);
-
+  const size_t dash = make_name.find('-');
+  const std::string prefix_token =
+      (dash != std::string_view::npos && dash > 0) ? std::string(make_name.substr(0, dash)) : std::string{};
   std::array<float, 4> uv{};
-  if (texture("T:UI4/Logos/Manufacturer_Logos/L_MAN_" + token + "_Logo", uv) ||
-      texture("T:UI4/Logos/Manufacturer_Logos/L_MAN_" + shift::core::upper_ascii(token) + "_Logo", uv)) {
+  auto try_logo = [&](const std::string& tok) -> bool {
+    if (tok.empty()) return false;
+    return texture("T:UI4/Logos/Manufacturer_Logos/L_MAN_" + tok + "_Logo", uv) ||
+           texture("T:UI4/Logos/Manufacturer_Logos/L_MAN_" + upper_ascii(tok) + "_Logo", uv);
+  };
+  if (try_logo(compact) || try_logo(std::string(make_name)) || try_logo(prefix_token)) {
     l.image(x0, y0, x1, y1, uv, tint);
     return true;
   }
@@ -1774,56 +1759,23 @@ std::string pretty_car_media_name(std::string_view raw_media) {
   std::string model_raw = (u2 > u1) ? s.substr(u1 + 1, u2 - u1 - 1) : s.substr(u1 + 1);
   std::string yr_raw = (u2 > u1) ? s.substr(u2 + 1) : std::string{};
 
-  static const std::pair<const char*, const char*> kMakes[] = {
-      {"ABA", "Abarth"},       {"ACU", "Acura"},         {"ALF", "Alfa Romeo"}, {"AMC", "AMC"},
-      {"AST", "Aston Martin"}, {"AUD", "Audi"},          {"BEN", "Bentley"},    {"BMW", "BMW"},
-      {"BUG", "Bugatti"},      {"BUI", "Buick"},         {"CAD", "Cadillac"},   {"CHE", "Chevrolet"},
-      {"CHR", "Chrysler"},     {"CIT", "Citroen"},       {"DOD", "Dodge"},      {"FER", "Ferrari"},
-      {"FIA", "Fiat"},         {"FOR", "Ford"},          {"GMC", "GMC"},        {"GUM", "Gumpert"},
-      {"HEN", "Hennessey"},    {"HON", "Honda"},         {"HUM", "Hummer"},     {"HYU", "Hyundai"},
-      {"INF", "Infiniti"},     {"JAG", "Jaguar"},        {"JEE", "Jeep"},       {"KOE", "Koenigsegg"},
-      {"LAM", "Lamborghini"},  {"LAN", "Lancia"},        {"LEX", "Lexus"},      {"LOT", "Lotus"},
-      {"MAS", "Maserati"},     {"MAZ", "Mazda"},         {"MCL", "McLaren"},    {"MER", "Mercedes-Benz"},
-      {"MIN", "MINI"},         {"MIT", "Mitsubishi"},    {"NIS", "Nissan"},     {"NOB", "Noble"},
-      {"OLD", "Oldsmobile"},   {"PAG", "Pagani"},        {"PEU", "Peugeot"},    {"PLY", "Plymouth"},
-      {"PON", "Pontiac"},      {"RAD", "Radical"},       {"REN", "Renault"},    {"RUF", "RUF"},
-      {"SAL", "Saleen"},       {"SCI", "Scion"},         {"SHE", "Shelby"},     {"SRT", "SRT"},
-      {"SSC", "SSC"},          {"SUB", "Subaru"},        {"TOY", "Toyota"},     {"TVR", "TVR"},
-      {"ULT", "Ultima"},       {"VAU", "Vauxhall"},      {"VOL", "Volkswagen"}, {"VW", "Volkswagen"},
-  };
   std::string make = mk_raw;
-  for (const auto& [code, name] : kMakes) {
-    if (mk_raw == code) {
-      make = name;
-      break;
-    }
+  if (const auto& resolver = make_name_fn()) {
+    if (std::string resolved = resolver(mk_raw); !resolved.empty()) make = std::move(resolved);
   }
 
-  // Known iconic model cleanups before generic CamelCase/token formatting.
-  const std::string model_up = shift::core::upper_ascii(model_raw);
   std::string model;
-  if (model_up == "SKYLINEGTRVSPECII") model = "Skyline GT-R V-Spec II";
-  else if (model_up == "IMPREZA22B") model = "Impreza 22B STi";
-  else if (model_up == "CORRADOVR6") model = "Corrado VR6";
-  else if (model_up == "VIPERGTS" || model_up == "SRTVIPERGTS") model = "SRT Viper GTS";
-  else if (model_up == "ENZO") model = "Enzo Ferrari";
-  else if (model_up == "F40") model = "F40";
-  else if (model_up == "GT") model = "GT";
-  else if (model_up == "GT40") model = "GT40";
-  else if (model_up == "LANCEREVO10GSR" || model_up == "LANCEREVOX") model = "Lancer Evo X GSR";
-  else {
-    for (size_t i = 0; i < model_raw.size(); ++i) {
-      const char c = model_raw[i];
-      if (c == '_') {
-        if (!model.empty() && model.back() != ' ') model.push_back(' ');
-        continue;
-      }
-      if (i > 0 && std::isupper(static_cast<unsigned char>(c)) &&
-          std::islower(static_cast<unsigned char>(model_raw[i - 1]))) {
-        model.push_back(' ');
-      }
-      model.push_back(c);
+  for (size_t i = 0; i < model_raw.size(); ++i) {
+    const char c = model_raw[i];
+    if (c == '_') {
+      if (!model.empty() && model.back() != ' ') model.push_back(' ');
+      continue;
     }
+    if (i > 0 && std::isupper(static_cast<unsigned char>(c)) &&
+        std::islower(static_cast<unsigned char>(model_raw[i - 1]))) {
+      model.push_back(' ');
+    }
+    model.push_back(c);
   }
 
   std::string year;

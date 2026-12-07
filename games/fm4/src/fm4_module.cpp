@@ -729,25 +729,7 @@ double normalize_fm4_weight_kg(double raw_weight) {
 }
 
 std::string make_name_from_code(std::string_view code) {
-  const std::string u = upper_ascii(code);
-  static const std::array<std::pair<const char*, const char*>, 45> kMakes{{
-      {"POR", "Porsche"},       {"VIP", "SRT"},           {"DOD", "Dodge"},          {"FER", "Ferrari"},
-      {"LAM", "Lamborghini"},   {"BMW", "BMW"},           {"AUD", "Audi"},           {"MER", "Mercedes-Benz"},
-      {"FOR", "Ford"},          {"CHE", "Chevrolet"},     {"AST", "Aston Martin"},   {"ALF", "Alfa Romeo"},
-      {"PAG", "Pagani"},        {"MCL", "McLaren"},       {"KOE", "Koenigsegg"},     {"BUG", "Bugatti"},
-      {"RUF", "RUF"},           {"MAZ", "Mazda"},         {"HON", "Honda"},          {"NIS", "Nissan"},
-      {"TOY", "Toyota"},        {"SUB", "Subaru"},        {"MIT", "Mitsubishi"},     {"HYU", "Hyundai"},
-      {"VW", "Volkswagen"},     {"JAG", "Jaguar"},        {"LOT", "Lotus"},          {"MAS", "Maserati"},
-      {"LEX", "Lexus"},         {"SHE", "Shelby"},        {"PON", "Pontiac"},        {"BUI", "Buick"},
-      {"CHR", "Chrysler"},      {"CAD", "Cadillac"},      {"GMC", "GMC"},            {"AMC", "AMC"},
-      {"HOL", "Holden"},        {"HEN", "Hennessey"},     {"NOB", "Noble"},          {"TES", "Tesla"},
-      {"VOL", "Volvo"},         {"PEU", "Peugeot"},       {"REN", "Renault"},        {"CIT", "Citroen"},
-      {"SCI", "Scion"},
-  }};
-  for (const auto& [k, v] : kMakes) {
-    if (u == k) return v;
-  }
-  return std::string(code);
+  return upper_ascii(code);
 }
 
 std::string friendly_track_name(std::string_view media_name) {

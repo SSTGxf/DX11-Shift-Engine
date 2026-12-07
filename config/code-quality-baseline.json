@@ -308,8 +308,8 @@
       "max_func_loc": 314
     },
     "apps/carview/multi_game_boot.cpp": {
-      "max_loc": 10427,
-      "max_func_loc": 7634,
+      "max_loc": 10415,
+      "max_func_loc": 7622,
       "max_capture_lambda_loc": 793,
       "max_nesting": 9,
       "duplicate_helpers": 3
@@ -572,12 +572,12 @@
       "max_nesting": 7
     },
     "apps/carview/ui4_chrome.cpp": {
-      "max_loc": 2285,
+      "max_loc": 2237,
       "max_func_loc": 392,
       "max_capture_lambda_loc": 37
     },
     "apps/carview/ui4_gpu_bridge.cpp": {
-      "max_loc": 3444,
+      "max_loc": 3425,
       "max_func_loc": 521,
       "max_capture_lambda_loc": 31,
       "max_nesting": 6,
@@ -714,8 +714,8 @@
       "max_includes": 20
     },
     "games/fh2/src/fh2_catalog.cpp": {
-      "max_loc": 2611,
-      "max_func_loc": 456,
+      "max_loc": 2605,
+      "max_func_loc": 449,
       "duplicate_helpers": 1
     },
     "games/fh2/src/fh2_challenges.cpp": {
@@ -770,7 +770,7 @@
       "duplicate_helpers": 2
     },
     "games/fm4/src/fm4_module.cpp": {
-      "max_loc": 1734,
+      "max_loc": 1716,
       "max_func_loc": 437,
       "max_capture_lambda_loc": 53,
       "max_nesting": 6,
@@ -942,7 +942,7 @@
       "max_nesting": 7
     },
     "libs/catalog/src/string_table_resolver.cpp": {
-      "max_loc": 860,
+      "max_loc": 856,
       "duplicate_helpers": 1
     },
     "libs/cutscene/include/cutscene/cutscene.h": {
@@ -1645,7 +1645,7 @@
       "relative_includes": 1
     },
     "tests/ui4_parity_tests.cpp": {
-      "max_loc": 3362,
+      "max_loc": 3361,
       "max_func_loc": 1450,
       "max_capture_lambda_loc": 53
     },

@@ -390,30 +390,11 @@ std::vector<std::string> build_manufacturer_variants(std::string_view raw_make) 
 
   const std::string trimmed = lower_ascii(trim_ascii(raw_make));
   if (trimmed.empty()) return {};
-
-  // Canonicalize common retail aliases before generating punctuation variants.
-  if (trimmed == "vw") {
-    push_unique(base_names, "volkswagen");
-  } else if (trimmed == "mercedes" || trimmed == "merc" || trimmed == "mercedes benz" ||
-             trimmed == "mercedes-benz" || trimmed == "mercedes_benz") {
-    push_unique(base_names, "mercedes");
-    push_unique(base_names, "mercedes-benz");
-    push_unique(base_names, "mercedesbenz");
-    push_unique(base_names, "mercedes");
-  } else if (trimmed == "chevy") {
-    push_unique(base_names, "chevrolet");
-  } else if (trimmed == "lambo") {
-    push_unique(base_names, "lamborghini");
-  } else if (trimmed == "alfa") {
-    push_unique(base_names, "alfa romeo");
-  } else if (trimmed == "aston") {
-    push_unique(base_names, "aston martin");
-  } else if (trimmed == "landrover") {
-    push_unique(base_names, "land rover");
-  } else if (trimmed == "rolls" || trimmed == "rolls royce") {
-    push_unique(base_names, "rolls-royce");
-  }
   push_unique(base_names, trimmed);
+  const size_t dash = trimmed.find('-');
+  if (dash != std::string::npos && dash > 1) {
+    push_unique(base_names, trimmed.substr(0, dash));
+  }
 
   std::vector<std::string> variants;
   for (const auto& name : base_names) {
