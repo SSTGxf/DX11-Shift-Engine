@@ -2,7 +2,7 @@
 
 **Status:** Active Main Goal (replaces `PORT_FH2_360.md`, `FH2_P4_P5_P6_ARCH_PLAN.md`, `PARITY_V2_AND_FTUE_30MIN_PLAN.md`, and `MULTI_GAME_BACKLOG.md`)
 **Primary Target:** Forza Horizon 2 (Xbox 360, `4D530AA4`) 1:1 playable port against the live recomp oracle (`lavender_shift.exe`)
-**Engine Principle:** `shift-engine` is a general-purpose multi-game racing engine (originally derived from the FH1 open re-implementation). Shared racing-game systems live in reusable core/runtime modules; game-specific content, flows, UI bindings, and career rules live strictly under `games/<title>/`. FH1's existing runtime remains intact and separate until shared interfaces are proven.
+**Engine Principle:** `shift-engine` is a general-purpose multi-game racing engine (originally derived from the FH1 open re-implementation). Shared racing-game systems (ONE global renderer, ONE audio host + SFX engine, ONE FMV player, ONE UI4 runtime + shared screens suite, and ONE core drive/simulation/rewind loop) live in reusable core/runtime modules; game-specific content, flows, UI bindings, and career rules live strictly under `games/<title>/` and `apps/carview/titles/<title>/`. **FH1, FH2, FM3, FM4, and Demo Arcade all converge onto this single shared engine** (see [WAVE0_ENGINE_CLEANUP_PLAN.md](WAVE0_ENGINE_CLEANUP_PLAN.md)).
 
 ---
 
