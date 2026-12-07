@@ -4,8 +4,8 @@
 Drives BOTH the live recomp oracle (`lavender_shift.exe` via `xinput1_4.dll`) and
 live windowed `carview.exe` (via `SHIFT_ORACLE_PAD=1`) with the exact same
 timestamped Xbox 360 XInput timeline (`.xpad.json`) over `Local\\FH2OraclePad`,
-recording synchronized 1280x720 checkpoint PNGs, continuous per-PID WASAPI WAV
-audio, live Shift JSONL telemetry, and post-run save diffs.
+recording synchronized 1280x720 checkpoint PNGs, continuous MP4 video (with ffmpeg),
+per-PID WASAPI WAV audio, live Shift JSONL telemetry, and post-run save diffs.
 
 Produces an interactive side-by-side `report.html` (Oracle | Shift | Pixel Diff
 Heatmap filmstrip + playable Oracle vs Shift WAV players) and `session_parity.json`.
@@ -24,11 +24,13 @@ import importlib.util
 import json
 import mmap
 import os
+import queue
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -274,12 +276,15 @@ def find_main_hwnd(pid: int) -> tuple[int, int, int] | None:
     return found[0] if found else None
 
 
-def capture_window_png(pid: int, out_png: Path, target_size: tuple[int, int] = (1280, 720)) -> dict[str, Any]:
+def capture_window_image(
+    pid: int, target_size: tuple[int, int], *, resampling: Any = None
+) -> tuple[Any, dict[str, Any]]:
+    """Capture RGB pixels; checkpoints opt into LANCZOS instead of video's BILINEAR."""
     from PIL import Image
 
     info = find_main_hwnd(pid)
     if not info:
-        return {"ok": False, "error": f"No visible main HWND for pid {pid}"}
+        return None, {"ok": False, "error": f"No visible main HWND for pid {pid}"}
     hwnd, cw, ch = info
     wr = _RECT()
     _u32.GetWindowRect(hwnd, ctypes.byref(wr))
@@ -315,10 +320,123 @@ def capture_window_png(pid: int, out_png: Path, target_size: tuple[int, int] = (
     if dx + cw <= ww and dy + ch <= wh and (cw < ww or ch < wh):
         img = img.crop((dx, dy, dx + cw, dy + ch))
     if img.size != target_size:
-        img = img.resize(target_size, Image.Resampling.LANCZOS)
+        img = img.resize(target_size, Image.Resampling.BILINEAR if resampling is None else resampling)
+    return img, {"ok": True, "captured_size": [cw, ch], "saved_size": list(target_size)}
+
+
+def capture_window_png(pid: int, out_png: Path, target_size: tuple[int, int] = (1280, 720)) -> dict[str, Any]:
+    from PIL import Image
+
+    img, meta = capture_window_image(pid, target_size, resampling=Image.Resampling.LANCZOS)
+    if img is None:
+        return meta
     out_png.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_png)
-    return {"ok": True, "path": str(out_png), "captured_size": [cw, ch], "saved_size": list(target_size)}
+    return {**meta, "path": str(out_png)}
+
+
+class LiveVideoRecorder:
+    """Encode on a worker so a full ffmpeg pipe cannot delay XInput/checkpoints."""
+
+    def __init__(self, out_mp4: Path, fps: int = 15, size: tuple[int, int] = (640, 360)) -> None:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise FileNotFoundError("ffmpeg is not on PATH")
+        if fps <= 0 or any(n <= 0 or n % 2 for n in size):
+            raise ValueError("Video requires positive fps and positive even dimensions")
+        self.size = size
+        self.frames = 0
+        self.frame_slots = 0
+        self.error: str | None = None
+        self.pending: queue.Queue[tuple[int, bytes]] = queue.Queue(maxsize=2)
+        self.stopping = threading.Event()
+        out_mp4.parent.mkdir(parents=True, exist_ok=True)
+        self.proc = subprocess.Popen(
+            [ffmpeg, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{size[0]}x{size[1]}",
+             "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
+             "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_mp4)],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.worker = threading.Thread(target=self._encode, daemon=True)
+        self.worker.start()
+
+    def write(self, image: Any, frame_index: int | None = None) -> None:
+        if self.stopping.is_set() or self.error:
+            return
+        if image.size != self.size:
+            raise ValueError(f"Expected video frame size {self.size}, got {image.size}")
+        index = self.frame_slots if frame_index is None else frame_index
+        self.frame_slots = max(self.frame_slots, index + 1)
+        try:
+            self.pending.put_nowait((index, image.convert("RGB").tobytes()))
+        except queue.Full:
+            pass  # The worker repeats the preceding frame to preserve elapsed time.
+
+    def _encode(self) -> None:
+        previous = bytes(self.size[0] * self.size[1] * 3)
+        try:
+            while not self.stopping.is_set() or not self.pending.empty():
+                try:
+                    index, data = self.pending.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                while self.frames < index:
+                    self.proc.stdin.write(previous)
+                    self.frames += 1
+                self.proc.stdin.write(data)
+                self.frames += 1
+                previous = data
+            while self.frames < self.frame_slots:
+                self.proc.stdin.write(previous)
+                self.frames += 1
+        except (OSError, ValueError) as exc:
+            self.error = str(exc)
+        finally:
+            try:
+                self.proc.stdin.close()
+            except OSError as exc:
+                self.error = str(exc)
+
+    def close(self) -> None:
+        self.stopping.set()
+        self.worker.join(timeout=15.0)
+        try:
+            self.proc.wait(timeout=15.0)
+        except subprocess.TimeoutExpired:
+            self.error = "ffmpeg did not finish recording"
+            _terminate_proc(self.proc)
+        self.worker.join(timeout=2.0)
+        if self.proc.returncode:
+            self.error = f"ffmpeg exited with code {self.proc.returncode}"
+
+
+def stitch_side_by_side_video(
+    oracle_mp4: Path, shift_mp4: Path, out_mp4: Path, audio_wav: Path | None = None
+) -> Path | None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not oracle_mp4.is_file() or not shift_mp4.is_file():
+        return None
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ffmpeg, "-y", "-i", str(oracle_mp4), "-i", str(shift_mp4)]
+    has_audio = audio_wav is not None and audio_wav.is_file() and audio_wav.stat().st_size > 44
+    if has_audio:
+        cmd += ["-i", str(audio_wav)]
+    # Pure hstack avoids drawtext/font dependencies on Windows. Each stream starts at t=0.
+    cmd += ["-filter_complex", "[0:v]setpts=PTS-STARTPTS[o];[1:v]setpts=PTS-STARTPTS[s];"
+            "[o][s]hstack=inputs=2:shortest=1[v]", "-map", "[v]"]
+    if has_audio:
+        cmd += ["-map", "2:a:0", "-c:a", "aac", "-b:a", "128k"]
+    cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", "-shortest", str(out_mp4)]
+    try:
+        result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"[video] stitching failed: {exc}", file=sys.stderr)
+        return None
+    if result.returncode or not out_mp4.is_file() or out_mp4.stat().st_size == 0:
+        print(f"[video] stitching failed: {result.stderr.decode(errors='replace')[-2000:]}", file=sys.stderr)
+        return None
+    return out_mp4
 
 
 def measure_image_luma(path: Path) -> float:
@@ -372,8 +490,12 @@ def drive_live_process(
     wasapi_exe: Path | None,
     pad: OraclePadBridge,
     window_timeout_s: float = 45.0,
+    record_video: bool = True,
+    video_fps: int = 15,
 ) -> dict[str, Any]:
-    """Launch a live windowed process, wait for main HWND, drive XInput timeline, capture PNGs + WASAPI WAV."""
+    """Launch a live window, drive XInput, and capture PNGs, optional MP4, and WASAPI WAV."""
+    if video_fps <= 0:
+        raise ValueError("video_fps must be positive")
     out_dir.mkdir(parents=True, exist_ok=True)
     log_path = out_dir / f"{label}_stdout.log"
     wav_path = out_dir / f"{label}_audio.wav"
@@ -388,6 +510,8 @@ def drive_live_process(
     log_fp = log_path.open("wb")
     proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdout=log_fp, stderr=subprocess.STDOUT)
     wasapi_proc: subprocess.Popen[Any] | None = None
+    video: LiveVideoRecorder | None = None
+    video_path = out_dir / f"{label}.mp4"
     meta: dict[str, Any] = {
         "label": label,
         "pid": proc.pid,
@@ -398,6 +522,8 @@ def drive_live_process(
         "checkpoints": {},
         "wav_path": str(wav_path),
         "log_path": str(log_path),
+        "video_path": None,
+        "video_frames": 0,
     }
 
     try:
@@ -444,6 +570,12 @@ def drive_live_process(
         meta["first_frame_wait_s"] = round(time.perf_counter() - t_first_wait, 2)
         print(f"[{label}] first non-black frame presented after +{meta['first_frame_wait_s']:.2f}s", flush=True)
 
+        if record_video and shutil.which("ffmpeg"):
+            try:
+                video = LiveVideoRecorder(video_path, fps=video_fps)
+            except OSError as exc:
+                meta["video_error"] = str(exc)
+
         # 2. Start continuous per-PID WASAPI loopback capture at t=0.
         if wasapi_exe and wasapi_exe.is_file():
             wasapi_proc = subprocess.Popen(
@@ -456,6 +588,7 @@ def drive_live_process(
         t0 = time.perf_counter()
         ev_idx = 0
         cp_idx = 0
+        next_video_s = 0.0
         while True:
             now = time.perf_counter() - t0
             if proc.poll() is not None:
@@ -495,6 +628,13 @@ def drive_live_process(
 
             if now >= duration_s and cp_idx >= len(checkpoints):
                 break
+            video_now = time.perf_counter() - t0
+            if video is not None and video_now >= next_video_s:
+                frame_index = int(video_now * video_fps)
+                image, _ = capture_window_image(proc.pid, video.size)
+                if image is not None:
+                    video.write(image, frame_index)
+                next_video_s = (frame_index + 1) / video_fps
             time.sleep(0.015)
 
         pad.reset()
@@ -508,6 +648,13 @@ def drive_live_process(
         _terminate_proc(proc)
         if wasapi_proc is not None:
             _terminate_proc(wasapi_proc)
+        if video is not None:
+            video.close()
+            meta["video_frames"] = video.frames
+            if video.error:
+                meta["video_error"] = video.error
+            elif video.frames and video_path.is_file():
+                meta["video_path"] = str(video_path)
         log_fp.close()
 
     return meta
@@ -686,6 +833,18 @@ def evaluate_session_comparison(
         if oct_d > max_oct:
             gate_failures.append(f"audio_octave_delta={oct_d:.2f}dB > {max_oct:.1f}dB")
 
+    video_cmp = {
+        "oracle_mp4": oracle_meta.get("video_path"),
+        "shift_mp4": shift_meta.get("video_path"),
+        "side_by_side_mp4": None,
+    }
+    if video_cmp["oracle_mp4"] and video_cmp["shift_mp4"]:
+        stitched = stitch_side_by_side_video(
+            Path(video_cmp["oracle_mp4"]), Path(video_cmp["shift_mp4"]),
+            report_dir / "side_by_side.mp4", audio_wav=o_wav,
+        )
+        video_cmp["side_by_side_mp4"] = str(stitched) if stitched else None
+
     passed = len(hard_fails) == 0 and len(gate_failures) == 0
     return {
         "schema_version": 1,
@@ -705,6 +864,7 @@ def evaluate_session_comparison(
             "mean_delta_e00": mean_de00,
         },
         "audio": audio_cmp,
+        "video": video_cmp,
         "checkpoints": checkpoint_results,
         "oracle_run": oracle_meta,
         "shift_run": shift_meta,
@@ -730,6 +890,13 @@ def render_side_by_side_html(summary: dict[str, Any], out_dir: Path) -> Path:
 
     o_wav_rel = _rel_or_copy(summary["audio"].get("oracle_wav"), media_dir, "oracle_audio.wav")
     s_wav_rel = _rel_or_copy(summary["audio"].get("shift_wav"), media_dir, "shift_audio.wav")
+    video_src = summary.get("video", {}).get("side_by_side_mp4")
+    video_rel = _rel_or_copy(video_src or str(out_dir / "side_by_side.mp4"), media_dir, "side_by_side.mp4")
+    video_html = (
+        '<section class="card"><h2>Live Video: ORACLE (left) | SHIFT (right)</h2>'
+        '<video controls preload="metadata" style="width:100%;max-width:1280px" '
+        'src="media/side_by_side.mp4"></video></section>' if video_rel else ""
+    )
 
     verdict_cls = "pass" if summary["passed"] else "fail"
     verdict_txt = "SLICE PASS" if summary["passed"] else "SLICE FAIL (GAPS EXPOSED)"
@@ -841,6 +1008,7 @@ audio{{width:100%;margin-top:6px}}
 </section>
 {issues_html}
 <section class="card"><h2 style="margin-top:0">Side-by-Side Live Audio</h2>{audio_players}{audio_table}</section>
+{video_html}
 {''.join(cp_blocks)}
 </div></body></html>
 """
@@ -974,11 +1142,32 @@ def run_self_test() -> int:
 
         o_meta = {"crashed": False, "wav_path": str(o_wav), "checkpoints": {"cp01": {"ok": True, "path": str(o_png), "mean_luma": 120.0}}}
         s_meta = {"crashed": False, "wav_path": str(s_wav), "checkpoints": {"cp01": {"ok": True, "path": str(s_png), "mean_luma": 120.0}}}
+        if shutil.which("ffmpeg"):
+            for meta, name in ((o_meta, "oracle"), (s_meta, "shift")):
+                mp4 = tmp / f"{name}.mp4"
+                recorder = LiveVideoRecorder(mp4, fps=10, size=(160, 90))
+                try:
+                    for i in range(10):
+                        recorder.write(Image.fromarray(np.roll(grad, i, axis=1)))
+                finally:
+                    recorder.close()
+                assert recorder.error is None, recorder.error
+                assert recorder.frames == 10, recorder.frames
+                assert mp4.is_file() and mp4.stat().st_size > 0
+                meta["video_path"] = str(mp4)
+            stitched = stitch_side_by_side_video(tmp / "oracle.mp4", tmp / "shift.mp4", tmp / "side_by_side.mp4", o_wav)
+            assert stitched is not None and stitched.stat().st_size > 0
+        else:
+            print("compare-live-session self-test: ffmpeg not on PATH; MP4 checks skipped.")
         rep_dir = tmp / "rep_pass"
         summary_ok = evaluate_session_comparison(loaded, o_meta, s_meta, rep_dir, diff_visual, diff_audio)
         assert summary_ok["passed"], f"Expected identical pair to pass, got {summary_ok['hard_fails']} {summary_ok['gate_failures']}"
         html_p = render_side_by_side_html(summary_ok, rep_dir)
         assert html_p.is_file() and (rep_dir / "heatmap_cp01.png").is_file()
+        if shutil.which("ffmpeg"):
+            assert Path(summary_ok["video"]["side_by_side_mp4"]).stat().st_size > 0
+            assert (rep_dir / "media" / "side_by_side.mp4").stat().st_size > 0
+            assert '<video controls preload="metadata"' in html_p.read_text(encoding="utf-8")
 
         # 3. Silent Shift WAV + black Shift frame -> MUST HARD FAIL.
         s_black = tmp / "s_black.png"
@@ -1006,7 +1195,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seeds-dir", type=Path, default=ROOT / ".local" / "truth" / "fh2" / "oracles" / "seeds")
     parser.add_argument("--record-slice", action="store_true", help="Record result into parity/<game>/live_slices.json.")
     parser.add_argument("--self-test", action="store_true", help="Run deterministic unit self-test.")
+    parser.add_argument("--no-video", action="store_true", help="Disable continuous MP4 video recording.")
+    parser.add_argument("--video-fps", type=int, default=15, help="Video frame rate (default: 15).")
     args = parser.parse_args(argv)
+    if args.video_fps <= 0:
+        parser.error("--video-fps must be positive")
 
     if args.self_test:
         return run_self_test()
@@ -1064,6 +1257,8 @@ def main(argv: list[str] | None = None) -> int:
             out_dir=oracle_work,
             wasapi_exe=wasapi_exe if wasapi_exe.is_file() else None,
             pad=pad,
+            record_video=not args.no_video,
+            video_fps=args.video_fps,
         )
 
         # 2. Run Live Windowed Shift Engine (carview.exe) with identical Local\FH2OraclePad timeline.
@@ -1102,6 +1297,8 @@ def main(argv: list[str] | None = None) -> int:
             out_dir=shift_work,
             wasapi_exe=wasapi_exe if wasapi_exe.is_file() else None,
             pad=pad,
+            record_video=not args.no_video,
+            video_fps=args.video_fps,
         )
         shift_meta["audio_tap_wav"] = str(shift_tap_wav)
         shift_meta["telemetry_jsonl"] = str(shift_tel_jsonl)

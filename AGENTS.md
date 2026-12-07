@@ -52,14 +52,16 @@ Enforced mechanically by `tools/check-code-quality.py` (in-turn hook, pre-commit
 
 ## 6. Sub-Agents & Parallel CLI Delegation
 
-- For Antigravity sub-agents (`invoke_subagent`), use `Model: "inherit"` so sub-agents run on the active Claude subscription instead of downgrading models (unless a browser sub-agent explicitly requires its default).
-- For independent parallel workstreams (parallel codebase audits, isolated module refactors, unit-test authoring, or parity diagnostics), leverage the local **Codex CLI** (`codex exec ...` via `codex.ps1`) in parallel on non-overlapping files/scopes, then review, build, and verify all changes through the local quality gates before committing.
+- **Proactively parallelize whenever a task splits into 2+ independent workstreams** (implementation across separate files/subsystems, parallel codebase audits, isolated module refactors, unit-test authoring, or parity diagnostics) so work completes significantly faster instead of running everything serially in one thread. Always partition file ownership cleanly so parallel workers never edit the same file concurrently.
+- For Antigravity sub-agents (`invoke_subagent`), always use `Model: "inherit"` so sub-agents run on the active Claude subscription instead of downgrading models (unless a browser sub-agent explicitly requires its default).
+- Leverage the local **Codex CLI** (`codex exec ...` via `codex.ps1`) in parallel for independent implementation, refactoring, and test-authoring tasks on non-overlapping files, then review, build, and verify all changes through the local quality gates before committing.
 
-## 7. Clean-Room Provenance & Oracle-First SPVA Parity
+## 7. Clean-Room Provenance, Video Inspection & Oracle-First SPVA Parity
 
 - Engine code under `libs/`, `apps/`, `games/`, and `tests/` must be independently written — never paste decompiler output, guest symbols (`sub_82...`), or retail assets (`python tools/check-provenance.py`).
 - **Zero self-referential test theater (`Q016`):** Never use `jump_stage`, `trigger_event`, headless-only parity forks, or synthetic FMV fallback bars. Verify retail slices by driving both the live oracle (`lavender_shift.exe` via `Local\FH2OraclePad`) and live windowed `carview.exe` with the exact same pure `.xpad.json` XInput timeline (`python tools/parity/compare-live-session.py --timeline config/parity/<slice>.xpad.json --record-slice`).
-- Follow the **SPVA** loop (**S**pec -> **P**lan -> **V**erify -> **A**udit): always inspect rendered PNGs visually, run temporal flicker detection (`python tools/parity/detect-flicker.py`) on 3D driving changes, regenerate honest scorecards (`python tools/parity/scorecard.py --game fh2`), verify `ctest --test-dir build -LE corpus -j 8 --output-on-failure`, and preserve multi-title (especially FH1) compatibility.
+- **Native Video Parity Inspection (Mandatory for 3D / Gameplay Slices):** Static PNG checkpoints miss temporal bugs (texture flickering, Z-fighting, LOD pop-in, wheel/suspension scale or clipping, camera jitter, steering oscillation, and audio-visual desync). Always capture synchronized Oracle-vs-Shift MP4 video (`side_by_side.mp4`, generated automatically by `compare-live-session.py` via `ffmpeg`) and inspect the video directly with `read_file` to leverage native multimodal video understanding when diagnosing parity and rendering bugs.
+- Follow the **SPVA** loop (**S**pec -> **P**lan -> **V**erify -> **A**udit): inspect both `side_by_side.mp4` and checkpoint PNGs, run temporal flicker detection (`python tools/parity/detect-flicker.py`) on 3D driving changes, regenerate honest scorecards (`python tools/parity/scorecard.py --game fh2`), verify `ctest --test-dir build -LE corpus -j 8 --output-on-failure`, and preserve multi-title (especially FH1) compatibility.
 
 ## 8. Commit Messages
 
