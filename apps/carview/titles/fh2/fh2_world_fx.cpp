@@ -1,0 +1,442 @@
+#include "titles/fh2/fh2_world_fx.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "drive/contact.h"
+#include "games/fh2/fh2_session.h"
+#include "games/fh2/fh2_showcases.h"
+#include "render/scene_types.h"
+#include "shift/core/string_utils.h"
+#include "traffic/roads.h"
+#include "ui.h"
+#include "world/smashables.h"
+#include "world/vfx.h"
+#include "world/world_backend.h"
+
+namespace carview {
+
+bool fh2_perks_has_extra_life(const shift::games::fh2::Fh2OpenWorldSession* session) {
+  if (!session) return false;
+  const auto& tree = session->progression().perks();
+  for (const auto& p : tree.perks()) {
+    if (!tree.is_unlocked(p.id)) continue;
+    const std::string k = shift::core::lower_ascii(p.key + " " + p.name + " " + p.description);
+    if (k.find("extra_life") != std::string::npos || k.find("extra life") != std::string::npos ||
+        k.find("second_chance") != std::string::npos || k.find("second chance") != std::string::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+uint32_t fh2_class_badge_color(std::string_view cls, uint8_t alpha) {
+  if (cls == "S2") return ui::rgba(36, 118, 246, alpha);
+  if (cls == "S1") return ui::rgba(164, 62, 224, alpha);
+  if (cls == "A") return ui::rgba(224, 44, 48, alpha);
+  if (cls == "B") return ui::rgba(244, 126, 26, alpha);
+  if (cls == "C") return ui::rgba(232, 186, 28, alpha);
+  if (cls == "D") return ui::rgba(56, 164, 232, alpha);
+  return ui::rgba(48, 206, 112, alpha);
+}
+
+void spawn_board_splinter_burst(std::vector<BoardDebrisParticle>& board_debris, uint64_t& rng_state,
+                                const std::array<float, 3>& origin, const std::array<float, 3>& impact_vel,
+                                float ground_y) {
+  auto next_u32 = [&rng_state]() -> uint32_t {
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 7;
+    rng_state ^= rng_state << 17;
+    return static_cast<uint32_t>(rng_state & 0xFFFFFFFFULL);
+  };
+  auto rand01 = [&next_u32]() -> float { return float(next_u32() & 0xFFFFu) / 65535.0f; };
+  constexpr float kTwoPi = 6.28318530718f;
+  board_debris.reserve(board_debris.size() + 32u);
+  for (int i = 0; i < 32; ++i) {
+    const float ang = (float(i) / 32.0f) * kTwoPi + (rand01() - 0.5f) * 0.35f;
+    const float horiz_spd = 3.2f + rand01() * 7.8f;
+    const float up_spd = 4.2f + rand01() * 6.4f;
+    BoardDebrisParticle bp{};
+    bp.pos = {origin[0] + (rand01() - 0.5f) * 0.65f, origin[1] + (rand01() - 0.2f) * 0.70f,
+              origin[2] + (rand01() - 0.5f) * 0.65f};
+    bp.vel = {std::cos(ang) * horiz_spd + impact_vel[0] * 0.38f, up_spd + std::max(0.0f, impact_vel[1] * 0.25f),
+              std::sin(ang) * horiz_spd + impact_vel[2] * 0.38f};
+    bp.spin = rand01() * kTwoPi;
+    bp.spin_rate = (rand01() < 0.5f ? -1.0f : 1.0f) * (6.0f + rand01() * 11.0f);
+    bp.is_gold = (i % 2 == 0);
+    bp.size_x = bp.is_gold ? (0.12f + rand01() * 0.08f) : (0.10f + rand01() * 0.09f);
+    bp.size_y = bp.is_gold ? (0.24f + rand01() * 0.14f) : (0.28f + rand01() * 0.18f);
+    bp.age = 0.0f;
+    bp.life = 1.25f + rand01() * 0.95f;
+    bp.ground_y = ground_y;
+    board_debris.push_back(bp);
+  }
+  if (board_debris.size() > 256u) {
+    const auto excess = static_cast<std::vector<BoardDebrisParticle>::difference_type>(board_debris.size() - 256u);
+    board_debris.erase(board_debris.begin(), board_debris.begin() + excess);
+  }
+}
+
+void advance_board_debris(std::vector<BoardDebrisParticle>& board_debris, float step_dt_f) {
+  size_t write_idx = 0;
+  for (size_t i = 0; i < board_debris.size(); ++i) {
+    BoardDebrisParticle& bp = board_debris[i];
+    bp.age += step_dt_f;
+    if (bp.age >= bp.life) continue;
+    bp.vel[1] -= 13.5f * step_dt_f;
+    const float drag = std::max(0.0f, 1.0f - 0.55f * step_dt_f);
+    bp.vel[0] *= drag;
+    bp.vel[2] *= drag;
+    bp.pos[0] += bp.vel[0] * step_dt_f;
+    bp.pos[1] += bp.vel[1] * step_dt_f;
+    bp.pos[2] += bp.vel[2] * step_dt_f;
+    bp.spin += bp.spin_rate * step_dt_f;
+    if (bp.pos[1] < bp.ground_y + 0.06f) {
+      bp.pos[1] = bp.ground_y + 0.06f;
+      if (bp.vel[1] < -0.5f) {
+        bp.vel[1] = -bp.vel[1] * 0.36f;
+        bp.vel[0] *= 0.65f;
+        bp.vel[2] *= 0.65f;
+      } else {
+        bp.vel[1] = 0.0f;
+      }
+    }
+    board_debris[write_idx++] = bp;
+  }
+  board_debris.resize(write_idx);
+}
+
+RewindAuxSnapshot build_fh2_rewind_aux(const race::IRacingLineProvider* racing_line, const race::RaceDirector& director,
+                                       const Fh2SkillChainTracker& skill_chain, const Fh2HeadToHeadDuel& h2h,
+                                       const shift::games::fh2::Fh2ShowcaseDirector& showcase_dir) {
+  RewindAuxSnapshot aux{};
+  if (const auto* rp0 = racing_line ? director.racer(0) : nullptr) {
+    aux.race_timer_s = director.race_clock_s();
+    aux.current_lap = rp0->lap;
+    aux.current_checkpoint = rp0->next_checkpoint_index;
+    aux.race_position = rp0->position;
+    aux.clean_lap = !rp0->dirty_lap;
+  }
+  aux.skill_chain_points = double(skill_chain.base_score);
+  aux.skill_chain_multiplier = skill_chain.multiplier;
+  aux.skill_chain_timer_s = skill_chain.combo_timer_s;
+  aux.h2h_active = h2h.active();
+  aux.h2h_elapsed_s = h2h.elapsed_s();
+  aux.h2h_distance_remaining_m = h2h.player_dist_to_finish_m();
+  aux.showcase_active = showcase_dir.active();
+  aux.showcase_elapsed_s = showcase_dir.elapsed_sec();
+  return aux;
+}
+
+WaveDRewindSidecarEntry capture_fh2_rewind_sidecar(
+    double sim_time_s, const race::IRacingLineProvider* racing_line, const race::RaceDirector& director,
+    const std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>>& brains, const Fh2RoadAiSystem& road_ai,
+    const Fh2HeadToHeadDuel& h2h, const Fh2SkillChainTracker& skill_chain, double showcase_elapsed_s) {
+  WaveDRewindSidecarEntry se{};
+  se.sim_time_s = sim_time_s;
+  if (racing_line) {
+    se.has_race_snapshot = true;
+    se.race_snapshot = director.capture_snapshot();
+    se.brain_snapshots.reserve(brains.size());
+    for (const auto& b : brains) {
+      se.brain_snapshots.push_back(b ? b->capture_snapshot() : race::AiBrainSnapshot{});
+    }
+  }
+  se.road_ai = road_ai.capture_snapshot();
+  se.h2h = h2h.capture_snapshot();
+  se.skill_chain = skill_chain.capture_snapshot();
+  se.showcase_elapsed_s = showcase_elapsed_s;
+  return se;
+}
+
+void restore_fh2_rewind_sidecar(const WaveDRewindSidecarEntry* se, const race::IRacingLineProvider* racing_line,
+                                race::RaceDirector& director,
+                                std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>>& brains,
+                                Fh2RoadAiSystem& road_ai, Fh2HeadToHeadDuel& h2h, Fh2SkillChainTracker& skill_chain) {
+  if (!se) return;
+  if (se->has_race_snapshot && racing_line) {
+    director.restore_snapshot(se->race_snapshot);
+    for (size_t bi = 0; bi < brains.size() && bi < se->brain_snapshots.size(); ++bi) {
+      if (brains[bi]) brains[bi]->restore_snapshot(se->brain_snapshots[bi]);
+    }
+  }
+  road_ai.restore_snapshot(se->road_ai);
+  h2h.restore_snapshot(se->h2h);
+  skill_chain.restore_snapshot(se->skill_chain);
+}
+
+SkillChainBankEvent step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::Vehicle>>& vehicles, size_t total_cars,
+                                             Fh2RoadAiSystem& fh2_road_ai, Fh2HeadToHeadDuel& fh2_h2h,
+                                             Fh2SkillChainTracker& fh2_skill_chain, const traffic::Roads* fh2_roads_ptr,
+                                             const world::ICollisionWorld& col, double vfx_time,
+                                             bool smash_world_loaded,
+                                             const std::vector<world::SmashEvent>& smash_events,
+                                             const std::vector<drive::CarContactEvent>& car_contacts,
+                                             const shift::games::fh2::Fh2OpenWorldSession* fh2_session,
+                                             bool skill_song_active, world::ParticleSystem& particle_sys) {
+  const drive::Vec3 p_now = vehicles[0]->position();
+  const drive::Vec3 pfwd = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+  fh2_road_ai.step(drive::Vehicle::kStep, fh2_roads_ptr, col, p_now, std::atan2(pfwd.x, pfwd.z),
+                   std::fabs(vehicles[0]->speed()));
+
+  std::vector<drive::Vehicle*> ai_ptrs;
+  std::vector<const drive::Vehicle*> opp_const_ptrs;
+  ai_ptrs.reserve(total_cars);
+  opp_const_ptrs.reserve(total_cars);
+  for (size_t i = 1; i < total_cars; ++i) {
+    ai_ptrs.push_back(vehicles[i].get());
+    opp_const_ptrs.push_back(vehicles[i].get());
+  }
+  if (fh2_h2h.active() && fh2_h2h.rival_vehicle()) {
+    ai_ptrs.push_back(fh2_h2h.rival_vehicle());
+    opp_const_ptrs.push_back(fh2_h2h.rival_vehicle());
+  }
+  std::vector<RoadCollisionEvent> road_collisions;
+  fh2_road_ai.resolve_player_and_ai_collisions(*vehicles[0], ai_ptrs, vfx_time, road_collisions);
+  for (const auto& rc : road_collisions) {
+    if (rc.involves_player && rc.relative_speed_mps > 3.0) {
+      const drive::Vec3 pv = vehicles[0]->velocity();
+      particle_sys.spawn_collision_impact(
+          {float(rc.contact_point.x), float(rc.contact_point.y), float(rc.contact_point.z)},
+          {float(rc.contact_normal.x), 0.35f, float(rc.contact_normal.z)}, {float(pv.x), float(pv.y), float(pv.z)},
+          float(std::max(4.0, rc.relative_speed_mps)), true);
+    }
+  }
+
+  const bool has_extra_life = fh2_perks_has_extra_life(fh2_session);
+  if (smash_world_loaded && !smash_events.empty()) {
+    for (const auto& sev : smash_events) {
+      const std::string stem_lo = shift::core::lower_ascii(sev.prop_stem);
+      const bool is_land = stem_lo.find("bush") != std::string::npos || stem_lo.find("tree") != std::string::npos ||
+                           stem_lo.find("hedge") != std::string::npos || stem_lo.find("vine") != std::string::npos ||
+                           stem_lo.find("plant") != std::string::npos;
+      fh2_skill_chain.on_smashable_broken(100, is_land);
+    }
+  }
+  for (const auto& ce : car_contacts) {
+    if (ce.vehicle_a != 0u && ce.vehicle_b != 0u) continue;
+    const size_t opp_slot = (ce.vehicle_a == 0u ? ce.vehicle_b : ce.vehicle_a);
+    if (opp_slot >= 1u) fh2_skill_chain.on_opponent_paint_brush(opp_slot - 1u, ce.relative_speed_ms);
+    (void)fh2_skill_chain.on_hard_collision(ce.relative_speed_ms, has_extra_life);
+  }
+
+  SkillChainStepContext sc_ctx{};
+  sc_ctx.player = vehicles[0].get();
+  sc_ctx.road_ai = &fh2_road_ai;
+  sc_ctx.opponents = opp_const_ptrs;
+  sc_ctx.collisions = road_collisions;
+  sc_ctx.sim_time_s = vfx_time;
+  sc_ctx.perk_max_mult_bonus = fh2_session ? fh2_session->progression().perks().skill_chain_multiplier_bonus() : 0.0;
+  sc_ctx.skill_song_active = skill_song_active;
+  sc_ctx.has_extra_life_perk = has_extra_life;
+  sc_ctx.auto_bank_on_idle = true;
+  return fh2_skill_chain.step(drive::Vehicle::kStep, sc_ctx);
+}
+
+void build_fh2_gps_ribbon_mesh(const std::vector<Fh2GpsPathSample>& samples, const world::ICollisionWorld& col,
+                               double near_m, double far_m, float time_sec, std::vector<world::SkidVertex>& out_tris) {
+  if (samples.size() < 2u || far_m <= near_m + 1.0) return;
+
+  constexpr float kHalfWidthM = 1.10f;
+  constexpr double kLiftY = 0.14;
+  constexpr float kBaseR = 0.14f;
+  constexpr float kBaseG = 0.78f;
+  constexpr float kBaseB = 1.00f;
+  constexpr float kBaseA = 0.72f;
+
+  auto smoothstep01 = [](float t) -> float {
+    const float c = std::clamp(t, 0.0f, 1.0f);
+    return c * c * (3.0f - 2.0f * c);
+  };
+  auto to_u8 = [](float v) -> uint8_t { return static_cast<uint8_t>(std::clamp(v * 255.0f, 0.0f, 255.0f)); };
+
+  const double eff_far = std::min(far_m, samples.back().s_m);
+  if (eff_far <= near_m + 1.0) return;
+
+  std::vector<std::array<world::SkidVertex, 2>> strip;
+  strip.reserve(samples.size());
+
+  for (const auto& pt : samples) {
+    if (pt.s_m < near_m - 0.5 || pt.s_m > eff_far + 0.5) continue;
+    const double tlen = std::hypot(pt.tx, pt.tz);
+    const double tx = (tlen > 1e-5) ? (pt.tx / tlen) : 0.0;
+    const double tz = (tlen > 1e-5) ? (pt.tz / tlen) : 1.0;
+    const auto rgt = traffic::right_of(tx, tz);
+    const double rx = rgt[0] * double(kHalfWidthM);
+    const double rz = rgt[1] * double(kHalfWidthM);
+
+    double cy = pt.y;
+    (void)col.sample_height(pt.x, pt.z, cy);
+    if (!std::isfinite(cy)) cy = pt.y;
+
+    const double lx = pt.x - rx;
+    const double lz = pt.z - rz;
+    double ly = cy;
+    if (!col.sample_height(lx, lz, ly) || !std::isfinite(ly)) ly = cy;
+    ly = std::clamp(ly, cy - 0.35, cy + 0.35);
+
+    const double rx_pos = pt.x + rx;
+    const double rz_pos = pt.z + rz;
+    double ry = cy;
+    if (!col.sample_height(rx_pos, rz_pos, ry) || !std::isfinite(ry)) ry = cy;
+    ry = std::clamp(ry, cy - 0.35, cy + 0.35);
+
+    const float fade_near = smoothstep01(float((pt.s_m - near_m) / 10.0));
+    const float fade_far = smoothstep01(float((eff_far - pt.s_m) / 24.0));
+    const float pulse = 0.90f + 0.10f * std::sin(float(pt.s_m) * 0.42f - time_sec * 5.2f);
+    const std::array<uint8_t, 4> col_u8{to_u8(kBaseR * pulse), to_u8(kBaseG * pulse), to_u8(kBaseB * pulse),
+                                        to_u8(kBaseA * fade_near * fade_far)};
+    const float v_coord = float(pt.s_m / 6.0);
+
+    world::SkidVertex vl{};
+    vl.pos = {float(lx), float(ly + kLiftY), float(lz)};
+    vl.normal = {0.0f, 1.0f, 0.0f};
+    vl.uv = {0.0f, v_coord};
+    vl.rgba = col_u8;
+
+    world::SkidVertex vr{};
+    vr.pos = {float(rx_pos), float(ry + kLiftY), float(rz_pos)};
+    vr.normal = {0.0f, 1.0f, 0.0f};
+    vr.uv = {1.0f, v_coord};
+    vr.rgba = col_u8;
+    strip.push_back({vl, vr});
+  }
+
+  if (strip.size() < 2u) return;
+  out_tris.reserve(out_tris.size() + (strip.size() - 1u) * 6u);
+  for (size_t i = 0; i + 1u < strip.size(); ++i) {
+    out_tris.push_back(strip[i][0]);
+    out_tris.push_back(strip[i][1]);
+    out_tris.push_back(strip[i + 1u][0]);
+    out_tris.push_back(strip[i][1]);
+    out_tris.push_back(strip[i + 1u][1]);
+    out_tris.push_back(strip[i + 1u][0]);
+  }
+}
+
+void append_fh2_checkpoint_smoke_flares(const std::vector<CheckpointArchGpuPose>& checkpoints,
+                                        const world::ICollisionWorld& col, const std::array<float, 3>& player_pos,
+                                        float time_sec, std::vector<world::ParticleSprite>& alpha_sprites,
+                                        std::vector<world::ParticleSprite>& add_sprites) {
+  if (checkpoints.empty()) return;
+  constexpr float kMaxFlareRangeM = 420.0f;
+  constexpr int kSmokePuffsPerPylon = 10;
+  constexpr float kTwoPi = 6.28318530718f;
+
+  alpha_sprites.reserve(alpha_sprites.size() + checkpoints.size() * 2u * size_t(kSmokePuffsPerPylon));
+  add_sprites.reserve(add_sprites.size() + checkpoints.size() * 4u);
+
+  for (size_t ci = 0; ci < checkpoints.size(); ++ci) {
+    const auto& cp = checkpoints[ci];
+    const float dist = std::hypot(cp.center[0] - player_pos[0], cp.center[2] - player_pos[2]);
+    if (dist > kMaxFlareRangeM) continue;
+    const float dist_fade = std::clamp((kMaxFlareRangeM - dist) / 85.0f, 0.0f, 1.0f);
+
+    const float fx = std::sin(cp.heading_rad);
+    const float fz = std::cos(cp.heading_rad);
+    const float rx = fz;
+    const float rz = -fx;
+    const float half_w = std::max(4.0f, cp.width_m * 0.5f);
+    const std::array<float, 3> flare_rgb =
+        (cp.is_finish && cp.accent_rgb[2] < 0.45f) ? std::array<float, 3>{1.0f, 0.66f, 0.14f} : cp.accent_rgb;
+
+    for (int side_idx = 0; side_idx < 2; ++side_idx) {
+      const float side = (side_idx == 0) ? -1.0f : 1.0f;
+      const float bx = cp.center[0] + rx * (side * half_w);
+      const float bz = cp.center[2] + rz * (side * half_w);
+      double by_d = double(cp.center[1]);
+      if (col.sample_height(double(bx), double(bz), by_d) && std::isfinite(by_d)) {
+        by_d = std::clamp(by_d, double(cp.center[1]) - 2.5, double(cp.center[1]) + 2.5);
+      } else {
+        by_d = double(cp.center[1]);
+      }
+      const float by = float(by_d);
+
+      for (int k = 0; k < kSmokePuffsPerPylon; ++k) {
+        float phase = std::fmod(
+            time_sec * 0.34f + float(k) / float(kSmokePuffsPerPylon) + float(ci) * 0.19f + float(side_idx) * 0.37f,
+            1.0f);
+        if (phase < 0.0f) phase += 1.0f;
+
+        const float rise_h = 0.45f + phase * 12.8f;
+        const float drift_x =
+            phase * phase * 2.35f + std::sin(phase * kTwoPi + time_sec * 1.35f + float(k) * 0.9f) * 0.34f * phase;
+        const float drift_z =
+            phase * phase * 1.15f + std::cos(phase * 5.2f + time_sec * 1.10f + float(k) * 1.1f) * 0.28f * phase;
+        const float sz = 0.65f + phase * 2.45f;
+        const float alpha =
+            0.56f * std::clamp(phase / 0.11f, 0.0f, 1.0f) * std::clamp((1.0f - phase) / 0.52f, 0.0f, 1.0f) * dist_fade;
+        const float mix = phase * 0.42f;
+
+        world::ParticleSprite sp{};
+        sp.pos = {bx + drift_x, by + rise_h, bz + drift_z};
+        sp.vel = {0.8f, 3.6f, 0.4f};
+        sp.size_x = sz;
+        sp.size_y = sz * 1.08f;
+        sp.spin_rad = (side * 0.7f) * (time_sec * 0.65f + float(k) * 0.83f);
+        sp.soft_depth_m = 0.95f;
+        sp.rgba = {std::clamp(flare_rgb[0] * (1.0f - mix) + 0.98f * mix, 0.0f, 1.0f),
+                   std::clamp(flare_rgb[1] * (1.0f - mix) + 0.90f * mix, 0.0f, 1.0f),
+                   std::clamp(flare_rgb[2] * (1.0f - mix) + 0.80f * mix, 0.0f, 1.0f), alpha};
+        sp.dynamic_lighting = true;
+        sp.render_in_mirror = true;
+        alpha_sprites.push_back(sp);
+      }
+
+      const float flicker = 0.88f + 0.12f * std::sin(time_sec * 17.0f + float(ci * 3 + side_idx) * 2.1f);
+      for (int g = 0; g < 2; ++g) {
+        world::ParticleSprite gl{};
+        gl.pos = {bx, by + ((g == 0) ? 0.36f : 1.05f), bz};
+        gl.vel = {0.0f, 2.2f, 0.0f};
+        gl.size_x = (g == 0) ? 1.15f : 1.55f;
+        gl.size_y = gl.size_x * 1.15f;
+        gl.spin_rad = time_sec * (g == 0 ? 1.2f : -0.9f);
+        gl.soft_depth_m = 0.40f;
+        gl.rgba = {
+            std::clamp(flare_rgb[0] * 0.65f + 0.35f, 0.0f, 1.0f), std::clamp(flare_rgb[1] * 0.65f + 0.32f, 0.0f, 1.0f),
+            std::clamp(flare_rgb[2] * 0.55f + 0.25f, 0.0f, 1.0f), ((g == 0) ? 0.88f : 0.46f) * flicker * dist_fade};
+        gl.additive = true;
+        gl.render_in_mirror = true;
+        add_sprites.push_back(gl);
+      }
+    }
+  }
+}
+
+void compute_fh2_traffic_doppler(const Fh2RoadAiSystem& road_ai, const drive::Vec3& player_pos,
+                                 const drive::Vec3& player_vel, float& out_passby_01, float& out_doppler_shift) {
+  out_passby_01 = 0.0f;
+  out_doppler_shift = 0.0f;
+  constexpr double kMaxDistM = 28.0;
+  double best_dist = kMaxDistM;
+
+  auto evaluate_agent = [&](const drive::Vec3& pos, double heading, double speed) {
+    const double dx = pos.x - player_pos.x;
+    const double dy = pos.y - player_pos.y;
+    const double dz = pos.z - player_pos.z;
+    const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dist >= best_dist || dist < 0.25) return;
+
+    const double rvx = std::sin(heading) * speed - player_vel.x;
+    const double rvy = -player_vel.y;
+    const double rvz = std::cos(heading) * speed - player_vel.z;
+    const double rel_speed = std::sqrt(rvx * rvx + rvy * rvy + rvz * rvz);
+    if (rel_speed < 2.0) return;
+
+    best_dist = dist;
+    const double prox = std::clamp(1.0 - dist / kMaxDistM, 0.0, 1.0);
+    const double spd_w = std::clamp(rel_speed / 36.0, 0.0, 1.0);
+    out_passby_01 = static_cast<float>(std::clamp(prox * std::sqrt(prox) * (0.25 + 0.75 * spd_w), 0.0, 1.0));
+    const double v_closing = -(dx * rvx + dy * rvy + dz * rvz) / std::max(dist, 0.5);
+    out_doppler_shift = static_cast<float>(std::clamp(v_closing / 55.0, -1.0, 1.0));
+  };
+
+  for (const auto& t : road_ai.traffic()) {
+    if (t.active) evaluate_agent(t.position, t.heading, t.speed);
+  }
+  for (const auto& dr : road_ai.drivatars()) {
+    if (dr.active) evaluate_agent(dr.position, dr.heading, dr.speed);
+  }
+}
+
+}  // namespace carview

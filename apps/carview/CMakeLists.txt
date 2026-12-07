@@ -389,6 +389,12 @@ set(carview_sources
   ftue_script_parser.cpp
   ftue_script_runner.cpp
   ui4_tree_export.cpp
+  render/procedural_vfx.cpp
+  runtime/session_post.cpp
+  runtime/session_hud.cpp
+  titles/fh2/fh2_world_fx.cpp
+  titles/fh2/fh2_gps_checkpoints.cpp
+  titles/fh2/fh2_hud_overlays.cpp
   runtime/parity_headless.cpp
   titles/fh2/fh2_parity_hooks.cpp
   multi_game_boot.cpp)

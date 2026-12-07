@@ -269,11 +269,11 @@
       "max_func_loc": 140
     },
     "apps/carview/multi_game_boot.cpp": {
-      "max_loc": 10415,
+      "max_loc": 7770,
       "max_func_loc": 7622,
       "max_capture_lambda_loc": 793,
       "max_nesting": 9,
-      "duplicate_helpers": 3
+      "duplicate_helpers": 1
     },
     "apps/carview/options_screen.cpp": {
       "max_loc": 782,
