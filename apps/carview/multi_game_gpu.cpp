@@ -41,10 +41,10 @@
 #include "multi_game_asset_audit.h"
 #include "multi_game_car_filter.h"
 #include "multi_game_parity_headless.h"
-#include "multi_game_render_depth.h"
-#include "multi_game_world_lights.h"
+#include "render/render_depth.h"
+#include "render/texture_swizzle.h"
+#include "render/world_lights.h"
 #include "world/world_anim.h"
-#include "world_texture_uploader.h"
 
 namespace carview {
 namespace {

@@ -316,7 +316,7 @@
       "duplicate_helpers": 2
     },
     "apps/carview/multi_game_gpu.h": {
-      "max_loc": 766,
+      "max_loc": 669,
       "max_includes": 25
     },
     "apps/carview/multi_game_replay_rewind.cpp": {
@@ -335,10 +335,6 @@
     },
     "apps/carview/multi_game_shell.h": {
       "max_loc": 554
-    },
-    "apps/carview/multi_game_showroom.cpp": {
-      "max_func_loc": 149,
-      "duplicate_helpers": 2
     },
     "apps/carview/options_screen.cpp": {
       "max_loc": 782,

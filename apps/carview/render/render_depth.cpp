@@ -1,4 +1,4 @@
-#include "multi_game_render_depth.h"
+#include "render/render_depth.h"
 
 #include <algorithm>
 #include <atomic>
@@ -67,7 +67,6 @@ void build_multi_game_camera_vp(const std::array<float, 3>& eye, const std::arra
   const Vec3f fwd = norm(sub(t, e));
   Vec3f ref_up = norm({up_vec[0], up_vec[1], up_vec[2]});
   if (std::fabs(dot(ref_up, fwd)) > 0.995f) ref_up = {0.0f, 0.0f, 1.0f};
-  // Forza game-frame is left-handed (+X right, +Y up, +Z forward).
   const Vec3f right = norm(cross(ref_up, fwd));
   const Vec3f up = cross(fwd, right);
 
@@ -84,9 +83,6 @@ void build_multi_game_camera_vp(const std::array<float, 3>& eye, const std::arra
   view[6] = -fwd.y;
   view[10] = -fwd.z;
   view[14] = dot(fwd, e);
-  view[3] = 0.0f;
-  view[7] = 0.0f;
-  view[11] = 0.0f;
   view[15] = 1.0f;
 
   const float safe_near = std::max(0.02f, near_z);
@@ -97,7 +93,6 @@ void build_multi_game_camera_vp(const std::array<float, 3>& eye, const std::arra
   proj[5] = -f;  // Vulkan Y-down NDC
   proj[11] = -1.0f;
   if (reverse_z) {
-    // Reverse-Z [1..0]: maps z = near -> 1.0, z = far -> 0.0 for ~100x better depth precision.
     proj[10] = safe_near / (safe_far - safe_near);
     proj[14] = (safe_far * safe_near) / (safe_far - safe_near);
   } else {
@@ -136,15 +131,6 @@ void sync_multi_game_motion_objects(Renderer& renderer, std::span<const GpuCarPo
     dst.bmax[2] = he[2];
   }
   renderer.set_motion_scene(ms);
-}
-
-void mat4_mul_col(const float a[16], const float b[16], float out[16]) {
-  for (int c = 0; c < 4; ++c) {
-    for (int r = 0; r < 4; ++r) {
-      out[c * 4 + r] = a[0 * 4 + r] * b[c * 4 + 0] + a[1 * 4 + r] * b[c * 4 + 1] + a[2 * 4 + r] * b[c * 4 + 2] +
-                       a[3 * 4 + r] * b[c * 4 + 3];
-    }
-  }
 }
 
 }  // namespace carview

@@ -877,8 +877,7 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/multi_game_preset_config.cpp
     ../apps/carview/multi_game_asset_audit.cpp
     ../apps/carview/multi_game_car_filter.cpp
-    ../apps/carview/multi_game_render_depth.cpp
-    ../apps/carview/world_texture_uploader.cpp
+    ../apps/carview/render/render_depth.cpp
     ../apps/carview/radio_stream_decoder.cpp
     ../apps/carview/ui4_tree_export.cpp)
   target_include_directories(parity_v2_tooling_tests PRIVATE ../apps/carview)

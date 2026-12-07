@@ -11,10 +11,10 @@
 #include "multi_game_asset_audit.h"
 #include "multi_game_car_filter.h"
 #include "multi_game_preset_config.h"
-#include "multi_game_render_depth.h"
 #include "radio_stream_decoder.h"
+#include "render/render_depth.h"
+#include "render/texture_swizzle.h"
 #include "ui4_tree_export.h"
-#include "world_texture_uploader.h"
 
 namespace {
 

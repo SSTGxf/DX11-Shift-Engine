@@ -1,4 +1,4 @@
-#include "world_texture_uploader.h"
+#include "render/texture_swizzle.h"
 
 namespace carview {
 namespace {

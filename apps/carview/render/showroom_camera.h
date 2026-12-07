@@ -1,9 +1,4 @@
-// VFS-backed Multi-Game Showroom Camera helper (ARCH-26, FH2-07, FM3-09).
-// Loads animated camera sequences from `media/camera.zip` (HomeSpaceCams.xml,
-// WorkshopCams.xml, carrevealcams.xml, ColorSelectCams.xml, homespacecams_small.xml)
-// and camera presets from `media/uicartargetcamerapresets.xml`, driving an internal
-// `carview::HubCamera` with smooth interactive orbit/zoom and graceful 3/4 hero
-// turntable fallback when assets are absent.
+// VFS-backed shared Showroom Camera (sequences from media/camera.zip + presets + turntable).
 #pragma once
 
 #include <array>
@@ -25,18 +20,14 @@ struct ShowroomCameraView {
   float fovy_deg = 38.0f;
 };
 
-class MultiGameShowroomCamera {
+class ShowroomCamera {
  public:
-  MultiGameShowroomCamera();
-  MultiGameShowroomCamera(const MultiGameShowroomCamera&) = delete;
-  MultiGameShowroomCamera& operator=(const MultiGameShowroomCamera&) = delete;
-  MultiGameShowroomCamera(MultiGameShowroomCamera&&) noexcept = default;
-  MultiGameShowroomCamera& operator=(MultiGameShowroomCamera&&) noexcept = default;
+  ShowroomCamera();
+  ShowroomCamera(const ShowroomCamera&) = delete;
+  ShowroomCamera& operator=(const ShowroomCamera&) = delete;
+  ShowroomCamera(ShowroomCamera&&) noexcept = default;
+  ShowroomCamera& operator=(ShowroomCamera&&) noexcept = default;
 
-  // Loads showroom camera sequences (`media/camera.zip`) and presets
-  // (`media/uicartargetcamerapresets.xml`) from `vfs`. Returns true when at least
-  // one sequence or preset was loaded; otherwise falls back gracefully to a 3/4
-  // hero turntable orbit centered on (0, floor_y, 0).
   bool load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id,
                      std::string_view seq_xml_override = {}, std::string_view preset_override = {});
 
@@ -53,12 +44,7 @@ class MultiGameShowroomCamera {
   size_t preset_count() const;
 
  private:
-  enum class Mode {
-    kTurntable,
-    kSequence,
-    kPreset,
-    kOrbit,
-  };
+  enum class Mode { kTurntable, kSequence, kPreset, kOrbit };
 
   struct NamedSequence {
     std::string member_name;
@@ -83,5 +69,7 @@ class MultiGameShowroomCamera {
   std::vector<CarCameraPreset> presets_;
   HubCamera cam_;
 };
+
+using MultiGameShowroomCamera = ShowroomCamera;
 
 }  // namespace carview
