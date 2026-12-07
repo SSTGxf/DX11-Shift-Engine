@@ -77,10 +77,12 @@ bool parse_ftue_script(std::string_view text, FtueScript& out, std::string& erro
       out.clock_hz = static_cast<uint32_t>(std::clamp(std::stoi(toks[1]), 10, 240));
       continue;
     }
-    if (cmd == "jump_stage" && toks.size() >= 2u) {
-      step.kind = FtueStepKind::kJumpStage;
-      step.arg1 = toks[1];
-    } else if (cmd == "wait_stage" && toks.size() >= 2u) {
+    if (cmd == "jump_stage" || cmd == "trigger_event") {
+      error = "line " + std::to_string(line_no) + ": forbidden self-faking directive '" + toks[0] +
+              "' is disallowed; drive or press real inputs instead";
+      return false;
+    }
+    if (cmd == "wait_stage" && toks.size() >= 2u) {
       step.kind = FtueStepKind::kWaitStage;
       step.arg1 = toks[1];
       step.timeout_s = parse_kv_double(toks, "timeout", 30.0);
@@ -119,9 +121,6 @@ bool parse_ftue_script(std::string_view text, FtueScript& out, std::string& erro
       step.arg1 = toks[1];
       step.arg2 = toks[2];
       step.arg3 = toks[3];
-    } else if (cmd == "trigger_event" && toks.size() >= 2u) {
-      step.kind = FtueStepKind::kTriggerEvent;
-      step.arg1 = toks[1];
     } else if (cmd == "stop") {
       step.kind = FtueStepKind::kStop;
     } else {

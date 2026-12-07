@@ -316,22 +316,6 @@ struct FtueSessionExec {
   void exec_step(const FtueScriptStep& step) {
     ++steps_executed;
     switch (step.kind) {
-      case FtueStepKind::kJumpStage: {
-        shift::games::fh2::Fh2FlowStage target{};
-        if (!shift::games::fh2::parse_fh2_flow_stage(step.arg1, target)) {
-          all_ok = false;
-          errors.push_back("jump_stage unknown stage: " + step.arg1);
-          return;
-        }
-        if (auto* fh = active_fh2_boot_flow_host()) {
-          const auto act = fh->controller().jump_to_stage(target);
-          stage_dist_m = 0.0;
-          if (cb.set_ui_screen) {
-            cb.set_ui_screen(static_cast<MultiGameUiScreen>(static_cast<uint8_t>(act.target_screen)));
-          }
-        }
-        return;
-      }
       case FtueStepKind::kWaitStage:
         exec_wait_condition(step, true);
         return;
@@ -378,22 +362,6 @@ struct FtueSessionExec {
           all_ok = false;
           errors.push_back("ASSERT FAILED line " + std::to_string(step.line_number) + ": " + adet);
         }
-        return;
-      }
-      case FtueStepKind::kTriggerEvent: {
-        const std::string ev = shift::core::lower_ascii(step.arg1);
-        auto* fh = active_fh2_boot_flow_host();
-        if (!fh) return;
-        if (ev == "bonus_board")
-          fh->controller().record_bonus_board_smash(1000);
-        else if (ev == "speed_trap")
-          fh->controller().record_speed_trap_clear(190.0);
-        else if (ev == "perk")
-          fh->controller().record_perk_unlock();
-        else if (ev == "save")
-          fh->controller().record_save_persisted();
-        else if (ev == "finish_race")
-          step_tick({}, {}, true, false);
         return;
       }
       case FtueStepKind::kStop:

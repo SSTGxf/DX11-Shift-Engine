@@ -34,23 +34,28 @@ capture arrival_frame
 assert_state stage == HuracanArrivalDrive
 assert_state distance_m >= 280
 assert_state credits >= 25000
-trigger_event bonus_board
 stop
 )";
   carview::FtueScript script{};
   std::string err;
   EXPECT(carview::parse_ftue_script(text, script, err));
   EXPECT(script.clock_hz == 60u);
-  EXPECT(script.steps.size() == 13u);
+  EXPECT(script.steps.size() == 12u);
   EXPECT(script.steps[0].kind == carview::FtueStepKind::kWaitStage);
   EXPECT(script.steps[3].kind == carview::FtueStepKind::kDriveRoute);
   EXPECT(std::fabs(script.steps[3].distance_m - 350.0) < 1e-3);
   EXPECT(std::fabs(script.steps[3].speed_kmh - 105.0) < 1e-3);
   EXPECT(script.steps[5].kind == carview::FtueStepKind::kBurst && script.steps[5].frames == 30u);
 
-  // Invalid directive must fail cleanly.
+  // Invalid directive and removed self-faking shortcuts must fail cleanly.
   carview::FtueScript bad{};
   EXPECT(!carview::parse_ftue_script("bogus_cmd 123\n", bad, err));
+  EXPECT(!err.empty());
+  err.clear();
+  EXPECT(!carview::parse_ftue_script("jump_stage HuracanArrivalDrive\n", bad, err));
+  EXPECT(!err.empty());
+  err.clear();
+  EXPECT(!carview::parse_ftue_script("trigger_event bonus_board\n", bad, err));
   EXPECT(!err.empty());
 
   // Assertion evaluator (numeric + string + negative cases).

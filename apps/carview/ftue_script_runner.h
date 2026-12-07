@@ -17,8 +17,7 @@
 namespace carview {
 
 enum class FtueStepKind : uint8_t {
-  kJumpStage = 0,
-  kWaitStage,
+  kWaitStage = 0,
   kWaitScreen,
   kWaitSeconds,
   kPress,
@@ -28,7 +27,6 @@ enum class FtueStepKind : uint8_t {
   kAudioTap,
   kCapture,
   kAssertState,
-  kTriggerEvent,
   kStop,
 };
 

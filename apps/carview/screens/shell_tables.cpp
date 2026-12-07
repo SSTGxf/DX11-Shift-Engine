@@ -281,18 +281,6 @@ std::pair<const MenuItemSpec*, size_t> fh2_pause_tab_items(int tab) {
   }
 }
 
-const std::vector<Fh2StarterOption>& default_fh2_starter_options() {
-  static const std::vector<Fh2StarterOption> kDefaults = {
-      {"BMW_Z4sDrive35is_11", "2011 BMW Z4 sDrive35is", "BMW", 2011, 610, "B",
-       "BALANCED TWIN-TURBO ROADSTER BUILT FOR RIVIERA COASTAL ROADS"},
-      {"CHE_CamaroSS_10", "2010 Chevrolet Camaro SS Coupe", "Chevrolet", 2010, 622, "B",
-       "V8 MUSCLE COUPE WITH STRONG STRAIGHT-LINE PUNCH ACROSS SOUTHERN EUROPE"},
-      {"TOY_SupraRZ_98", "1998 Toyota Supra RZ", "Toyota", 1998, 598, "C",
-       "ICONIC TWIN-TURBO GRAND TOURER READY FOR HORIZON FESTIVAL UPGRADES"},
-  };
-  return kDefaults;
-}
-
 std::vector<ShellEventEntry> default_events_for_game(bool fh2, bool fm4) {
   if (fh2) {
     return {

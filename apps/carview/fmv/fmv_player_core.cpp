@@ -408,23 +408,14 @@ bool FmvPlayer::open_bytes(std::vector<uint8_t> bytes, std::string title, std::s
 bool FmvPlayer::open_or_fallback(const std::filesystem::path& game_root, FmvMovieId id, std::string_view language,
                                  int target_w, int target_h, double fallback_duration_s,
                                  const std::filesystem::path& state_root) {
+  (void)fallback_duration_s;
   movie_id_ = id;
   const auto path = resolve_movie(game_root, id, state_root);
   if (!path.empty() && open(path, language, target_w, target_h, nullptr)) {
     movie_id_ = id;
     return true;
   }
-#ifdef __ANDROID__
-  (void)target_w;
-  (void)target_h;
-  (void)fallback_duration_s;
   return false;
-#else
-  open_synthetic(std::max(320, target_w), std::max(180, target_h), 30.0, std::max(1.5, fallback_duration_s),
-                 fmv_detail::fh1_movie_label(id));
-  movie_id_ = id;
-  return true;
-#endif
 }
 
 void FmvPlayer::open_synthetic(int w, int h, double fps, double duration_s, std::string title) {

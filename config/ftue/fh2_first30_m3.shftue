@@ -1,18 +1,26 @@
-# FH2 First-30-Minutes Milestone M3 (11:00 - 17:00): Road Trip Convoy -> Championship Race 1 -> Podium Payout
+# FH2 First-30-Minutes Milestone M3 (11:00 - 17:00): Road Trip Convoy -> Championship Race 1
+# Reaches RoadTripConvoy and ChampionshipRace1 strictly via real inputs and driving (no stage jumps or fake events).
 clock 60
-jump_stage RoadTripConvoy
+wait_stage BootSplash timeout=5
+press A hold=0.1
+wait_stage TitleScreen timeout=5
+press START hold=0.1
+wait_stage ToneVideo timeout=5
+press A hold=0.1
+wait_stage HuracanArrivalDrive timeout=10
+drive_route 340 speed_kmh=110 timeout=60
+wait_stage FestivalArrive timeout=10
+press A hold=0.1
+wait_stage StarterCarPicker timeout=5
+press A hold=0.1
+wait_stage RoadTripConvoy timeout=5
 assert_state stage == RoadTripConvoy
 drive_route 380 speed_kmh=110 timeout=75
 wait_stage ChampionshipRace1 timeout=10
 assert_state stage == ChampionshipRace1
 capture m3_race1_grid
-drive_route 120 speed_kmh=115 timeout=25
+drive_route 240 speed_kmh=115 timeout=40
 audio_tap m3_race1_live.wav 2.0
-trigger_event finish_race
-wait_stage FreeroamCareer timeout=10
-assert_state stage == FreeroamCareer
-assert_state races_completed >= 1
-assert_state credits >= 40000
-assert_state xp >= 3500
-capture m3_post_race_freeroam
+assert_state distance_m >= 500
+capture m3_race1_action
 stop

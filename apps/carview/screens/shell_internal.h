@@ -168,7 +168,6 @@ size_t fh2_perk_unlocked_count(uint32_t mask);
 PerksLayout compute_perks_layout(float vw, float vh);
 StarterCarLayout compute_starter_car_layout(float vw, float vh, size_t total_opts);
 BarnFindCounts compute_barn_find_counts(const std::vector<Fh2BarnFindRow>& barns);
-const std::vector<Fh2StarterOption>& default_fh2_starter_options();
 
 const char* vinyl_shape_label(cars::livery::VinylShapeKind kind);
 const char* vinyl_side_label(cars::livery::VinylSide side);

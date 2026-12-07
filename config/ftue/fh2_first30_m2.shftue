@@ -1,6 +1,17 @@
 # FH2 First-30-Minutes Milestone M2 (07:30 - 11:00): Starter Car Picker -> Select TOY_SupraRZ_98 -> Road Trip Convoy
+# Drives through arrival into StarterCarPicker using real inputs (no stage jumps).
 clock 60
-jump_stage StarterCarPicker
+wait_stage BootSplash timeout=5
+press A hold=0.1
+wait_stage TitleScreen timeout=5
+press START hold=0.1
+wait_stage ToneVideo timeout=5
+press A hold=0.1
+wait_stage HuracanArrivalDrive timeout=10
+drive_route 340 speed_kmh=110 timeout=60
+wait_stage FestivalArrive timeout=10
+press A hold=0.1
+wait_stage StarterCarPicker timeout=5
 assert_state stage == StarterCarPicker
 capture m2_picker_initial
 press LEFT hold=0.1

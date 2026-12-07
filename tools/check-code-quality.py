@@ -85,6 +85,30 @@ SHARED_ENGINE_SUBDIRS = (
     "apps/carview/runtime/",
 )
 
+SHARED_ENGINE_BRAND_FREE_PREFIXES = SHARED_ENGINE_SUBDIRS + (
+    "libs/core/",
+    "libs/vfs/",
+    "libs/rhi/",
+    "libs/audio/",
+    "libs/catalog/",
+    "libs/cars/",
+    "libs/drive/",
+    "libs/ui/",
+    "libs/world/",
+)
+
+FORBIDDEN_BRAND_TABLE_RE = re.compile(r"\b(?:kMarqueRules|kBrandRules|kCarBrandTable)\b")
+BRAND_LITERAL_RE = re.compile(
+    r'"[^"]*\b(?:Ferrari|Lamborghini|Porsche|Koenigsegg|Bugatti|Pagani|Maserati|McLaren|'
+    r'Aston Martin|Chevrolet|Subaru|Nissan|Toyota|Mitsubishi|Mercedes|Dodge|Honda)\b[^"]*"'
+)
+
+FORBIDDEN_SYNTHETIC_FMV_RE = re.compile(r"\brender_cinema_presentation_frame\b")
+FORBIDDEN_OPEN_SYNTHETIC_CALL_RE = re.compile(r"\bopen_synthetic\s*\(")
+OPEN_SYNTHETIC_DECL_RE = re.compile(r"\bvoid\s+(?:[A-Za-z_][A-Za-z0-9_:]*::)?open_synthetic\s*\(")
+FORBIDDEN_FTUE_CPP_SHORTCUT_RE = re.compile(r"\bFtueStepKind::k(?:JumpStage|TriggerEvent)\b")
+FORBIDDEN_FTUE_SCRIPT_VERB_RE = re.compile(r"^\s*(jump_stage|trigger_event)\b", re.IGNORECASE)
+
 FORBIDDEN_SHARED_ENGINE_INCLUDE_RE = re.compile(
     r"^(?:fh1data/|cars/sources\.h$|sqlite3\.h$)", re.IGNORECASE
 )
@@ -185,6 +209,8 @@ class FileMetrics:
     duplicate_helper_lines: list[tuple[int, str]] = field(default_factory=list)
     forbidden_shared_engine_includes: list[tuple[int, str]] = field(default_factory=list)
     forbidden_title_branch_lines: list[tuple[int, str]] = field(default_factory=list)
+    forbidden_brand_table_lines: list[tuple[int, str]] = field(default_factory=list)
+    forbidden_synthetic_fmv_lines: list[tuple[int, str]] = field(default_factory=list)
 
     @property
     def max_func_loc(self) -> int:
@@ -609,6 +635,9 @@ def analyze_source(rel_path: str, raw_bytes: bytes, generated_files: set[str]) -
         and not rel_path.startswith("libs/rhi/")
     )
     is_shared_engine_file = rel_path.startswith(SHARED_ENGINE_SUBDIRS)
+    is_brand_free_engine_file = rel_path.startswith(SHARED_ENGINE_BRAND_FREE_PREFIXES)
+    distinct_brand_literals: set[str] = set()
+    first_brand_literal_line = 0
 
     for line_no, raw_line in enumerate(text_lines, 1):
         if PRAGMA_ONCE_RE.match(raw_line):
@@ -622,6 +651,7 @@ def analyze_source(rel_path: str, raw_bytes: bytes, generated_files: set[str]) -
             if m_def and m_def.group(1) == ifndef_macro:
                 has_define_match = True
 
+        no_line_comment = raw_line.split("//", 1)[0]
         m_inc = INCLUDE_RE.match(raw_line)
         if m_inc:
             inc_path = m_inc.group(2)
@@ -632,11 +662,35 @@ def analyze_source(rel_path: str, raw_bytes: bytes, generated_files: set[str]) -
                 metrics.forbidden_lib_includes.append((line_no, inc_path))
             if is_shared_engine_file and FORBIDDEN_SHARED_ENGINE_INCLUDE_RE.match(inc_path):
                 metrics.forbidden_shared_engine_includes.append((line_no, inc_path))
-        elif is_shared_engine_file:
-            no_line_comment = raw_line.split("//", 1)[0]
-            m_tb = FORBIDDEN_TITLE_BRANCH_RE.search(no_line_comment)
-            if m_tb:
-                metrics.forbidden_title_branch_lines.append((line_no, m_tb.group(0)))
+        else:
+            if is_shared_engine_file:
+                m_tb = FORBIDDEN_TITLE_BRANCH_RE.search(no_line_comment)
+                if m_tb:
+                    metrics.forbidden_title_branch_lines.append((line_no, m_tb.group(0)))
+            if is_brand_free_engine_file:
+                m_bt = FORBIDDEN_BRAND_TABLE_RE.search(no_line_comment)
+                if m_bt:
+                    metrics.forbidden_brand_table_lines.append((line_no, m_bt.group(0)))
+                for m_bl in BRAND_LITERAL_RE.finditer(no_line_comment):
+                    if not first_brand_literal_line:
+                        first_brand_literal_line = line_no
+                    distinct_brand_literals.add(m_bl.group(0).lower())
+            if not is_test:
+                m_sf = FORBIDDEN_SYNTHETIC_FMV_RE.search(no_line_comment)
+                if m_sf:
+                    metrics.forbidden_synthetic_fmv_lines.append((line_no, m_sf.group(0)))
+                if FORBIDDEN_OPEN_SYNTHETIC_CALL_RE.search(no_line_comment) and not OPEN_SYNTHETIC_DECL_RE.search(
+                    no_line_comment
+                ):
+                    metrics.forbidden_synthetic_fmv_lines.append((line_no, "open_synthetic(...)"))
+            m_ft = FORBIDDEN_FTUE_CPP_SHORTCUT_RE.search(no_line_comment)
+            if m_ft:
+                metrics.forbidden_synthetic_fmv_lines.append((line_no, m_ft.group(0)))
+
+    if is_brand_free_engine_file and len(distinct_brand_literals) >= 3:
+        metrics.forbidden_brand_table_lines.append(
+            (first_brand_literal_line, f"{len(distinct_brand_literals)} hardcoded marque literals")
+        )
 
     metrics.has_include_guard = bool(ifndef_macro and has_define_match)
 
@@ -996,6 +1050,13 @@ def check_file_metrics(
             f"{rel}:{ln}: [Q010] Bare `{word}` forbidden; use `TODO(ISSUE-ID): explanation` format."
         )
 
+    # Q014: Hardcoded car/brand lookup tables forbidden in shared engine modules (never baselined).
+    for ln, expr in metrics.forbidden_brand_table_lines:
+        errors.append(
+            f"{rel}:{ln}: [Q014] Hardcoded car/brand table (`{expr}`) forbidden in shared engine code; "
+            f"resolve metadata from IRacingCatalog/VFS."
+        )
+
     # Q015: Shared engine subdirs must stay title-agnostic (never baselined).
     for ln, inc in metrics.forbidden_shared_engine_includes:
         errors.append(
@@ -1004,6 +1065,12 @@ def check_file_metrics(
     for ln, expr in metrics.forbidden_title_branch_lines:
         errors.append(
             f"{rel}:{ln}: [Q015] Shared engine module must not branch on title ID (`{expr}`); use per-title hooks/manifests."
+        )
+
+    # Q016: Synthetic FMV fallbacks & self-faking FTUE shortcuts forbidden (never baselined).
+    for ln, expr in metrics.forbidden_synthetic_fmv_lines:
+        errors.append(
+            f"{rel}:{ln}: [Q016] Synthetic FMV fallback or self-faking FTUE shortcut (`{expr}`) forbidden in runtime code."
         )
 
     ceil_loc = loc_ceiling_for(metrics, ceilings)
@@ -1391,6 +1458,32 @@ def cmd_hook_stdin() -> int:
     return cmd_check_files(candidates, auto_tighten=False, exit_code_on_error=2)
 
 
+def check_ftue_script_content(rel_path: str, text: str) -> list[str]:
+    errs: list[str] = []
+    for line_no, raw_line in enumerate(text.splitlines(), 1):
+        code_part = raw_line.split("#", 1)[0]
+        m = FORBIDDEN_FTUE_SCRIPT_VERB_RE.match(code_part)
+        if m:
+            errs.append(
+                f"{rel_path}:{line_no}: [Q016] Self-faking FTUE directive `{m.group(1)}` forbidden; "
+                f"drive or press real XInput inputs instead."
+            )
+    return errs
+
+
+def check_ftue_scripts(root: Path = ROOT, only_paths: list[str] | None = None) -> list[str]:
+    errs: list[str] = []
+    if only_paths is not None:
+        targets = [root / p for p in only_paths if p.endswith(".shftue") and (root / p).is_file()]
+    else:
+        ftue_dir = root / "config" / "ftue"
+        targets = sorted(ftue_dir.rglob("*.shftue")) if ftue_dir.is_dir() else []
+    for p in targets:
+        rel = p.relative_to(root).as_posix()
+        errs.extend(check_ftue_script_content(rel, p.read_text(encoding="utf-8", errors="replace")))
+    return errs
+
+
 def is_flat_carview_file(rel_path: str) -> bool:
     if not rel_path.startswith("apps/carview/") or not is_scannable(rel_path):
         return False
@@ -1436,8 +1529,9 @@ def cmd_staged(auto_tighten: bool) -> int:
                 return 1
 
     flat_errs = check_new_flat_carview_files(get_added_files(["diff", "--cached", "--name-only", "--diff-filter=A"]))
-    if flat_errs:
-        for e in flat_errs:
+    ftue_errs = check_ftue_scripts(only_paths=staged)
+    if flat_errs or ftue_errs:
+        for e in [*flat_errs, *ftue_errs]:
             print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
@@ -1478,6 +1572,8 @@ def cmd_ci(verify_ref: str | None) -> int:
         errs, warns, _ = check_file_metrics(metrics, baseline, auto_tighten=False, check_slack=True)
         errors.extend(errs)
         warnings.extend(warns)
+
+    errors.extend(check_ftue_scripts())
 
     for e in errors:
         print(f"ERROR: {e}", file=sys.stderr)
@@ -1667,6 +1763,34 @@ def cmd_self_test() -> int:
     q017_errs = check_new_flat_carview_files(["apps/carview/new_monolith.cpp", "apps/carview/runtime/ok.cpp"])
     assert_eq("shared.Q017_count", len(q017_errs), 1)
     assert_true("shared.Q017_code", "Q017" in q017_errs[0], q017_errs[0])
+
+    # 10. Q014 hardcoded car/brand tables & Q016 synthetic FMV / self-faking FTUE verbs.
+    q014_bad = (
+        b'static const char* kMarqueRules[] = {"Ferrari", "Lamborghini", "Porsche"};\n'
+    )
+    m10 = analyze_source("apps/carview/audio/bad_brands.cpp", q014_bad, set())
+    errs10, _, _ = check_file_metrics(m10, {"ceilings": DEFAULT_CEILINGS, "files": {}})
+    joined10 = "\n".join(errs10)
+    assert_true("shared.Q014", "Q014" in joined10, joined10)
+
+    q016_bad = (
+        b'void play_fallback() {\n'
+        b'  render_cinema_presentation_frame();\n'
+        b'  open_synthetic(320, 180, 30.0, 2.0, "Fake");\n'
+        b'  auto k = FtueStepKind::kJumpStage;\n'
+        b'}\n'
+    )
+    m11 = analyze_source("apps/carview/fmv/bad_fmv.cpp", q016_bad, set())
+    errs11, _, _ = check_file_metrics(m11, {"ceilings": DEFAULT_CEILINGS, "files": {}})
+    joined11 = "\n".join(errs11)
+    assert_true("shared.Q016_cpp", joined11.count("[Q016]") == 3, joined11)
+
+    ftue_bad = check_ftue_script_content(
+        "config/ftue/bad.shftue",
+        "# comment jump_stage ignored\njump_stage HuracanArrivalDrive\ntrigger_event bonus_board\npress A hold=0.1\n",
+    )
+    assert_eq("shared.Q016_ftue_count", len(ftue_bad), 2)
+    assert_true("shared.Q016_ftue_code", all("[Q016]" in e for e in ftue_bad), str(ftue_bad))
 
     if failures:
         for f in failures:

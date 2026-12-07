@@ -385,7 +385,7 @@ bool MultiGameShell::has_fh2_career_events() const {
 }
 
 const std::vector<Fh2StarterOption>& MultiGameShell::effective_starter_options() const {
-  return fh2_starter_options_.empty() ? default_fh2_starter_options() : fh2_starter_options_;
+  return fh2_starter_options_;
 }
 
 int MultiGameShell::first_claimable_barn_find_slot() const {
