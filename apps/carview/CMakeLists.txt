@@ -252,6 +252,28 @@ if(WIN32)
   target_link_libraries(carview_fmv PUBLIC shlwapi)
 endif()
 
+add_library(carview_shell STATIC
+  screens/shell_tables.cpp
+  screens/shell_helpers.cpp
+  screens/shell_race_flow.cpp
+  screens/shell_state.cpp
+  screens/shell_upgrades_livery.cpp
+  screens/shell_input_nav.cpp
+  screens/shell_input_workshop.cpp
+  screens/shell_pointer_nav.cpp
+  screens/shell_pointer_workshop.cpp
+  screens/shell_render_chrome.cpp
+  screens/shell_render_main.cpp
+  screens/shell_render_events.cpp
+  screens/shell_render_garage.cpp
+  screens/shell_render_workshop.cpp
+  screens/shell_render_race.cpp
+  screens/shell_render_livery.cpp
+  screens/shell_render_horizon.cpp
+  titles/shared/shell_title_profiles.cpp)
+target_include_directories(carview_shell PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(carview_shell PUBLIC shift_core shift_drive shift_race shift_cars fh1data)
+
 set(carview_sources
   main.cpp
   car_model.cpp
@@ -352,7 +374,6 @@ set(carview_sources
   multi_game_replay_rewind.cpp
   screens/photo_mode_session.cpp
   fm4_autovista.cpp
-  multi_game_shell.cpp
   multi_game_preset_config.cpp
   multi_game_asset_audit.cpp
   multi_game_car_filter.cpp
@@ -408,7 +429,7 @@ else()
       INSTALL_RPATH "@executable_path/../Frameworks")
   endif()
 endif()
-target_link_libraries(carview PRIVATE carview_render carview_hud carview_audio carview_fmv shift_core shift_vfs shift_catalog shift_ui shift_game_fh1 shift_game_fh1_gameplay shift_game_fh2 shift_game_fm3 shift_game_fm4 shift_game_demo_arcade shift_drive shift_world shift_audio shift_traffic shift_freeroam shift_race shift_cutscene shift_profile shift_garage shift_stb shift_sqlite3)
+target_link_libraries(carview PRIVATE carview_render carview_hud carview_audio carview_fmv carview_shell shift_core shift_vfs shift_catalog shift_ui shift_game_fh1 shift_game_fh1_gameplay shift_game_fh2 shift_game_fm3 shift_game_fm4 shift_game_demo_arcade shift_drive shift_world shift_audio shift_traffic shift_freeroam shift_race shift_cutscene shift_profile shift_garage shift_stb shift_sqlite3)
 if(EXISTS "${PROJECT_SOURCE_DIR}/config/gamecontrollerdb.txt" AND NOT (ANDROID AND NOT SHIFT_ANDROID_EXECUTABLE))
   add_custom_command(TARGET carview POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different

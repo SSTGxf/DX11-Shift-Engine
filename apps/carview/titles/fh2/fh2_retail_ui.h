@@ -13,8 +13,8 @@
 
 #include "game_hud.h"
 #include "hud_screen.h"
-#include "multi_game_shell.h"
 #include "race/racing_line_provider.h"
+#include "screens/shell_host.h"
 #include "shift/catalog/string_table_resolver.h"
 #include "shift/ui/anark_runtime.h"
 #include "shift/vfs/vfs.h"

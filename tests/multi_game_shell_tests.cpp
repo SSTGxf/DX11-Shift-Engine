@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "drive/motorsport_sim.h"
-#include "multi_game_shell.h"
+#include "screens/shell_host.h"
 #include "ui.h"
 
 namespace {

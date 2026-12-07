@@ -14,7 +14,7 @@
 #include "drive/vehicle.h"
 #include "multi_game_controls.h"
 #include "multi_game_replay_rewind.h"
-#include "multi_game_shell.h"
+#include "screens/shell_host.h"
 #include "ui.h"
 
 namespace {

@@ -777,10 +777,9 @@ if(SHIFT_BUILD_CARVIEW)
   set_tests_properties(multi_game_ui4_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS corpus)
 
   add_executable(multi_game_shell_tests multi_game_shell_tests.cpp
-    ../apps/carview/multi_game_shell.cpp
     ../apps/carview/ui.cpp)
   target_include_directories(multi_game_shell_tests PRIVATE ../apps/carview)
-  target_link_libraries(multi_game_shell_tests PRIVATE shift_drive shift_race shift_cars fh1data)
+  target_link_libraries(multi_game_shell_tests PRIVATE carview_shell shift_drive shift_race shift_cars fh1data)
   if(MSVC)
     target_compile_options(multi_game_shell_tests PRIVATE /W4)
   else()
@@ -862,10 +861,9 @@ if(SHIFT_BUILD_CARVIEW)
   add_executable(carview_wave_d_assists_rewind_test carview_wave_d_assists_rewind_test.cpp
     ../apps/carview/multi_game_controls.cpp
     ../apps/carview/multi_game_replay_rewind.cpp
-    ../apps/carview/multi_game_shell.cpp
     ../apps/carview/ui.cpp)
   target_include_directories(carview_wave_d_assists_rewind_test PRIVATE ../apps/carview)
-  target_link_libraries(carview_wave_d_assists_rewind_test PRIVATE shift_drive shift_race shift_cars fh1data SDL3::SDL3)
+  target_link_libraries(carview_wave_d_assists_rewind_test PRIVATE carview_shell shift_drive shift_race shift_cars fh1data SDL3::SDL3)
   if(MSVC)
     target_compile_options(carview_wave_d_assists_rewind_test PRIVATE /W4)
   else()

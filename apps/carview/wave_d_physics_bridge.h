@@ -15,7 +15,7 @@
 #include "drive/from_physics.h"
 #include "drive/surface_types.h"
 #include "fh2_road_gameplay.h"
-#include "multi_game_shell.h"
+#include "screens/shell_host.h"
 #include "shift/catalog/racing_catalog.h"
 
 namespace carview {

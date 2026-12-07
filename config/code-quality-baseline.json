@@ -303,15 +303,6 @@
     "apps/carview/multi_game_replay_rewind.h": {
       "max_loc": 516
     },
-    "apps/carview/multi_game_shell.cpp": {
-      "max_loc": 7505,
-      "max_func_loc": 805,
-      "max_nesting": 7,
-      "duplicate_helpers": 2
-    },
-    "apps/carview/multi_game_shell.h": {
-      "max_loc": 554
-    },
     "apps/carview/options_screen.cpp": {
       "max_loc": 782,
       "max_func_loc": 315,
