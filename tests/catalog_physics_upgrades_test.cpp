@@ -316,6 +316,18 @@ std::vector<uint8_t> make_minimal_fallback_gamedb() {
   )SQL");
 }
 
+void test_seven_forward_gears_with_negative_reverse() {
+  shift::catalog::ForzaSqliteCatalog cat;
+  CHECK(cat.open_bytes(make_rich_physics_gamedb()));
+  CHECK(cat.apply_sql_patch("UPDATE List_UpgradeDrivetrainTransmission SET NumGears=7 WHERE Id=6200;", "test"));
+  shift::catalog::CatalogCarPhysicsRows rows;
+  CHECK(cat.query_car_physics_rows(202, {}, rows));
+  CHECK(rows.num_gears == 7);
+  CHECK(rows.forward_gear_ratios().size() == 7u);
+  CHECK(std::fabs(rows.gear_ratios[0] + 3.12) < 1e-6);
+  CHECK(std::fabs(rows.gear_ratios[7] - 0.78) < 1e-6);
+}
+
 void test_stock_physics_row_extraction() {
   shift::catalog::ForzaSqliteCatalog cat;
   std::string err;
@@ -715,6 +727,7 @@ int main() {
   test_visual_geometry();
   test_visual_geometry_sparse_schema();
   test_stock_physics_row_extraction();
+  test_seven_forward_gears_with_negative_reverse();
   test_upgrade_catalog_enumeration();
   test_fitted_upgrades_swaps_and_monotonic_pi();
   test_schema_adaptive_fallback_and_aliases();

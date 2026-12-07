@@ -45,7 +45,8 @@ void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u
     if (tr->gear_shift_time > 0.005 && tr->gear_shift_time < 0.8) params.gear_shift_time = tr->gear_shift_time;
     if (tr->final_drive_ratio > 1.5 && tr->final_drive_ratio < 7.0) params.final_drive = tr->final_drive_ratio;
     if (tr->ratios[0] < -0.5) params.reverse_gear = std::fabs(tr->ratios[0]);
-    const int n_fwd = std::clamp(tr->num_gears - 1, 0, 8);
+    const int n_raw = std::clamp(tr->num_gears, 0, 8);
+    const int n_fwd = n_raw > 0 && tr->ratios[n_raw] > 0.3 ? n_raw : std::max(0, n_raw - 1);
     if (n_fwd >= 4) {
       std::vector<double> g;
       g.reserve(static_cast<size_t>(n_fwd));
@@ -59,6 +60,11 @@ void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u
     const double cm = (u.clutch_level >= 3) ? 0.35 : 0.65;
     params.clutch_in_time *= cm;
     params.clutch_out_time *= cm;
+  }
+  if (params.gears.size() >= 7) {
+    params.gear_shift_time = std::min(params.gear_shift_time, 0.06);
+    params.clutch_in_time = std::min(params.clutch_in_time, 0.04);
+    params.clutch_out_time = std::min(params.clutch_out_time, 0.08);
   }
   const int tc = std::clamp(u.tire_compound_level, 0, 3);
   const double grip_mult = 1.0 + 0.09 * double(tc);

@@ -489,7 +489,7 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   const std::string tr = "List_UpgradeDrivetrainTransmission.";
   const int count = int(std::lround(get(tr + "NumGears", 7)));
   std::vector<double> gears;
-  for (int g = 1; g < count && g <= 8; ++g) {
+  for (int g = 1; g <= count && g <= 8; ++g) {
     const double r = get(tr + "GearRatio" + std::to_string(g), -1);
     if (r > 0) gears.push_back(r);
   }
@@ -519,9 +519,8 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   p.full_throttle_downshift_safety = std::clamp(s.get("FullThrottleShiftDownSafetyScale", 0.85), 0.70, 0.95);
   p.downshift_brake_fraction = std::clamp(p.upshift_fraction * p.full_throttle_downshift_safety, 0.72, 0.90);
   p.reverse_select_speed = s.get("MaxForwardVelShiftReverseMPH", 15) * 0.44704;
-  p.reverse_auto_enter_speed = s.get("MaxForwardSpeedMphToAutoEnterReverse",
-                                     s.get("MaxForwardVelShiftReverseMPH", 15)) * 0.44704;
-  p.shift_reverse_pause = s.get("ShiftReversePause", 0.0);
+  p.reverse_auto_enter_speed = s.get("MaxForwardSpeedMphToAutoEnterReverse", 1.5 / 0.44704) * 0.44704;
+  p.shift_reverse_pause = s.get("ShiftReversePause", 0.25);
 
   // Brakes (SPEC-CAR-PHYSICS, Brakes): per-car brake constants and 10-point
   // decel table computed from BrakeTorqueSlider, BrakeBiasSlider,
@@ -1524,13 +1523,14 @@ CarParams build_car_params_from_rows(const PhysicsRowInput& rows, std::string* n
   cp.values["List_UpgradeDrivetrainTransmission.FinalDriveRatio"] =
       finite_pos(rows.final_drive, 1.5) ? std::clamp(rows.final_drive, 1.8, 6.5) : 3.70;
   cp.values["List_UpgradeDrivetrainTransmission.MomentInertia"] = 0.014;
-  cp.values["List_UpgradeDrivetrainTransmission.GearShiftTime"] = finite_pos(rows.gear_shift_time, 0.01)
-                                                                      ? std::clamp(rows.gear_shift_time, 0.03, 0.50)
-                                                                      : (fwd_gears.size() >= 7 ? 0.08 : 0.16);
+  cp.values["List_UpgradeDrivetrainTransmission.GearShiftTime"] =
+      finite_pos(rows.gear_shift_time, 0.01)
+          ? std::clamp(rows.gear_shift_time, 0.03, fwd_gears.size() >= 7 ? 0.06 : 0.50)
+          : (fwd_gears.size() >= 7 ? 0.06 : 0.16);
   cp.values["List_UpgradeDrivetrainDriveline.MomentInertia"] = 0.004;
   cp.values["List_UpgradeDrivetrainClutch.ClutchMaxTorque"] = std::max(900.0, peak_nm * 2.4);
-  cp.values["List_UpgradeDrivetrainClutch.ClutchInTime"] = fwd_gears.size() >= 7 ? 0.06 : 0.14;
-  cp.values["List_UpgradeDrivetrainClutch.ClutchOutTime"] = fwd_gears.size() >= 7 ? 0.12 : 0.26;
+  cp.values["List_UpgradeDrivetrainClutch.ClutchInTime"] = fwd_gears.size() >= 7 ? 0.04 : 0.14;
+  cp.values["List_UpgradeDrivetrainClutch.ClutchOutTime"] = fwd_gears.size() >= 7 ? 0.08 : 0.26;
 
   // 7. Brakes (per-car decel table + bias/pressure sliders).
   const double brake_bias =

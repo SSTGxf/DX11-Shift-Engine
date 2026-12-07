@@ -536,14 +536,13 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   if (s.sys.vehicles[0]->position().y < sp.y - 0.40) {
     s.sys.vehicles[0]->reset(drive::Vec3{sp.x, sp.y + 0.12, sp.z}, sp.heading_rad);
   }
-  // Match retail FH2's rolling coastal arrival launch (~85 MPH) once live driving starts.
+  // Match retail FH2's rolling coastal arrival launch (~95-99 km/h) once live driving starts.
   const bool live_arrival_drive =
       !boot_flow_.enabled() || boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
   if (live_arrival_drive) {
-    constexpr double kArrivalRollSpeedMps = 36.0;
-    s.sys.vehicles[0]->set_velocity(drive::Vec3{std::sin(sp.heading_rad) * kArrivalRollSpeedMps, 0.0,
-                                                std::cos(sp.heading_rad) * kArrivalRollSpeedMps},
-                                    drive::Vec3{0.0, 0.0, 0.0});
+    constexpr double kArrivalRollSpeedMps = 27.0;
+    const drive::Vec3 settled_pos = s.sys.vehicles[0]->position();
+    s.sys.vehicles[0]->launch(settled_pos, sp.heading_rad, kArrivalRollSpeedMps);
     arrival_handoff_active_ = true;
     arrival_handoff_elapsed_s_ = 0.0;
   } else {

@@ -46,30 +46,55 @@ cars::bake::Texture convert_world_texture_to_bake(const ft360::WorldTexture& wte
   return bt;
 }
 
-uint32_t stable_world_texture_record(const SlotKey& key) {
+std::mutex& world_texture_record_mutex() {
   static std::mutex mu;
+  return mu;
+}
+
+std::unordered_map<SlotKey, uint32_t, SlotKeyHash>& world_texture_record_map() {
   static std::unordered_map<SlotKey, uint32_t, SlotKeyHash> global_records;
+  return global_records;
+}
+
+uint32_t find_world_texture_record(const SlotKey& key) {
+  std::lock_guard<std::mutex> lock(world_texture_record_mutex());
+  const auto& map = world_texture_record_map();
+  if (auto it = map.find(key); it != map.end()) return it->second;
+  return kNoWorldTexture;
+}
+
+uint32_t stable_world_texture_record(const SlotKey& key) {
   static uint32_t next_rec = 1u;
-  std::lock_guard<std::mutex> lock(mu);
-  if (auto it = global_records.find(key); it != global_records.end()) return it->second;
+  std::lock_guard<std::mutex> lock(world_texture_record_mutex());
+  auto& map = world_texture_record_map();
+  if (auto it = map.find(key); it != map.end()) return it->second;
   const uint32_t rec = next_rec++;
-  global_records.emplace(key, rec);
+  map.emplace(key, rec);
   return rec;
 }
 
 class WorldTextureCollector {
  public:
-  WorldTextureCollector(const world::IWorldBackend& backend, WorldTriangles& out, size_t& out_used)
-      : backend_(backend), out_(out), out_used_(out_used) {}
+  WorldTextureCollector(const world::IWorldBackend& backend, WorldTriangles& out, size_t& out_used,
+                        const Showroom* resident_check)
+      : backend_(backend), out_(out), out_used_(out_used), resident_check_(resident_check) {}
 
   uint32_t resolve(uint32_t id, const std::string& hint, bool srgb, bool is_cutout_hint) {
     if (id == 0u && hint.empty()) return kNoWorldTexture;
     const SlotKey key{id, shift::core::lower_ascii(hint), srgb};
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
 
+    if (resident_check_) {
+      const uint32_t existing = find_world_texture_record(key);
+      if (existing != kNoWorldTexture && resident_check_->has_or_queued_world_texture(existing)) {
+        cache_[key] = existing;
+        return existing;
+      }
+    }
+
     constexpr size_t kMaxCollectorTextures = std::min<size_t>(kMultiGameMaxWorldTextures, 4090u);
     if (out_.textures.size() >= kMaxCollectorTextures) {
-      ++active_multi_game_asset_audit().world_textures_dropped_by_cap;
+      ++dropped_by_cap_;
       cache_[key] = kNoWorldTexture;
       return kNoWorldTexture;
     }
@@ -89,15 +114,21 @@ class WorldTextureCollector {
     td->texture = convert_world_texture_to_bake(wtex, tname, srgb);
     out_.textures.push_back(std::move(td));
     ++out_used_;
-    ++active_multi_game_asset_audit().world_textures_loaded;
+    ++loaded_;
     cache_[key] = rec;
     return rec;
   }
+
+  uint32_t loaded_count() const { return loaded_; }
+  uint32_t dropped_count() const { return dropped_by_cap_; }
 
  private:
   const world::IWorldBackend& backend_;
   WorldTriangles& out_;
   size_t& out_used_;
+  const Showroom* resident_check_ = nullptr;
+  uint32_t loaded_ = 0u;
+  uint32_t dropped_by_cap_ = 0u;
   std::unordered_map<SlotKey, uint32_t, SlotKeyHash> cache_;
 };
 
@@ -273,22 +304,19 @@ struct MaterialKeyHash {
 
 }  // namespace
 
-bool build_world_triangles_from_backend(const world::IWorldBackend& backend, const world::MaterialProfile& mat,
-                                        const race::MlpCircuitData* mlp, const void* lights_host_key, double origin_x,
+bool build_world_triangles_from_batches(const world::IWorldBackend& backend,
+                                        std::span<const world::WorldVisualBatch> batches,
+                                        const world::MaterialProfile& mat, const void* lights_host_key, double origin_x,
                                         double origin_z, WorldTriangles& out_triangles, size_t& out_world_tris,
-                                        size_t& out_xds_textures_used, std::string& error) {
+                                        size_t& out_xds_textures_used, std::string& error,
+                                        const Showroom* resident_check) {
   (void)error;
   out_triangles = WorldTriangles{};
   out_triangles.origin_x = origin_x;
   out_triangles.origin_z = origin_z;
   out_world_tris = 0;
   out_xds_textures_used = 0;
-
-  const auto batches = backend.visual_batches();
-  if (batches.empty()) {
-    build_fallback_collision_world(backend, mat, mlp, origin_x, origin_z, out_triangles, out_world_tris);
-    return true;
-  }
+  if (batches.empty()) return true;
 
   if (lights_host_key) extract_world_light_fixtures(lights_host_key, batches);
 
@@ -320,7 +348,7 @@ bool build_world_triangles_from_backend(const world::IWorldBackend& backend, con
   out_triangles.instance.reserve(est_tris);
   out_triangles.materials.reserve(std::min<size_t>(order.size(), 2048u));
 
-  WorldTextureCollector tex_collector(backend, out_triangles, out_xds_textures_used);
+  WorldTextureCollector tex_collector(backend, out_triangles, out_xds_textures_used, resident_check);
   std::unordered_map<MaterialKey, uint32_t, MaterialKeyHash> material_map;
   material_map.reserve(std::min<size_t>(order.size(), 2048u));
   for (size_t idx : order) {
@@ -337,7 +365,28 @@ bool build_world_triangles_from_backend(const world::IWorldBackend& backend, con
     }
     append_batch_triangles(b, mat_idx, origin_x, origin_z, out_triangles, out_world_tris);
   }
+  active_multi_game_asset_audit().world_textures_loaded += tex_collector.loaded_count();
+  active_multi_game_asset_audit().world_textures_dropped_by_cap += tex_collector.dropped_count();
   return true;
+}
+
+bool build_world_triangles_from_backend(const world::IWorldBackend& backend, const world::MaterialProfile& mat,
+                                        const race::MlpCircuitData* mlp, const void* lights_host_key, double origin_x,
+                                        double origin_z, WorldTriangles& out_triangles, size_t& out_world_tris,
+                                        size_t& out_xds_textures_used, std::string& error,
+                                        const Showroom* resident_check) {
+  const auto batches = backend.visual_batches();
+  if (batches.empty()) {
+    out_triangles = WorldTriangles{};
+    out_triangles.origin_x = origin_x;
+    out_triangles.origin_z = origin_z;
+    out_world_tris = 0;
+    out_xds_textures_used = 0;
+    build_fallback_collision_world(backend, mat, mlp, origin_x, origin_z, out_triangles, out_world_tris);
+    return true;
+  }
+  return build_world_triangles_from_batches(backend, batches, mat, lights_host_key, origin_x, origin_z, out_triangles,
+                                            out_world_tris, out_xds_textures_used, error, resident_check);
 }
 
 }  // namespace carview

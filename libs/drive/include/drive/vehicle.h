@@ -128,7 +128,6 @@ class FlatGround : public Ground {
  public:
   explicit FlatGround(double height = 0) : height_(height) {}
   bool raycast(const Vec3& origin, const Vec3& dir, double max_distance, Hit& hit) const override;
-
  private:
   double height_;
 };
@@ -355,8 +354,8 @@ struct CarParams {
   double full_throttle_downshift_safety = 0.85;
   double downshift_brake_fraction = 0.8;
   double reverse_select_speed = 6.7056;      // m/s: MaxForwardVelShiftReverseMPH (15 mph)
-  double reverse_auto_enter_speed = 6.7056;  // m/s: MaxForwardSpeedMphToAutoEnterReverse
-  double shift_reverse_pause = 0.0;          // s: ShiftReversePause
+  double reverse_auto_enter_speed = 1.5;     // m/s: MaxForwardSpeedMphToAutoEnterReverse
+  double shift_reverse_pause = 0.25;         // s: ShiftReversePause
   // The hold at rest (Q281): the player's car below this speed for this
   // long with no gas is held on the brakes. Traced, not read from data:
   // the brake control turns 1.0 about 0.5 s after the speed reads 0.00
@@ -872,12 +871,13 @@ class Vehicle {
   void gimbal_lock(double dt);
   void shape_input(const Input& raw, double dt);
   void update_gearbox(double dt);
+  void begin_gear_shift(int target);
+  void automatic_shift(double drive_pedal, double brake_pedal, double rpm_rate);
   void update_boost(double dt, double throttle, double rpm_now);
   void init_brakes();
   void init_steer_curve();
   double ratio(int gear) const;  // gear x final drive, signed (reverse negative)
   double input_omega() const;    // the gearbox output side's speed in wheel rad/s (diff-weighted)
-
   CarParams p_;
   Vec3 com_local_{};
   Vec3 inertia_{};
@@ -986,7 +986,7 @@ class Vehicle {
   double body_free_time_ = 1.0;  // s since a body contact last pushed
   double bump_h_filt_[kWheels]{};
   double surf_airborne_timer_ = 0.0;
-  double redline_pin_timer_ = 0.0;
+  double redline_pin_timer_ = 0.0, downshift_cooldown_ = 0.0;
 };
 
 // One line of a trace (CSV header and row), for the determinism check.

@@ -133,6 +133,10 @@ void dispatch_interactive_sdl_event(GameSession& s, const SDL_Event& ev, MultiGa
                                     bool& running, bool& post_race_restart_key, int cur_px_w, int cur_px_h) {
   if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) s.sys.renderer.set_window_focused(true);
   if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) s.sys.renderer.set_window_focused(false);
+  if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && ev.key.scancode == SDL_SCANCODE_F3) {
+    s.sys.input_host.handle_event(ev, actions, true);
+    return;
+  }
   const bool overlay_open_ev = !s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() != MultiGameUiScreen::kHud;
   bool consumed = false;
   s.title->on_sdl_event(s, ev, overlay_open_ev, cur_px_w, cur_px_h, running, consumed);
@@ -179,6 +183,7 @@ void GameSession::process_interactive_input(MultiGameControlActions& actions, bo
   int cur_px_w = int(fb_w), cur_px_h = int(fb_h);
   if (win) SDL_GetWindowSizeInPixels(win, &cur_px_w, &cur_px_h);
   poll_interactive_sdl_events(*this, actions, running, post_race_restart_key, cur_px_w, cur_px_h, oracle_pad);
+  if (actions.toggle_perf_overlay) perf_overlay.toggle(sys.renderer);
 
   sys.input_host.set_steering_mode(int(sys.assists_cfg.steering_mode));
   const double player_speed = sys.vehicles.empty() ? 0.0 : std::fabs(sys.vehicles[0]->speed());

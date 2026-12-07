@@ -105,9 +105,9 @@
       "max_includes": 30
     },
     "apps/carview/drive_hud_sync.cpp": {
-      "max_loc": 2199,
-      "max_func_loc": 1874,
-      "max_capture_lambda_loc": 173,
+      "max_loc": 2110,
+      "max_func_loc": 1785,
+      "max_capture_lambda_loc": 84,
       "max_nesting": 9
     },
     "apps/carview/drive_input_hub_screens.cpp": {
@@ -804,8 +804,8 @@
       "max_nesting": 7
     },
     "libs/catalog/src/racing_catalog.cpp": {
-      "max_loc": 4041,
-      "max_func_loc": 1541,
+      "max_loc": 4040,
+      "max_func_loc": 1540,
       "max_capture_lambda_loc": 163,
       "max_nesting": 7
     },
@@ -847,7 +847,7 @@
     },
     "libs/drive/src/from_physics.cpp": {
       "max_loc": 1732,
-      "max_func_loc": 544
+      "max_func_loc": 543
     },
     "libs/drive/src/lamps.cpp": {
       "max_capture_lambda_loc": 36
@@ -879,7 +879,7 @@
       "duplicate_helpers": 1
     },
     "libs/drive/src/vehicle.cpp": {
-      "max_loc": 3249,
+      "max_loc": 3168,
       "max_func_loc": 966,
       "max_capture_lambda_loc": 54
     },
@@ -1246,7 +1246,7 @@
       "duplicate_helpers": 2
     },
     "libs/world/src/world_backend.cpp": {
-      "max_loc": 4125,
+      "max_loc": 3833,
       "max_func_loc": 708,
       "max_capture_lambda_loc": 98,
       "max_nesting": 13,

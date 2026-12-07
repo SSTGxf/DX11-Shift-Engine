@@ -762,7 +762,7 @@ void Vehicle::reset(const Vec3& position, double heading) {
   surf_chase_cam_spring_mult_ = 1.0;
   surf_steer_torque_scale_ = 1.0;
   surf_airborne_timer_ = 0.0;
-  redline_pin_timer_ = 0.0;
+  redline_pin_timer_ = downshift_cooldown_ = 0.0;
   for (double& b : bump_h_filt_) b = 0.0;
   hand_of_god_ = false;
 }
@@ -1044,7 +1044,7 @@ void Vehicle::shape_input(const Input& raw, double dt) {
     const bool braking_to_stop = brake_in > 0.05 || raw.handbrake;
     const double speed_lim = braking_to_stop ? std::max(p_.rest_hold_speed, 0.055) : p_.rest_hold_speed;
     rest_time_ = (grounded && v_rest < speed_lim) ? rest_time_ + dt : 0.0;
-    if (shaped_.throttle > 0.0) {
+    if (shaped_.throttle > 0.0 || (assists_.shifting == 0 && gear_ == -1 && raw.throttle > 0.08 && raw.brake < 0.15)) {
       // Let go at once (the trace's brake reads 0 on the first sample with
       // gas), not through the brake ramp.
       if (rest_hold_) shaped_.brake = std::min(shaped_.brake, brake_in);
@@ -1532,6 +1532,10 @@ void Vehicle::update_gearbox(double dt) {
   prev_rpm_ = rpm_now;
   const double idle = p_.idle_rpm, start = p_.launch_rpm, red = p_.redline_rpm;
   const int top = int(p_.gears.size());
+  downshift_cooldown_ = std::max(0.0, downshift_cooldown_ - dt);
+  const bool pinned = shifting_mode == 0 && gear_ >= 1 && gear_ < top && state_ == GearState::kEngaged &&
+                      rpm_now >= p_.upshift_fraction * red && drive_pedal > 0.5 && raw_.brake < 0.08;
+  redline_pin_timer_ = pinned ? redline_pin_timer_ + dt : std::max(0.0, redline_pin_timer_ - 2.0 * dt);
   auto out_rpm = [&] { return ratio(gear_) * input_omega() * kRpm; };  // the clutch output, signed
   state_time_ += dt;
   auto enter = [&](GearState s) {
@@ -1542,11 +1546,7 @@ void Vehicle::update_gearbox(double dt) {
     enter(GearState::kOpen);
     clutch_ = 0;
   };
-  auto start_shift = [&](int target) {
-    gear_before_ = gear_;
-    target_gear_ = target;
-    enter(GearState::kClutchIn);
-  };
+  auto start_shift = [&](int target) { begin_gear_shift(target); };
   auto next_manual_gear = [&](int dir) {
     if (dir > 0) return gear_ == -1 ? 1 : (gear_ < top ? gear_ + 1 : gear_);
     if (dir < 0) return gear_ == 1 ? -1 : (gear_ > 1 ? gear_ - 1 : gear_);
@@ -1692,10 +1692,10 @@ void Vehicle::update_gearbox(double dt) {
       const int tgt = next_manual_gear(raw_.shift);
       if (tgt != gear_) {
         if (tgt == -1) {
-          if (std::fabs(v) < p_.reverse_select_speed) {
+          if (std::fabs(v) < p_.reverse_auto_enter_speed && manual_hold_timer_ <= 0.0) {
             gear_before_ = gear_;
             gear_ = target_gear_ = -1;
-            pedal_swap_ = false;
+            pedal_swap_ = true;
             reverse_hold_time_ = 0;
             manual_hold_timer_ = 0;
             upshift_cooldown_ = 0;
@@ -1703,7 +1703,7 @@ void Vehicle::update_gearbox(double dt) {
             paddle_shifted = true;
           }
         } else if (gear_ == -1 && tgt >= 1) {
-          if (v > -p_.reverse_select_speed) {
+          if (raw_.brake < 0.15) {
             gear_before_ = gear_;
             gear_ = target_gear_ = 1;
             pedal_swap_ = false;
@@ -1750,12 +1750,12 @@ void Vehicle::update_gearbox(double dt) {
       } else {
         reverse_hold_time_ = 0;
         const double exit_rev_thr = v > -1.0 ? 0.08 : 0.25;
-        if (gear_ == -1 && raw_.throttle > exit_rev_thr && raw_.brake < 0.1 && v > -p_.reverse_select_speed) {
+        if (gear_ == -1 && raw_.throttle > exit_rev_thr && raw_.brake < 0.15) {
           pedal_swap_ = false;
           shaped_.brake = 0;
           shaped_.throttle = ai_ ? std::clamp(raw_.throttle, 0.0, 1.0)
                                  : approach(shaped_.throttle, std::clamp(raw_.throttle, 0.0, 1.0), p_.throttle_rate, dt);
-          manual_hold_timer_ = 0;
+          manual_hold_timer_ = 0.65;
           upshift_cooldown_ = 0;
           start_shift(1);  // exit reverse through kClutchIn -> kGearChange -> 1st
         } else if (gear_ == 0) {
@@ -1856,91 +1856,7 @@ void Vehicle::update_gearbox(double dt) {
         open();  // the engine would be dragged under idle (ours)
         break;
       }
-      const double road = road_signed;
-      // Semi-automatic / automatic shifts (SPEC-CAR-PHYSICS, Gears): disabled in Manual mode.
-      // Evaluate braking & kickdown downshifts before upshifts so lifting off throttle or
-      // braking never triggers false upshifts into corners.
-      if (shifting_mode == 0) {
-        const bool paddle_held = !ai_ && manual_hold_timer_ > 0.0;
-        bool driven_grounded = false;
-        double driven_slip_sum = 0, driven_slip_n = 0;
-        for (int i = 0; i < kWheels; ++i) {
-          if (weight_[i] > 0) {
-            if (w_[i].contact) driven_grounded = true;
-            driven_slip_sum += std::fabs(w_[i].slip_ratio);
-            driven_slip_n += 1.0;
-          }
-        }
-        const double avg_driven_slip = driven_slip_n > 0 ? (driven_slip_sum / driven_slip_n) : 0.0;
-        const bool braking_down_gate = (brake_pedal > 0.04);
-        const double wot_down_cap =
-            std::clamp(p_.upshift_fraction * p_.full_throttle_downshift_safety, 0.72, 0.84) * red;
-
-        bool shifted_down = false;
-        if (gear_ > 1) {
-          const double lower = road * ratio(gear_ - 1) / ratio(gear_);
-          const bool brake_down =
-              braking_down_gate && (lower < p_.downshift_brake_fraction * red);
-          const double kick_u = std::clamp((drive_pedal - 0.25) / 0.60, 0.0, 1.0);
-          const double kick_cap = lerp(0.45 * red, wot_down_cap * 0.94, kick_u);
-          const bool no_hb = !raw_.handbrake && handbrake_shaped_ < 0.1;
-          const bool heavy_kick =
-              !braking_down_gate && no_hb && drive_pedal > 0.80 && lower < kick_cap && road < 0.55 * red;
-          const bool mod_kick = !braking_down_gate && no_hb && drive_pedal > 0.10 && upshift_cooldown_ <= 0.0 &&
-                                lower < kick_cap && road < lerp(0.34, 0.50, kick_u) * red;
-          const bool lug_down =
-              no_hb && road < std::max(1.8 * idle, 0.30 * red) && lower < wot_down_cap;
-          const bool coast_down = !braking_down_gate && no_hb && drive_pedal <= 0.10 && upshift_cooldown_ <= 0.0 &&
-                                  ((road < std::max(1.8 * idle, 0.30 * red) && lower < 0.72 * red) ||
-                                   (road < 0.38 * red && lower < 0.50 * red));
-
-          if (paddle_held) {
-            // Yield paddle hold immediately on braking, full-throttle kickdown, or lugging.
-            if ((brake_pedal > 0.10 && lower < p_.downshift_brake_fraction * red) ||
-                (drive_pedal > 0.85 && lower < 0.72 * red) ||
-                (road < std::max(1.8 * idle, 0.28 * red) && lower < wot_down_cap)) {
-              manual_hold_timer_ = 0;
-              upshift_cooldown_ = 0;
-              start_shift(gear_ - 1);
-              shifted_down = true;
-            }
-          } else if (brake_down || heavy_kick || lug_down || mod_kick || coast_down) {
-            upshift_cooldown_ = 0;
-            start_shift(gear_ - 1);
-            shifted_down = true;
-          }
-        }
-
-        const bool pinned_at_redline =
-            !shifted_down && gear_ >= 1 && gear_ < top && locked_ && brake_pedal < 0.04 && raw_.brake < 0.04 &&
-            drive_pedal > 0.25 && (rpm_now >= p_.upshift_fraction * red || rev_cut_active_);
-        if (pinned_at_redline) redline_pin_timer_ += dt;
-        else redline_pin_timer_ = 0.0;
-        const bool redline_timeout_up = !ai_ && redline_pin_timer_ > 2.5;
-
-        if (!shifted_down && gear_ >= 1 && gear_ < top && locked_ && brake_pedal < 0.04 && raw_.brake < 0.04 &&
-            (ai_ || (driven_grounded && avg_driven_slip <= 1.0) || redline_timeout_up)) {
-          const double dp = std::clamp(drive_pedal, 0.0, 1.0);
-          const double up_at = lerp(0.56, p_.upshift_fraction, std::pow(dp, 0.75)) * red;
-          const double next_rpm = road * ratio(gear_ + 1) / ratio(gear_);
-          // Never upshift while lifting off the throttle or decelerating into a corner.
-          const bool throttle_held =
-              drive_pedal > 0.08 && raw_.throttle >= drive_pedal - 0.05 && rpm_rate >= -150.0;
-          const bool part =
-              !ai_ && !paddle_held && throttle_held && rpm_now >= up_at &&
-              next_rpm >= std::max(1.8 * idle, 0.42 * red);
-          const double auto_up_rpm = paddle_held ? (0.99 * red) : (p_.upshift_fraction * red);
-          const bool full_up = rpm_now >= auto_up_rpm && (ai_ || raw_.throttle > 0.05 || rpm_now >= 0.99 * red);
-          if (full_up || part || redline_timeout_up) {
-            manual_hold_timer_ = 0;
-            upshift_cooldown_ = 0.45;
-            redline_pin_timer_ = 0.0;
-            start_shift(gear_ + 1);
-          }
-        }
-      } else {
-        redline_pin_timer_ = 0.0;
-      }
+      if (shifting_mode == 0) automatic_shift(drive_pedal, brake_pedal, rpm_rate);
       break;
     }
     case GearState::kClutchIn:
@@ -1971,7 +1887,7 @@ void Vehicle::update_gearbox(double dt) {
           }
           open();
         } else {
-          rev_matching_ = true;
+          rev_matching_ = gear_ < gear_before_;
           enter(GearState::kRevMatch);
         }
       }
@@ -2014,7 +1930,10 @@ void Vehicle::update_gearbox(double dt) {
       const double request =
           rev_matching_ ? std::max(rev_request(), out_rpm() < idle ? driver : 0.0) : driver;
       engine_throttle_ = lerp(driver, request, 1 - clutch_);
-      if (clutch_ >= 1) enter(GearState::kEngaged);
+      if (clutch_ >= 1) {
+        if (gear_ > 0 && gear_ < gear_before_) downshift_cooldown_ = 0.65;
+        enter(GearState::kEngaged);
+      }
       break;
     }
   }
@@ -2862,7 +2781,7 @@ void Vehicle::substep(double dt, const Ground& ground) {
   if (omega_e <= w_stall) {
     lock_now = false;
     clutch_ = 0;
-    if (state_ == GearState::kEngaged || state_ == GearState::kClutchOut) {
+    if (state_ == GearState::kEngaged || state_ == GearState::kClutchOut || state_ == GearState::kLaunch) {
       state_ = GearState::kOpen;
       state_time_ = 0;
     }

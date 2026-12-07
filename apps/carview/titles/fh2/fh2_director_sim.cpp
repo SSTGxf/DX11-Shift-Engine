@@ -6,6 +6,7 @@
 
 #include "runtime/game_session.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_async_save.h"
 #include "titles/fh2/fh2_gps_checkpoints.h"
 
 namespace carview {
@@ -112,9 +113,9 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
       curv = std::max(std::fabs(a_near), std::fabs(a_far));
     }
   }
-  // Match retail FH2's Castelletto arrival pace (~90-98 MPH on straights, braking cleanly for the
+  // Match retail FH2's Castelletto arrival pace (~90-99 km/h on straights, braking cleanly for the
   // harbor apartment bend) until the player pulls RT to take manual control.
-  const double target_mps = std::clamp(45.5 / (1.0 + 1.25 * curv), 27.5, 45.5);
+  const double target_mps = std::clamp(29.5 / (1.0 + 1.15 * curv), 22.0, 29.5);
   const double spd = v.velocity().x * fx + v.velocity().z * fz;
   out_in = drive::Input{};
   out_in.steer = steer;
@@ -136,6 +137,12 @@ void Fh2SessionDirector::step_extra_vehicles(GameSession& s, float dt_sec) {
   if (!s.showroom_mode && h2h_.active() && !s.sys.vehicles.empty()) {
     h2h_.step(double(dt_sec), *s.sys.ground, *s.sys.vehicles[0]);
   }
+}
+
+void Fh2SessionDirector::queue_async_save(const GameSession& s) {
+  if (s.cfg->no_save || !fh2_session_ || fh2_session_->state_root().empty()) return;
+  if (!async_save_) async_save_ = std::make_unique<Fh2AsyncSaveQueue>();
+  async_save_->enqueue(fh2_session_->state_root(), fh2_session_->export_save_state());
 }
 
 void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
@@ -179,7 +186,7 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
     }
     if (speed_changed) {
       sync_shell_and_map_state(s);
-      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+      queue_async_save(s);
     }
   }
   if (!fh2_session_->last_road_events().empty()) {
@@ -199,7 +206,7 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
     board_toast_title_ = "CAR CHALLENGE COMPLETE!  +" + format_comma_int(int(gained * 1500u)) + " XP";
     board_toast_detail_ = upper_ascii(s.active_car_label) + "  //  " + std::to_string(now_cc_done) + " COMPLETED";
     sync_shell_and_map_state(s);
-    if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+    queue_async_save(s);
   }
 }
 
@@ -289,7 +296,7 @@ void Fh2SessionDirector::step_boards_and_barns(GameSession& s, const drive::Vec3
   if (barns_changed) {
     populate_shell_barn_finds(s);
     sync_shell_and_map_state(s);
-    if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+    queue_async_save(s);
   }
 }
 
@@ -361,7 +368,7 @@ void Fh2SessionDirector::step_championship_stage(GameSession& s, const drive::Ve
   }
   populate_shell_career_events(s);
   sync_shell_and_map_state(s);
-  if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+  queue_async_save(s);
 }
 
 void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_now) {
@@ -382,7 +389,7 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
                                  : std::string("CHALLENGE PASSED  -  CR & XP AWARDED");
       populate_shell_career_events(s);
       sync_shell_and_map_state(s);
-      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+      queue_async_save(s);
     } else if (bl_st == shift::games::fh2::Fh2BucketListStatus::kFailed) {
       board_toast_timer_ = 4.0f;
       board_toast_title_ = "BUCKET LIST FAILED";
@@ -402,7 +409,7 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
       (void)fh2_session_->progression().add_xp(1500, true);
       (void)fh2_session_->progression().record_sponsor_action("h2h", 1);
       sync_shell_and_map_state(s);
-      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+      queue_async_save(s);
       board_toast_timer_ = 4.5f;
       board_toast_title_ = "HEAD-TO-HEAD VICTORY!  +" + format_comma_int(int(stake)) + " CR  //  +1,500 XP";
       board_toast_detail_ = "DEFEATED " + rival_nm + " TO THE FINISH LINE";
@@ -433,7 +440,7 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
                     format_comma_int(sd_res.reward_xp).c_str());
       board_toast_detail_ = sdbuf;
       sync_shell_and_map_state(s);
-      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+      queue_async_save(s);
     }
   }
 
@@ -458,7 +465,7 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
         sync_garage_ownership_to_shell(s);
         populate_shell_career_events(s);
         sync_shell_and_map_state(s);
-        if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+        queue_async_save(s);
       }
     }
   }
@@ -478,7 +485,7 @@ void Fh2SessionDirector::step_skill_bank_and_timers(GameSession& s, const SkillC
       banked_pts = bank_res.banked_points;
       sp_earned = bank_res.skill_points_earned;
       sync_shell_and_map_state(s);
-      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+      queue_async_save(s);
     } else {
       xp_awarded = std::max(50, int(banked_pts / 10));
     }
@@ -546,22 +553,8 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool /*interactive_play
         s.sys.game_shell.set_post_race(sc_sum);
         populate_shell_career_events(s);
         sync_shell_and_map_state(s);
-        if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+        queue_async_save(s);
       }
-    }
-    if (!is_driving_input_blocked(s) && s.backend->update_streaming(p_now.x, p_now.z, 500.0) &&
-        s.backend->visual_generation() != s.uploaded_world_gen) {
-      s.sys.renderer.wait_idle();
-      s.uploaded_world_gen = s.backend->visual_generation();
-      s.sys.ground = s.backend->collision().ground() ? s.backend->collision().ground() : &s.sys.fallback_ground;
-      if (s.anim_world_loaded) {
-        s.anim_world.invalidate_spectator_ground_cache();
-        s.anim_world.invalidate_grass_ground_cache();
-      }
-      size_t new_tris = 0, new_tex = 0;
-      std::string st_err;
-      (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, s.sys.has_mlp ? &s.sys.mlp : nullptr, s.vfs,
-                                        new_tris, new_tex, st_err);
     }
     step_speed_and_roads(s);
     step_boards_and_barns(s, p_now);
@@ -586,7 +579,7 @@ void Fh2SessionDirector::on_post_race_award(GameSession& s, uint32_t /*finish_po
     (void)fh2_session_->progression().add_xp(int(xp_earned), false);
   }
   sync_shell_and_map_state(s);
-  if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+  queue_async_save(s);
 }
 
 }  // namespace carview

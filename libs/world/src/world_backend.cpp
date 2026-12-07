@@ -12,10 +12,11 @@
 
 #include "fh1data/archive.h"
 #include "fh1data/bytes.h"
-#include "fh2_pgeo_billboards.h"
+#include "world/open_world_async_streamer.h"
 #include "world/world.h"
 #include "world/world_anim.h"
 #include "world_backend_lod.h"
+#include "world_collision_filter.h"
 
 namespace world {
 namespace {
@@ -953,21 +954,22 @@ void append_rmb_triangles(const fh1::RenderModel& rmb, bool negate_z, std::vecto
   }
 }
 
-void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> raw_bytes, std::string_view member_name,
-                               bool negate_z, bool is_showroom, const fh1::Placement* placement,
-                               const fh1::PvsObjectTable* pvs_table, const std::vector<uint32_t>* fallback_pvs_tex_ids,
-                               const std::unordered_map<uint32_t, std::string>& zip_tex_map,
-                               const shift::vfs::StreamingZipArchive* bin_zip,
-                               std::vector<WorldVisualBatch>& out_batches, WorldBounds& bounds, size_t& total_tris,
-                               size_t max_tris, const CircuitTrackLighting* lighting = nullptr,
-                               const WorldBackendLodFilter* cross_chunk_lod = nullptr,
-                               bool is_secondary_chunk = false) {
+void ensure_rmb_materials_parsed(std::span<const uint8_t> raw_bytes, fh1::RenderModel& rmb,
+                                 const std::unordered_map<uint32_t, std::string>& zip_tex_map) {
   if (rmb.materials.empty() && rmb.effects.empty() && rmb.geometry_end < raw_bytes.size()) {
     if (!fh1::parse_render_materials(raw_bytes, rmb, nullptr)) {
       (void)parse_fm3_rmb_materials_fallback(raw_bytes, rmb, zip_tex_map);
     }
   }
+}
 
+void append_rmb_visual_batches(
+    const fh1::RenderModel& rmb, std::span<const uint8_t> raw_bytes, std::string_view member_name, bool negate_z,
+    bool is_showroom, const fh1::Placement* placement, const fh1::PvsObjectTable* pvs_table,
+    const std::vector<uint32_t>* fallback_pvs_tex_ids, const std::unordered_map<uint32_t, std::string>& zip_tex_map,
+    const shift::vfs::StreamingZipArchive* bin_zip, std::vector<WorldVisualBatch>& out_batches, WorldBounds& bounds,
+    size_t& total_tris, size_t max_tris, const CircuitTrackLighting* lighting = nullptr,
+    const WorldBackendLodFilter* cross_chunk_lod = nullptr, bool is_secondary_chunk = false) {
   const std::string mem_lo = lower_ascii(member_name);
   const bool is_sky_model = (mem_lo.find(".sky.") != std::string::npos);
   const uint32_t model_num = parse_rmb_model_number(member_name);
@@ -1636,123 +1638,6 @@ bool try_load_crowd_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const Wor
   return false;
 }
 
-bool parse_pvsz_zone_flexible(std::span<const uint8_t> data, fh1data::PvszZone& out, bool& out_has_placements) {
-  out_has_placements = false;
-  if (fh1data::PvszZone::parse(data, out, nullptr)) {
-    out_has_placements = (out.placements.size() == out.raw_object_ids.size());
-    return true;
-  }
-
-  // Parse Sections 1-10 (shared between FH1 FPVS 0x32 and FH2 FPVS 0x33), then decode Section 11
-  // supporting 16-bit and 32-bit route IDs (FH2 track routes extend past 255 up to 11000+).
-  out = fh1data::PvszZone{};
-  size_t sec11_start = 0;
-  try {
-    fh1::BeReader r(data, 0);
-    auto read_u32_vec = [&](std::vector<uint32_t>& dst) {
-      const uint32_t n = r.u32();
-      if (n > r.remaining() / 4u) throw fh1::FormatError("u32 section overflow");
-      dst.resize(n);
-      for (uint32_t& v : dst) v = r.u32();
-    };
-    auto read_u16_vec = [&](std::vector<uint16_t>& dst) {
-      const uint32_t n = r.u32();
-      if (n > r.remaining() / 2u) throw fh1::FormatError("u16 section overflow");
-      dst.resize(n);
-      for (uint16_t& v : dst) v = r.u16();
-    };
-    auto read_u8_vec = [&](std::vector<uint8_t>& dst) {
-      const uint32_t n = r.u32();
-      if (n > r.remaining()) throw fh1::FormatError("u8 section overflow");
-      const auto sp = r.raw(n);
-      dst.assign(sp.begin(), sp.end());
-    };
-    auto read_ext_vec = [&](std::vector<fh1data::PvszExternalRef>& dst) {
-      const uint32_t n = r.u32();
-      if (n > r.remaining() / 16u) throw fh1::FormatError("ext section overflow");
-      dst.resize(n);
-      for (auto& ref : dst) {
-        ref.resource_id = r.u32();
-        ref.param = r.u32();
-        ref.type = r.u32();
-        ref.filename_map_index = r.u32();
-      }
-    };
-
-    read_u32_vec(out.raw_object_ids);
-    read_u16_vec(out.secondary_model_ids);
-    read_ext_vec(out.secondary_external_refs);
-    read_u32_vec(out.secondary_texture_ids);
-    read_u8_vec(out.secondary_texture_flags);
-    read_u16_vec(out.primary_model_ids);
-    read_u32_vec(out.primary_texture_ids);
-    read_u8_vec(out.primary_texture_flags);
-    read_ext_vec(out.primary_external_refs);
-    read_u8_vec(out.reflection_visible);
-    sec11_start = r.at();
-  } catch (...) {
-    out = fh1data::PvszZone{};
-    return false;
-  }
-
-  const size_t n1 = out.raw_object_ids.size();
-  // Try route entry widths (2 bytes = u16 route IDs, 4 bytes = u32 route IDs) with exact EOF verification.
-  for (size_t route_elem_bytes : {size_t(2), size_t(4)}) {
-    try {
-      fh1::BeReader r(data, sec11_start);
-      const uint32_t n11 = r.u32();
-      if (n11 != n1 || n11 > r.remaining() / 53u) continue;
-      std::vector<fh1data::PvszPlacement> pls(n11);
-      bool ok = true;
-      for (uint32_t i = 0; i < n11; ++i) {
-        auto& p = pls[i];
-        for (int k = 0; k < 3; ++k) p.raw_distances[size_t(k)] = r.u16();
-        p.distances = fh1data::resolve_pvsz_distances(p.raw_distances);
-        for (int k = 0; k < 3; ++k) p.position[size_t(k)] = r.f32();
-        for (int k = 0; k < 9; ++k) {
-          p.raw_rotation[size_t(k)] = r.u16();
-          p.rotation[size_t(k)] = fh1data::d3d_float16_to_float(p.raw_rotation[size_t(k)]);
-        }
-        for (int k = 0; k < 4; ++k) p.instance_param[size_t(k)] = r.f32();
-        const uint8_t flag = r.u8();
-        if (flag > 1u) {
-          ok = false;
-          break;
-        }
-        p.has_extra = (flag == 1u);
-        if (p.has_extra) {
-          p.link_id = r.i32();
-          const uint8_t route_count = r.u8();
-          if (size_t(route_count) * route_elem_bytes + 32u > r.remaining()) {
-            ok = false;
-            break;
-          }
-          p.routes.reserve(route_count);
-          for (uint8_t ri = 0; ri < route_count; ++ri) {
-            const uint32_t rid = (route_elem_bytes == 2u) ? uint32_t(r.u16()) : r.u32();
-            p.routes.push_back(static_cast<uint8_t>(std::min<uint32_t>(rid, 255u)));
-          }
-          const auto nb = r.raw(32);
-          size_t nlen = 32;
-          while (nlen > 0 && nb[nlen - 1] == 0) --nlen;
-          p.gameplay_id.assign(reinterpret_cast<const char*>(nb.data()), nlen);
-        }
-      }
-      if (ok && r.remaining() == 0u) {
-        out.placements = std::move(pls);
-        out_has_placements = true;
-        return true;
-      }
-    } catch (...) {
-      continue;
-    }
-  }
-
-  // Even if Section 11 has an unfamiliar extension, Sections 1-9 (world chunks + .pgeo refs) are valid!
-  return !out.primary_model_ids.empty() || !out.secondary_model_ids.empty() || !out.primary_external_refs.empty() ||
-         !out.secondary_external_refs.empty();
-}
-
 template <typename Fn>
 void for_each_xml_element_ci(std::string_view xml, std::string_view elem_name, Fn&& fn) {
   const std::string low_xml = lower_ascii(xml);
@@ -2302,7 +2187,7 @@ void MeshCollisionWorld::build_from_tiles(const std::vector<fh1::FizTile>& tiles
     }
   }
   if (!positions.empty()) {
-    mesh_ = std::make_unique<drive::MeshGround>(std::move(positions), std::move(grip), std::move(surface));
+    mesh_ = std::make_shared<drive::MeshGround>(std::move(positions), std::move(grip), std::move(surface));
   } else {
     mesh_.reset();
   }
@@ -2315,7 +2200,7 @@ void MeshCollisionWorld::build_flat_fallback(float half_extent, float y) {
   };
   std::vector<float> grip = {1.0f, 1.0f};
   std::vector<uint8_t> surf = {0u, 0u};
-  mesh_ = std::make_unique<drive::MeshGround>(std::move(pos), std::move(grip), std::move(surf));
+  mesh_ = std::make_shared<drive::MeshGround>(std::move(pos), std::move(grip), std::move(surf));
 }
 
 bool MeshCollisionWorld::sample_height(double x, double z, double& out_y, int* out_surface) const {
@@ -2331,79 +2216,27 @@ bool MeshCollisionWorld::sample_height(double x, double z, double& out_y, int* o
 
 // ---- OpenWorldBackend (ARCH-18: FH1 Colorado & FH2 Anthem + Showrooms) ----
 
+OpenWorldBackend::OpenWorldBackend() : stream_cache_(std::make_unique<OpenWorldStreamCache>()) {}
+OpenWorldBackend::~OpenWorldBackend() = default;
+
 bool OpenWorldBackend::reload_collision_window(double focus_x, double focus_z, double radius_m,
                                                std::vector<fh1::FizTile>& out_tiles) {
   out_tiles.clear();
   scenery_.clear();
   loaded_tiles_ = 0;
+  if (!have_col_ || !bin_zip_ || !bin_zip_->is_open() || col_index_.width == 0u || !stream_cache_) return false;
 
-  if (!have_col_ || !bin_zip_ || !bin_zip_->is_open() || col_index_.width == 0u) {
+  std::vector<LoadedFizTile> loaded;
+  std::shared_ptr<drive::MeshGround> ground;
+  if (!stream_cache_->gather_collision_window(*bin_zip_, col_index_, focus_x, focus_z, radius_m, active_route_, loaded,
+                                              ground, scenery_)) {
     return false;
   }
-
-  const double x0 = double(col_index_.x0);
-  const double z0 = double(col_index_.z0);
-  const double cs = double(col_index_.cell_size);
-  const double rad2 = radius_m * radius_m;
-
-  struct CandTile {
-    double dist2;
-    uint32_t tile_id;
-  };
-  std::vector<CandTile> cands;
-  cands.reserve(128);
-  for (const auto& rec : col_index_.records) {
-    const uint32_t ci = rec.cell % col_index_.width;
-    const uint32_t cj = rec.cell / col_index_.width;
-    const double cx = x0 + (double(ci) + 0.5) * cs;
-    const double cz = z0 + (double(cj) + 0.5) * cs;
-    const double dx = cx - focus_x;
-    const double dz = cz - focus_z;
-    const double d2 = dx * dx + dz * dz;
-    if (d2 <= rad2) {
-      cands.push_back({d2, rec.tile});
-    }
-  }
-  std::sort(cands.begin(), cands.end(), [](const CandTile& a, const CandTile& b) { return a.dist2 < b.dist2; });
-
-  std::unordered_set<uint32_t> seen_tiles;
-  for (const auto& c : cands) {
-    if (!seen_tiles.insert(c.tile_id).second) continue;
-    const std::string fiz_name = std::to_string(c.tile_id) + ".fiz";
-    std::string resolved;
-    std::vector<uint8_t> bytes;
-    if (!bin_zip_->read_member(fiz_name, bytes, nullptr)) {
-      if (!bin_zip_->find_by_basename(fiz_name, resolved) || !bin_zip_->read_member(resolved, bytes, nullptr)) {
-        continue;
-      }
-    }
-    fh1::FizTile ft;
-    if (fh1::parse_fiz(bytes, ft, nullptr)) {
-      out_tiles.push_back(std::move(ft));
-      if (out_tiles.size() >= 64) break;
-    }
-  }
-
-  loaded_tiles_ = out_tiles.size();
-  if (out_tiles.empty()) return false;
-
-  collision_.build_from_tiles(out_tiles);
-  for (const auto& ft : out_tiles) {
-    for (const auto& tri : ft.triangles) {
-      if (tri.v[0] >= ft.vertices.size() || tri.v[1] >= ft.vertices.size() || tri.v[2] >= ft.vertices.size()) {
-        continue;
-      }
-      // Exclude steep vertical collision barrier walls from fallback visual scenery.
-      if (std::fabs(tri.normal[1]) < 0.25f) continue;
-      WorldTriangle wt;
-      wt.a = ft.vertices[tri.v[0]];
-      wt.b = ft.vertices[tri.v[1]];
-      wt.c = ft.vertices[tri.v[2]];
-      wt.normal = tri.normal;
-      wt.color = surface_debug_color(tri.surface);
-      wt.surface = tri.surface;
-      scenery_.push_back(wt);
-    }
+  loaded_tiles_ = loaded.size();
+  collision_.set_ground(std::move(ground));
+  out_tiles.reserve(loaded.size());
+  for (const auto& entry : loaded) {
+    if (entry.tile) out_tiles.push_back(*entry.tile);
   }
   return true;
 }
@@ -2438,6 +2271,10 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
   visual_batches_.clear();
   post_zones_.clear();
   crowd_ = fh1::CrowdData{};
+  if (!stream_cache_) stream_cache_ = std::make_unique<OpenWorldStreamCache>();
+  stream_cache_->clear();
+  stream_cache_->load_surfaces(vfs);
+  stream_cache_->set_active_route(active_route_);
 
   // 1. Parse .col lattice (optional for showrooms like uiautoshow).
   if (!manifest_.col_vpath.empty()) {
@@ -2447,6 +2284,7 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
     }
   }
   if (!have_col_ && !manifest_.is_showroom) return false;
+  if (have_col_) stream_cache_->set_occupied_cells(col_index_);
 
   // 2. Open bin.zip via StreamingZipArchive (works identically for folders, ISO, and MemoryMount).
   if (!manifest_.bin_zip_vpath.empty()) {
@@ -2564,8 +2402,21 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
         {-1.2, 1.2},
         {1.2, 1.2},
     }};
+    bool any_tagged_tri = false;
     for (const auto& ft : tiles) {
+      if (!ft.routes.empty()) any_tagged_tri = true;
       for (const auto& tri : ft.triangles) {
+        if (tri.flags != 0u || tri.word != 0u || tri.surface == kCameraCollisionSurface) {
+          any_tagged_tri = true;
+          break;
+        }
+      }
+      if (any_tagged_tri) break;
+    }
+    for (const auto& ft : tiles) {
+      const uint16_t rmask = compute_fiz_route_mask(ft, active_route_);
+      for (const auto& tri : ft.triangles) {
+        if (any_tagged_tri && !fiz_triangle_collides_with_car(tri, rmask)) continue;
         if (tri.normal[1] < 0.95f) continue;
         if (tri.v[0] >= ft.vertices.size() || tri.v[1] >= ft.vertices.size() || tri.v[2] >= ft.vertices.size()) {
           continue;
@@ -2688,272 +2539,73 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
   stream_focus_z_ = eff_fz;
   stream_radius_m_ = radius_m;
   has_stream_focus_ = true;
+  if (stream_cache_) stream_cache_->set_floor_y(floor_y_);
   visual_generation_ = 1u;
   loaded_ = true;
   return true;
 }
 
-bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, double radius_m) {
-  if (!bin_zip_ || !bin_zip_->is_open()) return false;
-  visual_batches_.clear();
+bool OpenWorldBackend::stream_visual_batches_into(double focus_x, double focus_z, double radius_m, double focus_y,
+                                                  int route, const std::vector<WorldTriangle>& scenery_ref,
+                                                  std::vector<WorldVisualBatch>& out_batches,
+                                                  WorldBounds& out_bounds) const {
+  if (!bin_zip_ || !bin_zip_->is_open() || !stream_cache_) return false;
+  out_batches.clear();
 
   constexpr size_t kMaxWorldChunks = 720;
   constexpr size_t kMaxPlacedProps = 4000;
   constexpr size_t kMaxVisualTris = 4000000;
   const double prop_rad = std::min(std::max(radius_m, 420.0), 640.0);
+  const double chunk_lim = std::max(radius_m, 650.0) * 2.4;
   size_t loaded_world_chunks = 0;
   size_t loaded_placed_props = 0;
   size_t total_tris = 0;
   std::unordered_set<std::string> loaded_world_names;
 
-  struct CachedRmb {
-    std::vector<uint8_t> raw;
-    fh1::RenderModel model;
-    bool valid = false;
-    bool is_world_space = false;
-  };
-  std::unordered_map<std::string, CachedRmb> rmb_cache;
-
-  auto get_cached_rmb = [&](const std::string& member_path) -> CachedRmb* {
-    auto it = rmb_cache.find(member_path);
-    if (it != rmb_cache.end()) return it->second.valid ? &it->second : nullptr;
-    CachedRmb& entry = rmb_cache[member_path];
-    if (!bin_zip_->read_member(member_path, entry.raw, nullptr)) return nullptr;
-    if (!fh1::parse_render_model(entry.raw, entry.model, nullptr)) {
-      entry.raw.clear();
-      return nullptr;
-    }
-    if (entry.model.materials.empty() && entry.model.effects.empty() && entry.model.geometry_end < entry.raw.size()) {
-      if (!fh1::parse_render_materials(entry.raw, entry.model, nullptr)) {
-        (void)parse_fm3_rmb_materials_fallback(entry.raw, entry.model, zip_tex_map_);
-      }
-    }
-    entry.is_world_space = fh1::rmb_is_world_space(entry.model);
-    entry.valid = true;
-    return &entry;
+  auto load_rmb = [&](const std::string& member_path) -> std::shared_ptr<const CachedRmbData> {
+    return stream_cache_->get_or_load_rmb(*bin_zip_, member_path, zip_tex_map_, parse_fm3_rmb_materials_fallback);
   };
 
-  const double chunk_lim = std::max(radius_m, 650.0) * 2.4;
-  auto emit_rmb_member = [&](const std::string& member_path, const fh1::Placement* placement, bool require_world_space,
-                             bool check_radius, const WorldBackendLodFilter* cross_chunk_lod = nullptr,
-                             bool is_secondary_chunk = false) -> bool {
+  auto emit_rmb = [&](const std::string& member_path, const fh1::Placement* placement, bool require_ws,
+                      bool check_radius, const WorldBackendLodFilter* lod_flt = nullptr,
+                      bool is_secondary = false) -> bool {
     if (total_tris >= kMaxVisualTris) return false;
-    if (!placement) {
-      if (loaded_world_chunks >= kMaxWorldChunks) return false;
-      if (!loaded_world_names.insert(member_path).second) return false;
-    } else {
-      if (loaded_placed_props >= kMaxPlacedProps) return false;
+    if (!placement && (loaded_world_chunks >= kMaxWorldChunks || !loaded_world_names.insert(member_path).second)) {
+      return false;
     }
-
-    CachedRmb* cached = get_cached_rmb(member_path);
+    if (placement && loaded_placed_props >= kMaxPlacedProps) return false;
+    auto cached = load_rmb(member_path);
     if (!cached) return false;
-    if (require_world_space && !placement && !manifest_.is_showroom && !cached->is_world_space) return false;
+    if (require_ws && !placement && !manifest_.is_showroom && !cached->is_world_space) return false;
     if (check_radius && !placement && !manifest_.is_showroom &&
         !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim)) {
       return false;
     }
-
-    const size_t before = visual_batches_.size();
+    const size_t before = out_batches.size();
     append_rmb_visual_batches(cached->model, cached->raw, member_path, /*negate_z=*/true, manifest_.is_showroom,
-                              placement, &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(),
-                              visual_batches_, bounds_, total_tris, kMaxVisualTris, &lighting_, cross_chunk_lod,
-                              is_secondary_chunk);
-    if (visual_batches_.size() > before) {
-      if (placement)
-        ++loaded_placed_props;
-      else
-        ++loaded_world_chunks;
-      return true;
-    }
-    return false;
+                              placement, &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), out_batches,
+                              out_bounds, total_tris, kMaxVisualTris, &lighting_, lod_flt, is_secondary);
+    if (out_batches.size() <= before) return false;
+    if (placement)
+      ++loaded_placed_props;
+    else
+      ++loaded_world_chunks;
+    return true;
   };
 
-  // 1. Hex-grid + .pvsz active zone streaming (for non-showroom open worlds).
   if (!manifest_.is_showroom && !hex_grid_.empty()) {
-    // Gather 3 rings (ring1 + ring2 + ring3) for full terrain/roads/buildings/props plus a 4th
-    // outer ring (ring4) strictly for far-horizon world-space mountain/coastline/city backdrops.
-    struct RingZone {
-      int32_t zid = -1;
-      uint8_t ring = 1;
-    };
-    std::vector<RingZone> zones;
-    std::unordered_set<int32_t> seen_zones;
-    std::vector<int32_t> ring1_ids, ring2_ids, ring3_ids;
-    auto add_zone = [&](int32_t zid, uint8_t ring, std::vector<int32_t>* out_ring) {
-      if (zid >= 0 && seen_zones.insert(zid).second) {
-        zones.push_back({zid, ring});
-        if (out_ring) out_ring->push_back(zid);
-      }
-    };
-    const auto ring1 = hex_grid_.active_zone_ring(focus_x, focus_z);
-    for (int32_t zid : ring1) add_zone(zid, 1u, &ring1_ids);
-    for (int32_t zid : ring1_ids) {
-      for (int32_t nb : hex_grid_.zone_neighbors(zid)) add_zone(nb, 2u, &ring2_ids);
-    }
-    for (int32_t zid : ring2_ids) {
-      for (int32_t nb : hex_grid_.zone_neighbors(zid)) add_zone(nb, 3u, &ring3_ids);
-    }
-    for (int32_t zid : ring3_ids) {
-      for (int32_t nb : hex_grid_.zone_neighbors(zid)) add_zone(nb, 4u, nullptr);
-    }
+    HexPvsGatherResult gather;
+    stream_cache_->gather_hex_pvs_zones(*bin_zip_, hex_grid_, pvs_table_, pvsz_lookup_, filename_map_, focus_x, focus_y,
+                                        focus_z, prop_rad, route, gather);
 
-    double focus_y = double(floor_y_);
-    (void)collision_.sample_height(focus_x, focus_z, focus_y);
-    const std::array<double, 3> focus_game{focus_x, focus_y + 1.5, focus_z};
-    PvszStreamWork pvs_work;
-    pvs_work.init(pvs_table_);
-
-    std::unordered_set<uint32_t> seen_pgeo_files;
-    PgeoBillboardCollector bb_collector;
-    auto route_visible = [&](const std::vector<uint8_t>& routes, bool has_routes) -> bool {
-      if (active_route_ < 0 || !has_routes || routes.empty()) return true;
-      for (uint8_t ext_route : routes) {
-        if (int(ext_route) == 0 || int(ext_route) == active_route_) return true;
-      }
-      return false;
-    };
-
-    // Process rings closest-first (ring1 -> ring2 -> ring3 -> ring4) so near-camera terrain and roads
-    // always receive priority before outer horizon backdrop chunks consume the remaining budget.
-    for (const RingZone& rz : zones) {
-      const int32_t zid = rz.zid;
-      const bool allow_props = (rz.ring <= 3u);
-      const bool allow_secondary_pgeo = (rz.ring <= 2u);
-
-      std::string pvsz_name;
-      if (!pvsz_lookup_.empty() && !filename_map_.empty()) {
-        pvsz_name = pvsz_lookup_.zone_filename(static_cast<uint32_t>(zid), filename_map_);
-      }
-      if (pvsz_name.empty()) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "__r00z%05u.pvsz", static_cast<unsigned>(zid));
-        pvsz_name = buf;
-      }
-      std::string resolved;
-      if (!bin_zip_->find_by_basename(pvsz_name, resolved)) continue;
-      std::vector<uint8_t> pvsz_bytes;
-      if (!bin_zip_->read_member(resolved, pvsz_bytes, nullptr)) continue;
-
-      fh1data::PvszZone z;
-      bool has_pvsz_placements = false;
-      if (parse_pvsz_zone_flexible(pvsz_bytes, z, has_pvsz_placements)) {
-        for (uint16_t mid : z.primary_model_ids)
-          if (mid > 0u && pvs_work.seen_zone_primary.insert(mid).second) pvs_work.zone_primary_mids.push_back(mid);
-        if (rz.ring >= 3u)
-          for (uint16_t mid : z.secondary_model_ids)
-            if (mid > 0u && pvs_work.seen_zone_secondary.insert(mid).second)
-              pvs_work.zone_secondary_mids.push_back(mid);
-
-        if (!pvs_table_.objects.empty()) {
-          const bool have_pl = has_pvsz_placements && (z.placements.size() == z.raw_object_ids.size());
-          for (size_t oi = 0; oi < z.raw_object_ids.size(); ++oi) {
-            const uint32_t oid = fh1data::PvszZone::object_id(z.raw_object_ids[oi]);
-            if (oid >= pvs_table_.objects.size()) continue;
-            const uint32_t mid = pvs_table_.objects[oid].member;
-            if (mid == 0u) continue;
-            if (have_pl) {
-              const auto& pl_rec = z.placements[oi];
-              if (!route_visible(pl_rec.routes, pl_rec.has_extra)) continue;
-              if (!pvs_placement_visible_main(pvs_table_, oid, pl_rec, focus_game)) {
-                pvs_work.pvs_rejected.insert(mid);
-                continue;
-              }
-              if (pl_rec.is_world_space()) {
-                pvs_work.pvs_accepted.insert(mid);
-                pvs_work.add_primary(mid);
-              } else if (allow_props) {
-                pvs_work.placed_dedup.try_add(pvs_table_, mid, oid, double(pl_rec.position[0]),
-                                              double(pl_rec.position[1]), double(pl_rec.position[2]), focus_x, focus_z,
-                                              prop_rad, pvsz_placement_to_file_placement(pl_rec),
-                                              pvs_work.placed_items);
-              }
-            } else if (pvs_object_allows_main_view(pvs_table_.objects[oid])) {
-              pvs_work.pvs_accepted.insert(mid);
-              pvs_work.add_primary(mid);
-            }
-          }
-        }
-
-        if (allow_props && !filename_map_.empty() && !pvs_table_.objects.empty()) {
-          auto process_pgeo_refs = [&](const std::vector<fh1data::PvszExternalRef>& refs) {
-            for (const auto& ext : refs) {
-              if (ext.type != 2u || !seen_pgeo_files.insert(ext.filename_map_index).second) continue;
-              const std::string_view pgeo_name = filename_map_.at(ext.filename_map_index);
-              std::string pgeo_mem;
-              std::vector<uint8_t> pgeo_bytes;
-              fh1::PgeoTile tile;
-              if (pgeo_name.empty() || !bin_zip_->find_by_basename(pgeo_name, pgeo_mem) ||
-                  !bin_zip_->read_member(pgeo_mem, pgeo_bytes, nullptr) ||
-                  !fh1::parse_pgeo_any(pgeo_bytes, tile, nullptr) || !route_visible(tile.routes, tile.has_routes)) {
-                continue;
-              }
-              const double dx = std::max({0.0, double(tile.box_min[0]) - focus_x, focus_x - double(tile.box_max[0])});
-              const double dz = std::max({0.0, double(tile.box_min[2]) - focus_z, focus_z - double(tile.box_max[2])});
-              const double td2 = dx * dx + dz * dz;
-              if (td2 <= 1500.0 * 1500.0) bb_collector.append_tile(tile, pvs_table_, focus_x, focus_z, 1500.0);
-              if (td2 > prop_rad * prop_rad) continue;
-
-              for (const auto& grp : tile.groups) {
-                if (grp.model_record >= tile.models.size() || grp.instances.empty()) continue;
-                const auto& mr = tile.models[grp.model_record];
-                const auto* lod_ids = !mr.ids[0].empty() ? &mr.ids[0] : (!mr.ids[1].empty() ? &mr.ids[1] : &mr.ids[2]);
-                if (lod_ids->empty()) continue;
-                for (const auto& inst : grp.instances) {
-                  const fh1::Placement pl = fh1::pgeo_placement(inst);
-                  for (uint32_t oid : *lod_ids) {
-                    if (oid >= pvs_table_.objects.size() || !pvs_object_allows_main_view(pvs_table_.objects[oid])) {
-                      continue;
-                    }
-                    pvs_work.placed_dedup.try_add(pvs_table_, pvs_table_.objects[oid].member, oid,
-                                                  double(inst.translation[0]), double(inst.translation[1]),
-                                                  double(inst.translation[2]), focus_x, focus_z, prop_rad, pl,
-                                                  pvs_work.placed_items);
-                  }
-                }
-              }
-            }
-          };
-          process_pgeo_refs(z.primary_external_refs);
-          if (allow_secondary_pgeo) process_pgeo_refs(z.secondary_external_refs);
-        }
-      } else {
-        fh1::PvszZone old_z;
-        if (fh1::parse_pvsz(pvsz_bytes, old_z, nullptr) && !pvs_table_.objects.empty()) {
-          const bool have_rec = (old_z.records.size() == old_z.ids.size());
-          for (size_t oi = 0; oi < old_z.ids.size(); ++oi) {
-            const uint32_t oid = fh1::pvsz_object_id(old_z.ids[oi]);
-            if (oid >= pvs_table_.objects.size() || !pvs_object_allows_main_view(pvs_table_.objects[oid])) continue;
-            const uint32_t mid = pvs_table_.objects[oid].member;
-            if (mid == 0u) continue;
-            if (have_rec) {
-              const auto& rec = old_z.records[oi];
-              if (!pvs_legacy_record_visible_main(pvs_table_, oid, rec, focus_game)) continue;
-              if (rec.position[0] == 0.0f && rec.position[1] == 0.0f && rec.position[2] == 0.0f) {
-                pvs_work.add_primary(mid);
-              } else if (allow_props && fh1::pvsz_record_rigid(rec)) {
-                pvs_work.placed_dedup.try_add(pvs_table_, mid, oid, double(rec.position[0]), double(rec.position[1]),
-                                              double(rec.position[2]), focus_x, focus_z, prop_rad,
-                                              fh1::pvsz_placement(rec), pvs_work.placed_items);
-              }
-            } else {
-              pvs_work.add_primary(mid);
-            }
-          }
-        }
-      }
-    }
-
-    pvs_work.finalize_world_lists();
-
-    // Pass 1: Pre-scan primary world-space chunks to register fine LOD00 AABBs & families.
     WorldBackendLodFilter lod_filter;
     std::vector<const std::string*> ready_primary;
-    ready_primary.reserve(pvs_work.primary_world_ids.size());
-    for (uint32_t mid : pvs_work.primary_world_ids) {
+    ready_primary.reserve(gather.primary_world_ids.size());
+    for (uint32_t mid : gather.primary_world_ids) {
       if (ready_primary.size() >= kMaxWorldChunks) break;
       auto it = rmb_by_number_.find(mid);
       if (it == rmb_by_number_.end()) continue;
-      CachedRmb* cached = get_cached_rmb(it->second);
+      auto cached = load_rmb(it->second);
       if (!cached || !cached->is_world_space || !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim)) {
         continue;
       }
@@ -2961,49 +2613,42 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
       ready_primary.push_back(&it->second);
     }
 
-    // Pass 2: Emit primary world chunks first, then non-overlapping ring>=3 secondary chunks.
     for (const std::string* mem : ready_primary) {
       if (loaded_world_chunks >= kMaxWorldChunks || total_tris >= kMaxVisualTris) break;
-      (void)emit_rmb_member(*mem, nullptr, /*require_world_space=*/true, /*check_radius=*/false, &lod_filter, false);
+      (void)emit_rmb(*mem, nullptr, true, false, &lod_filter, false);
     }
-    for (uint32_t mid : pvs_work.secondary_world_ids) {
+    for (uint32_t mid : gather.secondary_world_ids) {
       if (loaded_world_chunks >= kMaxWorldChunks || total_tris >= kMaxVisualTris) break;
       auto it = rmb_by_number_.find(mid);
       if (it == rmb_by_number_.end()) continue;
-      CachedRmb* cached = get_cached_rmb(it->second);
+      auto cached = load_rmb(it->second);
       if (!cached || !cached->is_world_space || !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim)) {
         continue;
       }
       if (lod_filter.is_secondary_chunk_suppressed(cached->model)) continue;
-      (void)emit_rmb_member(it->second, nullptr, /*require_world_space=*/true, /*check_radius=*/false, &lod_filter,
-                            true);
+      (void)emit_rmb(it->second, nullptr, true, false, &lod_filter, true);
     }
 
-    // Sort placed props/buildings/trees closest-first (finest LOD first on ties) and emit within budget.
-    std::sort(pvs_work.placed_items.begin(), pvs_work.placed_items.end(),
-              [](const PlacedPropWork& a, const PlacedPropWork& b) {
-                return a.dist2 != b.dist2 ? (a.dist2 < b.dist2) : (a.lod_rank < b.lod_rank);
-              });
-    for (const auto& item : pvs_work.placed_items) {
+    PlacedLodDeduplicator emit_dedup;
+    for (const auto& item : gather.placed_items) {
       if (loaded_placed_props >= kMaxPlacedProps || total_tris >= kMaxVisualTris) break;
       auto it = rmb_by_number_.find(item.mid);
       if (it == rmb_by_number_.end()) continue;
-      CachedRmb* cached = get_cached_rmb(it->second);
-      if (!cached || !pvs_work.placed_dedup.accept_emitted_rmb(item.qx, item.qz, cached->model, manifest_.is_showroom,
-                                                               &skipped_visual_object)) {
+      auto cached = load_rmb(it->second);
+      if (!cached || !emit_dedup.accept_emitted_rmb(item.qx, item.qz, cached->model, manifest_.is_showroom,
+                                                    &skipped_visual_object)) {
         continue;
       }
-      (void)emit_rmb_member(it->second, &item.placement, /*require_world_space=*/false, /*check_radius=*/false);
+      (void)emit_rmb(it->second, &item.placement, false, false);
     }
-    bb_collector.flush_into(visual_batches_);
+    for (auto& bb : gather.billboard_batches) out_batches.push_back(std::move(bb));
   }
 
-  // 2. Fallback: load showroom models directly, OR probe world-space .rmb.bin chunks near focus if hex PVS yielded none.
   if (manifest_.is_showroom) {
-    if (visual_batches_.empty() && !rmb_members_.empty()) {
+    if (out_batches.empty() && !rmb_members_.empty()) {
       for (const auto& m : rmb_members_) {
         if (loaded_world_chunks >= kMaxWorldChunks || total_tris >= kMaxVisualTris) break;
-        (void)emit_rmb_member(m, nullptr, /*require_world_space=*/false, /*check_radius=*/false);
+        (void)emit_rmb(m, nullptr, false, false);
       }
     }
   } else {
@@ -3012,21 +2657,18 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
       const size_t max_probes = std::min<size_t>(total, 1200u);
       const size_t step = std::max<size_t>(1u, total / max_probes);
       for (size_t i = 0; i < total && loaded_world_chunks < kMaxWorldChunks && total_tris < kMaxVisualTris; i += step) {
-        (void)emit_rmb_member(rmb_members_[i], nullptr, /*require_world_space=*/true, /*check_radius=*/true);
+        (void)emit_rmb(rmb_members_[i], nullptr, true, true);
       }
     }
-    // Only synthesize untextured road/terrain fallback batches from .fiz collision tiles when
-    // no real textured .rmb.bin visual batches were streamed around this focus point.
-    if (visual_batches_.empty() && !scenery_.empty()) {
+    if (out_batches.empty() && !scenery_ref.empty()) {
       WorldVisualBatch road_b{}, terrain_b{};
       road_b.aabb_min = terrain_b.aabb_min = {1e30f, 1e30f, 1e30f};
       road_b.aabb_max = terrain_b.aabb_max = {-1e30f, -1e30f, -1e30f};
       road_b.material_flags = kMatRoad;
       road_b.tint_rgba = {0.26f, 0.27f, 0.29f, 1.0f};
       terrain_b.tint_rgba = {0.36f, 0.44f, 0.26f, 1.0f};
-      for (const auto& wt : scenery_) {
-        const bool is_road = (wt.surface == 0 || wt.surface == 1);
-        auto& dst = is_road ? road_b : terrain_b;
+      for (const auto& wt : scenery_ref) {
+        auto& dst = (wt.surface == 0 || wt.surface == 1) ? road_b : terrain_b;
         const uint32_t base = uint32_t(dst.vertices.size());
         const uint8_t cr = uint8_t(std::clamp(wt.color[0] * 255.0f, 0.0f, 255.0f));
         const uint8_t cg = uint8_t(std::clamp(wt.color[1] * 255.0f, 0.0f, 255.0f));
@@ -3046,12 +2688,76 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
         }
         dst.indices.insert(dst.indices.end(), {base, base + 1, base + 2});
       }
-      if (!road_b.indices.empty()) visual_batches_.push_back(std::move(road_b));
-      if (!terrain_b.indices.empty()) visual_batches_.push_back(std::move(terrain_b));
+      if (!road_b.indices.empty()) out_batches.push_back(std::move(road_b));
+      if (!terrain_b.indices.empty()) out_batches.push_back(std::move(terrain_b));
     }
   }
+  return !out_batches.empty();
+}
 
-  return !visual_batches_.empty();
+bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, double radius_m) {
+  double focus_y = double(floor_y_);
+  (void)collision_.sample_height(focus_x, focus_z, focus_y);
+  return stream_visual_batches_into(focus_x, focus_z, radius_m, focus_y, active_route_, scenery_, visual_batches_,
+                                    bounds_);
+}
+
+bool OpenWorldBackend::needs_stream_recenter(double focus_x, double focus_z) const {
+  if (!loaded_ || manifest_.is_showroom) return false;
+  if (!has_stream_focus_) return true;
+  return std::hypot(focus_x - stream_focus_x_, focus_z - stream_focus_z_) >= kStreamRecenterDistanceM;
+}
+
+bool OpenWorldBackend::gather_stream_snapshot_async(double focus_x, double focus_z, double radius_m,
+                                                    OpenWorldStreamSnapshot& out) const {
+  out = OpenWorldStreamSnapshot{};
+  if (!loaded_ || manifest_.is_showroom || !bin_zip_ || !bin_zip_->is_open() || !stream_cache_) return false;
+
+  const double eff_radius = (radius_m > 0.0) ? radius_m : stream_radius_m_;
+  const int route = stream_cache_->active_route();
+  out.focus_x = focus_x;
+  out.focus_z = focus_z;
+  out.radius_m = eff_radius;
+  out.origin_x = focus_x;
+  out.origin_z = focus_z;
+  out.active_route = route;
+  out.bounds = bounds_;
+
+  if (have_col_) {
+    std::vector<LoadedFizTile> loaded;
+    if (stream_cache_->gather_collision_window(*bin_zip_, col_index_, focus_x, focus_z, eff_radius, route, loaded,
+                                               out.ground, out.scenery)) {
+      out.loaded_fiz_tiles = loaded.size();
+    }
+  }
+  double focus_y = double(stream_cache_->floor_y());
+  if (out.ground) {
+    drive::Hit hit{};
+    if (out.ground->raycast({focus_x, 2000.0, focus_z}, {0.0, -1.0, 0.0}, 4000.0, hit)) {
+      focus_y = 2000.0 - hit.distance;
+    }
+  }
+  (void)stream_visual_batches_into(focus_x, focus_z, eff_radius, focus_y, route, out.scenery, out.visual_batches,
+                                   out.bounds);
+  out.valid = (out.ground != nullptr || !out.visual_batches.empty());
+  return out.valid;
+}
+
+bool OpenWorldBackend::commit_stream_snapshot(OpenWorldStreamSnapshot&& snapshot) {
+  if (!loaded_ || !snapshot.valid) return false;
+  if (snapshot.ground) {
+    collision_.set_ground(std::move(snapshot.ground));
+    loaded_tiles_ = snapshot.loaded_fiz_tiles;
+  }
+  scenery_ = std::move(snapshot.scenery);
+  visual_batches_ = std::move(snapshot.visual_batches);
+  if (snapshot.bounds.valid) bounds_ = snapshot.bounds;
+  stream_focus_x_ = snapshot.focus_x;
+  stream_focus_z_ = snapshot.focus_z;
+  stream_radius_m_ = snapshot.radius_m;
+  has_stream_focus_ = (snapshot.active_route == active_route_);
+  ++visual_generation_;
+  return true;
 }
 
 bool OpenWorldBackend::update_visual_stream(double focus_x, double focus_z, double radius_m) {
@@ -3091,7 +2797,8 @@ bool OpenWorldBackend::update_streaming(double focus_x, double focus_z, double r
 void OpenWorldBackend::set_active_route(int route) {
   if (route == active_route_) return;
   active_route_ = route;
-  if (loaded_ && has_stream_focus_ && !manifest_.is_showroom) {
+  if (stream_cache_) stream_cache_->set_active_route(route);
+  if (loaded_ && !manifest_.is_showroom) {
     has_stream_focus_ = false;
   }
 }
@@ -3261,6 +2968,7 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
       if (!read_ok) continue;
       fh1::RenderModel rmb;
       if (!fh1::parse_render_model(bytes, rmb, nullptr)) continue;
+      ensure_rmb_materials_parsed(bytes, rmb, zip_tex_map_);
 
       bool has_any_verts = false;
       for (const auto& o : rmb.objects) {
@@ -4080,11 +3788,11 @@ bool load_animated_object_pgeo_from_vfs(const shift::vfs::VirtualFileSystem& vfs
     }
     if (!out_batches.empty()) return true;
   }
-
   // 3. Fallback path: parse RMB-formatted geometry via existing RMB parser.
   fh1::RenderModel rmb;
   if (fh1::parse_render_model(pgeo_bytes, rmb, nullptr)) {
     static const std::unordered_map<uint32_t, std::string> kEmptyZipTexMap;
+    ensure_rmb_materials_parsed(pgeo_bytes, rmb, kEmptyZipTexMap);
     WorldBounds local_bounds{};
     size_t total_tris = 0;
     append_rmb_visual_batches(rmb, pgeo_bytes, pgeo_member, /*negate_z=*/false, /*is_showroom=*/true, nullptr, nullptr,

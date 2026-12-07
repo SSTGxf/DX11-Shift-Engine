@@ -31,6 +31,9 @@ class IWorldBackend;
 struct MaterialProfile;
 struct WorldVisualBatch;
 }  // namespace world
+namespace drive {
+class Ground;
+}
 namespace race {
 struct MlpCircuitData;
 }
@@ -52,6 +55,14 @@ class SceneHost {
   bool upload_world(const world::IWorldBackend& backend, const world::MaterialProfile& mat,
                     const race::MlpCircuitData* mlp, const shift::vfs::VirtualFileSystem& vfs, size_t& out_world_tris,
                     size_t& out_xds_textures_used, std::string& error);
+  // Non-blocking background open-world streaming (recenters on >=120m move or route change).
+  bool request_async_world_stream(world::IWorldBackend* backend, double focus_x, double focus_z, double vel_x,
+                                  double vel_z, double radius_m = 450.0);
+  // Main-thread per-frame non-blocking poll: commits completed snapshots (updating `out_ground`)
+  // and advances Showroom::begin_world / poll_world without ever stalling the GPU.
+  bool poll_async_world_stream(const drive::Ground*& out_ground, bool* out_swapped = nullptr);
+  bool is_async_world_streaming() const;
+  void shutdown_async_world_stream();
   bool load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::IRacingCatalog& catalog,
                            std::string_view requested_car, std::string_view default_car,
                            const world::MaterialProfile& mat, LoadedCarStats& out_stats, size_t& out_asset_index,
@@ -173,6 +184,8 @@ class SceneHost {
   bool showroom_interior_ = false;
   bool has_xpr_cubemap_ = false;
   bool vfx_initialized_ = false;
+  struct AsyncWorldState;
+  std::shared_ptr<AsyncWorldState> async_world_;
   bool mirror_enabled_ = false;
 };
 

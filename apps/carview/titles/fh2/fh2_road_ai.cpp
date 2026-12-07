@@ -59,9 +59,15 @@ bool step_stunned_road_actor(ActorT& actor, double dt, const traffic::Roads* roa
   actor.position.x += actor.velocity.x * dt;
   actor.position.z += actor.velocity.z * dt;
   actor.heading = wrap_angle_local(actor.heading + actor.yaw_rate * dt);
-  double gy = actor.position.y;
-  ground_road_vehicle_4wheels(col, actor.position.x, actor.position.z, gy, actor.heading, gy, actor.orientation);
-  actor.position.y = gy;
+  if (!actor.grounded_once ||
+      std::hypot(actor.position.x - actor.ground_x, actor.position.z - actor.ground_z) >= 0.85) {
+    double gy = actor.position.y;
+    ground_road_vehicle_4wheels(col, actor.position.x, actor.position.z, gy, actor.heading, gy, actor.orientation);
+    actor.position.y = gy;
+    actor.ground_x = actor.position.x;
+    actor.ground_z = actor.position.z;
+    actor.grounded_once = true;
+  }
   actor.speed = std::hypot(actor.velocity.x, actor.velocity.z);
   actor.accel = 0.0;
   actor.braking = true;
@@ -92,6 +98,17 @@ bool step_stunned_road_actor(ActorT& actor, double dt, const traffic::Roads* roa
 }
 
 template <typename ActorT>
+void ground_agent_if_moved(ActorT& a, const world::ICollisionWorld& col, double wx, double wz, double fallback_y,
+                           double& out_y) {
+  if (!a.grounded_once || std::hypot(wx - a.ground_x, wz - a.ground_z) >= 0.85) {
+    ground_road_vehicle_4wheels(col, wx, wz, fallback_y, a.heading, out_y, a.orientation);
+    a.ground_x = wx;
+    a.ground_z = wz;
+    a.grounded_once = true;
+  }
+}
+
+template <typename ActorT>
 bool advance_agent_along_road(ActorT& a, double dt, const traffic::Roads* roads, const world::ICollisionWorld& col,
                               double turn_rate, double steer_gain, double max_steer) {
   const bool have_roads = (roads != nullptr && !roads->roads().empty());
@@ -109,14 +126,14 @@ bool advance_agent_along_road(ActorT& a, double dt, const traffic::Roads* roads,
     a.heading = prev_head + wrap_angle_local(target_head - prev_head) * std::clamp(dt * turn_rate, 0.0, 1.0);
     a.yaw_rate = wrap_angle_local(a.heading - prev_head) / std::max(1e-6, dt);
     a.steer_angle = std::clamp(wrap_angle_local(target_head - prev_head) * steer_gain, -max_steer, max_steer);
-    double gy = pt.y;
-    ground_road_vehicle_4wheels(col, wx, wz, gy, a.heading, gy, a.orientation);
+    double gy = a.grounded_once ? a.position.y : pt.y;
+    ground_agent_if_moved(a, col, wx, wz, pt.y, gy);
     a.position = {wx, gy, wz};
   } else {
     const double wx = a.position.x + std::sin(a.heading) * a.speed * dt;
     const double wz = a.position.z + std::cos(a.heading) * a.speed * dt;
     double gy = a.position.y;
-    ground_road_vehicle_4wheels(col, wx, wz, gy, a.heading, gy, a.orientation);
+    ground_agent_if_moved(a, col, wx, wz, gy, gy);
     a.position = {wx, gy, wz};
     a.yaw_rate = 0.0;
     a.steer_angle = 0.0;

@@ -105,7 +105,7 @@ void apply_legacy_wheel_assists(const DrivingAssistsConfig& cfg, const drive::Ve
     }
   }
 
-  if (cfg.stm && abs_speed > 5.0) {
+  if (cfg.stm && speed > 5.0) {
     const drive::Vec3 v_local = drive::rotate_inverse(vehicle.orientation(), vehicle.velocity());
     const drive::Vec3 ang_local = drive::rotate_inverse(vehicle.orientation(), vehicle.angular_velocity());
     const double yaw_rate = ang_local.y;

@@ -3147,8 +3147,7 @@ bool load_physics_rows_core(const SchemaView& sv, const ForzaSqliteCatalog& cata
     bool has_ng = false;
     const int ng_raw =
         static_cast<int>(std::llround(getv("List_UpgradeDrivetrainTransmission", {"NumGears"}, 0.0, &has_ng)));
-    const bool ng_incl_rev = has_g0 && g0 < 0.0;
-    const int max_g = has_ng ? std::clamp(ng_raw - (ng_incl_rev ? 1 : 0), 4, 8) : 8;
+    const int max_g = has_ng ? std::clamp(ng_raw, 4, 8) : 8;
     int count = 0;
     for (int i = 1; i <= max_g && i <= 8; ++i) {
       const std::string c1 = "GearRatio" + std::to_string(i);

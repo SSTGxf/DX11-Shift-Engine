@@ -59,6 +59,9 @@ struct Fh2TrafficAgent {
   double last_hit_time_s = -1000.0;
   bool braking = false;
   bool active = false;
+  bool grounded_once = false;
+  double ground_x = 0.0;
+  double ground_z = 0.0;
   size_t asset_slot = 0;
   std::array<float, 3> paint{0.82f, 0.84f, 0.86f};
 };
@@ -90,6 +93,9 @@ struct Fh2DrivatarAgent {
   double last_hit_time_s = -1000.0;
   bool braking = false;
   bool active = false;
+  bool grounded_once = false;
+  double ground_x = 0.0;
+  double ground_z = 0.0;
   size_t asset_slot = 0;
   std::array<float, 3> paint{0.86f, 0.11f, 0.10f};
 };

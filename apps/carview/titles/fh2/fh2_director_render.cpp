@@ -9,6 +9,7 @@
 #include "minimap_hud.h"
 #include "runtime/game_session.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_async_save.h"
 #include "titles/fh2/fh2_gps_checkpoints.h"
 #include "titles/fh2/fh2_hud_overlays.h"
 #include "titles/fh2/fh2_parity_hooks.h"
@@ -351,9 +352,11 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
 
 void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverlay& ov) const {
   if (s.showroom_mode) return;
-  if (speed_trap_flash_timer_ > 0.0f)
+  const bool suppress_arrival_toasts =
+      boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
+  if (!suppress_arrival_toasts && speed_trap_flash_timer_ > 0.0f)
     ov.speed_trap_flash_alpha = std::clamp(speed_trap_flash_timer_ / 0.45f, 0.0f, 1.0f);
-  if (speed_trap_banner_timer_ > 0.0f) {
+  if (!suppress_arrival_toasts && speed_trap_banner_timer_ > 0.0f) {
     ov.show_speed_trap_banner = true;
     ov.speed_trap_kmh = speed_trap_banner_kmh_;
     ov.speed_trap_pb = speed_trap_banner_pb_;
@@ -390,9 +393,7 @@ void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverl
     ov.board_toast_title = board_toast_title_;
     ov.board_toast_detail = board_toast_detail_;
   }
-  const bool suppress_arrival_skill =
-      boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
-  if (skill_chain_.base_score > 0 && !suppress_arrival_skill) {
+  if (skill_chain_.base_score > 0 && !suppress_arrival_toasts) {
     const bool song_active = fh2_session_ ? fh2_session_->hud_summary().skill_song_active : false;
     ov.show_skill_chain = true;
     ov.skill_chain_label = skill_chain_.last_skill_label;
@@ -401,7 +402,7 @@ void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverl
     ov.skill_chain_timer_01 = skill_chain_.combo_timer_remaining_01();
     ov.skill_chain_song_active = song_active;
   }
-  if (!suppress_arrival_skill && skill_chain_.banked_toast_timer > 0.0f && !skill_chain_.banked_toast_title.empty()) {
+  if (!suppress_arrival_toasts && skill_chain_.banked_toast_timer > 0.0f && !skill_chain_.banked_toast_title.empty()) {
     ov.show_skill_banked_toast = true;
     ov.skill_banked_alpha = std::clamp(std::min(skill_chain_.banked_toast_timer / 0.40f, 1.0f), 0.0f, 1.0f);
     ov.skill_banked_title = skill_chain_.banked_toast_title;
@@ -633,9 +634,9 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double /*anim_
     const bool in_arrival = boot_flow_.enabled() &&
                             boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
     const double arrival_el = in_arrival ? boot_flow_.controller().snapshot().stage_elapsed_s : 99.0;
-    if (in_arrival && arrival_el < 2.25) {
-      // Retail FH2 fades smoothly from black onto the Castelletto crosswalk Huracan (~luma 15 at t=21.5s).
-      const float fade_t = std::clamp(float((arrival_el - 1.20) / 1.05), 0.0f, 1.0f);
+    if (in_arrival && arrival_el < 2.60) {
+      // Retail FH2 fades smoothly from black onto the Castelletto crosswalk Huracan (~luma 10-15 at t=21.5s).
+      const float fade_t = std::clamp(float((arrival_el - 1.55) / 1.05), 0.0f, 1.0f);
       const float alpha01 = 0.87f * (1.0f - fade_t * fade_t);
       const uint8_t a = static_cast<uint8_t>(std::clamp(std::lround(alpha01 * 255.0f), 0l, 255l));
       if (a > 0u) {
@@ -687,6 +688,7 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double /*anim_
 }
 
 void Fh2SessionDirector::save_session(GameSession& s) {
+  if (async_save_) async_save_->flush_and_stop();
   if (!s.cfg->no_save && fh2_session_) (void)fh2_session_->save(nullptr);
 }
 

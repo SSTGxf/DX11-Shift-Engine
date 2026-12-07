@@ -21,6 +21,7 @@ namespace carview {
 
 struct Fh2RetailMenuContext;
 struct Fh2RetailUiBridge;
+class Fh2AsyncSaveQueue;
 
 struct Fh2LiveShowdownState {
   bool active = false;
@@ -185,6 +186,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   Fh2RetailMenuContext build_retail_menu_ctx(const GameSession& s, double anim_time_sec) const;
 
   // Sim helpers (fh2_director_sim.cpp)
+  void queue_async_save(const GameSession& s);
   void step_speed_and_roads(GameSession& s);
   void step_boards_and_barns(GameSession& s, const drive::Vec3& p_now);
   void step_championship_stage(GameSession& s, const drive::Vec3& p_now);
@@ -285,6 +287,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   Ui4AtlasSlot logo_slot_{};
   uint64_t last_shell_credits_ = 0;
   std::unique_ptr<Fh2RetailMenuContext> cached_hud_menu_ctx_;
+  std::unique_ptr<Fh2AsyncSaveQueue> async_save_;
 };
 
 }  // namespace carview

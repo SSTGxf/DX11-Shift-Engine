@@ -1,7 +1,4 @@
 // Unified World & Track Architecture (ARCH-17..ARCH-20).
-// Abstracts open-world streaming maps (FH1 Colorado, FH2 Anthem) and closed-circuit
-// tracks (FM3/FM4 Laguna Seca, Maple Valley, Le Mans, etc.) behind IWorldBackend
-// and ICollisionWorld (backed by SIMD BVH8 drive::MeshGround).
 #pragma once
 
 #include <array>
@@ -23,6 +20,8 @@
 #include "shift/vfs/vfs.h"
 
 namespace world {
+struct OpenWorldStreamCache;
+struct OpenWorldStreamSnapshot;
 
 enum class WorldKind : uint8_t {
   kOpenWorld = 0,
@@ -55,9 +54,7 @@ WorldManifest make_fh1_colorado_manifest();
 WorldManifest make_fh2_anthem_manifest();
 WorldManifest make_fm3_circuit_manifest(std::string_view track_name, std::string_view ribbon = "ribbon_00");
 
-// Resolves world-space spawn coordinates {x, y, z} for a named open-world hub
-// (FH2 Anthem hubs: Nice, Sisteron, Montellino, Castelletto, San Giovanni, Saint-Martin, Festival).
-// `try_hub_spawn_for_name` returns false when unrecognized; `hub_spawn_for_name` falls back to Nice.
+// Resolves world-space spawn coordinates {x, y, z} for a named open-world hub.
 bool try_hub_spawn_for_name(std::string_view hub_name, std::array<float, 3>& out_pos,
                             float* out_heading_rad = nullptr);
 std::array<float, 3> hub_spawn_for_name(std::string_view hub_name);
@@ -252,6 +249,12 @@ class IWorldBackend {
   virtual bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) {
     return update_visual_stream(focus_x, focus_z, radius_m);
   }
+  virtual bool needs_stream_recenter(double /*focus_x*/, double /*focus_z*/) const { return false; }
+  virtual bool gather_stream_snapshot_async(double /*focus_x*/, double /*focus_z*/, double /*radius_m*/,
+                                            OpenWorldStreamSnapshot& /*out*/) const {
+    return false;
+  }
+  virtual bool commit_stream_snapshot(OpenWorldStreamSnapshot&& /*snapshot*/) { return false; }
   virtual void set_active_route(int /*route*/) {}
   virtual int active_route() const { return 0; }
   virtual WorldPostGradingSample sample_post_zone(double /*x*/, double /*z*/) const { return {}; }
@@ -264,20 +267,19 @@ class MeshCollisionWorld final : public ICollisionWorld {
  public:
   void build_from_tiles(const std::vector<ft360::FizTile>& tiles);
   void build_flat_fallback(float half_extent = 500.0f, float y = 0.0f);
-
+  void set_ground(std::shared_ptr<drive::MeshGround> mesh) { mesh_ = std::move(mesh); }
   const drive::Ground* ground() const override { return mesh_.get(); }
   size_t triangle_count() const override { return mesh_ ? mesh_->triangle_count() : 0; }
   bool sample_height(double x, double z, double& out_y, int* out_surface = nullptr) const override;
-
  private:
-  std::unique_ptr<drive::MeshGround> mesh_;
+  std::shared_ptr<drive::MeshGround> mesh_;
 };
 
 // Parameterized ForzaTech 360 Open-World backend (FH1 Colorado & FH2 Anthem, ARCH-18).
 class OpenWorldBackend final : public IWorldBackend {
  public:
-  // Loads open-world metadata (.col lattice, .hex HEXY grid, .pvs header, and optional
-  // collision tiles around `focus_x, focus_z` within `radius_m`) directly from shift_vfs.
+  OpenWorldBackend();
+  ~OpenWorldBackend() override;
   bool open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
                      double focus_x = 0.0, double focus_z = 0.0, double radius_m = 450.0,
                      std::string* error = nullptr);
@@ -297,6 +299,10 @@ class OpenWorldBackend final : public IWorldBackend {
   uint64_t visual_generation() const override { return visual_generation_; }
   bool update_visual_stream(double focus_x, double focus_z, double radius_m) override;
   bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) override;
+  bool needs_stream_recenter(double focus_x, double focus_z) const override;
+  bool gather_stream_snapshot_async(double focus_x, double focus_z, double radius_m,
+                                    OpenWorldStreamSnapshot& out) const override;
+  bool commit_stream_snapshot(OpenWorldStreamSnapshot&& snapshot) override;
   void set_active_route(int route) override;
   int active_route() const override { return active_route_; }
   WorldPostGradingSample sample_post_zone(double x, double z) const override {
@@ -316,12 +322,14 @@ class OpenWorldBackend final : public IWorldBackend {
 
  private:
   static constexpr double kStreamRecenterDistanceM = 120.0;
-
   bool reload_collision_window(double focus_x, double focus_z, double radius_m,
                                std::vector<ft360::FizTile>& out_tiles);
   bool stream_visual_batches(double focus_x, double focus_z, double radius_m);
-
+  bool stream_visual_batches_into(double focus_x, double focus_z, double radius_m, double focus_y, int route,
+                                  const std::vector<WorldTriangle>& scenery_ref,
+                                  std::vector<WorldVisualBatch>& out_batches, WorldBounds& out_bounds) const;
   WorldManifest manifest_;
+  std::unique_ptr<OpenWorldStreamCache> stream_cache_;
   bool loaded_ = false;
   bool have_col_ = false;
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
@@ -356,15 +364,8 @@ class OpenWorldBackend final : public IWorldBackend {
 // ForzaTech 360 Circuit-Track backend (FM3 & FM4, ARCH-19 & ARCH-20).
 class CircuitTrackBackend final : public IWorldBackend {
  public:
-  // Loads a complete FM3/FM4 circuit track (or showroom) from shift_vfs:
-  //   - monolithic per-ribbon `.col` -> SIMD BVH8 collision mesh (optional for showrooms)
-  //   - `TrackSettings.xml` -> static SH / sun / fog / bloom / road / crowd lighting
-  //   - `.pvs` -> FPVS version header + object/texture table
-  //   - `.crowd` -> trackside spectator instances
-  //   - up to `max_rmb_models` `.rmb.bin` visual chunks from `bin.zip` (0 = all)
   bool open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
                      size_t max_rmb_models = 0, std::string* error = nullptr);
-
   WorldKind kind() const override { return WorldKind::kCircuit; }
   const WorldManifest& manifest() const override { return manifest_; }
   bool loaded() const override { return loaded_; }
@@ -378,7 +379,6 @@ class CircuitTrackBackend final : public IWorldBackend {
                           std::string* error = nullptr) const override;
   float floor_y() const override { return floor_y_; }
   std::string summary() const override;
-
   const ft360::ColIndex& col_index() const { return col_index_; }
   const ft360::PvsObjectTable& pvs_table() const { return pvs_table_; }
   const ft360::CrowdData& crowd_data() const { return crowd_; }

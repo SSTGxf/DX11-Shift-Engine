@@ -232,12 +232,15 @@ void MultiGameInputHost::handle_gamepad_button_down(uint8_t button, MultiGameCon
     }
     return;
   }
+  // Forza standard driving layout (Layout 0): A=Handbrake/Confirm, B=ShiftUp/Cancel,
+  // X=ShiftDown/Activate, Y=Rewind, LB=Clutch-only, RB=CycleCamera (alongside D-Pad Up).
   switch (button) {
     case SDL_GAMEPAD_BUTTON_DPAD_UP:
       actions.cycle_camera = true;
       break;
     case SDL_GAMEPAD_BUTTON_WEST:
       actions.activate_or_h2h = true;
+      actions.drive_input.shift = -1;
       break;
     case SDL_GAMEPAD_BUTTON_NORTH:
       actions.rewind_trigger = true;
@@ -247,6 +250,7 @@ void MultiGameInputHost::handle_gamepad_button_down(uint8_t button, MultiGameCon
       break;
     case SDL_GAMEPAD_BUTTON_EAST:
       actions.rewind_cancel = true;
+      actions.drive_input.shift = +1;
       break;
     case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
       actions.next_radio = true;
@@ -263,11 +267,8 @@ void MultiGameInputHost::handle_gamepad_button_down(uint8_t button, MultiGameCon
     case SDL_GAMEPAD_BUTTON_BACK:
       actions.toggle_map_season = true;
       break;
-    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
-      actions.drive_input.shift = -1;
-      break;
     case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
-      actions.drive_input.shift = +1;
+      actions.cycle_camera = true;
       break;
     default:
       break;
@@ -380,6 +381,9 @@ void MultiGameInputHost::handle_key_down(const SDL_KeyboardEvent& key, MultiGame
       return;
     case SDL_SCANCODE_F2:
       actions.cycle_ui_screen = true;
+      return;
+    case SDL_SCANCODE_F3:
+      actions.toggle_perf_overlay = true;
       return;
     case SDL_SCANCODE_F1:
       actions.toggle_shell = true;
@@ -572,11 +576,10 @@ void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameCo
         apply_symmetric_deadzone(normalize_signed_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY)), 0.14f);
     if (rx != 0.0f) actions.orbit_yaw_delta += -rx * 0.045f;
     if (ry != 0.0f) actions.orbit_pitch_delta += ry * 0.035f;
-    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH) || SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST)) {
+    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH)) {
       pad_handbrake = true;
     }
-    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) ||
-        SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST)) {
+    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) {
       pad_clutch = 1.0;
       pad_clutch_hold = true;
     }

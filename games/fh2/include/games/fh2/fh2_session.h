@@ -187,6 +187,7 @@ class Fh2OpenWorldSession {
 
   bool save(std::string* error = nullptr);
   Fh2SaveState export_save_state() const;
+  const std::filesystem::path& state_root() const { return state_root_; }
   Fh2HudSummary hud_summary() const;
 
   // Opening sequence (FH2-21)

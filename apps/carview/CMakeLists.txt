@@ -151,6 +151,7 @@ add_library(carview_render STATIC
   frame_inspector.cpp
   hw_telemetry.cpp
   perf_overlay.cpp
+  runtime/perf_overlay_host.cpp
   world_gpu_logic.cpp
   world_gpu.cpp
   render_thread.cpp
@@ -365,6 +366,7 @@ set(carview_sources
   minimap_hud.cpp
   render/showroom_camera.cpp
   titles/shared/world_backend_render_source.cpp
+  render/scene_host_async_world.cpp
   titles/shared/vfs_carbin_bake.cpp
   titles/shared/vfs_carbin_procedural.cpp
   titles/shared/vfs_scene_assets.cpp
@@ -416,6 +418,7 @@ set(carview_sources
   titles/fh2/fh2_director_world.cpp
   titles/fh2/fh2_director_events.cpp
   titles/fh2/fh2_director_shell.cpp
+  titles/fh2/fh2_async_save.cpp
   titles/fh2/fh2_director_sim.cpp
   titles/fh2/fh2_director_input.cpp
   titles/fh2/fh2_director_render.cpp)

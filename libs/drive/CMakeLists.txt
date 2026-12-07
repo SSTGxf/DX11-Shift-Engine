@@ -1,5 +1,6 @@
 add_library(shift_drive STATIC
   src/vehicle.cpp
+  src/vehicle_gearbox.cpp
   src/body_collision_solver.cpp
   src/from_bake.cpp
   src/mesh_ground.cpp

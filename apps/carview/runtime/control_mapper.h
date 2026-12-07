@@ -41,6 +41,7 @@ struct MultiGameControlActions {
   bool photo_capture = false;
   bool photo_cycle_preset = false;
   bool toggle_shell = false;
+  bool toggle_perf_overlay = false;
   bool activate_or_h2h = false;
   uint8_t shell_nav = 0;
   float mouse_x = -1.0f;

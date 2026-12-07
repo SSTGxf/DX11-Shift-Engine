@@ -8,6 +8,7 @@
 
 #include "runtime/game_session.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_async_save.h"
 #include "titles/fh2/fh2_parity_hooks.h"
 #include "titles/fh2/fh2_retail_ui.h"
 #include "ui.h"
@@ -20,6 +21,7 @@ using shift::core::lower_ascii;
 Fh2SessionDirector::Fh2SessionDirector() = default;
 
 Fh2SessionDirector::~Fh2SessionDirector() {
+  if (async_save_) async_save_->flush_and_stop();
   if (boot_flow_registered_) {
     set_active_fh2_boot_flow_host(nullptr);
     boot_flow_registered_ = false;

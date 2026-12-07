@@ -765,7 +765,6 @@ bool MeshGround::raycast(const Vec3& origin, const Vec3& dir, double max_distanc
 void MeshGround::sphere_contacts(const Vec3& inside, const SphereQuery* spheres, int n, SphereHit* hits) const {
   for (int i = 0; i < n; ++i) hits[i] = {};
   if (bvh4_.empty() || n <= 0) return;
-
   // One gather for all the spheres: the box around them and `inside`.
   double lo[3] = {inside.x, inside.y, inside.z}, hi[3] = {inside.x, inside.y, inside.z};
   for (int i = 0; i < n; ++i) {
@@ -775,10 +774,11 @@ void MeshGround::sphere_contacts(const Vec3& inside, const SphereQuery* spheres,
       hi[k] = std::max(hi[k], c[k] + spheres[i].radius);
     }
   }
-
-  const float flox = float(lo[0]) - kBoxPad, floy = float(lo[1]) - kBoxPad, floz = float(lo[2]) - kBoxPad;
-  const float fhix = float(hi[0]) + kBoxPad, fhiy = float(hi[1]) + kBoxPad, fhiz = float(hi[2]) + kBoxPad;
-
+  const double max_abs =
+      std::max({std::abs(lo[0]), std::abs(hi[0]), std::abs(lo[1]), std::abs(hi[1]), std::abs(lo[2]), std::abs(hi[2])});
+  const float pad = std::max(kBoxPad, float(max_abs) * 2e-5f);
+  const float flox = float(lo[0]) - pad, floy = float(lo[1]) - pad, floz = float(lo[2]) - pad;
+  const float fhix = float(hi[0]) + pad, fhiy = float(hi[1]) + pad, fhiz = float(hi[2]) + pad;
 #if defined(SHIFT_BVH_SSE)
   const __m128 v_lox = _mm_set1_ps(flox), v_loy = _mm_set1_ps(floy), v_loz = _mm_set1_ps(floz);
   const __m128 v_hix = _mm_set1_ps(fhix), v_hiy = _mm_set1_ps(fhiy), v_hiz = _mm_set1_ps(fhiz);

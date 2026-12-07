@@ -19,15 +19,25 @@ namespace carview {
 bool fh2_perks_has_extra_life(const shift::games::fh2::Fh2OpenWorldSession* session) {
   if (!session) return false;
   const auto& tree = session->progression().perks();
+  const uint32_t mask = tree.unlocked_mask();
+  static thread_local const void* s_last_tree = nullptr;
+  static thread_local uint32_t s_last_mask = 0xFFFFFFFFu;
+  static thread_local bool s_last_result = false;
+  if (s_last_tree == &tree && s_last_mask == mask) return s_last_result;
+  bool found = false;
   for (const auto& p : tree.perks()) {
     if (!tree.is_unlocked(p.id)) continue;
     const std::string k = shift::core::lower_ascii(p.key + " " + p.name + " " + p.description);
     if (k.find("extra_life") != std::string::npos || k.find("extra life") != std::string::npos ||
         k.find("second_chance") != std::string::npos || k.find("second chance") != std::string::npos) {
-      return true;
+      found = true;
+      break;
     }
   }
-  return false;
+  s_last_tree = &tree;
+  s_last_mask = mask;
+  s_last_result = found;
+  return found;
 }
 
 uint32_t fh2_class_badge_color(std::string_view cls, uint8_t alpha) {
@@ -179,8 +189,10 @@ SkillChainBankEvent step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::
   fh2_road_ai.step(drive::Vehicle::kStep, fh2_roads_ptr, col, p_now, std::atan2(pfwd.x, pfwd.z),
                    std::fabs(vehicles[0]->speed()));
 
-  std::vector<drive::Vehicle*> ai_ptrs;
-  std::vector<const drive::Vehicle*> opp_const_ptrs;
+  thread_local std::vector<drive::Vehicle*> ai_ptrs;
+  thread_local std::vector<const drive::Vehicle*> opp_const_ptrs;
+  ai_ptrs.clear();
+  opp_const_ptrs.clear();
   ai_ptrs.reserve(total_cars);
   opp_const_ptrs.reserve(total_cars);
   for (size_t i = 1; i < total_cars; ++i) {
@@ -191,7 +203,8 @@ SkillChainBankEvent step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::
     ai_ptrs.push_back(fh2_h2h.rival_vehicle());
     opp_const_ptrs.push_back(fh2_h2h.rival_vehicle());
   }
-  std::vector<RoadCollisionEvent> road_collisions;
+  thread_local std::vector<RoadCollisionEvent> road_collisions;
+  road_collisions.clear();
   fh2_road_ai.resolve_player_and_ai_collisions(*vehicles[0], ai_ptrs, vfx_time, road_collisions);
   for (const auto& rc : road_collisions) {
     if (rc.involves_player && rc.relative_speed_mps > 3.0) {

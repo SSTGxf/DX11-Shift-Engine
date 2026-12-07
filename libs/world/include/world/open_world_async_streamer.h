@@ -1,0 +1,125 @@
+// Persistent bounded LRU streaming cache and async snapshot structures for
+// OpenWorldBackend (zero-stutter background world streaming across recentering).
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "world/world_backend.h"
+
+namespace world {
+
+// Self-contained open-world streaming snapshot assembled off-thread and committed
+// atomically on the main thread (collision BVH8 + filtered scenery + visual batches).
+struct OpenWorldStreamSnapshot {
+  double focus_x = 0.0;
+  double focus_z = 0.0;
+  double radius_m = 450.0;
+  double origin_x = 0.0;
+  double origin_z = 0.0;
+  int active_route = 0;
+  size_t loaded_fiz_tiles = 0;
+  std::shared_ptr<drive::MeshGround> ground;
+  WorldBounds bounds{};
+  std::vector<WorldTriangle> scenery;
+  std::vector<WorldVisualBatch> visual_batches;
+  bool valid = false;
+};
+
+struct OpenWorldCacheStats {
+  uint64_t rmb_hits = 0;
+  uint64_t rmb_misses = 0;
+  uint64_t pvsz_hits = 0;
+  uint64_t pvsz_misses = 0;
+  uint64_t pgeo_hits = 0;
+  uint64_t pgeo_misses = 0;
+  uint64_t fiz_hits = 0;
+  uint64_t fiz_misses = 0;
+};
+
+struct CachedRmbData {
+  std::vector<uint8_t> raw;
+  ft360::RenderModel model;
+  bool is_world_space = false;
+  bool valid = false;
+};
+
+struct LoadedFizTile {
+  std::shared_ptr<const ft360::FizTile> tile;
+  uint32_t cell = 0;
+};
+
+struct StreamedPlacedProp {
+  uint32_t mid = 0;
+  uint8_t lod_rank = 3u;
+  int64_t qx = 0;
+  int64_t qz = 0;
+  double dist2 = 0.0;
+  ft360::Placement placement{};
+};
+
+struct HexPvsGatherResult {
+  std::vector<uint32_t> primary_world_ids;
+  std::vector<uint32_t> secondary_world_ids;
+  std::vector<StreamedPlacedProp> placed_items;
+  std::vector<WorldVisualBatch> billboard_batches;
+};
+
+// Thread-safe persistent bounded LRU cache for parsed .rmb.bin, .pvsz, .pgeo,
+// and .fiz tiles plus VFS collision surface physics and lattice occupancy.
+struct OpenWorldStreamCache {
+  static constexpr size_t kDefaultMaxCollisionTiles = 100u;
+
+  using MaterialFallbackFn = std::function<bool(std::span<const uint8_t>, ft360::RenderModel&,
+                                                const std::unordered_map<uint32_t, std::string>&)>;
+
+  OpenWorldStreamCache();
+  ~OpenWorldStreamCache();
+  OpenWorldStreamCache(const OpenWorldStreamCache&) = delete;
+  OpenWorldStreamCache& operator=(const OpenWorldStreamCache&) = delete;
+
+  void clear();
+  void load_surfaces(const shift::vfs::VirtualFileSystem& vfs);
+  void set_occupied_cells(const ft360::ColIndex& col_index);
+  void set_active_route(int route);
+  int active_route() const;
+  void set_floor_y(float y);
+  float floor_y() const;
+  OpenWorldCacheStats stats() const;
+
+  // Gathers up to `max_tiles` nearby .fiz tiles from the persistent LRU cache,
+  // filters car-collidable triangles (CameraCollision/flags/route/8m apron),
+  // and builds a BVH8 MeshGround + filtered debug scenery.
+  bool gather_collision_window(const shift::vfs::StreamingZipArchive& bin_zip, const ft360::ColIndex& col_index,
+                               double focus_x, double focus_z, double radius_m, int active_route,
+                               std::vector<LoadedFizTile>& out_tiles, std::shared_ptr<drive::MeshGround>& out_ground,
+                               std::vector<WorldTriangle>& out_scenery,
+                               size_t max_tiles = kDefaultMaxCollisionTiles) const;
+
+  // Fetches or parses & caches a .rmb.bin model with materials already resolved.
+  std::shared_ptr<const CachedRmbData> get_or_load_rmb(const shift::vfs::StreamingZipArchive& bin_zip,
+                                                       const std::string& member_path,
+                                                       const std::unordered_map<uint32_t, std::string>& zip_tex_map,
+                                                       const MaterialFallbackFn& fallback_fn) const;
+
+  // Gathers 4-ring hex-grid PVS zones (.pvsz + .pgeo) through persistent LRU
+  // caches using un-truncated 16-bit placement route IDs.
+  void gather_hex_pvs_zones(const shift::vfs::StreamingZipArchive& bin_zip, const ft360::HexGrid& hex_grid,
+                            const ft360::PvsObjectTable& pvs_table, const ft360::PvszLookup& pvsz_lookup,
+                            const ft360::FilenameMap& filename_map, double focus_x, double focus_y, double focus_z,
+                            double prop_rad, int active_route, HexPvsGatherResult& out) const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace world

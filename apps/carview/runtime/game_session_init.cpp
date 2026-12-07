@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "engine_overlay_ui.h"
 #include "render/render_depth.h"
 #include "rhi/rhi.h"
 #include "runtime/asset_audit.h"
@@ -153,6 +154,8 @@ bool GameSession::init_gpu_and_ui(int& out_exit_code) {
   if (cfg->display_brightness_explicit) {
     sys.renderer.set_display_brightness_offset(Renderer::brightness_offset_for(cfg->display_brightness));
   }
+  overlay_ui::set_active_game(game_id);
+  perf_overlay.init(cfg->cli_perf_overlay, sys.renderer, win);
 
   ui::set_gpu_atlas_mode(true);
   ui::atlas_reset();

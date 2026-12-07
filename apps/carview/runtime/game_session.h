@@ -2,11 +2,10 @@
 // Concrete per-title behavior is delegated polymorphically via ITitleSessionDirector.
 #pragma once
 
-#include <SDL3/SDL.h>
-
 #include "drive_cli.h"
 #include "runtime/game_session_director.h"
 #include "runtime/game_session_systems.h"
+#include "runtime/perf_overlay_host.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/catalog/string_table_resolver.h"
 #include "shift/vfs/vfs.h"
@@ -150,6 +149,7 @@ struct GameSession {
   double sim_elapsed_sec = 0.0;
 
   GameSessionSystems sys;
+  PerfOverlayState perf_overlay;
 
   ~GameSession();
 

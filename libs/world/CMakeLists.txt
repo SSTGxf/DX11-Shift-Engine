@@ -11,6 +11,8 @@ add_library(shift_world STATIC
   src/cell_streamer.cpp
   src/world_backend.cpp
   src/world_backend_lod.cpp
+  src/world_collision_filter.cpp
+  src/open_world_async_streamer.cpp
   src/fh2_pgeo_billboards.cpp
   src/sky_lighting.cpp
   src/material_profile.cpp)

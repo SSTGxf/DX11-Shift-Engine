@@ -13,6 +13,7 @@
 #include "runtime/live_telemetry_writer.h"
 #include "runtime/oracle_pad_source.h"
 #include "runtime/parity_headless.h"
+#include "runtime/perf_overlay_host.h"
 #include "ui4_tree_export.h"
 
 namespace carview {
@@ -75,12 +76,15 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
       }
       if (s.sys.race_flow.controls_locked() || s.title->is_driving_input_blocked(s)) {
         effective_in.throttle = 0.0;
-        effective_in.brake = 1.0;
+        // Keep off-throttle hold below the 0.5 auto-reverse threshold so blocked/grid cars never drop into Reverse.
+        effective_in.brake = 0.4;
         effective_in.handbrake = 1.0;
         effective_in.steer = 0.0;
+        effective_in.shift = 0;
       }
       while (sim_accum >= drive::Vehicle::kStep && steps_this_frame < 8) {
         s.step_field(true, effective_in);
+        effective_in.shift = 0;
         sim_accum -= drive::Vehicle::kStep;
         ++steps_this_frame;
       }
@@ -193,8 +197,69 @@ void evaluate_interactive_camera(GameSession& s, uint32_t rw, uint32_t rh, float
   }
 }
 
+void pump_interactive_open_world_stream(GameSession& s) {
+  if (s.showroom_mode || !s.backend || s.backend->kind() != world::WorldKind::kOpenWorld) return;
+  if (!s.sys.vehicles.empty() && !s.title->is_driving_input_blocked(s)) {
+    const drive::Vec3 pos = s.sys.vehicles[0]->position();
+    const drive::Vec3 vel = s.sys.vehicles[0]->velocity();
+    (void)s.sys.gpu_host.request_async_world_stream(s.backend.get(), pos.x, pos.z, vel.x, vel.z, 500.0);
+  }
+  const drive::Ground* new_ground = nullptr;
+  bool swapped = false;
+  (void)s.sys.gpu_host.poll_async_world_stream(new_ground, &swapped);
+  if (new_ground) {
+    s.sys.ground = new_ground;
+    s.uploaded_world_gen = s.backend->visual_generation();
+  }
+}
+
+void append_session_perf_overlay(GameSession& s, uint32_t rw, uint32_t rh, float elapsed_sec) {
+  if (!s.perf_overlay.open) return;
+  PerfOverlayInputs pin{};
+  pin.renderer = &s.sys.renderer;
+  pin.showroom = s.sys.gpu_host.showroom();
+  pin.graphics = &s.sys.renderer.graphics_settings();
+  pin.vehicle = s.sys.vehicles.empty() ? nullptr : s.sys.vehicles[0].get();
+  pin.viewport_w = rw;
+  pin.viewport_h = rh;
+  pin.scale = 1.0f;
+  pin.resident_cells = uint32_t(s.sys.gpu_host.world_chunk_count());
+  pin.streaming_active = s.sys.gpu_host.is_async_world_streaming();
+  pin.metric_units = s.cfg->metric_units;
+  pin.headless = false;
+  pin.now_s = double(elapsed_sec);
+  (void)append_shared_perf_overlay(s.perf_overlay, pin, s.ui_list);
+}
+
+void record_interactive_frame_perf(GameSession& s, double elapsed_sec, double sim_ms, double stream_ms, double hud_ms,
+                                   double frame_ms, double draw_ms) {
+  const double gpu_wait_ms = std::max(0.0, s.sys.renderer.last_submit_wait_ms());
+  const double present_ms = std::max(0.0, draw_ms - gpu_wait_ms);
+  const double cpu_ms = std::max(0.0, frame_ms - gpu_wait_ms);
+  s.perf_overlay.record_frame(s.sys.renderer, cpu_ms, frame_ms);
+  if (frame_ms >= 30.0) {
+    const char* culprit = "prs";
+    double peak = present_ms;
+    if (sim_ms > peak) {
+      peak = sim_ms;
+      culprit = "sim";
+    }
+    if (stream_ms > peak) {
+      peak = stream_ms;
+      culprit = "str";
+    }
+    if (hud_ms > peak) {
+      peak = hud_ms;
+      culprit = "hud";
+    }
+    if (gpu_wait_ms > peak) culprit = "gpuw";
+    s.perf_overlay.record_hitch(elapsed_sec, frame_ms, culprit, sim_ms, stream_ms, hud_ms, gpu_wait_ms, present_ms);
+  }
+}
+
 void render_interactive_frame(GameSession& s, const MultiGameControlActions& actions, double dt, float elapsed_sec,
-                              bool sim_paused, uint32_t& photo_seq, bool& running) {
+                              bool sim_paused, uint32_t& photo_seq, bool& running, double& out_hud_ms,
+                              double& out_draw_ms) {
   int ww = int(s.fb_w), wh = int(s.fb_h);
   SDL_GetWindowSizeInPixels(s.win, &ww, &wh);
   const uint32_t rw = uint32_t(std::max(1, ww)), rh = uint32_t(std::max(1, wh));
@@ -214,6 +279,7 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
                            s.should_show_rearview_mirror(is_cockpit) && s.sys.gpu_host.has_rearview_mirror();
   const std::string display_track = s.resolve_track_label(s.track_label, s.track_label);
 
+  const auto hud_t0 = std::chrono::steady_clock::now();
   if (s.title->step_and_render_blocking_flow(s, float(dt), rw, rh, s.ui_list)) {
     // Fullscreen blocking flow stage rendered directly.
   } else if (s.sys.game_shell.is_open()) {
@@ -236,9 +302,11 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
     }
   }
 
+  append_session_perf_overlay(s, rw, rh, elapsed_sec);
   s.last_ui_hits.assign(s.ui_list.hits().begin(), s.ui_list.hits().end());
   s.flush_ui_atlas_patches();
   s.sys.renderer.set_ui(s.ui_list.items());
+  out_hud_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - hud_t0).count();
   s.update_cockpit_gauge_overlay(is_cockpit);
   s.update_rearview_mirror(rw, rh, want_mirror);
 
@@ -271,10 +339,12 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
 
   FrameConstants dummy_fc{};
   std::string derr;
+  const auto draw_t0 = std::chrono::steady_clock::now();
   if (!s.sys.renderer.draw_frame(dummy_fc, derr)) {
     std::fprintf(stderr, "carview(%s): draw_frame failed: %s\n", s.game_id.c_str(), derr.c_str());
     running = false;
   }
+  out_draw_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - draw_t0).count();
 }
 
 void step_headless_parity_sim(GameSession& s, int step, int total_steps, int rewind_start, int replay_start,
@@ -419,7 +489,13 @@ int GameSession::run_interactive_loop() {
                             (scr == MultiGameUiScreen::kPreRace) || (scr == MultiGameUiScreen::kPostRace) ||
                             (scr == MultiGameUiScreen::kMapOrSeason && title->pause_sim_on_map_overlay()) ||
                             sys.photo_mode.active() || sys.game_shell.is_open();
+    const auto sim_t0 = std::chrono::steady_clock::now();
     step_interactive_sim(*this, actions, dt, sim_paused, sim_accum);
+    const auto sim_t1 = std::chrono::steady_clock::now();
+    pump_interactive_open_world_stream(*this);
+    const auto stream_t1 = std::chrono::steady_clock::now();
+    const double sim_ms = std::chrono::duration<double, std::milli>(sim_t1 - sim_t0).count();
+    const double stream_ms = std::chrono::duration<double, std::milli>(stream_t1 - sim_t1).count();
 
     if (!sys.vehicles.empty()) {
       const double cur_rpm = sys.vehicles[0]->rpm();
@@ -447,7 +523,11 @@ int GameSession::run_interactive_loop() {
     sys.audio_host.update(atel, float(dt));
     if (!sys.vehicles.empty()) title->push_vehicle_audio(*this, *sys.vehicles[0]);
 
-    render_interactive_frame(*this, actions, dt, elapsed_sec, sim_paused, photo_seq, running);
+    double hud_ms = 0.0, draw_ms = 0.0;
+    render_interactive_frame(*this, actions, dt, elapsed_sec, sim_paused, photo_seq, running, hud_ms, draw_ms);
+    const double frame_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now_clock).count();
+    record_interactive_frame_perf(*this, double(elapsed_sec), sim_ms, stream_ms, hud_ms, frame_ms, draw_ms);
     if (live_tel.is_open()) {
       const drive::Vec3 p0 = sys.vehicles.empty() ? drive::Vec3{} : sys.vehicles[0]->position();
       const double spd_kmh = sys.vehicles.empty() ? 0.0 : std::fabs(sys.vehicles[0]->speed()) * 3.6;
@@ -463,6 +543,7 @@ int GameSession::run_interactive_loop() {
   title->save_session(*this);
   title->shutdown_title_audio(*this);
   sys.input_host.shutdown();
+  sys.gpu_host.shutdown_async_world_stream();
   sys.renderer.wait_idle();
   sys.gpu_host.shutdown();
   return 0;
@@ -546,6 +627,7 @@ int GameSession::run_headless_loop() {
   title->attach_parity_hooks(*this, parity_cb);
   const int rc = run_multi_game_headless_parity(*cfg, sys.renderer, game_id, badge, fb_w, fb_h, parity_cb);
   title->shutdown_title_audio(*this);
+  sys.gpu_host.shutdown_async_world_stream();
   sys.gpu_host.shutdown();
   return rc;
 }
