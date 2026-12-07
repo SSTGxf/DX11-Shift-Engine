@@ -314,6 +314,9 @@ set(carview_sources
   minimap_hud.cpp
   multi_game_gpu.cpp
   render/showroom_camera.cpp
+  titles/shared/world_backend_render_source.cpp
+  titles/shared/vfs_carbin_bake.cpp
+  titles/shared/vfs_carbin_procedural.cpp
   multi_game_audio_host.cpp
   radio_stream_decoder.cpp
   fh2_audio_bridge.cpp

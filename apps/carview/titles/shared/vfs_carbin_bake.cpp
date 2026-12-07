@@ -1,0 +1,454 @@
+#include "titles/shared/vfs_carbin_bake.h"
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "cars/bake.h"
+#include "fh1data/carbin.h"
+#include "fh1data/xds.h"
+#include "multi_game_car_filter.h"
+#include "shift/core/string_utils.h"
+
+namespace carview {
+namespace {
+
+struct VfsCarSource {
+  std::string media_name;
+  std::string zip_vpath;
+  std::string loose_dir_vpath;
+  std::vector<uint8_t> zip_bytes;
+  std::vector<std::string> members;  // original member names
+
+  bool read_member(const std::string& name, std::vector<uint8_t>& out, const shift::vfs::VirtualFileSystem& vfs) const {
+    if (!zip_bytes.empty()) {
+      return shift::vfs::read_zip_member_from_bytes(zip_bytes, name, out, nullptr) && !out.empty();
+    }
+    if (!loose_dir_vpath.empty()) {
+      return vfs.read_file(loose_dir_vpath + "/" + name, out, nullptr) && !out.empty();
+    }
+    return false;
+  }
+};
+
+std::string basename_lower(std::string_view p) {
+  const size_t s = p.find_last_of("/\\");
+  return shift::core::lower_ascii(s == std::string_view::npos ? p : p.substr(s + 1u));
+}
+
+bool open_vfs_archive_or_dir(const shift::vfs::VirtualFileSystem& vfs, std::string_view base_prefix,
+                             std::string_view stem, VfsCarSource& out) {
+  out = {};
+  const std::string lo = shift::core::lower_ascii(stem);
+  const std::string zpath = std::string(base_prefix) + "/" + lo + ".zip";
+  if (vfs.read_file(zpath, out.zip_bytes, nullptr) && !out.zip_bytes.empty()) {
+    std::vector<shift::vfs::ZipMemberInfo> infos;
+    if (shift::vfs::list_zip_members_from_bytes(out.zip_bytes, infos, nullptr)) {
+      out.media_name = std::string(stem);
+      out.zip_vpath = zpath;
+      for (const auto& m : infos) out.members.push_back(m.name);
+      return !out.members.empty();
+    }
+  }
+  const std::string dpath = std::string(base_prefix) + "/" + lo;
+  const std::string dslash = dpath + "/";
+  const auto files = vfs.list_files(dpath);
+  for (const auto& f : files) {
+    if (f.size() > dslash.size() && shift::core::istarts_with_ascii(f, dslash)) {
+      out.members.push_back(f.substr(dslash.size()));
+    }
+  }
+  if (!out.members.empty()) {
+    out.media_name = std::string(stem);
+    out.loose_dir_vpath = dpath;
+    return true;
+  }
+  return false;
+}
+
+bool resolve_car_source(const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::IRacingCatalog& catalog,
+                        std::string_view requested_car, std::string_view default_car, bool prefer_slod,
+                        VfsCarSource& out) {
+  auto try_name = [&](std::string_view raw) -> bool {
+    if (raw.empty()) return false;
+    std::string media(raw);
+    if (!shift::core::iends_with_ascii(media, "_slod")) {
+      if (const auto* found = catalog.find_car_by_media(media)) media = found->media_name;
+      if (prefer_slod && open_vfs_archive_or_dir(vfs, "media/cars", media + "_slod", out)) return true;
+    }
+    if (open_vfs_archive_or_dir(vfs, "media/cars", media, out)) return true;
+    if (shift::core::iends_with_ascii(media, "_slod") && media.size() > 5u) {
+      std::string base = media.substr(0, media.size() - 5u);
+      if (const auto* found = catalog.find_car_by_media(base)) base = found->media_name;
+      if (open_vfs_archive_or_dir(vfs, "media/cars", base, out)) return true;
+    }
+    return false;
+  };
+  if (try_name(requested_car) || try_name(default_car)) return true;
+  for (const auto& f : vfs.list_files("media/cars")) {
+    const std::string fl = shift::core::lower_ascii(f);
+    if (shift::core::iends_with_ascii(fl, ".zip") && fl.find("null") == std::string::npos &&
+        fl.find("shared") == std::string::npos) {
+      const size_t sl = f.find_last_of('/');
+      const size_t dt = f.find_last_of('.');
+      if (sl != std::string::npos && dt != std::string::npos && dt > sl + 1u) {
+        if (open_vfs_archive_or_dir(vfs, "media/cars", f.substr(sl + 1u, dt - sl - 1u), out)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+void decode_all_xds_into_bake(const VfsCarSource& src, const shift::vfs::VirtualFileSystem& vfs, cars::bake::Bake& dst,
+                              LoadedCarStats* stats) {
+  std::set<std::string> seen;
+  for (const auto& m : src.members) {
+    const std::string base = basename_lower(m);
+    if (!shift::core::iends_with_ascii(base, ".xds") || !seen.insert(base).second) continue;
+    std::vector<uint8_t> raw;
+    if (!src.read_member(m, raw, vfs)) continue;
+    fh1::XdsBlocks blocks;
+    if (!fh1::extract_xds_blocks(raw, blocks, nullptr) || blocks.levels.empty()) continue;
+    cars::bake::Texture bt;
+    bt.name = base;
+    bt.format = cars::bake::TextureFormat(uint32_t(blocks.format));
+    bt.swizzle = blocks.swizzle;
+    const bool is_linear_tex = base.find("nrm") != std::string::npos || base.find("normal") != std::string::npos ||
+                               base.find("_norm") != std::string::npos || base.find("mask") != std::string::npos ||
+                               base.find("damage") != std::string::npos;
+    bt.srgb = !is_linear_tex;
+    bt.levels.reserve(blocks.levels.size());
+    for (auto& lvl : blocks.levels) bt.levels.push_back({lvl.width, lvl.height, std::move(lvl.blocks)});
+    if (stats && !stats->has_real_xds_texture && base.find("nodamage") != std::string::npos) {
+      stats->has_real_xds_texture = true;
+      stats->texture_member = m;
+      stats->tex_width = bt.levels.front().width;
+      stats->tex_height = bt.levels.front().height;
+    }
+    dst.textures.push_back(std::move(bt));
+  }
+}
+
+cars::bake::Role classify_carbin_role(std::string_view base_low, cars::bake::Corner& corner) {
+  corner = cars::bake::Corner::kNone;
+  if (base_low.find("caliper") != std::string_view::npos) return cars::bake::Role::kCaliper;
+  if (base_low.find("rotor") != std::string_view::npos) return cars::bake::Role::kRotor;
+  if (shift::core::iends_with_ascii(base_low, "_cockpit.carbin")) return cars::bake::Role::kCockpit;
+  if (shift::core::iends_with_ascii(base_low, "_lod0.carbin")) return cars::bake::Role::kLod0;
+  return cars::bake::Role::kExterior;
+}
+
+void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, const std::set<std::string>& own) {
+  const std::string t = shift::core::lower_ascii(s.technique);
+  auto own_ref = [&](const std::string& a, const std::string& b) -> std::string {
+    const std::string pfx = (role == cars::bake::Role::kWheel || role == cars::bake::Role::kTyre) ? "wheel:" : "car:";
+    if (own.count(a)) return pfx + a;
+    if (own.count(b)) return pfx + b;
+    return "";
+  };
+  if (role == cars::bake::Role::kWheel) {
+    s.slots[0] = own_ref(s.lod == 0 ? "wheel_lod0.xds" : "wheel.xds", "wheel_lod0.xds");
+    if (cars::is_blur_rim_technique(t) && own.count("wheel0.xds")) s.slots[1] = "wheel:wheel0.xds";
+    return;
+  }
+  if (role == cars::bake::Role::kTyre) {
+    if (t == "sidewall") s.slots[1] = "tyre:sidewall";
+    if (t == "tread") s.slots[1] = "tyre:tread";
+    return;
+  }
+  s.slots[0] = "@atlas";
+  switch (s.material) {
+    case cars::bake::MaterialClass::kInterior:
+      if (t == "wood" || t == "cockpit_wood") {
+        s.slots[1] = own.count("wood.xds") ? "car:wood.xds" : own_ref("interior_lod0.xds", "interior.xds");
+      } else if (t == "interior" && role != cars::bake::Role::kCockpit) {
+        s.slots[1] = "@atlas";
+      } else {
+        s.slots[1] = own_ref("interior_lod0.xds", "interior.xds");
+      }
+      break;
+    case cars::bake::MaterialClass::kGauge:
+      s.slots[1] = own_ref("interior_lod0.xds", "interior.xds");
+      break;
+    case cars::bake::MaterialClass::kLamp:
+      s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
+      break;
+    case cars::bake::MaterialClass::kCarbon:
+      s.slots[1] = "shared:carbonfiber.xds";
+      break;
+    case cars::bake::MaterialClass::kGlass:
+      if (shift::core::istarts_with_ascii(t, "detail_glass_") || shift::core::istarts_with_ascii(t, "lights_gls_") ||
+          t == "lights_glass" || t == "light_glass") {
+        s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
+      }
+      break;
+    default:
+      if (t == "numplate") s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
+      if (t == "bumper_frame") s.slots[1] = "shared:bumper_frame.xds";
+      if (t == "grille1" || t == "grille1_alpha") s.slots[1] = "shared:grille1_alpha.xds";
+      if (t == "grille2" || t == "grille2_alpha") s.slots[1] = "shared:grille2_alpha.xds";
+      break;
+  }
+}
+
+bool convert_carbin_to_model(const std::vector<uint8_t>& bytes, const std::string& name, cars::bake::Role role,
+                             cars::bake::Corner corner, const std::set<std::string>& own_xds, cars::bake::Model& out,
+                             LoadedCarStats* stats, std::vector<PartBoundsRecord>* emitted_ext) {
+  fh1::Carbin cb;
+  if (!fh1::parse_carbin(bytes, cb, nullptr)) return false;
+  const auto transparent = fh1::carbin_transparent_flags(cb);
+  CarUpgradeFilter filter;
+  if (role == cars::bake::Role::kExterior || role == cars::bake::Role::kLod0) filter.index_carbin(cb);
+
+  out.name = name;
+  out.role = role;
+  out.corner = corner;
+  out.header_kind = cb.kind;
+  if (cb.kind == 3u && cb.head.size() >= 48u) {
+    for (size_t k = 0; k < 4u; ++k) {
+      const uint8_t* p = cb.head.data() + 32u + 4u * k;
+      const uint32_t bits = (uint32_t(p[0]) << 24u) | (uint32_t(p[1]) << 16u) | (uint32_t(p[2]) << 8u) | uint32_t(p[3]);
+      std::memcpy(&out.header_bounds[k], &bits, 4u);
+    }
+  }
+  if (stats && stats->format_version == 0) stats->format_version = cb.kind;
+
+  for (size_t p = 0; p < cb.parts.size(); ++p) {
+    const fh1::CarbinPart& part = cb.parts[p];
+    if (part.empty_box()) continue;
+    const std::string plow = shift::core::lower_ascii(part.name);
+    if ((role == cars::bake::Role::kExterior || role == cars::bake::Role::kLod0) &&
+        filter.should_skip_upgrade_variant(part.name)) {
+      continue;
+    }
+    if (role == cars::bake::Role::kCockpit && emitted_ext) {
+      if (is_cockpit_exterior_shell_part(plow)) continue;
+      if (is_cockpit_part_duplicate(build_carbin_part_bounds(part, true), *emitted_ext)) continue;
+    }
+    if (stats) {
+      if (plow.find("hood") != std::string::npos) stats->has_hood_mesh = true;
+      if (plow.find("doorl") != std::string::npos || plow.find("door_l") != std::string::npos)
+        stats->has_door_left_mesh = true;
+      if (plow.find("doorr") != std::string::npos || plow.find("door_r") != std::string::npos)
+        stats->has_door_right_mesh = true;
+      if (plow.find("trunk") != std::string::npos || plow.find("boot") != std::string::npos ||
+          plow.find("reardeck") != std::string::npos) {
+        stats->has_trunk_mesh = true;
+      }
+    }
+
+    cars::bake::Part bp;
+    bp.name = part.name;
+    bp.bounds = part.bounds;
+    auto copy_pool = [&](const fh1::CarbinPool& src_pool, std::vector<cars::bake::Vertex>& dst_v) {
+      if (src_pool.vertices.empty()) return;
+      dst_v.reserve(src_pool.vertices.size());
+      for (const auto& v : src_pool.vertices) {
+        dst_v.push_back({fh1::carbin_position(part, v), v.frame, v.uv0, v.uv1, v.lighting});
+      }
+    };
+    copy_pool(part.lod_pool, bp.lod_vertices);
+    copy_pool(part.lod0_pool, bp.lod0_vertices);
+
+    const bool has_t = (p < transparent.size());
+    for (size_t si = 0; si < part.subsections.size(); ++si) {
+      const auto& ss = part.subsections[si];
+      if (ss.indices.size() < 3u) continue;
+      cars::bake::Subsection bs;
+      bs.technique = ss.material;
+      bs.transparent = has_t && si < transparent[p].size() && transparent[p][si];
+      bs.material = cars::classify(ss.material, bs.transparent, role);
+      bs.lod = ss.lod;
+      bs.uv_transform = ss.uv_transform;
+      bs.indices = ss.indices;
+      assign_subsection_slots(bs, role, own_xds);
+      if (stats) stats->body_triangles += bs.indices.size() / 3u;
+      bp.subsections.push_back(std::move(bs));
+    }
+    if (!bp.subsections.empty()) {
+      if (emitted_ext && (role == cars::bake::Role::kExterior || role == cars::bake::Role::kLod0)) {
+        emitted_ext->push_back(build_carbin_part_bounds(part, false));
+      }
+      if (stats) ++stats->part_count;
+      out.parts.push_back(std::move(bp));
+    }
+  }
+  return !out.parts.empty();
+}
+
+bool load_wheel_or_tyre_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view stem, bool tyre,
+                                 cars::bake::Bake& out) {
+  VfsCarSource src;
+  if (!open_vfs_archive_or_dir(vfs, "media/wheels", stem, src)) return false;
+  out = {};
+  out.kind = cars::bake::Kind::kWheel;
+  decode_all_xds_into_bake(src, vfs, out, nullptr);
+  std::set<std::string> own_xds;
+  for (const auto& t : out.textures) own_xds.insert(t.name);
+  const cars::bake::Role role = tyre ? cars::bake::Role::kTyre : cars::bake::Role::kWheel;
+  for (const auto& m : src.members) {
+    const std::string base = basename_lower(m);
+    if (!shift::core::iends_with_ascii(base, ".carbin")) continue;
+    std::vector<uint8_t> raw;
+    if (!src.read_member(m, raw, vfs)) continue;
+    cars::bake::Model mdl;
+    if (convert_carbin_to_model(raw, base, role, cars::bake::Corner::kNone, own_xds, mdl, nullptr, nullptr)) {
+      out.models.push_back(std::move(mdl));
+    }
+  }
+  return !out.models.empty() || !out.textures.empty();
+}
+
+void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::IRacingCatalog& catalog,
+                                cars::bake::Bake& car_bake, float& out_lift_y, std::array<float, 3>& out_half_extents) {
+  auto& info = car_bake.car;
+  info.media_name = src.media_name;
+  info.display_name = src.media_name;
+  info.tyre_media = cars::kTyreModel;
+  info.tyre_texture_media = cars::kTyreTextures;
+  info.tyre_width_mm = {245, 295};
+  info.tyre_aspect = {35, 30};
+  info.rim_inches = {19, 19};
+  info.caliper_rgb = {0xB81410u, 0xB81410u};
+
+  if (const auto* entry = catalog.find_car_by_media(src.media_name)) {
+    if (!entry->display_name.empty()) info.display_name = entry->display_name;
+    info.car_id = entry->id;
+  }
+
+  std::set<std::string> own;
+  for (const auto& t : car_bake.textures) own.insert(t.name);
+  cars::bake::Colour col{};
+  col.id = 1;
+  col.sequence = 1;
+  col.metallic = true;
+  col.rgb = 0xD2241Eu;
+  col.atlas_lod0 =
+      own.count("nodamage_lod0.xds") ? "nodamage_lod0.xds" : (own.count("nodamage.xds") ? "nodamage.xds" : "");
+  col.atlas_lod = own.count("nodamage.xds") ? "nodamage.xds" : col.atlas_lod0;
+  info.colours.push_back(std::move(col));
+
+  std::array<float, 3> bmin{FLT_MAX, FLT_MAX, FLT_MAX};
+  std::array<float, 3> bmax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+  for (const auto& m : car_bake.models) {
+    if (m.role != cars::bake::Role::kExterior && m.role != cars::bake::Role::kLod0) continue;
+    for (const auto& p : m.parts) {
+      const auto& verts = !p.lod0_vertices.empty() ? p.lod0_vertices : p.lod_vertices;
+      for (const auto& v : verts) {
+        for (size_t k = 0; k < 3u; ++k) {
+          bmin[k] = std::min(bmin[k], v.position[k]);
+          bmax[k] = std::max(bmax[k], v.position[k]);
+        }
+      }
+    }
+  }
+  if (bmin[0] < bmax[0]) {
+    const float hx = std::clamp(0.5f * (bmax[0] - bmin[0]), 0.70f, 1.35f);
+    const float hy = std::clamp(0.5f * (bmax[1] - bmin[1]), 0.45f, 1.15f);
+    const float hz = std::clamp(0.5f * (bmax[2] - bmin[2]), 1.60f, 3.10f);
+    out_half_extents = {hx, hy, hz};
+    info.lift = (bmin[1] < 0.05f) ? std::clamp(0.14f - bmin[1], 0.0f, 0.45f) : 0.0f;
+    out_lift_y = info.lift;
+    const float wx = std::max(0.62f, hx - 0.14f);
+    const float wy = 0.33f;
+    const float wf = hz * 0.62f;
+    const float wr = -hz * 0.62f;
+    info.wheel_centres_body = {{{-wx, wy, wf}, {wx, wy, wf}, {-wx, wy, wr}, {wx, wy, wr}}};
+    for (size_t w = 0; w < 4u; ++w) {
+      info.wheel_centres[w] = {info.wheel_centres_body[w][0], info.wheel_centres_body[w][1] - info.lift,
+                               -info.wheel_centres_body[w][2]};
+    }
+  }
+}
+
+}  // namespace
+
+bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::IRacingCatalog& catalog,
+                             std::string_view requested_car, std::string_view default_car, bool prefer_slod,
+                             VfsCarBakeBundle& out, std::string& error) {
+  out = {};
+  VfsCarSource src;
+  if (!resolve_car_source(vfs, catalog, requested_car, default_car, prefer_slod, src)) {
+    error = "VFS car archive not found for '" + std::string(requested_car) + "'";
+    return false;
+  }
+
+  out.stats.media_name = src.media_name;
+  out.stats.is_slod = shift::core::iends_with_ascii(src.media_name, "_slod");
+  out.car.kind = cars::bake::Kind::kCar;
+  decode_all_xds_into_bake(src, vfs, out.car, &out.stats);
+
+  std::set<std::string> own_xds;
+  for (const auto& t : out.car.textures) own_xds.insert(t.name);
+
+  std::vector<std::string> exterior_first;
+  std::vector<std::string> cockpit_later;
+  for (const auto& m : src.members) {
+    const std::string base = basename_lower(m);
+    if (!shift::core::iends_with_ascii(base, ".carbin")) continue;
+    if (shift::core::iends_with_ascii(base, "_cockpit.carbin")) {
+      cockpit_later.push_back(m);
+    } else {
+      exterior_first.push_back(m);
+    }
+  }
+
+  std::vector<PartBoundsRecord> emitted_ext;
+  auto process_member = [&](const std::string& m) {
+    const std::string base = basename_lower(m);
+    cars::bake::Corner corner = cars::bake::Corner::kNone;
+    const cars::bake::Role role = classify_carbin_role(base, corner);
+    std::vector<uint8_t> raw;
+    if (!src.read_member(m, raw, vfs)) return;
+    cars::bake::Model mdl;
+    if (convert_carbin_to_model(raw, base, role, corner, own_xds, mdl, &out.stats, &emitted_ext)) {
+      if (out.stats.carbin_member.empty()) out.stats.carbin_member = m;
+      out.car.models.push_back(std::move(mdl));
+    }
+  };
+  for (const auto& m : exterior_first) process_member(m);
+  for (const auto& m : cockpit_later) process_member(m);
+
+  if (out.car.models.empty()) {
+    error = "no drawable .carbin models decoded for '" + src.media_name + "'";
+    return false;
+  }
+
+  populate_car_info_defaults(src, catalog, out.car, out.body_lift_y, out.half_extents);
+
+  // Load shared textures, tyre geometry/textures, and wheel from VFS (with graceful fallback).
+  VfsCarSource shared_src;
+  if (open_vfs_archive_or_dir(vfs, "media/cars", "shared", shared_src)) {
+    out.shared.kind = cars::bake::Kind::kShared;
+    decode_all_xds_into_bake(shared_src, vfs, out.shared, nullptr);
+  }
+  (void)load_wheel_or_tyre_from_vfs(vfs, cars::kTyreModel, true, out.tyre);
+  if (!load_wheel_or_tyre_from_vfs(vfs, cars::kTyreTextures, true, out.tyre_textures)) {
+    out.tyre_textures = out.tyre;
+  }
+  if (!out.car.car.wheel_media.empty()) {
+    out.stats.has_real_wheel_mesh = load_wheel_or_tyre_from_vfs(vfs, out.car.car.wheel_media, false, out.wheel);
+  }
+  if (!out.stats.has_real_wheel_mesh) {
+    for (const auto& wf : vfs.list_files("media/wheels")) {
+      const std::string wl = shift::core::lower_ascii(wf);
+      if (!shift::core::iends_with_ascii(wl, ".zip") || wl.find("tire") != std::string::npos) continue;
+      const size_t sl = wf.find_last_of('/');
+      const size_t dt = wf.find_last_of('.');
+      if (sl != std::string::npos && dt != std::string::npos && dt > sl + 1u) {
+        if (load_wheel_or_tyre_from_vfs(vfs, wf.substr(sl + 1u, dt - sl - 1u), false, out.wheel)) {
+          out.stats.has_real_wheel_mesh = true;
+          break;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+}  // namespace carview
