@@ -1,4 +1,4 @@
-#include "fh2_retail_ui_tiles.h"
+#include "titles/fh2/fh2_retail_ui_tiles.h"
 
 #include <algorithm>
 #include <array>

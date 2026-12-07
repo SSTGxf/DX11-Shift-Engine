@@ -20,14 +20,14 @@ enum class PhotoFilterPreset : uint8_t {
 const char* photo_filter_preset_name(PhotoFilterPreset p);
 
 struct PhotoCameraSettings {
-  float exposure_ev = 0.0f;       // [-2.0 .. +2.0]
-  float contrast = 1.0f;          // [0.6 .. 1.6]
-  float saturation = 1.0f;        // [0.0 .. 1.8]
-  float sepia = 0.0f;             // [0.0 .. 1.0]
-  float vignette = 0.20f;         // [0.0 .. 1.0]
-  float fov_deg = 42.0f;          // [22.0 .. 85.0]
-  float roll_deg = 0.0f;          // [-35.0 .. +35.0] Dutch tilt
-  float aperture_fstop = 4.0f;    // [1.4 .. 16.0]
+  float exposure_ev = 0.0f;     // [-2.0 .. +2.0]
+  float contrast = 1.0f;        // [0.6 .. 1.6]
+  float saturation = 1.0f;      // [0.0 .. 1.8]
+  float sepia = 0.0f;           // [0.0 .. 1.0]
+  float vignette = 0.20f;       // [0.0 .. 1.0]
+  float fov_deg = 42.0f;        // [22.0 .. 85.0]
+  float roll_deg = 0.0f;        // [-35.0 .. +35.0] Dutch tilt
+  float aperture_fstop = 4.0f;  // [1.4 .. 16.0]
   PhotoFilterPreset preset = PhotoFilterPreset::kNatural;
 };
 

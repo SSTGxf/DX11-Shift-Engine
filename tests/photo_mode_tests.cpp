@@ -1,5 +1,5 @@
-#include "multi_game_photo_mode.h"
 #include "photo_mode.h"
+#include "screens/photo_mode_session.h"
 
 #include <cmath>
 #include <cstdio>

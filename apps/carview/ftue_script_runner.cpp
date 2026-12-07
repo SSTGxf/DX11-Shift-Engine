@@ -10,13 +10,13 @@
 #include "autopilot_pad.h"
 #include "fh1test_runner.h"
 #include "fh1test_ui_dump.h"
-#include "fh2_ftue_screens.h"
 #include "games/fh2/fh2_flow_controller.h"
 #include "multi_game_asset_audit.h"
 #include "shift/core/io_utils.h"
 #include "shift/core/string_utils.h"
 #include "stb_image_write.h"
 #include "titles/fh2/fh2_audio_adapter.h"
+#include "titles/fh2/fh2_ftue_screens.h"
 
 namespace carview {
 namespace {

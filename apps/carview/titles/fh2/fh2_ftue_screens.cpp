@@ -1,4 +1,4 @@
-#include "fh2_ftue_screens.h"
+#include "titles/fh2/fh2_ftue_screens.h"
 
 #include <SDL3/SDL.h>
 

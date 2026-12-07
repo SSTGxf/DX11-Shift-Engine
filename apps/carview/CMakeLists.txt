@@ -324,8 +324,16 @@ set(carview_sources
   ui/ui4_overlay_screens.cpp
   titles/fh2/fh2_tachometer.cpp
   titles/fh2/fh2_tach_and_map.cpp
-  fh2_retail_ui.cpp
-  fh2_retail_ui_tiles.cpp
+  titles/fh2/fh2_retail_vfs_bridge.cpp
+  titles/fh2/fh2_retail_map_tiles.cpp
+  titles/fh2/fh2_retail_hud_gauge.cpp
+  titles/fh2/fh2_retail_hud_overlays.cpp
+  titles/fh2/fh2_retail_overlays.cpp
+  titles/fh2/fh2_retail_map_scene.cpp
+  titles/fh2/fh2_retail_race_scenes.cpp
+  titles/fh2/fh2_retail_career_scenes.cpp
+  titles/fh2/fh2_retail_shop_scenes.cpp
+  titles/fh2/fh2_retail_ui_tiles.cpp
   fh2_road_gameplay.cpp
   wave_d_physics_bridge.cpp
   telemetry_hud.cpp
@@ -342,14 +350,14 @@ set(carview_sources
   multi_game_controls.cpp
   multi_game_cameras.cpp
   multi_game_replay_rewind.cpp
-  multi_game_photo_mode.cpp
+  screens/photo_mode_session.cpp
   fm4_autovista.cpp
   multi_game_shell.cpp
   multi_game_preset_config.cpp
   multi_game_asset_audit.cpp
   multi_game_car_filter.cpp
   fmv/vfs_fmv_runner.cpp
-  fh2_ftue_screens.cpp
+  titles/fh2/fh2_ftue_screens.cpp
   autopilot_pad.cpp
   ftue_script_parser.cpp
   ftue_script_runner.cpp

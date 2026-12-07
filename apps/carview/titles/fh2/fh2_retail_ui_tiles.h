@@ -3,10 +3,10 @@
 #include <array>
 #include <string>
 
-#include "fh2_retail_ui.h"
 #include "games/fh2/fh2_profile_export.h"
 #include "hud_scene.h"
 #include "scene_screen.h"
+#include "titles/fh2/fh2_retail_ui.h"
 #include "ui.h"
 
 namespace carview {

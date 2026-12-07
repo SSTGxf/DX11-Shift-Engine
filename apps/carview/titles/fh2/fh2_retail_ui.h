@@ -42,8 +42,8 @@ struct Fh2RetailUiBridge;
 // Installs FH2's disc VFS scene, texture, localization, and help-bar providers into
 // carview's SceneDraw / SceneScreen / HudScreen globals. Keep the returned handle alive
 // for the lifetime of the FH2 session.
-std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(
-    const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::StringTableResolver& loc);
+std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::VirtualFileSystem& vfs,
+                                                             const shift::catalog::StringTableResolver& loc);
 
 struct Fh2RetailNameTag {
   std::array<float, 3> position{0.0f, 0.0f, 0.0f};

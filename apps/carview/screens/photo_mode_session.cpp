@@ -1,4 +1,4 @@
-#include "multi_game_photo_mode.h"
+#include "screens/photo_mode_session.h"
 
 #include <algorithm>
 #include <cmath>
@@ -60,11 +60,16 @@ std::array<float, 3> normalize3(const std::array<float, 3>& v, const std::array<
 
 const char* photo_filter_preset_name(PhotoFilterPreset p) {
   switch (p) {
-    case PhotoFilterPreset::kNatural: return "NATURAL";
-    case PhotoFilterPreset::kMotorsportEditorial: return "MOTORSPORT EDITORIAL";
-    case PhotoFilterPreset::kGoldenWarm: return "GOLDEN WARM";
-    case PhotoFilterPreset::kNoirSepia: return "NOIR SEPIA";
-    case PhotoFilterPreset::kHighContrast: return "HIGH CONTRAST";
+    case PhotoFilterPreset::kNatural:
+      return "NATURAL";
+    case PhotoFilterPreset::kMotorsportEditorial:
+      return "MOTORSPORT EDITORIAL";
+    case PhotoFilterPreset::kGoldenWarm:
+      return "GOLDEN WARM";
+    case PhotoFilterPreset::kNoirSepia:
+      return "NOIR SEPIA";
+    case PhotoFilterPreset::kHighContrast:
+      return "HIGH CONTRAST";
   }
   return "NATURAL";
 }
@@ -205,8 +210,7 @@ void MultiGamePhotoMode::adjust_roll(float delta_deg) {
 
 void MultiGamePhotoMode::adjust_exposure(float delta_ev) {
   if (!std::isfinite(delta_ev)) return;
-  settings_.exposure_ev =
-      std::clamp(sanitize(settings_.exposure_ev, 0.0f) + delta_ev, kMinExposureEv, kMaxExposureEv);
+  settings_.exposure_ev = std::clamp(sanitize(settings_.exposure_ev, 0.0f) + delta_ev, kMinExposureEv, kMaxExposureEv);
 }
 
 void MultiGamePhotoMode::adjust_vignette(float delta_v) {

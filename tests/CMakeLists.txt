@@ -494,7 +494,7 @@ if(SHIFT_BUILD_CARVIEW)
   set_tests_properties(club_rally_corpus_tests PROPERTIES LABELS corpus SKIP_RETURN_CODE 77)
 endif()
 
-add_executable(photo_mode_tests photo_mode_tests.cpp ../apps/carview/photo_mode.cpp ../apps/carview/multi_game_photo_mode.cpp
+add_executable(photo_mode_tests photo_mode_tests.cpp ../apps/carview/photo_mode.cpp ../apps/carview/screens/photo_mode_session.cpp
                ../apps/carview/ui.cpp ../apps/carview/ui4_chrome.cpp ../apps/carview/settings_page.cpp
                ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(photo_mode_tests PRIVATE ../apps/carview)
