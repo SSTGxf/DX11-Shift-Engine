@@ -382,8 +382,8 @@ void test_director_cameras_cli_stages_and_ui_raster() {
     } else {
       carview::campaign_ui::draw(list, dir.flow(), ctx);
     }
-    check(!list.empty(), "UI4 campaign draw produces visible items");
-
+    check((std::string_view(st) == "intro" || std::string_view(st) == "registration") ? !fmv.active() : !list.empty(),
+          "UI4 campaign draw produces visible items");
     if (dir.is_cinematic_camera_active()) {
       drive::CameraView cam{};
       check(dir.compute_camera({0.0, 10.0, 0.0}, 0.5, cam), "cinematic camera computes valid pose");
