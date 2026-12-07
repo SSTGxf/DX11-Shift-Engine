@@ -2,7 +2,10 @@
 #pragma once
 
 #include "showroom.h"
-#include "cars/sources.h"
+
+namespace cars {
+class Folder;
+}
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)

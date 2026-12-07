@@ -1698,17 +1698,7 @@ void Showroom::set_damage_state(const drive::CarDamageState& dmg) {
   apply_damage_part_transforms(0.0f);
 }
 
-
-bool Showroom::reload_car(const std::filesystem::path& bake_dir, const std::string& car,
-                          const ShowroomOptions& options, std::string& error) {
-  if (!r_.device_ || !sampler_ || !material_layout_) {
-    error = "showroom not uploaded";
-    return false;
-  }
-  // Load new car bake on CPU first.
-  if (!load(bake_dir, car, options, error)) return false;
-
-  // Upload new car vertex & index buffers.
+bool Showroom::upload_reloaded_car_gpu(std::string& error) {
   const VkBufferUsageFlags rt_geom_flags =
       r_.rt_supported()
           ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
@@ -2012,6 +2002,5 @@ bool Showroom::reload_car(const std::filesystem::path& bake_dir, const std::stri
   });
   return true;
 }
-
 
 }  // namespace carview

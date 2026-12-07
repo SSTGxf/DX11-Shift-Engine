@@ -1048,6 +1048,7 @@ bool Showroom::upload(std::string& error) {
       wd.pImageInfo = &depth_info;
       vkUpdateDescriptorSets(r_.device_, 1, &wd, 0, nullptr);
     }
+    if (extra_before_hook_) extra_before_hook_(cmd);
   };
   hooks.draw_z_prepass = [this](VkCommandBuffer cmd) {
     record_z_prepass(cmd);
@@ -1072,21 +1073,16 @@ bool Showroom::upload(std::string& error) {
     // alpha-blended balloon flames, festival searchlights & fading debris post-sky.
     record_debris_opaque(cmd);
     record_showcase_draw(cmd);
-    if (world_textured_ && sky_ready_ && !sky_hidden_) {
+    if ((world_textured_ || world_lit_) && sky_ready_ && !sky_hidden_) {
       record_sky_draw(cmd);
       r_.mark(cmd, "sky");
     }
     record_world_blended(cmd);
     record_debris_blended(cmd);
     if (!guest_) r_.mark(cmd, "world_blended");
-    // Draw tire skidmarks and car contact shadows AFTER blended road decals/transitions
-    // (before car glass) so road transitions never paint over skidmarks or contact shadows.
     record_skidmarks_draw(cmd);
     record_contact_shadows(cmd);
     r_.mark(cmd, "contact_shadow");
-    // CAR-19: Sort transparent car glass back-to-front relative to the camera eye.
-    // In cockpit view, draw all rival/traffic glass first and player interior glass last.
-    // In exterior view, draw farther rivals -> player car -> closer rivals.
     if (cockpit_camera_active_) {
       record_all_instances(cmd, r_.z_prepass(), 2, 0);
       if (draw_car_) record_draws(cmd, car_op, glass_, 2);
@@ -1096,6 +1092,7 @@ bool Showroom::upload(std::string& error) {
       record_all_instances(cmd, r_.z_prepass(), 2, 2);
     }
     record_glows_draw(cmd);
+    if (extra_draw_hook_) extra_draw_hook_(cmd);
     r_.mark(cmd, "car_glass");
   };
   hooks.has_particles = [this]() -> bool {

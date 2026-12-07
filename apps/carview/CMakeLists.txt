@@ -151,6 +151,9 @@ add_library(carview_render STATIC
   render_thread.cpp
   rhi_backend_bridge.cpp
   render/color_grading.cpp
+  render/showroom_bake_assembly.cpp
+  render/showroom_bake_wheels.cpp
+  render/showroom_multi_title_hooks.cpp
   render/texture_swizzle.cpp
   render/world_lights.cpp
   ${shader_headers})

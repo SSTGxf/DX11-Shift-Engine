@@ -1580,8 +1580,8 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
   if (!vfx_ready_ || !world_opaque_) return;
   const bool draw_debris = debris_count_ > 0 && world_white_set_;
   const bool draw_pgeo = !pgeo_active_draws_.empty() && world_white_set_;
-  const bool draw_spectators =
-      spectator_set_ && spectator_buf_.ready() && spectator_anim_.catalog().has_3d_spectators();
+  const bool draw_spectators = spectator_set_ && spectator_buf_.ready() &&
+                               (external_spectators_active_ || spectator_anim_.catalog().has_3d_spectators());
   if (!draw_debris && !draw_pgeo && !draw_spectators) return;
 
   const bool day_only =
@@ -1757,14 +1757,11 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
   }
 
   if (draw_spectators) {
-    if (!blended) {
-      // Ensure spectators are staged (usually already built off the record path in parallel with set_hud()).
-      prepare_spectators();
-    }
+    if (!blended && !external_spectators_active_) prepare_spectators();
     const auto& cache = spectator_anim_.frame_cache();
-    const uint32_t n = cache.spec_verts;
-    const uint32_t shadow_verts = cache.shadow_verts;
-    if (!blended) spectator_count_ = n;
+    const uint32_t n = external_spectators_active_ ? spectator_count_ : cache.spec_verts;
+    const uint32_t shadow_verts = external_spectators_active_ ? 0u : cache.shadow_verts;
+    if (!blended && !external_spectators_active_) spectator_count_ = n;
     if (n > 0) {
       if (!blended) {
         VkDeviceSize at = dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));

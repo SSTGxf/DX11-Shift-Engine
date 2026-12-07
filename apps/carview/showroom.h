@@ -8,417 +8,7 @@
 // AUTOSHOW_REFERENCE (what the showroom draws).
 #pragma once
 
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstdint>
-#include <list>
-#include <map>
-#include <set>
-#include <unordered_map>
-#include <utility>
-#include <vector>
-
-namespace carview {
-
-// O(1) LRU resident draw manager with O(log F) best-fit coalescing free-block
-// allocators for the GPU-driven world's vertex and index arenas.
-// Eliminates O(N) linear eviction scans and full-arena vkDeviceWaitIdle() resets.
-class WorldArenaLru {
- public:
-  static constexpr uint32_t kNoSpace = 0xFFFFFFFFu;
-
-  class FreeList {
-   public:
-    void reset(uint32_t capacity) {
-      capacity_ = capacity;
-      used_ = 0;
-      by_offset_.clear();
-      by_size_.clear();
-      if (capacity > 0) {
-        by_offset_[0] = capacity;
-        by_size_.emplace(capacity, 0u);
-      }
-    }
-
-    uint32_t allocate(uint32_t units) {
-      if (units == 0) return 0;
-      auto sit = by_size_.lower_bound({units, 0u});
-      if (sit == by_size_.end()) return kNoSpace;
-      const uint32_t sz = sit->first;
-      const uint32_t off = sit->second;
-      by_size_.erase(sit);
-      by_offset_.erase(off);
-      const uint32_t left = sz - units;
-      if (left > 0) {
-        by_offset_[off + units] = left;
-        by_size_.emplace(left, off + units);
-      }
-      used_ += units;
-      return off;
-    }
-
-    void free(uint32_t offset, uint32_t units) {
-      if (units == 0) return;
-      used_ -= std::min(used_, units);
-      auto next = by_offset_.lower_bound(offset);
-      if (next != by_offset_.end() && offset + units == next->first) {
-        by_size_.erase({next->second, next->first});
-        units += next->second;
-        next = by_offset_.erase(next);
-      }
-      if (next != by_offset_.begin()) {
-        auto prev = std::prev(next);
-        if (prev->first + prev->second == offset) {
-          by_size_.erase({prev->second, prev->first});
-          offset = prev->first;
-          units += prev->second;
-          by_offset_.erase(prev);
-        }
-      }
-      by_offset_[offset] = units;
-      by_size_.emplace(units, offset);
-    }
-
-    uint32_t capacity() const { return capacity_; }
-    uint32_t used() const { return used_; }
-    uint32_t largest_free() const { return by_size_.empty() ? 0u : by_size_.rbegin()->first; }
-    size_t free_ranges() const { return by_offset_.size(); }
-
-   private:
-    uint32_t capacity_ = 0;
-    uint32_t used_ = 0;
-    std::map<uint32_t, uint32_t> by_offset_;
-    std::set<std::pair<uint32_t, uint32_t>> by_size_;
-  };
-
-  struct Entry {
-    uint32_t vertex_base = 0, vertex_count = 0;
-    uint32_t index_base = 0, index_count = 0;
-    double origin_x = 0.0, origin_z = 0.0;
-    uint32_t refs = 0;
-    bool valid = false;
-    uint64_t last_used = 0;
-    uint64_t free_tag = 0;
-    bool in_lru = false;
-    std::list<uint64_t>::iterator lru_it{};
-  };
-
-  WorldArenaLru(uint32_t vertex_capacity = 0, uint32_t index_capacity = 0) { reset(vertex_capacity, index_capacity); }
-
-  void reset(uint32_t vertex_capacity, uint32_t index_capacity) {
-    map_.clear();
-    unref_lru_.clear();
-    vertices_.reset(vertex_capacity);
-    indices_.reset(index_capacity);
-    evictions_ = 0;
-    has_no_evict_frame_ = false;
-    no_evict_frame_ = 0;
-  }
-
-  Entry* acquire(uint64_t key, uint64_t generation) {
-    auto it = map_.find(key);
-    if (it == map_.end()) return nullptr;
-    Entry& e = it->second;
-    if (!e.valid && e.refs == 0) {
-      if (e.in_lru) unref_lru_.erase(e.lru_it);
-      vertices_.free(e.vertex_base, e.vertex_count);
-      indices_.free(e.index_base, e.index_count);
-      map_.erase(it);
-      return nullptr;
-    }
-    if (e.refs == 0 && e.in_lru) {
-      unref_lru_.erase(e.lru_it);
-      e.in_lru = false;
-    }
-    ++e.refs;
-    e.last_used = generation;
-    return &e;
-  }
-
-  void mark_valid(uint64_t key) {
-    auto it = map_.find(key);
-    if (it != map_.end()) it->second.valid = true;
-  }
-
-  // O(1) amortized eviction from the tail of the unreferenced LRU list.
-  bool evict_oldest(uint64_t frames_done, std::vector<uint64_t>* evicted = nullptr) {
-    if (unref_lru_.empty()) return false;
-    if (has_no_evict_frame_ && frames_done <= no_evict_frame_) return false;
-    for (auto it = unref_lru_.end(); it != unref_lru_.begin();) {
-      --it;
-      const uint64_t k = *it;
-      auto mit = map_.find(k);
-      if (mit == map_.end()) {
-        it = unref_lru_.erase(it);
-        continue;
-      }
-      Entry& e = mit->second;
-      if (e.refs != 0 || e.free_tag > frames_done) continue;
-      vertices_.free(e.vertex_base, e.vertex_count);
-      indices_.free(e.index_base, e.index_count);
-      unref_lru_.erase(it);
-      map_.erase(mit);
-      if (evicted) evicted->push_back(k);
-      ++evictions_;
-      return true;
-    }
-    has_no_evict_frame_ = true;
-    no_evict_frame_ = frames_done;
-    return false;
-  }
-
-  Entry* place(uint64_t key, uint32_t vertex_count, uint32_t index_count, double origin_x, double origin_z,
-               uint64_t generation, uint64_t frames_done = ~0ull, std::vector<uint64_t>* evicted = nullptr) {
-    if (Entry* have = acquire(key, generation)) return have;
-    uint32_t v = vertices_.allocate(vertex_count);
-    uint32_t i = indices_.allocate(index_count);
-    while ((v == kNoSpace || i == kNoSpace) && evict_oldest(frames_done, evicted)) {
-      if (v == kNoSpace) v = vertices_.allocate(vertex_count);
-      if (i == kNoSpace) i = indices_.allocate(index_count);
-    }
-    if (v == kNoSpace || i == kNoSpace) {
-      if (v != kNoSpace) vertices_.free(v, vertex_count);
-      if (i != kNoSpace) indices_.free(i, index_count);
-      return nullptr;
-    }
-    Entry e{};
-    e.vertex_base = v;
-    e.vertex_count = vertex_count;
-    e.index_base = i;
-    e.index_count = index_count;
-    e.origin_x = origin_x;
-    e.origin_z = origin_z;
-    e.refs = 1;
-    e.valid = false;
-    e.last_used = generation;
-    e.free_tag = 0;
-    e.in_lru = false;
-    auto [ins, ok] = map_.emplace(key, e);
-    return &ins->second;
-  }
-
-  void release(uint64_t key, uint64_t tag = 0) {
-    auto it = map_.find(key);
-    if (it == map_.end() || it->second.refs == 0) return;
-    Entry& e = it->second;
-    --e.refs;
-    e.free_tag = std::max(e.free_tag, tag);
-    if (e.refs == 0) {
-      if (!e.valid) {
-        // Placement was rolled back before its GPU copy ran: free immediately.
-        vertices_.free(e.vertex_base, e.vertex_count);
-        indices_.free(e.index_base, e.index_count);
-        map_.erase(it);
-        return;
-      }
-      if (!e.in_lru) {
-        unref_lru_.push_front(key);
-        e.lru_it = unref_lru_.begin();
-        e.in_lru = true;
-      }
-      if (has_no_evict_frame_ && e.free_tag <= no_evict_frame_) has_no_evict_frame_ = false;
-    }
-  }
-
-  void evict_unreferenced(uint64_t frames_done = ~0ull, std::vector<uint64_t>* evicted = nullptr) {
-    while (evict_oldest(frames_done, evicted)) {
-    }
-  }
-
-  bool contains(uint64_t key) const { return map_.count(key) != 0; }
-  const Entry* find(uint64_t key) const {
-    auto it = map_.find(key);
-    return it == map_.end() ? nullptr : &it->second;
-  }
-  size_t count() const { return map_.size(); }
-  size_t unreferenced_count() const { return unref_lru_.size(); }
-  bool has_inflight_unreferenced(uint64_t frames_done) const {
-    for (uint64_t k : unref_lru_) {
-      auto it = map_.find(k);
-      if (it != map_.end() && it->second.refs == 0 && it->second.free_tag > frames_done) return true;
-    }
-    return false;
-  }
-  size_t referenced() const { return map_.size() >= unref_lru_.size() ? (map_.size() - unref_lru_.size()) : 0; }
-  uint64_t vertex_used() const { return vertices_.used(); }
-  uint64_t index_used() const { return indices_.used(); }
-  uint32_t vertex_capacity() const { return vertices_.capacity(); }
-  uint32_t index_capacity() const { return indices_.capacity(); }
-  uint32_t vertex_largest_free() const { return vertices_.largest_free(); }
-  uint32_t index_largest_free() const { return indices_.largest_free(); }
-  size_t vertex_free_ranges() const { return vertices_.free_ranges(); }
-  size_t index_free_ranges() const { return indices_.free_ranges(); }
-  uint64_t evictions() const { return evictions_; }
-
- private:
-  std::unordered_map<uint64_t, Entry> map_;
-  std::list<uint64_t> unref_lru_;
-  FreeList vertices_, indices_;
-  uint64_t evictions_ = 0;
-  bool has_no_evict_frame_ = false;
-  uint64_t no_evict_frame_ = 0;
-};
-
-// Pure-C++ helpers shared by Showroom and unit tests (no Vulkan dependency).
-
-// R3-REN-09: Cockpit & Bumper/Hood virtual rearview mirror band scheduler.
-// Band 0 = mirrorLeft, Band 1 = mirrorMiddle (center), Band 2 = mirrorRight.
-// Center mirror updates EVERY frame (alternating L/R side mirrors on even/odd frames
-// in cockpit camera, and center-only every frame in Bumper/Hood virtual mirror mode).
-struct MirrorBandSchedule {
-  uint32_t bands[3] = {0, 0, 0};
-  uint32_t count = 0;
-};
-
-inline MirrorBandSchedule schedule_cockpit_mirror_bands(uint64_t frame_index, bool cockpit_camera,
-                                                        bool virtual_mirror_active, bool mirror_valid) {
-  MirrorBandSchedule s{};
-  if (cockpit_camera) {
-    if (!mirror_valid) {
-      s.bands[0] = 0u;
-      s.bands[1] = 1u;
-      s.bands[2] = 2u;
-      s.count = 3u;
-    } else {
-      // Center rearview mirror EVERY frame; alternate left (0) and right (2) side mirrors.
-      s.bands[0] = 1u;
-      s.bands[1] = (frame_index & 1ull) == 0ull ? 0u : 2u;
-      s.count = 2u;
-    }
-  } else if (virtual_mirror_active) {
-    // Bumper/Hood virtual rearview mirror renders only the center band every frame.
-    s.bands[0] = 1u;
-    s.count = 1u;
-  }
-  return s;
-}
-
-// R3-REN-09: Detects forward-facing Bumper or Hood driving cameras in car model space
-// (-Z forward, +Z rear) so the virtual rearview mirror activates automatically without
-// appearing in Cockpit, Follow chase cameras, LookBack, Photo Mode, or Showroom views.
-inline bool is_bumper_or_hood_camera(bool world_lit, bool cockpit_camera, bool draw_car, bool have_bounds,
-                                     const std::array<float, 3>& bmin, const std::array<float, 3>& bmax,
-                                     const float eye[3], const float vp[16]) {
-  if (!world_lit || cockpit_camera || !have_bounds) return false;
-  // Camera forward Z in car model space is row 3 col 2 (vp[11]); forward is -Z (< -0.35).
-  if (vp[11] > -0.35f) return false;
-  const float half_w = std::max(0.95f, 0.5f * (bmax[0] - bmin[0]) + 0.15f);
-  if (std::fabs(eye[0]) > half_w) return false;
-  if (eye[1] < bmin[1] - 0.15f || eye[1] > bmax[1] + 0.55f) return false;
-  if (!draw_car) {
-    // Bumper camera: hidden car, eye near front nose (z <= +0.25 m, forward of cabin rear).
-    return eye[2] >= bmin[2] - 0.85f && eye[2] <= 0.25f;
-  }
-  // Hood camera: car drawn, eye sits above hood/cowl strictly inside front/mid footprint
-  // (well ahead of FollowLow/FollowHigh chase cameras at eye.z > +3.5 m).
-  return eye[2] >= bmin[2] - 0.25f && eye[2] <= std::min(0.25f, bmax[2] - 0.35f);
-}
-
-// R3-REN-19: Splits aggregate brake rotor thermal glow [0..1] into front/rear axle channels
-// using brake energy bias (default 70% front / 30% rear so front discs visibly glow hotter).
-inline std::array<float, 2> split_rotor_heat_bias(float heat, float front_bias = 0.70f) {
-  const float h = std::clamp(heat, 0.0f, 1.0f);
-  const float fb = std::clamp(front_bias, 0.10f, 0.90f);
-  const float rb = 1.0f - fb;
-  const float peak = std::max(fb, rb);
-  return {std::clamp(h * (fb / peak), 0.0f, 1.0f), std::clamp(h * (rb / peak), 0.0f, 1.0f)};
-}
-
-// R3-REN-10: Independent per-corner headlight beam health/flicker multiplier.
-// Matches drive::CarDamageState::kLampBreakThreshold (0.45) when corner damage is active.
-inline float eval_headlight_corner_damage(float corner_dmg, float legacy_front_dmg, bool has_corner_dmg,
-                                          float time_sec, float phase_offset = 0.0f) {
-  if (has_corner_dmg) {
-    if (corner_dmg >= 0.45f) return 0.0f;
-    if (corner_dmg > 0.24f) {
-      const float t = time_sec + phase_offset;
-      const float flicker = 0.5f + 0.5f * std::sin(t * 27.0f + std::sin(t * 7.0f) * 3.0f);
-      const float alive = std::clamp(1.0f - (corner_dmg - 0.24f) / 0.21f, 0.12f, 1.0f);
-      return alive * (0.48f + 0.52f * flicker);
-    }
-    return 1.0f;
-  }
-  if (legacy_front_dmg >= 0.88f) return 0.0f;
-  if (legacy_front_dmg > 0.58f) {
-    const float t = time_sec + phase_offset;
-    const float flicker = 0.5f + 0.5f * std::sin(t * 27.0f + std::sin(t * 7.0f) * 3.0f);
-    const float alive = std::clamp(1.0f - (legacy_front_dmg - 0.58f) / 0.30f, 0.08f, 1.0f);
-    return alive * (0.45f + 0.55f * flicker);
-  }
-  return 1.0f;
-}
-
-// R3-REN-10: Splits carbin front headlamp positions (body frame: -X left, +X right, +Z front)
-// into distinct Left and Right projector origins, mirroring or offsetting +/-0.62 m as fallback.
-struct DualHeadlightOrigins {
-  std::array<float, 3> left{-0.62f, 0.70f, 1.95f};
-  std::array<float, 3> right{0.62f, 0.70f, 1.95f};
-  bool has_left_pts = false;
-  bool has_right_pts = false;
-};
-
-inline DualHeadlightOrigins resolve_dual_headlight_origins(const float* pts_xyz, const uint8_t* pts_mask, size_t count,
-                                                           const std::array<float, 3>& fallback_origin) {
-  DualHeadlightOrigins out{};
-  double sum_l[3] = {0.0, 0.0, 0.0};
-  double sum_r[3] = {0.0, 0.0, 0.0};
-  int cnt_l = 0, cnt_r = 0;
-  for (size_t i = 0; i < count; ++i) {
-    if ((pts_mask[i] & 0x01u) == 0u) continue;
-    const float px = pts_xyz[i * 3 + 0];
-    const float py = pts_xyz[i * 3 + 1];
-    const float pz = pts_xyz[i * 3 + 2];
-    if (pz < 0.5f) continue;
-    if (px < -0.05f) {
-      sum_l[0] += px;
-      sum_l[1] += py;
-      sum_l[2] += pz;
-      ++cnt_l;
-    } else if (px > 0.05f) {
-      sum_r[0] += px;
-      sum_r[1] += py;
-      sum_r[2] += pz;
-      ++cnt_r;
-    }
-  }
-  if (cnt_l > 0) {
-    out.left = {float(sum_l[0] / cnt_l), float(sum_l[1] / cnt_l), float(sum_l[2] / cnt_l)};
-    out.has_left_pts = true;
-  }
-  if (cnt_r > 0) {
-    out.right = {float(sum_r[0] / cnt_r), float(sum_r[1] / cnt_r), float(sum_r[2] / cnt_r)};
-    out.has_right_pts = true;
-  }
-  if (out.has_left_pts && !out.has_right_pts) {
-    out.right = {-out.left[0], out.left[1], out.left[2]};
-  } else if (!out.has_left_pts && out.has_right_pts) {
-    out.left = {-out.right[0], out.right[1], out.right[2]};
-  } else if (!out.has_left_pts && !out.has_right_pts) {
-    out.left = {fallback_origin[0] - 0.62f, fallback_origin[1], fallback_origin[2]};
-    out.right = {fallback_origin[0] + 0.62f, fallback_origin[1], fallback_origin[2]};
-  }
-  return out;
-}
-
-// R3-REN-17: Reference resolution-scale and aspect-ratio math matching post.frag and stars.vert.
-struct PostScaleParams {
-  float res_scale = 1.0f;   // render_height / 720.0 (clamped [0.5, 6.0])
-  float star_scale = 1.0f;  // viewport_height / 720.0 (clamped [0.75, 6.0])
-  float aspect = 16.0f / 9.0f;
-};
-
-inline PostScaleParams compute_post_scale(uint32_t width, uint32_t height) {
-  PostScaleParams p{};
-  const float w = float(std::max(1u, width));
-  const float h = float(std::max(1u, height));
-  p.res_scale = std::clamp(h / 720.0f, 0.5f, 6.0f);
-  p.star_scale = std::clamp(h / 720.0f, 0.75f, 6.0f);
-  p.aspect = std::clamp(w / h, 0.5f, 5.0f);
-  return p;
-}
-
-}  // namespace carview
+#include "render/world_arena_lru.h"
 
 #ifndef CARVIEW_ARENA_LRU_ONLY
 
@@ -760,6 +350,19 @@ class Showroom {
   // textures/draws, sky, VFX, carlights and dynamic reflections alive.
   bool reload_car(const std::filesystem::path& bake_dir, const std::string& car,
                   const ShowroomOptions& options, std::string& error);
+  // Title-agnostic in-memory bake loader and hot-swapper (FH2/FM3/FM4/Demo/FH1).
+  bool load_from_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,
+                       cars::bake::Bake tyre_textures, cars::bake::Bake shared, const ShowroomOptions& options,
+                       std::string& error);
+  bool reload_car_from_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,
+                             cars::bake::Bake tyre_textures, cars::bake::Bake shared, const ShowroomOptions& options,
+                             std::string& error);
+  bool upload_environment_faces(uint32_t size, const std::array<std::vector<std::array<float, 3>>, 6>& faces,
+                                std::string& error);
+  void set_articulated_panels(float hood_open, float door_l_open, float door_r_open, float trunk_open);
+  void set_extra_scene_hooks(std::function<void(VkCommandBuffer)> before, std::function<void(VkCommandBuffer)> draw);
+  bool upload_spectator_atlas(const world::SpectatorCatalog& cat, std::string& error);
+  void set_external_spectator_mesh(std::span<const world::SpectatorVertex> verts);
   void set_reflection_rate(float rate) { reflection_rate_ = std::clamp(rate, 0.0f, 1.0f); }
   float reflection_rate() const { return reflection_rate_; }
   void set_low_memory_mode(bool on) { low_memory_mode_ = on; }
@@ -1656,7 +1259,7 @@ class Showroom {
   // Scenery.
   Renderer::Buffer world_vertices_, world_indices_;
   // Dynamic world-space overlay (3D driving/braking line ribbon).
-  static constexpr size_t kMaxOverlayVertices = 4096;
+  static constexpr size_t kMaxOverlayVertices = 32768;
   VkDeviceSize overlay_vb_offset_ = 0;
   std::vector<WorldVertex> overlay_cpu_;
   uint32_t overlay_count_ = 0;
@@ -2302,6 +1905,32 @@ class Showroom {
   std::unordered_set<uint32_t> queued_deferred_records_;
   void pump_deferred_uploads(VkCommandBuffer cmd);
   void cleanup_offscreen_extra_pipelines();
+  void reset_car_load_state();
+  bool assemble_body_and_cockpit_draws(const std::string& car_name, const std::string& desired_exhaust_letter,
+                                       std::string& error);
+  void tag_animated_car_draws(bool has_rear_wing_anim, bool has_headlight_anim, bool has_engine_vent_anim);
+  void assemble_brake_draws(const float pose[16], const std::array<cars::bake::Model, 2>& upg_rotor,
+                            const std::array<bool, 2>& has_upg_rotor,
+                            const std::array<cars::bake::Model, 2>& upg_caliper,
+                            const std::array<bool, 2>& has_upg_caliper);
+  void assemble_wheel_and_tyre_draws(const std::array<int64_t, 2>& stock_rim_in,
+                                     const std::array<int64_t, 2>& stock_width_mm,
+                                     const std::array<int64_t, 2>& stock_aspect);
+  void finalize_car_draw_metadata();
+  bool assemble_loaded_bakes(const std::string& car_name, bool has_rear_wing_anim, bool has_headlight_anim,
+                             bool has_engine_vent_anim, const std::array<cars::bake::Model, 2>& upg_rotor,
+                             const std::array<bool, 2>& has_upg_rotor,
+                             const std::array<cars::bake::Model, 2>& upg_caliper,
+                             const std::array<bool, 2>& has_upg_caliper, const std::array<int64_t, 2>& stock_rim_in,
+                             const std::array<int64_t, 2>& stock_width_mm, const std::array<int64_t, 2>& stock_aspect,
+                             std::string& error);
+  bool upload_reloaded_car_gpu(std::string& error);
+  std::function<void(VkCommandBuffer)> extra_before_hook_;
+  std::function<void(VkCommandBuffer)> extra_draw_hook_;
+  bool external_spectators_active_ = false;
+  std::array<float, 4> articulated_panels_{0.0f, 0.0f, 0.0f, 0.0f};
+  uint32_t env_override_size_ = 0;
+  std::array<std::vector<std::array<float, 3>>, 6> env_override_faces_;
   friend class RtScene;
   friend class RtPipeline;
 };

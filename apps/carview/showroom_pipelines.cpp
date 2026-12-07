@@ -15,8 +15,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
+#include "shift/core/io_utils.h"
 
 namespace carview {
 
@@ -303,39 +303,34 @@ bool Showroom::upload_environment(std::string& error) {
   uint32_t kSize = 64, kLevels = 7;
   std::vector<std::vector<std::vector<std::array<float, 3>>>> faces;
   bool loaded_xpr = false;
-  if (!guest_ && !env_xpr_path_.empty() && std::filesystem::exists(env_xpr_path_)) {
-    if (FILE* f = std::fopen(env_xpr_path_.string().c_str(), "rb")) {
-      std::fseek(f, 0, SEEK_END);
-      const long sz = std::ftell(f);
-      if (sz > 0) {
-        std::vector<uint8_t> raw(static_cast<size_t>(sz));
-        std::fseek(f, 0, SEEK_SET);
-        if (std::fread(raw.data(), 1, raw.size(), f) == raw.size()) {
-          fh1::XprCubemap xpr;
-          std::string xerr;
-          if (fh1::decode_xpr_cubemap(raw, xpr, &xerr) && xpr.size > 0 && (xpr.size & (xpr.size - 1)) == 0) {
-            kSize = xpr.size;
-            kLevels = 1;
-            for (uint32_t s = kSize; s > 1; s >>= 1) ++kLevels;
-            faces.resize(kLevels);
-            faces[0].resize(6);
-            for (uint32_t face = 0; face < 6; ++face) faces[0][face] = std::move(xpr.faces[face]);
-            loaded_xpr = true;
-          }
-        }
-      }
-      std::fclose(f);
+  if (!guest_ && env_override_size_ > 0 && (env_override_size_ & (env_override_size_ - 1u)) == 0u) {
+    kSize = env_override_size_;
+    for (kLevels = 1; (kSize >> (kLevels - 1)) > 1; ++kLevels) {}
+    faces.resize(kLevels);
+    faces[0].assign(env_override_faces_.begin(), env_override_faces_.end());
+    loaded_xpr = true;
+  }
+  if (!loaded_xpr && !guest_ && !env_xpr_path_.empty() && std::filesystem::exists(env_xpr_path_)) {
+    std::vector<uint8_t> raw;
+    fh1::XprCubemap xpr;
+    std::string xerr;
+    if (shift::core::read_binary_file(env_xpr_path_, raw) && fh1::decode_xpr_cubemap(raw, xpr, &xerr) && xpr.size > 0 &&
+        (xpr.size & (xpr.size - 1)) == 0) {
+      kSize = xpr.size;
+      for (kLevels = 1; (kSize >> (kLevels - 1)) > 1; ++kLevels) {}
+      faces.resize(kLevels);
+      faces[0].resize(6);
+      for (uint32_t face = 0; face < 6; ++face) faces[0][face] = std::move(xpr.faces[face]);
+      loaded_xpr = true;
     }
   }
   if (!loaded_xpr) {
     faces.resize(kLevels);
-    // Level 0 from the studio function, then 2x2 box filters per face.
     for (uint32_t face = 0; face < 6; ++face) {
       std::vector<std::array<float, 3>> texels(size_t(kSize) * kSize);
       for (uint32_t y = 0; y < kSize; ++y)
         for (uint32_t x = 0; x < kSize; ++x) {
           const float u = (float(x) + 0.5f) / kSize * 2 - 1, v = (float(y) + 0.5f) / kSize * 2 - 1;
-          // Vulkan cube face orientation (+X, -X, +Y, -Y, +Z, -Z).
           float d[3];
           switch (face) {
             case 0: d[0] = 1; d[1] = -v; d[2] = -u; break;

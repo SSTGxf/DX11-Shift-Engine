@@ -1,10 +1,10 @@
-#include "showroom_internal.h"
-
+#include "cars/sources.h"
 #include "cars/visual_setup.h"
 #include "fh1data/archive.h"
 #include "fh1data/xds.h"
 #include "glow_frag_spv.h"
 #include "glow_vert_spv.h"
+#include "showroom_internal.h"
 
 #include <algorithm>
 #include <cmath>
