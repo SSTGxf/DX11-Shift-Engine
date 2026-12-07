@@ -446,12 +446,6 @@
       "max_func_loc": 788,
       "max_capture_lambda_loc": 92
     },
-    "apps/carview/showroom_car_load.cpp": {
-      "max_loc": 1420,
-      "max_func_loc": 490,
-      "max_capture_lambda_loc": 33,
-      "max_nesting": 7
-    },
     "apps/carview/showroom_car_state.cpp": {
       "max_loc": 2006,
       "max_func_loc": 775,

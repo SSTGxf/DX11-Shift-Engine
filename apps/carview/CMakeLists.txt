@@ -117,7 +117,9 @@ add_library(carview_render STATIC
   renderer_frame.cpp
   renderer_ui.cpp
   renderer_swapchain.cpp
-  showroom_car_load.cpp
+  render/showroom_core.cpp
+  titles/fh1/fh1_disc_car_cache.cpp
+  titles/fh1/fh1_car_loader.cpp
   showroom_car_material.cpp
   showroom_car_state.cpp
   showroom_pipelines.cpp

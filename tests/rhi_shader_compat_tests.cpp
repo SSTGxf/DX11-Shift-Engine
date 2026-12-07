@@ -692,7 +692,8 @@ void test_flag_bitmask_float32_exact_decode() {
         "showroom_frag.glsl decodes draw.params.y with exact uint(round(...))");
 
   const char* cpp_files[] = {
-      "showroom_car_load.cpp",
+      "render/showroom_bake_assembly.cpp",
+      "render/showroom_bake_wheels.cpp",
       "showroom_car_state.cpp",
       "showroom_draw.cpp",
       "showroom_shadows.cpp",

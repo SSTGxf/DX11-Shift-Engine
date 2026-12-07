@@ -1877,11 +1877,10 @@ class Showroom {
   uint32_t mirror_draws_ = 0;
   uint32_t car_draws_ = 0;
   std::atomic<uint64_t> world_staging_bytes_{0};
-  // Hardware Ray Tracing / Path Tracing scene manager & pipeline (eagerly pre-compiled at startup when RT != kOff).
+  // Hardware RT/PT scene manager & pipeline (pre-compiled when RT != kOff).
   std::unique_ptr<RtScene> rt_scene_;
   std::unique_ptr<RtPipeline> rt_pipeline_;
   bool rt_init_failed_ = false;
-  // Ring-buffered per-frame budgeted async texture uploader (zero submit_once / wait_idle stalls).
   struct UploadRingSlot {
     Renderer::Buffer staging;
     void* mapped = nullptr;
@@ -1905,6 +1904,7 @@ class Showroom {
   std::unordered_set<uint32_t> queued_deferred_records_;
   void pump_deferred_uploads(VkCommandBuffer cmd);
   void cleanup_offscreen_extra_pipelines();
+  void destroy_sky_and_vfx_resources(VkDevice d);
   void reset_car_load_state();
   bool assemble_body_and_cockpit_draws(const std::string& car_name, const std::string& desired_exhaust_letter,
                                        std::string& error);
