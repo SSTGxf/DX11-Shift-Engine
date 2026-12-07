@@ -5,8 +5,8 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
-#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -129,43 +129,6 @@ inline Fh2EngineBankSignature parse_fh2_engine_bank_signature(std::string_view l
 
   sig.bank_code = std::string(work);
   return sig;
-}
-
-inline bool token_matches_car_triggers(const std::vector<std::string>& car_tokens,
-                                       const char* const* triggers,
-                                       size_t trigger_count) {
-  for (const auto& tok : car_tokens) {
-    for (size_t i = 0u; i < trigger_count; ++i) {
-      const std::string_view trig(triggers[i]);
-      if (tok == trig) return true;
-      if (trig.size() >= 4u && tok.find(trig) != std::string::npos) return true;
-    }
-  }
-  return false;
-}
-
-inline bool bank_code_matches_keywords(std::string_view bank_code,
-                                       const std::vector<std::string>& bank_tokens,
-                                       const char* const* keywords,
-                                       size_t keyword_count) {
-  for (size_t i = 0u; i < keyword_count; ++i) {
-    const std::string_view kw(keywords[i]);
-    if (kw.size() <= 2u) {
-      for (const auto& bt : bank_tokens) {
-        if (bt == kw) return true;
-      }
-      const size_t pos = bank_code.find(kw);
-      if (pos != std::string_view::npos) {
-        const bool left_ok = (pos == 0u) || !std::isalpha(static_cast<unsigned char>(bank_code[pos - 1u]));
-        const bool right_ok = (pos + kw.size() == bank_code.size()) ||
-                              !std::isalnum(static_cast<unsigned char>(bank_code[pos + kw.size()]));
-        if (left_ok && right_ok) return true;
-      }
-    } else if (bank_code.find(kw) != std::string_view::npos) {
-      return true;
-    }
-  }
-  return false;
 }
 
 }  // namespace detail
@@ -312,173 +275,6 @@ inline int score_fh2_engine_bank_candidate(std::string_view candidate_vpath,
       }
     }
 
-    // Marque & engine-family affinity (+180) when exact model code is not shared verbatim
-    // (e.g. FER_Enzo_02 -> 12N2_F365_Exh.fsb, MAZ_RX7_97 -> 2RN3_FBRX7_EngAmb.fsb).
-    struct MarqueAffinityRule {
-      const char* const* car_triggers;
-      size_t car_count;
-      const char* const* bank_keywords;
-      size_t bank_count;
-    };
-
-    static constexpr const char* kCarFer[] = {
-        "fer", "ferrari", "f40", "f50", "enzo", "430", "458", "575", "250",
-        "355", "360", "365", "599", "f12", "scud", "italia", "laferrari", "testarossa",
-    };
-    static constexpr const char* kBankFer[] = {
-        "fer", "f365", "f40", "f50", "f12", "enzo", "430", "458", "575", "250",
-        "355", "360", "599", "scud", "italia", "modena", "maranello", "laferrari", "dino",
-    };
-
-    static constexpr const char* kCarLam[] = {
-        "lam", "lamborghini", "gallardo", "huracan", "countach", "diablo",
-        "murcielago", "aventador", "veneno", "miura",
-    };
-    static constexpr const char* kBankLam[] = {
-        "lambo", "gallardo", "huracan", "countach", "diablo", "murc", "avent", "miura", "veneno",
-    };
-
-    static constexpr const char* kCarHonda[] = {
-        "hon", "honda", "acu", "acura", "integra", "civic", "s2000", "nsx", "rsx", "crx", "prelude",
-    };
-    static constexpr const char* kBankHonda[] = {
-        "honda", "acura", "nsx", "integra", "civic", "s2000", "k20", "b18", "b16", "f20", "vtec", "rsx",
-    };
-
-    static constexpr const char* kCarToyota[] = {
-        "toy", "toyota", "lex", "lexus", "supra", "celica", "mr2", "ae86", "gt86", "lfa", "isf", "2zz", "2jz",
-    };
-    static constexpr const char* kBankToyota[] = {
-        "toyota", "lexus", "supra", "2jz", "2zz", "4age", "3sgte", "1jz", "lfa", "isf", "celica", "mr2",
-    };
-
-    static constexpr const char* kCarNissan[] = {
-        "nis", "nissan", "inf", "dat", "gtr", "skyline", "silvia", "350z", "370z", "240sx", "fairlady", "vq35",
-    };
-    static constexpr const char* kBankNissan[] = {
-        "nissan", "gtr", "r32", "r33", "r34", "r35", "rb26", "sr20", "vq35", "vq37", "vr38", "350z", "370z", "skyline",
-    };
-
-    static constexpr const char* kCarMazda[] = {
-        "maz", "mazda", "rx7", "rx8", "miata", "mx5", "cosmo", "rotary",
-    };
-    static constexpr const char* kBankMazda[] = {
-        "mazda", "rx7", "rx8", "fbrx7", "fcrx7", "fdrx7", "13b", "20b", "26b", "rotary", "miata", "mx5",
-    };
-
-    static constexpr const char* kCarSubaru[] = {
-        "sub", "subaru", "impreza", "wrx", "sti", "brz", "legacy",
-    };
-    static constexpr const char* kBankSubaru[] = {
-        "subaru", "sti", "wrx", "impreza", "ej20", "ej25", "boxer", "brz",
-    };
-
-    static constexpr const char* kCarMitsu[] = {
-        "mit", "mitsubishi", "evo", "lancer", "eclipse", "3000gt",
-    };
-    static constexpr const char* kBankMitsu[] = {
-        "mitsu", "evo", "lancer", "4g63", "eclipse",
-    };
-
-    static constexpr const char* kCarBmw[] = {
-        "bmw", "m1", "m3", "m4", "m5", "m6", "z4", "e30", "e36", "e46", "e60", "e92",
-    };
-    static constexpr const char* kBankBmw[] = {
-        "bmw", "e60m5", "e46", "e92", "e36", "e30", "m3", "m5", "m6", "s54", "s65", "s85", "n54", "n55",
-    };
-
-    static constexpr const char* kCarAudi[] = {
-        "aud", "audi", "r8", "rs4", "rs5", "rs6", "s4", "quattro", "ttrs",
-    };
-    static constexpr const char* kBankAudi[] = {
-        "audi", "r8", "rs4", "rs5", "rs6", "s4v8", "quattro", "ttrs",
-    };
-
-    static constexpr const char* kCarPorsche[] = {
-        "por", "porsche", "ruf", "911", "gt2", "gt3", "carrera", "cayman", "boxster", "918", "959",
-    };
-    static constexpr const char* kBankPorsche[] = {
-        "porsche", "ruf", "911", "gt2", "gt3", "carrera", "cayman", "boxster", "918", "959", "flat6",
-    };
-
-    static constexpr const char* kCarMerc[] = {
-        "mer", "merc", "mercedes", "amg", "sls", "slr", "c63", "e63", "clk", "190e",
-    };
-    static constexpr const char* kBankMerc[] = {
-        "merc", "amg", "sls", "slr", "c63", "e63", "clk", "m156", "m159", "190e",
-    };
-
-    static constexpr const char* kCarAston[] = {
-        "ast", "aston", "db5", "db7", "db9", "dbs", "vantage", "vanquish", "one77",
-    };
-    static constexpr const char* kBankAston[] = {
-        "aston", "db5", "db7", "db9", "dbs", "vantage", "vanquish", "one77",
-    };
-
-    static constexpr const char* kCarAlfa[] = {
-        "alf", "alfa", "gtv", "gtv6", "8c", "4c", "giulia", "montreal", "stradale",
-    };
-    static constexpr const char* kBankAlfa[] = {
-        "alfa", "gtv6", "8c", "4c", "giulia", "busso", "montreal",
-    };
-
-    static constexpr const char* kCarDodge[] = {
-        "dod", "dodge", "srt", "srt8", "viper", "charger", "challenger", "hemi", "cuda",
-    };
-    static constexpr const char* kBankDodge[] = {
-        "dodge", "srt8", "srt", "viper", "vipergts", "charger", "challenger", "hemi", "cuda",
-    };
-
-    static constexpr const char* kCarFord[] = {
-        "for", "ford", "she", "shelby", "mustang", "gt500", "cobra", "focus", "fiesta", "escort", "rs200", "fordgt",
-    };
-    static constexpr const char* kBankFord[] = {
-        "ford", "shelby", "mustang", "gt500", "gt40", "cobra", "coyote", "focus", "fiesta", "escort", "cosworth", "rs200",
-    };
-
-    static constexpr const char* kCarChev[] = {
-        "che", "chev", "chevrolet", "corvette", "camaro", "chevelle", "ls1", "ls2", "ls3", "ls7", "ls9", "z06", "zr1",
-    };
-    static constexpr const char* kBankChev[] = {
-        "chev", "corvette", "camaro", "vette", "ls1", "ls2", "ls3", "ls7", "ls9", "lt1", "lt4", "z06", "zr1", "sbc",
-    };
-
-    static constexpr const char* kCarMclaren[] = {
-        "mcl", "mclaren", "p1", "mp4", "12c", "650s",
-    };
-    static constexpr const char* kBankMclaren[] = {
-        "mclaren", "mp4", "12c", "650s",
-    };
-
-    static constexpr MarqueAffinityRule kMarqueRules[] = {
-        {kCarFer, sizeof(kCarFer) / sizeof(kCarFer[0]), kBankFer, sizeof(kBankFer) / sizeof(kBankFer[0])},
-        {kCarLam, sizeof(kCarLam) / sizeof(kCarLam[0]), kBankLam, sizeof(kBankLam) / sizeof(kBankLam[0])},
-        {kCarHonda, sizeof(kCarHonda) / sizeof(kCarHonda[0]), kBankHonda, sizeof(kBankHonda) / sizeof(kBankHonda[0])},
-        {kCarToyota, sizeof(kCarToyota) / sizeof(kCarToyota[0]), kBankToyota, sizeof(kBankToyota) / sizeof(kBankToyota[0])},
-        {kCarNissan, sizeof(kCarNissan) / sizeof(kCarNissan[0]), kBankNissan, sizeof(kBankNissan) / sizeof(kBankNissan[0])},
-        {kCarMazda, sizeof(kCarMazda) / sizeof(kCarMazda[0]), kBankMazda, sizeof(kBankMazda) / sizeof(kBankMazda[0])},
-        {kCarSubaru, sizeof(kCarSubaru) / sizeof(kCarSubaru[0]), kBankSubaru, sizeof(kBankSubaru) / sizeof(kBankSubaru[0])},
-        {kCarMitsu, sizeof(kCarMitsu) / sizeof(kCarMitsu[0]), kBankMitsu, sizeof(kBankMitsu) / sizeof(kBankMitsu[0])},
-        {kCarBmw, sizeof(kCarBmw) / sizeof(kCarBmw[0]), kBankBmw, sizeof(kBankBmw) / sizeof(kBankBmw[0])},
-        {kCarAudi, sizeof(kCarAudi) / sizeof(kCarAudi[0]), kBankAudi, sizeof(kBankAudi) / sizeof(kBankAudi[0])},
-        {kCarPorsche, sizeof(kCarPorsche) / sizeof(kCarPorsche[0]), kBankPorsche, sizeof(kBankPorsche) / sizeof(kBankPorsche[0])},
-        {kCarMerc, sizeof(kCarMerc) / sizeof(kCarMerc[0]), kBankMerc, sizeof(kBankMerc) / sizeof(kBankMerc[0])},
-        {kCarAston, sizeof(kCarAston) / sizeof(kCarAston[0]), kBankAston, sizeof(kBankAston) / sizeof(kBankAston[0])},
-        {kCarAlfa, sizeof(kCarAlfa) / sizeof(kCarAlfa[0]), kBankAlfa, sizeof(kBankAlfa) / sizeof(kBankAlfa[0])},
-        {kCarDodge, sizeof(kCarDodge) / sizeof(kCarDodge[0]), kBankDodge, sizeof(kBankDodge) / sizeof(kBankDodge[0])},
-        {kCarFord, sizeof(kCarFord) / sizeof(kCarFord[0]), kBankFord, sizeof(kBankFord) / sizeof(kBankFord[0])},
-        {kCarChev, sizeof(kCarChev) / sizeof(kCarChev[0]), kBankChev, sizeof(kBankChev) / sizeof(kBankChev[0])},
-        {kCarMclaren, sizeof(kCarMclaren) / sizeof(kCarMclaren[0]), kBankMclaren, sizeof(kBankMclaren) / sizeof(kBankMclaren[0])},
-    };
-
-    for (const auto& rule : kMarqueRules) {
-      if (detail::token_matches_car_triggers(car_tokens, rule.car_triggers, rule.car_count) &&
-          detail::bank_code_matches_keywords(code_view, bank_tokens, rule.bank_keywords, rule.bank_count)) {
-        affinity = std::max(affinity, 180);
-        break;
-      }
-    }
-
     score += affinity;
   }
 
@@ -548,6 +344,9 @@ class MultiGameAudioHost {
   audio::MultiTitleVoDirector& vo_director() { return vo_director_; }
   const audio::AudioTitleProfile& profile() const { return profile_; }
 
+  using FmvAudioFn = void (*)(void* ctx, float* out_stereo, int frames);
+  void set_fmv_audio(FmvAudioFn fn, void* ctx);
+
   void shutdown();
 
  private:
@@ -609,6 +408,8 @@ class MultiGameAudioHost {
   bool radio_fsb_headers_loaded_ = false;
   std::vector<audio::Fh2RadioLstEntry> radio_vo_cues_;
   size_t radio_vo_rr_cursor_ = 0;
+  std::atomic<FmvAudioFn> fmv_audio_fn_{nullptr};
+  std::atomic<void*> fmv_audio_ctx_{nullptr};
 };
 
 }  // namespace carview

@@ -4,30 +4,20 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <unordered_set>
 
 #include "audio/fsb4.h"
 #include "audio/xma_decode.h"
 #include "fh2_audio_bridge.h"
 #include "radio_stream_decoder.h"
+#include "shift/core/string_utils.h"
 
 namespace carview {
 namespace {
-
-std::string lower_ascii(std::string_view s) {
-  std::string out(s);
-  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return out;
-}
-
-bool ends_with_ci(std::string_view s, std::string_view suffix) {
-  if (s.size() < suffix.size()) return false;
-  return lower_ascii(s.substr(s.size() - suffix.size())) == lower_ascii(suffix);
-}
-
-bool contains_ci(std::string_view haystack, std::string_view needle) {
-  return lower_ascii(haystack).find(lower_ascii(needle)) != std::string::npos;
-}
+using shift::core::icontains_ascii;
+using shift::core::iends_with_ascii;
+using shift::core::lower_ascii;
 
 std::string stem_from_vpath(std::string_view vpath) {
   const size_t slash = vpath.find_last_of("/\\");
@@ -245,6 +235,12 @@ MultiGameAudioHost::~MultiGameAudioHost() {
   shutdown();
 }
 
+void MultiGameAudioHost::set_fmv_audio(FmvAudioFn fn, void* ctx) {
+  fmv_audio_fn_.store(nullptr, std::memory_order_release);
+  fmv_audio_ctx_.store(ctx, std::memory_order_release);
+  fmv_audio_fn_.store(fn, std::memory_order_release);
+}
+
 void SDLCALL MultiGameAudioHost::sdl_audio_callback(void* userdata,
                                                     SDL_AudioStream* stream,
                                                     int additional_amount,
@@ -259,7 +255,11 @@ void SDLCALL MultiGameAudioHost::sdl_audio_callback(void* userdata,
   while (bytes_remaining > 0) {
     const int needed_frames = (bytes_remaining + kFrameBytes - 1) / kFrameBytes;
     const int frames = std::min(kChunkFrames, needed_frames);
-    if (!render_multi_game_live_audio_block(self, chunk, static_cast<size_t>(frames))) {
+    if (auto fmv_fn = self->fmv_audio_fn_.load(std::memory_order_acquire)) {
+      std::memset(chunk, 0, static_cast<size_t>(frames) * 2u * sizeof(float));
+      fmv_fn(self->fmv_audio_ctx_.load(std::memory_order_acquire), chunk, frames);
+      record_multi_game_generic_tap(self, chunk, static_cast<size_t>(frames));
+    } else if (!render_multi_game_live_audio_block(self, chunk, static_cast<size_t>(frames))) {
       self->mixer_.render_interleaved_f32(chunk, static_cast<size_t>(frames));
       record_multi_game_generic_tap(self, chunk, static_cast<size_t>(frames));
     }
@@ -375,8 +375,8 @@ void MultiGameAudioHost::discover_music_tracks(const shift::vfs::VirtualFileSyst
     }
     const std::string station = (lower_ascii(profile_.game_id) == "fm4") ? "FM4 Soundtrack" : "FM3 Soundtrack";
     for (const auto& vpath : candidates) {
-      if (!ends_with_ci(vpath, ".xma")) continue;
-      if (contains_ci(vpath, "_intro")) continue;
+      if (!iends_with_ascii(vpath, ".xma")) continue;
+      if (icontains_ascii(vpath, "_intro")) continue;
 
       DiscoveredTrack tr{};
       tr.meta.id = vpath;
@@ -445,7 +445,7 @@ void MultiGameAudioHost::discover_music_tracks(const shift::vfs::VirtualFileSyst
       std::vector<DiscoveredTrack> mp3_tracks;
       std::vector<DiscoveredTrack> bank_tracks;
       for (const auto& vpath : candidates) {
-        if (ends_with_ci(vpath, ".mp3")) {
+        if (iends_with_ascii(vpath, ".mp3")) {
           DiscoveredTrack tr{};
           tr.meta.id = vpath;
           tr.meta.title = stem_from_vpath(vpath);
@@ -454,7 +454,7 @@ void MultiGameAudioHost::discover_music_tracks(const shift::vfs::VirtualFileSyst
           tr.meta.is_loose_xma = false;
           tr.format = TrackFormat::kMp3;
           mp3_tracks.push_back(std::move(tr));
-        } else if (ends_with_ci(vpath, ".fsb") || ends_with_ci(vpath, ".fev")) {
+        } else if (iends_with_ascii(vpath, ".fsb") || iends_with_ascii(vpath, ".fev")) {
           DiscoveredTrack tr{};
           tr.meta.id = vpath;
           tr.meta.title = stem_from_vpath(vpath);
@@ -850,7 +850,7 @@ bool MultiGameAudioHost::load_car_engine_bank(std::string_view car_media_name,
   candidates.reserve(64u);
 
   for (const auto& vpath : audio_files) {
-    if (ends_with_ci(vpath, ".fsb")) {
+    if (iends_with_ascii(vpath, ".fsb")) {
       if (is_excluded_non_engine_bank(vpath)) continue;
       if (const auto sz = vfs_->file_size(vpath); sz && *sz > 32ull * 1024ull * 1024ull) continue;
       BankCandidate c{};
@@ -858,7 +858,7 @@ bool MultiGameAudioHost::load_car_engine_bank(std::string_view car_media_name,
       c.label = vpath;
       c.score = score_fh2_engine_bank_candidate(vpath, car_media_name, cylinder_count, aspiration_code, is_rotary);
       candidates.push_back(std::move(c));
-    } else if (ends_with_ci(vpath, ".zip")) {
+    } else if (iends_with_ascii(vpath, ".zip")) {
       if (!is_excluded_non_engine_bank(vpath)) {
         zip_archives.push_back(vpath);
       }

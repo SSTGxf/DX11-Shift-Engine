@@ -559,6 +559,10 @@ void Fh2LiveAudioEngine::set_music_duck_gain(float duck_gain) {
   music_duck_gain_.store(std::clamp(duck_gain, 0.0f, 1.0f), std::memory_order_release);
 }
 
+void Fh2LiveAudioEngine::set_fmv_audio(audio::AudioEngine::FmvAudioFn fn, void* ctx) {
+  engine_.set_fmv_audio(fn, ctx);
+}
+
 void Fh2LiveAudioEngine::enable_pcm_tap(const fs::path& wav_path, double max_seconds, bool include_preroll) {
   std::lock_guard<std::mutex> lk(control_mu_);
   tap_enabled_.store(false, std::memory_order_release);

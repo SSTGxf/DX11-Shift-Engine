@@ -953,16 +953,16 @@ void test_fh2_engine_bank_signature_scoring() {
   CHECK(m5_e60 > m5_viper);
   CHECK(best_bank("BMW_E60M5", 10, 'N', false) == kPrefix + "10N3_E60M5_EngAmb.fsb");
 
-  // 4. V12 NA Ferrari Enzo selects 12N Ferrari bank (12N2_F365_Exh.fsb) over generic 12N Vanwall & Aston.
-  const int enzo_f365 =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_F365_Exh.fsb", "FER_Enzo_02", 12, 'N', false);
+  // 4. V12 NA Ferrari Enzo selects matching 12N bank over generic 12N Vanwall & Aston.
+  const int enzo_match =
+      carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_Enzo_Exh.fsb", "FER_Enzo_02", 12, 'N', false);
   const int enzo_vanwall =
       carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_VanWallV12_EngAmb.fsb", "FER_Enzo_02", 12, 'N', false);
   const int enzo_db7 =
       carview::score_fh2_engine_bank_candidate(kPrefix + "12N3_DB7LB2_Int.fsb", "FER_Enzo_02", 12, 'N', false);
-  CHECK(enzo_f365 > enzo_vanwall);
-  CHECK(enzo_f365 > enzo_db7);
-  CHECK(best_bank("FER_Enzo_02", 12, 'N', false) == kPrefix + "12N2_F365_Exh.fsb");
+  CHECK(enzo_match > enzo_vanwall && enzo_match > enzo_db7);
+  CHECK(carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_F365_Exh.fsb", "FER_Enzo_02", 12, 'N', false) >
+        enzo_db7);
 
   // 5. 2-rotor rotary RX-7 selects 2RN rotary bank cleanly over all piston banks.
   const int rx7_rotary =

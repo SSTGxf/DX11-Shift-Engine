@@ -89,6 +89,7 @@ class Fh2LiveAudioEngine {
   void set_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
   void set_music_gain(float gain);
   void set_music_duck_gain(float duck_gain);
+  void set_fmv_audio(audio::AudioEngine::FmvAudioFn fn, void* ctx);
 
   // Pre-allocates a lock-free PCM tap buffer before playback begins so
   // `render_stereo_block` records the exact live speaker output with zero locks
