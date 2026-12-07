@@ -362,12 +362,6 @@
       "max_loc": 1700,
       "max_func_loc": 205
     },
-    "apps/carview/render_modern.cpp": {
-      "max_loc": 1257
-    },
-    "apps/carview/render_modern.h": {
-      "max_loc": 412
-    },
     "apps/carview/renderer.h": {
       "max_loc": 1491,
       "max_includes": 21
@@ -411,11 +405,6 @@
     "apps/carview/replay_view.cpp": {
       "max_loc": 1117,
       "max_func_loc": 378
-    },
-    "apps/carview/rt_pipeline.cpp": {
-      "max_loc": 879,
-      "max_func_loc": 291,
-      "max_capture_lambda_loc": 32
     },
     "apps/carview/rt_scene.cpp": {
       "max_loc": 2340,
@@ -484,11 +473,6 @@
       "max_func_loc": 759,
       "max_capture_lambda_loc": 402,
       "max_nesting": 7
-    },
-    "apps/carview/showroom_sky.cpp": {
-      "max_loc": 816,
-      "max_func_loc": 323,
-      "max_nesting": 6
     },
     "apps/carview/showroom_upload.cpp": {
       "max_loc": 1835,
@@ -575,10 +559,6 @@
       "max_loc": 1564,
       "max_func_loc": 237,
       "max_capture_lambda_loc": 50
-    },
-    "apps/carview/world_gpu_logic.cpp": {
-      "max_func_loc": 129,
-      "max_nesting": 7
     },
     "apps/carview/world_view.cpp": {
       "max_loc": 1450,

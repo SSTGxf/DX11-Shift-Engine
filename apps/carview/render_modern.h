@@ -1,10 +1,4 @@
-// Pinyon Shift's modern graphics options as plain C++ (Slice 11): the
-// internal render scale, the 16:9-locked HUD with its scale and safe zone,
-// ultrawide field of view, FXAA / SSAO / VRS / texture-size choices, V-sync
-// and frame-rate cap, the HDR10 / scRGB output choice and its encoding
-// maths, the output upscaler with its fallbacks, and the .cube colour LUT
-// reader. No Vulkan in here, so every rule is unit-tested (tests/
-// render_modern_tests.cpp); the renderer applies the result.
+// Modern graphics options, scaling, HDR/PQ, upscalers, .cube LUT, and presets (pure C++, no Vulkan).
 #pragma once
 
 #include <array>
@@ -24,46 +18,26 @@ struct Extent {
 };
 
 // ---- Internal render resolution & Retina scaling ----------------------------
-// macOS HiDPI / Retina rendering mode:
-//   - kUiOnly (default): 2D UI and swapchain render at full 2x Retina physical
-//     pixels, while the 3D scene renders at 1x logical display resolution
-//     (`window / pixel_density`) for crisp text & HUD without 4x 3D overshading.
-//   - kFull: both 3D scene and 2D UI render at full physical Retina pixels.
+// kUiOnly: 2D UI at full Retina, 3D at 1x logical. kFull: 3D + UI at full Retina.
 enum class RetinaMode : int { kUiOnly = 0, kFull = 1 };
 const char* retina_mode_name(RetinaMode m);
 RetinaMode parse_retina_mode(std::string_view name);
 
-// When `target_height > 0`, the 3D scene renders at that exact vertical height
-// (aspect-matched to the window, never inflated by HiDPI/Retina pixel density).
-// Otherwise `scale == 0` ("auto") honours `retina_mode`: 1x logical display
-// resolution in `kUiOnly` or full physical Retina pixels in `kFull`.
-// Legacy `scale` 1..4 draws at 1x = 1280 x 720 (or 960 x 540 with `base_540p`)
-// times `scale`.
+// Explicit target_height (>0), auto/Retina (scale==0), or legacy 1..4x multiplier.
 constexpr int kMinScale = 0, kMaxScale = 4;
 int clamp_scale(int scale);
 Extent scene_extent(Extent window, int scale, bool base_540p, float pixel_density = 1.0f,
                     uint32_t target_height = 0, RetinaMode retina_mode = RetinaMode::kUiOnly);
-// Parses the height in pixels from a "WxH" resolution string (0 if "auto" or invalid).
 uint32_t parse_resolution_height(std::string_view size_str);
-// Converts an explicit pixel resolution (e.g. 2560x1440) into logical window points
-// for HiDPI/Retina displays so windowed mode fits cleanly on screen.
 Extent logical_window_size_for_resolution(uint32_t target_w, uint32_t target_h, float pixel_density);
-// "1x (1280x720)" for the settings page and the F3 panel.
 std::string scale_label(int scale, bool base_540p, Extent window);
 
 // ---- Ultrawide ---------------------------------------------------------------
 constexpr float kHudAspect = 16.0f / 9.0f;
-// The horizontal field of view of a vertical one at an aspect (degrees).
 float hfov_from_vfov(float vfov_deg, float aspect);
-// The vertical field of view to draw with: the given one (Hor+, the view
-// widens on a wider screen), reduced only when the horizontal one would pass
-// `max_hfov_deg`.
 float effective_vfov(float vfov_deg, float aspect, float max_hfov_deg = 130.0f);
 
 // ---- HUD layout ----------------------------------------------------------------
-// The HUD is laid out in a virtual screen (width x height) and placed in the
-// window: centred, locked to 16:9 on wider windows, scaled 80..120 % about
-// the centre and shrunk by the safe zone (0..10 % of each side).
 struct HudLayout {
   float virtual_w = 0, virtual_h = 0;  // what the HUD code lays out in
   float origin_x = 0, origin_y = 0;    // the virtual screen's top left in the window

@@ -1,0 +1,301 @@
+#include "showroom_internal.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
+
+namespace carview {
+
+namespace {
+
+struct CloudScrollState {
+  bool initialized = false;
+  float last_real_time = 0.0f;
+  double far_front_u = 0.0;
+  double far_front_v = 0.0;
+  double far_back_u = 0.0;
+  double far_back_v = 0.0;
+  double close_front_rev = 0.5;
+  double close_back_rev = 0.0;
+  double star_angle_rad = 0.0;
+};
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kTwoPi = 2.0 * kPi;
+constexpr double kStarRateRadPerSec = 0.03 * (kPi / 180.0);
+
+std::mutex g_cloud_scroll_mutex;
+std::unordered_map<const Showroom*, CloudScrollState> g_cloud_scroll;
+
+double wrap_mod(double v, double period) {
+  v = std::fmod(v, period);
+  if (v < 0.0) v += period;
+  return v;
+}
+
+double wrap_unit(double v) { return wrap_mod(v, 1.0); }
+
+template <typename Vec3>
+void copy_vec3_w(float dst[4], const Vec3& src, float w) {
+  dst[0] = src[0];
+  dst[1] = src[1];
+  dst[2] = src[2];
+  dst[3] = w;
+}
+
+template <typename SkyUbo>
+void fill_sky_cloud_and_fog_uniforms(const world::TodState& t, const CloudScrollState& scroll_st,
+                                     bool sky_has_textures, SkyUbo& u) {
+  copy_vec3_w(u.far_dense, t.far_dense, t.far_thin_intensity);
+  copy_vec3_w(u.far_thin, t.far_thin, t.far_alpha_power);
+  u.far_params[0] = t.far_centre_alpha;
+  u.far_params[1] = t.far_edge_alpha;
+  u.far_params[2] = t.far_coverage;
+  u.far_params[3] = t.far_back_coverage;
+  copy_vec3_w(u.far_back_dense, t.far_back_dense, t.far_back_centre_alpha);
+  copy_vec3_w(u.far_back_thin, t.far_back_thin, t.far_back_edge_alpha);
+  u.far_scroll[0] = float(scroll_st.far_front_u);
+  u.far_scroll[1] = float(scroll_st.far_front_v);
+  u.far_scroll[2] = float(scroll_st.far_back_u);
+  u.far_scroll[3] = float(scroll_st.far_back_v);
+
+  copy_vec3_w(u.close_top_col, t.close_top_color, t.close_top_power);
+  copy_vec3_w(u.close_bot_col, t.close_bottom_color, t.close_bottom_power);
+  copy_vec3_w(u.close_back_col, t.close_back_color, t.close_back_power);
+  copy_vec3_w(u.close_dense_col, t.close_dense_color, t.close_dense_intensity);
+  copy_vec3_w(u.close_thin_col, t.close_thin_color, t.close_thin_intensity);
+  u.close_intens[0] = t.close_back_intensity;
+  u.close_intens[1] = t.close_top_intensity;
+  u.close_intens[2] = t.close_bottom_intensity;
+  u.close_intens[3] = t.close_alpha_curve;
+  u.close_masks[0] = t.close_top_mask_power;
+  u.close_masks[1] = t.close_bottom_mask_power;
+  u.close_masks[2] = t.close_top_alpha;
+  u.close_masks[3] = t.close_bottom_alpha;
+  u.close_layers[0] = t.close_front_alpha;
+  u.close_layers[1] = t.close_back_alpha;
+  u.close_layers[2] = float(scroll_st.close_front_rev);
+  u.close_layers[3] = float(scroll_st.close_back_rev);
+  copy_vec3_w(u.close_back_dense_col, t.close_back_dense_color, 1.0f);
+  copy_vec3_w(u.close_back_thin_col, t.close_back_thin_color, t.close_back_bottom_intensity);
+  copy_vec3_w(u.close_back_bot_col, t.close_back_bottom_color, t.close_back_bottom_power);
+
+  constexpr float kHorizonRefDist = 10000.0f;
+  const float sky_fog_start = std::clamp(t.fog_sky_height_fade_start / kHorizonRefDist, 0.0f, 0.20f);
+  const float sky_fog_end = std::clamp(t.fog_sky_height_fade_end / kHorizonRefDist, sky_fog_start + 0.08f, 0.40f);
+  const float fog_dens_rate = std::max(t.fog_density, 0.0f) * 0.01f;
+  const float sky_fog_dens =
+      std::clamp(1.0f - std::exp2(-std::max(kHorizonRefDist - t.fog_start, 0.0f) * fog_dens_rate), 0.0f, 1.0f);
+  copy_vec3_w(u.fog_color, t.fog_color, sky_fog_start);
+  copy_vec3_w(u.fog_scatter, t.fog_sun_scatter_color, t.fog_sun_scatter_power);
+  u.fog_sky[0] = sky_fog_end;
+  u.fog_sky[1] = sky_fog_dens;
+  u.fog_sky[2] = sky_has_textures ? 1.0f : 0.0f;
+  u.fog_sky[3] = t.star_fade;
+}
+
+}  // namespace
+
+void Showroom::set_tod(const world::TodState& tod, int moon_phase, float real_time_sec, float eye_game_y) {
+  tod_active_ = true;
+  tod_state_ = tod;
+  tod_moon_phase_ = std::clamp(moon_phase, 0, 4);
+  tod_real_time_ = real_time_sec;
+  tod_eye_game_y_ = eye_game_y;
+
+  std::lock_guard<std::mutex> lock(g_cloud_scroll_mutex);
+  if (g_cloud_scroll.size() > 64u && g_cloud_scroll.find(this) == g_cloud_scroll.end()) {
+    g_cloud_scroll.clear();
+  }
+  CloudScrollState& st = g_cloud_scroll[this];
+  if (!st.initialized) {
+    st.far_front_u = st.far_front_v = st.far_back_u = st.far_back_v = 0.0;
+    st.close_front_rev = 0.5;
+    st.close_back_rev = 0.0;
+    st.star_angle_rad = wrap_mod(double(real_time_sec) * kStarRateRadPerSec, kTwoPi);
+    st.last_real_time = real_time_sec;
+    st.initialized = true;
+  } else {
+    const double raw_dt = double(real_time_sec) - double(st.last_real_time);
+    const double sim_dt = (raw_dt >= 0.0 && raw_dt <= 0.25) ? raw_dt : 0.0;
+    const double dt_hours = sim_dt / 3600.0;
+    st.far_front_u = wrap_mod(st.far_front_u + 9.0 * dt_hours, 5.0);
+    st.far_front_v = wrap_mod(st.far_front_v + 9.0 * dt_hours, 5.0);
+    st.far_back_u = wrap_mod(st.far_back_u + double(tod.far_back_speed_x) * dt_hours, 5.0);
+    st.far_back_v = wrap_mod(st.far_back_v + double(tod.far_back_speed_z) * dt_hours, 5.0);
+    st.close_front_rev = wrap_unit(st.close_front_rev + double(tod.close_front_revs) * dt_hours);
+    st.close_back_rev = wrap_unit(st.close_back_rev + double(tod.close_back_revs) * dt_hours);
+    st.star_angle_rad = wrap_mod(st.star_angle_rad + sim_dt * kStarRateRadPerSec, kTwoPi);
+    st.last_real_time = real_time_sec;
+  }
+}
+
+void Showroom::apply_tod_to_frame() {
+  if (!tod_active_) {
+    frame_.sun_color[3] = -1.0f;
+    frame_.car_sun_color[3] = -1.0f;
+    return;
+  }
+  const auto& t = tod_state_;
+  const float elev_u = std::clamp((t.sun_dir[1] - 0.015f) / 0.125f, 0.0f, 1.0f);
+  const float elev_smooth = elev_u * elev_u * (3.0f - 2.0f * elev_u);
+  const float shadow_w = t.is_moon ? 0.0f : (std::clamp(t.shadow_intensity, 0.0f, 1.0f) * elev_smooth);
+  copy_vec3_w(frame_.sun_color, t.sun_color, shadow_w);
+  copy_vec3_w(frame_.car_sun_color, t.car_sun_color, t.ibl_direct_car);
+  copy_vec3_w(frame_.sky_color, t.hl_top, t.switch_on_lights);
+  copy_vec3_w(frame_.ground_color, t.hl_bottom, t.day_night_post);
+  copy_vec3_w(frame_.fog_color, t.fog_color, t.fog_start);
+  copy_vec3_w(frame_.fog_scatter, t.fog_sun_scatter_color, t.fog_sun_scatter_power);
+  frame_.fog_params[0] = std::max(t.fog_density, 0.0f) * 0.01f;
+  frame_.fog_params[1] = t.fog_height_fade_start;
+  frame_.fog_params[2] = t.fog_height_fade_end;
+  frame_.fog_params[3] = t.fog_height_fade_amount;
+  copy_vec3_w(frame_.car_light_top, t.car_hl_top, t.ibl_ambient_scale);
+  copy_vec3_w(frame_.car_light_bot, t.car_hl_bottom, tod_eye_game_y_);
+  copy_vec3_w(frame_.ambient_color, t.ambient_color, t.ibl_ambient_scale);
+}
+
+void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u) const {
+  float clip[16];
+  multiply(view_frame.view_projection, world_transform_, clip);
+  const double a00 = clip[0], a01 = clip[4], a02 = clip[8];
+  const double a10 = clip[1], a11 = clip[5], a12 = clip[9];
+  const double a20 = clip[3], a21 = clip[7], a22 = clip[11];
+  const double c00 = a11 * a22 - a12 * a21;
+  const double c01 = -(a10 * a22 - a12 * a20);
+  const double c02 = a10 * a21 - a11 * a20;
+  const double det = a00 * c00 + a01 * c01 + a02 * c02;
+  double inv[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+  if (std::fabs(det) > 1e-12) {
+    const double id = 1.0 / det;
+    inv[0][0] = c00 * id;
+    inv[1][0] = c01 * id;
+    inv[2][0] = c02 * id;
+    inv[0][1] = -(a01 * a22 - a02 * a21) * id;
+    inv[1][1] = (a00 * a22 - a02 * a20) * id;
+    inv[2][1] = -(a00 * a21 - a01 * a20) * id;
+    inv[0][2] = (a01 * a12 - a02 * a11) * id;
+    inv[1][2] = -(a00 * a12 - a02 * a10) * id;
+    inv[2][2] = (a00 * a11 - a01 * a10) * id;
+  }
+
+  const auto& t = tod_state_;
+  u = {};
+  u.cam_fwd[0] = float(inv[0][2]);
+  u.cam_fwd[1] = float(inv[1][2]);
+  u.cam_fwd[2] = float(inv[2][2]);
+  u.cam_right[0] = float(inv[0][0]);
+  u.cam_right[1] = float(inv[1][0]);
+  u.cam_right[2] = float(inv[2][0]);
+  u.cam_right[3] = t.tod_sec / 86400.0f;
+  u.cam_up[0] = float(-inv[0][1]);
+  u.cam_up[1] = float(-inv[1][1]);
+  u.cam_up[2] = float(-inv[2][1]);
+  u.cam_up[3] = tod_real_time_;
+
+  copy_vec3_w(u.sun_dir, t.sun_dir, t.sky_gain);
+  copy_vec3_w(u.sun_obj_dir, t.sun_object_dir, std::clamp(t.sun_object_size * 0.0032f, 0.025f, 0.11f));
+  copy_vec3_w(u.haze_dir, t.haze_dir, t.is_moon ? 1.0f : 0.0f);
+  copy_vec3_w(u.atmo_top, t.atmo_top, t.atmo_color_power);
+  copy_vec3_w(u.atmo_bottom, t.atmo_bottom, t.atmo_clamp_lo);
+  copy_vec3_w(u.atmo_haze, t.atmo_haze_color, t.atmo_clamp_hi);
+  u.atmo_haze_p[0] = t.atmo_haze_power;
+  u.atmo_haze_p[1] = t.atmo_haze_intensity;
+  u.atmo_haze_p[2] = t.atmo_haze_elliptical;
+  u.atmo_haze_p[3] = t.atmo_haze_alpha;
+  copy_vec3_w(u.sun_obj_col, t.sun_object_color, t.sun_object_alpha);
+
+  CloudScrollState scroll_st{};
+  {
+    std::lock_guard<std::mutex> lock(g_cloud_scroll_mutex);
+    if (auto it = g_cloud_scroll.find(this); it != g_cloud_scroll.end() && it->second.initialized) {
+      scroll_st = it->second;
+    }
+  }
+  fill_sky_cloud_and_fog_uniforms(t, scroll_st, sky_has_textures_, u);
+}
+
+void Showroom::record_sky_before(VkCommandBuffer /*cmd*/) {
+  if (!sky_ubo_.ready()) return;
+  SkyUniforms u{};
+  fill_sky_uniforms(frame_, u);
+  const uint32_t base_slot = r_.frame_slot() * 2u;
+  const bool need_stars = (star_count_ > 0 && tod_state_.star_fade > 0.005f);
+  const uint32_t pass_count = need_stars ? 2u : 1u;
+  for (uint32_t m = 0; m < pass_count; ++m) {
+    u.cam_fwd[3] = need_stars ? float(m) : 2.0f;
+    std::memcpy(sky_ubo_.ptr(base_slot + m), &u, sizeof(SkyUniforms));
+  }
+}
+
+void Showroom::record_sky_draw(VkCommandBuffer cmd) {
+  if (!sky_ready_ || !sky_ubo_.ready()) return;
+  const int disc = tod_state_.is_moon ? (1 + tod_moon_phase_) : 0;
+  const bool need_stars = (star_count_ > 0 && tod_state_.star_fade > 0.005f);
+  const uint32_t base_slot = r_.frame_slot() * 2u;
+
+  auto set_sky_vrs = [&]() {
+    if (!r_.vrs_supported() || !vkCmdSetFragmentShadingRateKHR) return;
+#if defined(__ANDROID__)
+    const bool coarse_sky = true;
+#else
+    const bool coarse_sky = r_.graphics_settings().vrs;
+#endif
+    const VkExtent2D sz = coarse_sky ? VkExtent2D{2, 2} : VkExtent2D{1, 1};
+    const VkFragmentShadingRateCombinerOpKHR ops[2] = {
+        VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+    vkCmdSetFragmentShadingRateKHR(cmd, &sz, ops);
+  };
+
+  const uint32_t dyn_off0 = uint32_t(sky_ubo_.offset(base_slot + 0u));
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_base_);
+  set_sky_vrs();
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_layout_, 0, 1, &sky_sets_[disc], 1,
+                          &dyn_off0);
+  vkCmdDraw(cmd, 3, 1, 0, 0);
+
+  if (!need_stars) {
+    r_.apply_vrs(cmd);
+    return;
+  }
+
+  double star_angle_rad = wrap_mod(double(tod_real_time_) * kStarRateRadPerSec, kTwoPi);
+  {
+    std::lock_guard<std::mutex> lock(g_cloud_scroll_mutex);
+    if (auto it = g_cloud_scroll.find(this); it != g_cloud_scroll.end() && it->second.initialized) {
+      star_angle_rad = it->second.star_angle_rad;
+    }
+  }
+  struct {
+    float view_proj_rot[16];
+    float params[4];
+    float viewport_inv[4];
+  } spc{};
+  static_assert(sizeof(spc) == 96);
+  multiply(frame_.view_projection, world_transform_, spc.view_proj_rot);
+  spc.params[0] = 0.25f;
+  spc.params[1] = 0.97f;
+  spc.params[2] = 7.0f;
+  spc.params[3] = tod_state_.star_fade;
+  spc.viewport_inv[0] = 1.0f / float(std::max(1u, r_.render_width()));
+  spc.viewport_inv[1] = 1.0f / float(std::max(1u, r_.render_height()));
+  spc.viewport_inv[2] = float(star_angle_rad);
+  spc.viewport_inv[3] = 1.0f;
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, stars_pipe_);
+  vkCmdPushConstants(cmd, stars_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(spc), &spc);
+  VkDeviceSize zero = 0;
+  vkCmdBindVertexBuffers(cmd, 0, 1, &star_vertices_.buffer, &zero);
+  vkCmdDraw(cmd, 6, star_count_, 0, 0);
+
+  const uint32_t dyn_off1 = uint32_t(sky_ubo_.offset(base_slot + 1u));
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_layers_);
+  set_sky_vrs();
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_layout_, 0, 1, &sky_sets_[disc], 1,
+                          &dyn_off1);
+  vkCmdDraw(cmd, 3, 1, 0, 0);
+  r_.apply_vrs(cmd);
+}
+
+}  // namespace carview

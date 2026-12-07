@@ -628,16 +628,17 @@ void test_manifest_and_host_source() {
   check(text.find("\"name\": \"stars.vert\"") != std::string::npos, "manifest contains stars.vert entry");
   check(text.find("\"name\": \"stars.frag\"") != std::string::npos, "manifest contains stars.frag entry");
 
-  const std::filesystem::path sky_cpp = root / "apps" / "carview" / "showroom_sky.cpp";
-  std::ifstream sf(sky_cpp);
-  check(sf.good(), "showroom_sky.cpp exists");
-  const std::string sky_text((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+  std::ifstream sf1(root / "apps" / "carview" / "render" / "showroom_sky_upload.cpp");
+  std::ifstream sf2(root / "apps" / "carview" / "render" / "showroom_sky_draw.cpp");
+  check(sf1.good() && sf2.good(), "showroom_sky_{upload,draw}.cpp exist");
+  const std::string sky_text = std::string((std::istreambuf_iterator<char>(sf1)), std::istreambuf_iterator<char>()) +
+                               std::string((std::istreambuf_iterator<char>(sf2)), std::istreambuf_iterator<char>());
   check(sky_text.find("VK_PRIMITIVE_TOPOLOGY_POINT_LIST") == std::string::npos,
-        "showroom_sky.cpp has zero VK_PRIMITIVE_TOPOLOGY_POINT_LIST references");
+        "showroom_sky has zero VK_PRIMITIVE_TOPOLOGY_POINT_LIST references");
   check(sky_text.find("VK_VERTEX_INPUT_RATE_INSTANCE") != std::string::npos,
-        "showroom_sky.cpp binds star buffer with VK_VERTEX_INPUT_RATE_INSTANCE");
+        "showroom_sky binds star buffer with VK_VERTEX_INPUT_RATE_INSTANCE");
   check(sky_text.find("vkCmdDraw(cmd, 6, star_count_, 0, 0)") != std::string::npos,
-        "showroom_sky.cpp draws 6-vertex instanced star quads");
+        "showroom_sky draws 6-vertex instanced star quads");
 }
 
 std::string read_text_file(const std::filesystem::path& p) {

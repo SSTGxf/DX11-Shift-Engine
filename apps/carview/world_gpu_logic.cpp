@@ -328,6 +328,103 @@ bool draw_bounds_overlaps(const std::unordered_map<uint64_t, std::array<float, 6
   return true;
 }
 
+bool span_matches_any_origin(const PropSpan& sp, const std::vector<std::array<float, 3>>& origins) {
+  for (const auto& mo : origins) {
+    if (prop_span_matches_same_instance(sp, mo)) return true;
+  }
+  return false;
+}
+
+template <typename Fn>
+void visit_overlapping_draws(const std::unordered_map<uint64_t, std::array<float, 6>>& bounds,
+                             std::unordered_map<uint64_t, std::vector<PropSpan>>& by_draw_key,
+                             const std::vector<uint64_t>& keys, const std::array<float, 3>& pos, float pad_xz,
+                             float pad_y_lo, float pad_y_hi,
+                             const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base, Fn&& fn) {
+  for (uint64_t key : keys) {
+    if (pad_xz >= 0.0f && !draw_bounds_overlaps(bounds, key, pos, pad_xz, pad_y_lo, pad_y_hi)) continue;
+    auto it = by_draw_key.find(key);
+    if (it == by_draw_key.end()) continue;
+    uint32_t idx_base = 0;
+    if (!lookup_index_base(key, idx_base)) continue;
+    fn(it->second, idx_base);
+  }
+}
+
+size_t apply_hide_sphere(HiddenSphereRec& hs, const std::vector<uint64_t>& keys,
+                         const std::unordered_map<uint64_t, std::array<float, 6>>& draw_bounds,
+                         std::unordered_map<uint64_t, std::vector<PropSpan>>& by_draw_key,
+                         const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
+                         const std::function<void(uint32_t, uint32_t)>& queue_zero, bool allow_preexisting_match) {
+  const float pad_xz = std::max(hs.radius, 4.0f) + 1.5f;
+  const float pad_y_lo = std::max(hs.radius + 3.0f, 5.0f);
+  const float pad_y_hi = std::max(hs.radius + 6.0f, 26.0f);
+  size_t hidden = 0;
+  std::vector<std::array<float, 3>> matched_origins;
+  bool origin_hit = false;
+
+  visit_overlapping_draws(draw_bounds, by_draw_key, keys, hs.pos, pad_xz, pad_y_lo, pad_y_hi, lookup_index_base,
+                          [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
+                            for (auto& sp : spans) {
+                              if (!prop_span_matches_origin(sp, hs.pos, hs.radius, hs.wide_origin || hs.persistent))
+                                continue;
+                              origin_hit = true;
+                              matched_origins.push_back({sp.gx, sp.gy, sp.gz});
+                              if (!sp.hidden) {
+                                sp.hidden = true;
+                                queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
+                                ++hidden;
+                              }
+                            }
+                          });
+
+  if (origin_hit || (allow_preexisting_match && hs.origin_matched)) {
+    if (origin_hit) hs.origin_matched = true;
+    visit_overlapping_draws(
+        draw_bounds, by_draw_key, keys, hs.pos, pad_xz + 2.0f, pad_y_lo, pad_y_hi, lookup_index_base,
+        [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
+          for (auto& sp : spans) {
+            if (sp.hidden) continue;
+            if (!prop_span_matches_colocated_compact(sp, hs.pos) && !span_matches_any_origin(sp, matched_origins))
+              continue;
+            sp.hidden = true;
+            queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
+            ++hidden;
+          }
+        });
+  }
+
+  const bool run_fallback = allow_preexisting_match ? (hs.used_aabb_fallback || (!hs.origin_matched && !origin_hit))
+                                                    : !origin_hit;
+  if (!run_fallback) return hidden;
+
+  std::vector<std::array<float, 3>> fb_origins;
+  visit_overlapping_draws(draw_bounds, by_draw_key, keys, hs.pos, pad_xz, pad_y_lo, pad_y_hi, lookup_index_base,
+                          [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
+                            for (auto& sp : spans) {
+                              if (sp.hidden || !prop_span_matches_aabb_fallback(sp, hs.pos, 0.85f)) continue;
+                              sp.hidden = true;
+                              hs.used_aabb_fallback = true;
+                              fb_origins.push_back({sp.gx, sp.gy, sp.gz});
+                              queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
+                              ++hidden;
+                            }
+                          });
+  if (fb_origins.empty()) return hidden;
+
+  const float prop_pad_xz = allow_preexisting_match ? (pad_xz + 15.0f) : -1.0f;
+  visit_overlapping_draws(draw_bounds, by_draw_key, keys, hs.pos, prop_pad_xz, pad_y_lo + 10.0f, pad_y_hi,
+                          lookup_index_base, [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
+                            for (auto& sp : spans) {
+                              if (sp.hidden || !span_matches_any_origin(sp, fb_origins)) continue;
+                              sp.hidden = true;
+                              queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
+                              ++hidden;
+                            }
+                          });
+  return hidden;
+}
+
 }  // namespace
 
 void SmashHideTracker::prune_non_resident(const std::function<bool(uint64_t)>& is_resident,
@@ -378,99 +475,8 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
   prop_spans.clear();
 
   if (active_spheres.empty() || touched_keys.empty()) return;
-
   for (auto& hs : active_spheres) {
-    const float pad_xz = std::max(hs.radius, 4.0f) + 1.5f;
-    const float pad_y_lo = std::max(hs.radius + 3.0f, 5.0f);
-    const float pad_y_hi = std::max(hs.radius + 6.0f, 26.0f);
-    std::vector<std::array<float, 3>> matched_origins;
-    bool origin_hit = false;
-
-    for (uint64_t key : touched_keys) {
-      if (!draw_bounds_overlaps(draw_bounds, key, hs.pos, pad_xz, pad_y_lo, pad_y_hi)) continue;
-      auto it = by_draw_key.find(key);
-      if (it == by_draw_key.end()) continue;
-      uint32_t idx_base = 0;
-      if (!lookup_index_base(key, idx_base)) continue;
-      for (auto& sp : it->second) {
-        if (!prop_span_matches_origin(sp, hs.pos, hs.radius, hs.wide_origin || hs.persistent)) continue;
-        origin_hit = true;
-        matched_origins.push_back({sp.gx, sp.gy, sp.gz});
-        if (!sp.hidden) {
-          sp.hidden = true;
-          queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
-        }
-      }
-    }
-
-    if (origin_hit || hs.origin_matched) {
-      if (origin_hit) hs.origin_matched = true;
-      // Propagate to sibling submeshes/LODs sharing the exact same prop instance origin
-      // and co-located compact companions (even on later streaming regathers where
-      // world.cpp's hidden_positions already omitted the primary .pvsz prop).
-      for (uint64_t key : touched_keys) {
-        if (!draw_bounds_overlaps(draw_bounds, key, hs.pos, pad_xz + 2.0f, pad_y_lo, pad_y_hi)) continue;
-        auto it = by_draw_key.find(key);
-        if (it == by_draw_key.end()) continue;
-        uint32_t idx_base = 0;
-        if (!lookup_index_base(key, idx_base)) continue;
-        for (auto& sp : it->second) {
-          if (sp.hidden) continue;
-          bool match = prop_span_matches_colocated_compact(sp, hs.pos);
-          if (!match) {
-            for (const auto& mo : matched_origins) {
-              if (prop_span_matches_same_instance(sp, mo)) {
-                match = true;
-                break;
-              }
-            }
-          }
-          if (match) {
-            sp.hidden = true;
-            queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
-          }
-        }
-      }
-    }
-
-    if (hs.used_aabb_fallback || (!hs.origin_matched && !origin_hit)) {
-      std::vector<std::array<float, 3>> fb_origins;
-      for (uint64_t key : touched_keys) {
-        if (!draw_bounds_overlaps(draw_bounds, key, hs.pos, pad_xz, pad_y_lo, pad_y_hi)) continue;
-        auto it = by_draw_key.find(key);
-        if (it == by_draw_key.end()) continue;
-        uint32_t idx_base = 0;
-        if (!lookup_index_base(key, idx_base)) continue;
-        for (auto& sp : it->second) {
-          if (sp.hidden) continue;
-          if (prop_span_matches_aabb_fallback(sp, hs.pos, 0.85f)) {
-            sp.hidden = true;
-            hs.used_aabb_fallback = true;
-            fb_origins.push_back({sp.gx, sp.gy, sp.gz});
-            queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
-          }
-        }
-      }
-      if (!fb_origins.empty()) {
-        for (uint64_t key : touched_keys) {
-          if (!draw_bounds_overlaps(draw_bounds, key, hs.pos, pad_xz + 15.0f, pad_y_lo + 10.0f, pad_y_hi)) continue;
-          auto it = by_draw_key.find(key);
-          if (it == by_draw_key.end()) continue;
-          uint32_t idx_base = 0;
-          if (!lookup_index_base(key, idx_base)) continue;
-          for (auto& sp : it->second) {
-            if (sp.hidden) continue;
-            for (const auto& mo : fb_origins) {
-              if (prop_span_matches_same_instance(sp, mo)) {
-                sp.hidden = true;
-                queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
-                break;
-              }
-            }
-          }
-        }
-      }
-    }
+    apply_hide_sphere(hs, touched_keys, draw_bounds, by_draw_key, lookup_index_base, queue_zero, true);
   }
 }
 
@@ -495,8 +501,6 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
                        }),
         active_spheres.end());
   }
-  HiddenSphereRec& rec = active_spheres.back();
-
   if (resident_draw_keys.empty()) return 0;
 
   const float pad_xz = std::max(r, 4.0f) + 1.5f;
@@ -513,95 +517,8 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
     unique_keys.push_back(key);
   }
   if (unique_keys.empty()) return 0;
-
-  size_t hidden_spans = 0;
-  std::vector<std::array<float, 3>> matched_origins;
-  bool any_origin_match = false;
-
-  for (uint64_t key : unique_keys) {
-    if (!draw_bounds_overlaps(draw_bounds, key, game_pos, pad_xz, pad_y_lo, pad_y_hi)) continue;
-    auto it = by_draw_key.find(key);
-    if (it == by_draw_key.end()) continue;
-    uint32_t idx_base = 0;
-    if (!lookup_index_base(key, idx_base)) continue;
-    for (auto& sp : it->second) {
-      if (!prop_span_matches_origin(sp, game_pos, r, eff_wide)) continue;
-      any_origin_match = true;
-      matched_origins.push_back({sp.gx, sp.gy, sp.gz});
-      if (!sp.hidden) {
-        sp.hidden = true;
-        queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
-        ++hidden_spans;
-      }
-    }
-  }
-
-  if (any_origin_match) {
-    rec.origin_matched = true;
-    for (uint64_t key : unique_keys) {
-      if (!draw_bounds_overlaps(draw_bounds, key, game_pos, pad_xz + 2.0f, pad_y_lo, pad_y_hi)) continue;
-      auto it = by_draw_key.find(key);
-      if (it == by_draw_key.end()) continue;
-      uint32_t idx_base = 0;
-      if (!lookup_index_base(key, idx_base)) continue;
-      for (auto& sp : it->second) {
-        if (sp.hidden) continue;
-        bool match = prop_span_matches_colocated_compact(sp, game_pos);
-        if (!match) {
-          for (const auto& mo : matched_origins) {
-            if (prop_span_matches_same_instance(sp, mo)) {
-              match = true;
-              break;
-            }
-          }
-        }
-        if (match) {
-          sp.hidden = true;
-          queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
-          ++hidden_spans;
-        }
-      }
-    }
-  } else {
-    std::vector<std::array<float, 3>> fb_origins;
-    for (uint64_t key : unique_keys) {
-      if (!draw_bounds_overlaps(draw_bounds, key, game_pos, pad_xz, pad_y_lo, pad_y_hi)) continue;
-      auto it = by_draw_key.find(key);
-      if (it == by_draw_key.end()) continue;
-      uint32_t idx_base = 0;
-      if (!lookup_index_base(key, idx_base)) continue;
-      for (auto& sp : it->second) {
-        if (sp.hidden) continue;
-        if (prop_span_matches_aabb_fallback(sp, game_pos, 0.85f)) {
-          sp.hidden = true;
-          rec.used_aabb_fallback = true;
-          fb_origins.push_back({sp.gx, sp.gy, sp.gz});
-          queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
-          ++hidden_spans;
-        }
-      }
-    }
-    if (!fb_origins.empty()) {
-      for (uint64_t key : unique_keys) {
-        auto it = by_draw_key.find(key);
-        if (it == by_draw_key.end()) continue;
-        uint32_t idx_base = 0;
-        if (!lookup_index_base(key, idx_base)) continue;
-        for (auto& sp : it->second) {
-          if (sp.hidden) continue;
-          for (const auto& mo : fb_origins) {
-            if (prop_span_matches_same_instance(sp, mo)) {
-              sp.hidden = true;
-              queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
-              ++hidden_spans;
-              break;
-            }
-          }
-        }
-      }
-    }
-  }
-  return hidden_spans;
+  return apply_hide_sphere(active_spheres.back(), unique_keys, draw_bounds, by_draw_key, lookup_index_base,
+                           queue_zero, false);
 }
 
 size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float radius_m,

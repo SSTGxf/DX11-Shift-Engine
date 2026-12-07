@@ -85,6 +85,16 @@ class RtPipeline {
   bool ensure_targets(uint32_t width, uint32_t height, VkCommandBuffer cmd);
   void destroy_targets();
   bool create_compute_pipeline(const uint32_t* spv, size_t spv_bytes, VkPipeline& out, std::string& error);
+  bool create_samplers_and_rt_layout(std::string& error);
+  bool create_fallback_bindless(VkSampler world_sampler, VkImageView fallback_white, std::string& error);
+  bool create_geom_descriptors(std::string& error);
+  bool create_frame_descriptors_and_ubos(std::string& error);
+  bool compile_compute_pipelines(std::string& error);
+  void fill_frame_ubo(const Showroom& host, const RtScene& scene, rt::RtMode mode, uint32_t width, uint32_t height,
+                      uint32_t slot);
+  void update_frame_descriptors(const Showroom& host, const RtScene& scene, rt::RtMode mode, VkImageView hdr_view,
+                                VkImageView depth_view, VkImageView motion_view, uint32_t slot);
+  void dispatch_svgf_denoise(VkCommandBuffer cmd, uint32_t slot, uint32_t gx, uint32_t gy);
 
   Renderer& r_;
   RetireFn retire_fn_;

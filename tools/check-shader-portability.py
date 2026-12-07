@@ -860,12 +860,15 @@ def build_manifest(run_tools: bool = True) -> tuple[dict[str, Any], list[str], l
             "notes": notes,
         })
 
-    # Host C++ check: zero VK_PRIMITIVE_TOPOLOGY_POINT_LIST anywhere in showroom_sky.cpp
-    sky_cpp = ROOT / "apps" / "carview" / "showroom_sky.cpp"
-    if sky_cpp.is_file():
-        sky_code = strip_glsl_comments(sky_cpp.read_text(encoding="utf-8", errors="replace"))
-        if "VK_PRIMITIVE_TOPOLOGY_POINT_LIST" in sky_code:
-            errors.append("apps/carview/showroom_sky.cpp still references VK_PRIMITIVE_TOPOLOGY_POINT_LIST")
+    # Host C++ check: zero VK_PRIMITIVE_TOPOLOGY_POINT_LIST anywhere in showroom_sky_{upload,draw}.cpp
+    for sky_cpp in (
+        ROOT / "apps" / "carview" / "render" / "showroom_sky_upload.cpp",
+        ROOT / "apps" / "carview" / "render" / "showroom_sky_draw.cpp",
+    ):
+        if sky_cpp.is_file():
+            sky_code = strip_glsl_comments(sky_cpp.read_text(encoding="utf-8", errors="replace"))
+            if "VK_PRIMITIVE_TOPOLOGY_POINT_LIST" in sky_code:
+                errors.append(f"{sky_cpp.relative_to(ROOT).as_posix()} still references VK_PRIMITIVE_TOPOLOGY_POINT_LIST")
 
     wgsl_records = audit_prebuilt_wgsl(errors)
 

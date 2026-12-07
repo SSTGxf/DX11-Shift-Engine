@@ -127,7 +127,8 @@ add_library(carview_render STATIC
   showroom_draw.cpp
   showroom_shadows.cpp
   showroom_env.cpp
-  showroom_sky.cpp
+  render/showroom_sky_upload.cpp
+  render/showroom_sky_draw.cpp
   showroom_lights.cpp
   showroom_world_stream.cpp
   showroom_world_gpu.cpp
@@ -139,11 +140,13 @@ add_library(carview_render STATIC
   platform_support.cpp
   gamepad_db.cpp
   touch_controls.cpp
-  render_modern.cpp
+  render/modern_core.cpp
+  render/modern_settings.cpp
   windows_perf_policy.cpp
   rt_logic.cpp
   rt_scene.cpp
-  rt_pipeline.cpp
+  render/rt_pipeline_setup.cpp
+  render/rt_pipeline_dispatch.cpp
   upscaler.cpp
   frame_inspector.cpp
   hw_telemetry.cpp

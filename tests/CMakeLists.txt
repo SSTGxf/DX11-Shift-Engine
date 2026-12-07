@@ -214,9 +214,10 @@ target_link_libraries(garage_tests PRIVATE shift_garage)
 add_test(NAME garage_tests COMMAND garage_tests)
 
 # The pause menu's settings page (plain C++).
-add_executable(settings_tests settings_tests.cpp ../apps/carview/settings_page.cpp ../apps/carview/render_modern.cpp ../apps/carview/rt_logic.cpp)
+add_executable(settings_tests settings_tests.cpp ../apps/carview/settings_page.cpp
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(settings_tests PRIVATE ../apps/carview)
-target_link_libraries(settings_tests PRIVATE shift_drive shift_race)
+target_link_libraries(settings_tests PRIVATE shift_drive shift_race shift_core)
 add_test(NAME settings_tests COMMAND settings_tests)
 
 add_executable(ui_tests ui_tests.cpp ../apps/carview/ui.cpp ../apps/carview/ui4_chrome.cpp
@@ -230,16 +231,18 @@ target_include_directories(race_flow_tests PRIVATE ../apps/carview)
 target_link_libraries(race_flow_tests PRIVATE carview_hud)
 add_test(NAME race_flow_tests COMMAND race_flow_tests)
 # Slice 11: render scale / HUD / HDR / upscaler fallbacks / .cube reader / frame stats (no Vulkan).
-add_executable(render_modern_tests render_modern_tests.cpp ../apps/carview/render_modern.cpp ../apps/carview/rt_logic.cpp
+add_executable(render_modern_tests render_modern_tests.cpp ../apps/carview/render/modern_core.cpp
+               ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp
                ../apps/carview/perf_overlay.cpp ../apps/carview/engine_overlay_ui.cpp ../apps/carview/frame_inspector.cpp
                ../apps/carview/upscaler.cpp ../apps/carview/ui.cpp
                ../apps/carview/platform_support.cpp)
 target_include_directories(render_modern_tests PRIVATE ../apps/carview)
-target_link_libraries(render_modern_tests PRIVATE shift_stb fh1data shift_ui SDL3::SDL3-static)
+target_link_libraries(render_modern_tests PRIVATE shift_stb fh1data shift_ui shift_core SDL3::SDL3-static)
 add_test(NAME render_modern_tests COMMAND render_modern_tests)
 add_executable(windows_perf_policy_tests windows_perf_policy_tests.cpp ../apps/carview/windows_perf_policy.cpp
-               ../apps/carview/render_modern.cpp ../apps/carview/rt_logic.cpp)
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(windows_perf_policy_tests PRIVATE ../apps/carview)
+target_link_libraries(windows_perf_policy_tests PRIVATE shift_core)
 add_test(NAME windows_perf_policy_tests COMMAND windows_perf_policy_tests)
 add_executable(benchmark_tests benchmark_tests.cpp ../apps/carview/benchmark.cpp
                ../apps/carview/perf_overlay.cpp ../apps/carview/engine_overlay_ui.cpp ../apps/carview/ui.cpp)
@@ -257,10 +260,11 @@ target_include_directories(world_gpu_tests PRIVATE ../apps/carview)
 add_test(NAME world_gpu_tests COMMAND world_gpu_tests)
 
 # Hardware Ray Tracing & Path Tracing capability negotiation, tier clamping, BVH masks, BLAS LRU & settings (no Vulkan).
-add_executable(rt_logic_tests rt_logic_tests.cpp ../apps/carview/rt_logic.cpp ../apps/carview/render_modern.cpp
+add_executable(rt_logic_tests rt_logic_tests.cpp ../apps/carview/rt_logic.cpp
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp
                ../apps/carview/settings_page.cpp)
 target_include_directories(rt_logic_tests PRIVATE ../apps/carview)
-target_link_libraries(rt_logic_tests PRIVATE shift_drive shift_race)
+target_link_libraries(rt_logic_tests PRIVATE shift_drive shift_race shift_core)
 add_test(NAME rt_logic_tests COMMAND rt_logic_tests)
 
 add_executable(career_tests career_tests.cpp)
@@ -292,9 +296,9 @@ target_link_libraries(smashables_tests PRIVATE shift_world)
 add_test(NAME smashables_tests COMMAND smashables_tests)
 
 add_executable(world_polish_tests world_polish_tests.cpp ../apps/carview/settings_page.cpp
-               ../apps/carview/render_modern.cpp ../apps/carview/rt_logic.cpp)
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(world_polish_tests PRIVATE ../apps/carview)
-target_link_libraries(world_polish_tests PRIVATE shift_world shift_drive shift_race)
+target_link_libraries(world_polish_tests PRIVATE shift_world shift_drive shift_race shift_core)
 add_test(NAME world_polish_tests COMMAND world_polish_tests)
 
 add_executable(lamps_tests lamps_tests.cpp)
@@ -302,15 +306,16 @@ target_link_libraries(lamps_tests PRIVATE shift_drive fh1data)
 add_test(NAME lamps_tests COMMAND lamps_tests)
 
 add_executable(gps_tests gps_tests.cpp ../apps/carview/settings_page.cpp
-               ../apps/carview/render_modern.cpp ../apps/carview/rt_logic.cpp)
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(gps_tests PRIVATE ../apps/carview)
-target_link_libraries(gps_tests PRIVATE shift_traffic shift_audio shift_drive shift_race)
+target_link_libraries(gps_tests PRIVATE shift_traffic shift_audio shift_drive shift_race shift_core)
 add_test(NAME gps_tests COMMAND gps_tests)
 
 add_executable(road_discovery_tests road_discovery_tests.cpp ../apps/carview/map_view.cpp ../apps/carview/map_anim.cpp
-               ../apps/carview/settings_page.cpp ../apps/carview/render_modern.cpp ../apps/carview/rt_logic.cpp)
+               ../apps/carview/settings_page.cpp ../apps/carview/render/modern_core.cpp
+               ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(road_discovery_tests PRIVATE ../apps/carview)
-target_link_libraries(road_discovery_tests PRIVATE shift_freeroam shift_traffic shift_profile shift_drive fh1data shift_audio shift_race)
+target_link_libraries(road_discovery_tests PRIVATE shift_freeroam shift_traffic shift_profile shift_drive fh1data shift_audio shift_race shift_core)
 add_test(NAME road_discovery_tests COMMAND road_discovery_tests)
 
 add_executable(outpost_tests outpost_tests.cpp)
@@ -491,9 +496,9 @@ endif()
 
 add_executable(photo_mode_tests photo_mode_tests.cpp ../apps/carview/photo_mode.cpp ../apps/carview/multi_game_photo_mode.cpp
                ../apps/carview/ui.cpp ../apps/carview/ui4_chrome.cpp ../apps/carview/settings_page.cpp
-               ../apps/carview/render_modern.cpp ../apps/carview/rt_logic.cpp)
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(photo_mode_tests PRIVATE ../apps/carview)
-target_link_libraries(photo_mode_tests PRIVATE carview_hud shift_drive shift_stb fh1data shift_volk shift_rhi shift_race)
+target_link_libraries(photo_mode_tests PRIVATE carview_hud shift_drive shift_stb fh1data shift_volk shift_rhi shift_race shift_core)
 add_test(NAME photo_mode_tests COMMAND photo_mode_tests)
 
 add_executable(replay_tests replay_tests.cpp ../apps/carview/replay_view.cpp ../apps/carview/ui.cpp
