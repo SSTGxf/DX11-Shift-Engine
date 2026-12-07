@@ -154,7 +154,6 @@ struct VehicleAudioState {
   uint8_t glass_broken_mask = 0;   // bit0=windshield, bit1=side, bit2=rear, bit3=taillight/lamp, bit4=lexan
   bool sim_paused = false;         // true when vehicle simulation is frozen (menus, event entry, photo mode)
   // Extended cross-subsystem telemetry (appended at end with defaults, zero heap allocs).
-  // Note: `music_active` is already declared above in this struct.
   float wall_prox_left = 0.0f;
   float wall_prox_right = 0.0f;
   int camera_submode = 0;  // 0=chase_low, 1=chase_high, 2=hood, 3=bumper, 4=cockpit
@@ -1024,6 +1023,7 @@ class SfxEngine {
   static constexpr int kMaxFireworkVoices = 8;
   std::array<FireworkVoice, kMaxFireworkVoices> firework_voices_{};
   uint64_t firework_seq_ = 0;
+  friend struct SfxEngineOps;
 };
 
 }  // namespace audio

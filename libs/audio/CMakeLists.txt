@@ -16,7 +16,18 @@ add_library(shift_audio STATIC
   src/fev.cpp
   src/fh1_bank_catalog.cpp
   src/event_configs.cpp
-  src/sfx_engine.cpp
+  src/sfx/sfx_async_loader.cpp
+  src/sfx/sfx_fallbacks.cpp
+  src/sfx/sfx_impacts_and_ui.cpp
+  src/sfx/sfx_io_and_core.cpp
+  src/sfx/sfx_load_banks.cpp
+  src/sfx/sfx_load_fev.cpp
+  src/sfx/sfx_mix_voices.cpp
+  src/sfx/sfx_render_chassis.cpp
+  src/sfx/sfx_render_other_cars.cpp
+  src/sfx/sfx_render_powertrain.cpp
+  src/sfx/sfx_render_world.cpp
+  src/sfx/sfx_ui_triggers.cpp
   src/ui_audio.cpp
   src/satnav_vo.cpp
   src/codriver_vo.cpp
@@ -32,7 +43,7 @@ if(SHIFT_HAVE_X64_ASM)
 elseif(SHIFT_HAVE_ARM64_ASM)
   target_sources(shift_audio PRIVATE src/audio_dsp_neon.S)
 endif()
-target_include_directories(shift_audio PUBLIC include)
+target_include_directories(shift_audio PUBLIC include PRIVATE src)
 target_link_libraries(shift_audio PUBLIC shift_core shift_cars fh1data PRIVATE shift_dr_libs)
 if(SHIFT_EMBED_XMA2)
   target_link_libraries(shift_audio PRIVATE shift_ffmpeg_avcodec)

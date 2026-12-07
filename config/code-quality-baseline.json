@@ -827,13 +827,6 @@
       "max_func_loc": 142,
       "raw_new_delete": 5
     },
-    "libs/audio/src/sfx_engine.cpp": {
-      "max_loc": 5977,
-      "max_func_loc": 1792,
-      "max_capture_lambda_loc": 98,
-      "max_nesting": 7,
-      "raw_new_delete": 21
-    },
     "libs/audio/src/snapshots.cpp": {
       "max_loc": 892,
       "max_nesting": 6
