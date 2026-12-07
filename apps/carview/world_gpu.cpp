@@ -164,17 +164,44 @@ bool WorldGpu::rebuild_pipelines(std::string& error) {
   return create_pipelines(error);
 }
 
+namespace {
+void update_bindless_sampler(VkDevice device, VkDescriptorSet set, uint32_t binding, VkSampler sampler) {
+  VkDescriptorImageInfo info{sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w.dstSet = set;
+  w.dstBinding = binding;
+  w.descriptorCount = 1;
+  w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+  w.pImageInfo = &info;
+  vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+}
+
+VkSamplerCreateInfo make_clamp_sampler_info(float max_lod) {
+  VkSamplerCreateInfo cs{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  cs.magFilter = cs.minFilter = VK_FILTER_LINEAR;
+  cs.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+  cs.addressModeU = cs.addressModeV = cs.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  cs.maxLod = max_lod;
+  cs.maxAnisotropy = 1.0f;
+  return cs;
+}
+}  // namespace
+
 void WorldGpu::set_sampler(VkSampler sampler) {
   if (!ready_ || !r_.device_ || !bindless_set_ || !sampler) return;
   setup_.sampler = sampler;
-  VkDescriptorImageInfo samp_info{sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
-  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  w.dstSet = bindless_set_;
-  w.dstBinding = 0;
-  w.descriptorCount = 1;
-  w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-  w.pImageInfo = &samp_info;
-  vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
+  update_bindless_sampler(r_.device_, bindless_set_, 0, sampler);
+}
+
+void WorldGpu::rebuild_clamp_sampler() {
+  if (!ready_ || !r_.device_ || !bindless_set_) return;
+  const VkSamplerCreateInfo cs = make_clamp_sampler_info(r_.sampler_max_lod());
+  VkSampler next = VK_NULL_HANDLE;
+  if (vkCreateSampler(r_.device_, &cs, nullptr, &next) != VK_SUCCESS) return;
+  VkSampler old = clamp_sampler_;
+  clamp_sampler_ = next;
+  update_bindless_sampler(r_.device_, bindless_set_, 2, clamp_sampler_);
+  if (old) vkDestroySampler(r_.device_, old, nullptr);
 }
 
 void WorldGpu::set_world_fade(float lod0, float band, float edge_start, float edge_end, float prop_reach) {
@@ -206,21 +233,10 @@ bool WorldGpu::init(const Setup& setup, std::string& error) {
     error = "world arena buffers";
     return false;
   }
-  // Split bindless array (set 1):
-  //   binding 0 = mutable REPEAT SAMPLER (for live AF / mip-bias switches),
-  //   binding 1 = SAMPLED_IMAGE[kMaxTextures],
-  //   binding 2 = CLAMP_TO_EDGE SAMPLER (for tile Light_Map, AO, and terrain Splat maps;
-  //               eliminates 1-px tile seams while keeping total per-stage samplers well under 16).
+  // Split bindless array (set 1): 0=mutable REPEAT sampler, 1=SAMPLED_IMAGE[kMaxTextures],
+  // 2=CLAMP_TO_EDGE sampler (Light_Map/AO/Splat, avoids tile seams within 16-sampler limit).
   {
-    VkSamplerCreateInfo cs{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    cs.magFilter = VK_FILTER_LINEAR;
-    cs.minFilter = VK_FILTER_LINEAR;
-    cs.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-    cs.addressModeU = cs.addressModeV = cs.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    cs.maxLod = r_.sampler_max_lod();
-    cs.mipLodBias = 0.0f;
-    cs.anisotropyEnable = VK_FALSE;
-    cs.maxAnisotropy = 1.0f;
+    const VkSamplerCreateInfo cs = make_clamp_sampler_info(r_.sampler_max_lod());
     WG_TRY(vkCreateSampler(d, &cs, nullptr, &clamp_sampler_), "world clamp sampler");
 
     const VkShaderStageFlags bindless_stages =
@@ -770,7 +786,13 @@ void WorldGpu::record_copies(VkCommandBuffer cmd, VkBuffer staged_vertices, cons
     if (copies.empty()) return;
     std::vector<VkBufferCopy> regions;
     regions.reserve(copies.size());
-    for (const Copy& c : copies) regions.push_back({c.src, c.dst, c.size});
+    for (const Copy& c : copies) {
+      if (!regions.empty() && regions.back().srcOffset + regions.back().size == c.src &&
+          regions.back().dstOffset + regions.back().size == c.dst)
+        regions.back().size += c.size;
+      else
+        regions.push_back({c.src, c.dst, c.size});
+    }
     vkCmdCopyBuffer(cmd, src, dst, uint32_t(regions.size()), regions.data());
   };
   run(staged_vertices, vertices_.buffer, vertex_copies);
@@ -808,7 +830,7 @@ void WorldGpu::reclaim_retired_slots_locked() {
   size_t write = 0;
   for (size_t i = 0; i < retiring_slots_.size(); ++i) {
     const auto [tag, slot] = retiring_slots_[i];
-    if (tag <= done && !active_table_slots_.count(slot)) {
+    if (tag <= done && !slot_active(slot)) {
       ready_slots.push_back(slot);
     } else {
       retiring_slots_[write++] = retiring_slots_[i];
@@ -820,14 +842,8 @@ void WorldGpu::reclaim_retired_slots_locked() {
   std::vector<VkWriteDescriptorSet> writes;
   writes.reserve(ready_slots.size());
   for (uint32_t slot : ready_slots) {
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w.dstSet = bindless_set_;
-    w.dstBinding = 1;
-    w.dstArrayElement = slot;
-    w.descriptorCount = 1;
-    w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    w.pImageInfo = &info;
-    writes.push_back(w);
+    writes.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set_, 1, slot, 1,
+                      VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &info, nullptr, nullptr});
   }
   vkUpdateDescriptorSets(r_.device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
   free_slots_.insert(free_slots_.end(), ready_slots.begin(), ready_slots.end());
@@ -852,13 +868,8 @@ uint32_t WorldGpu::add_texture(uint32_t record, VkImageView view) {
     return kDefaultWhite;
   }
   VkDescriptorImageInfo info{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  w.dstSet = bindless_set_;
-  w.dstBinding = 1;
-  w.dstArrayElement = slot;
-  w.descriptorCount = 1;
-  w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-  w.pImageInfo = &info;
+  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set_, 1,      slot, 1,
+                         VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,       &info,   nullptr,       nullptr};
   vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
   texture_slots_[record] = slot;
   return slot;
@@ -869,13 +880,8 @@ bool WorldGpu::update_texture(uint32_t record, VkImageView view) {
   const auto it = texture_slots_.find(record);
   if (it == texture_slots_.end() || !bindless_set_ || !view) return false;
   VkDescriptorImageInfo info{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  w.dstSet = bindless_set_;
-  w.dstBinding = 1;
-  w.dstArrayElement = it->second;
-  w.descriptorCount = 1;
-  w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-  w.pImageInfo = &info;
+  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set_, 1,      it->second, 1,
+                         VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,       &info,   nullptr,       nullptr};
   vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
   return true;
 }
@@ -888,7 +894,7 @@ void WorldGpu::remove_texture(uint32_t record) {
   texture_slots_.erase(it);
   // Never recycle a bindless slot while the active DrawGpu/TreeInstanceGpu table still
   // references it or while in-flight GPU frames may still sample it.
-  if (active_table_slots_.count(slot)) {
+  if (slot_active(slot)) {
     held_evicted_slots_.push_back(slot);
   } else {
     retiring_slots_.emplace_back(r_.frames_submitted(), slot);
@@ -1053,9 +1059,9 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
     next.pending_upload = true;
   }
 
-  std::unordered_set<uint32_t> next_active;
+  std::array<uint64_t, kSlotBitWords> next_active{};
   auto record_slot = [&](uint32_t s) {
-    if (s >= 3u) next_active.insert(s);
+    if (s >= 3u && s < kMaxTextures) next_active[s >> 6u] |= (1ull << (s & 63u));
   };
   for (uint32_t i = 0; i < n; ++i) {
     const auto& row = rows[i];
@@ -1063,16 +1069,12 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
     for (uint32_t k = 0; k < 3; ++k) record_slot(row.tex1[k]);
     record_slot(row.tex1[3] >> 1u);
   }
-  for (uint32_t i = 0; i < tn; ++i) {
-    record_slot(tree_data[i].col_tex[1]);
-  }
+  for (uint32_t i = 0; i < tn; ++i) record_slot(tree_data[i].col_tex[1]);
   if (active_gen_ >= 0 && active_gen_ != chosen) {
     Generation& prev = table_gens_[size_t(active_gen_)];
     if (prev.pending_upload) {
-      prev.pending_upload = false;
-      prev.retired_after_frame = 0;
+      prev.pending_upload = false, prev.retired_after_frame = 0;
     } else {
-      // +1 guards the currently recording frame before its vkQueueSubmit increments frames_submitted().
       prev.retired_after_frame = r_.frames_submitted() + 1;
     }
   }
@@ -1081,8 +1083,7 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
   if (table_gens_.size() > kMaxRetainedGens) {
     for (size_t i = table_gens_.size(); i > 0 && table_gens_.size() > kMaxRetainedGens; --i) {
       const size_t idx = i - 1;
-      if (int(idx) == active_gen_) continue;
-      if (table_gens_[idx].retired_after_frame > done) continue;
+      if (int(idx) == active_gen_ || table_gens_[idx].retired_after_frame > done) continue;
       destroy_generation(table_gens_[idx]);
       table_gens_.erase(table_gens_.begin() + ptrdiff_t(idx));
       if (active_gen_ > int(idx)) --active_gen_;
@@ -1090,16 +1091,15 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
   }
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    active_table_slots_.swap(next_active);
+    active_table_slots_ = next_active;
     if (!held_evicted_slots_.empty()) {
       const uint64_t tag = r_.frames_submitted();
       size_t keep = 0;
       for (uint32_t slot : held_evicted_slots_) {
-        if (active_table_slots_.count(slot)) {
+        if (slot_active(slot))
           held_evicted_slots_[keep++] = slot;
-        } else {
+        else
           retiring_slots_.emplace_back(tag, slot);
-        }
       }
       held_evicted_slots_.resize(keep);
     }

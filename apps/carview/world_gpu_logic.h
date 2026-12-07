@@ -241,4 +241,71 @@ struct SmashHideTracker {
   bool point_hidden_xz(float gx, float gy, float gz, float pad_m = 2.0f) const;
 };
 
+// Generation-tagged O(1) flat lookup cache for bindless world texture record -> slot resolution.
+struct FlatSlotCache {
+  static constexpr uint32_t kFlatCap = 32768u;
+  std::vector<uint32_t> slot;
+  std::vector<uint32_t> gen;
+  std::vector<uint32_t> active_gen;
+  uint32_t cur_gen = 0u;
+  std::unordered_map<uint32_t, uint32_t> overflow;
+  std::unordered_set<uint32_t> overflow_active;
+
+  void begin(const std::unordered_map<uint32_t, uint32_t>& snapshot) {
+    if (slot.size() < kFlatCap) {
+      slot.assign(kFlatCap, UINT32_MAX);
+      gen.assign(kFlatCap, 0u);
+      active_gen.assign(kFlatCap, 0u);
+    }
+    if (++cur_gen == 0u) {
+      std::fill(gen.begin(), gen.end(), 0u);
+      std::fill(active_gen.begin(), active_gen.end(), 0u);
+      cur_gen = 1u;
+    }
+    overflow.clear();
+    overflow_active.clear();
+    for (const auto& [rec, sl] : snapshot) {
+      if (rec < kFlatCap) {
+        slot[rec] = sl;
+        gen[rec] = cur_gen;
+      } else {
+        overflow.emplace(rec, sl);
+      }
+    }
+  }
+
+  bool find(uint32_t rec, uint32_t& out_slot) const {
+    if (rec < kFlatCap) {
+      if (gen[rec] != cur_gen) return false;
+      out_slot = slot[rec];
+      return true;
+    }
+    if (auto it = overflow.find(rec); it != overflow.end()) {
+      out_slot = it->second;
+      return true;
+    }
+    return false;
+  }
+
+  void store(uint32_t rec, uint32_t s) {
+    if (rec < kFlatCap) {
+      slot[rec] = s;
+      gen[rec] = cur_gen;
+    } else {
+      overflow.emplace(rec, s);
+    }
+  }
+
+  void mark_active(uint32_t rec, std::vector<uint32_t>& out) {
+    if (rec < kFlatCap) {
+      if (active_gen[rec] != cur_gen) {
+        active_gen[rec] = cur_gen;
+        out.push_back(rec);
+      }
+    } else if (overflow_active.insert(rec).second) {
+      out.push_back(rec);
+    }
+  }
+};
+
 }  // namespace carview::gpuworld

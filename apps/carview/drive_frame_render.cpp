@@ -1,7 +1,8 @@
-#include "drive_session.h"
 #include "cutscene_runtime.h"
-#include "hud_screen.h"
+#include "drive_session.h"
 #include "focus_audio_state.h"
+#include "hud_screen.h"
+#include "windows_perf_policy.h"
 
 #include <algorithm>
 #include <atomic>
@@ -2498,22 +2499,17 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           }
           const double now_s =
               std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-          // Enforce desktop target_fps cap whenever fps_cap > 0 and VSync is off (or cap is below native FIFO).
-          const double desired_cap_interval =
-              carview::modern::fps_cap_interval(host.active_graphics.fps_cap, host.display_hz);
+          // Pace frame rate via FramePacer unless hardware FIFO already paces at/below target.
+          const double desired_cap_interval = carview::modern::effective_frame_pacer_interval(
+              host.active_graphics.fps_cap, host.display_hz, host.active_graphics.vsync, host.renderer.vsync_active());
           host.frame_pacer.set_interval(desired_cap_interval);
-          // When FIFO VSync already paces at the panel's native refresh rate (e.g. 120 FPS on
-          // a 120 Hz OLED, or browser requestAnimationFrame on WebGPU), skip CPU sleep so
-          // FramePacer never double-sleeps against VSync / browser composition.
-          const bool fifo_paces_native =
-              host.renderer.vsync_active() == carview::modern::VSync::kFifo &&
-              (host.active_graphics.fps_cap == 0 ||
 #ifdef __EMSCRIPTEN__
-               host.active_graphics.fps_cap >= 60
+          constexpr bool kIsWeb = true;
 #else
-               host.active_graphics.fps_cap >= std::max(60, host.display_hz)
+          constexpr bool kIsWeb = false;
 #endif
-              );
+          const bool fifo_paces_native = carview::modern::should_skip_cpu_pacer(
+              host.renderer.vsync_active(), host.active_graphics.fps_cap, host.display_hz, kIsWeb);
           const auto pacer_t0 = std::chrono::steady_clock::now();
           const double wait_s = host.frame_pacer.wait_for(now_s);
           if (!fifo_paces_native && wait_s > 0.0002) SDL_DelayPrecise(Uint64(wait_s * 1e9));

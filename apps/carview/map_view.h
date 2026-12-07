@@ -122,6 +122,8 @@ struct MapScene {
   const freeroam::Collectibles* data = nullptr;
   const freeroam::Progress* progress = nullptr;
   const freeroam::RoadDiscovery* road_discovery = nullptr;
+  // Optional thread-safe snapshot of RoadDiscovery::words() for async minimap rasterization.
+  std::vector<uint32_t> discovered_words;
   // Unfound signs and barns' exact places on the map (the game's Treasure
   // Map, or its collectibles cheat); found ones and rumours always show.
   bool reveal = false;

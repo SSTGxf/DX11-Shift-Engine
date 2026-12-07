@@ -1232,10 +1232,9 @@ WorldMemoryBudget choose_world_memory_budget(uint64_t device_local_bytes, bool l
     b.texture_lru_bytes = std::clamp<uint64_t>(device_local_bytes / 8, 128ULL << 20, 256ULL << 20);
     b.texture_lru_count = (device_local_bytes >= (4ULL << 30)) ? 1536u : 1024u;
   } else {
-    // Right-size the desktop vertex arena to 256-512 MiB (Colorado working set is ~120-150 MiB,
-    // and WorldArenaLru handles eviction smoothly) so high-VRAM GPUs don't reserve 1.36 GiB of
-    // mostly-empty geometry buffers upfront, while scaling texture LRU cleanly with VRAM.
-    const uint64_t max_vert_bytes = 512ULL << 20;
+    // Scale desktop vertex arena up to 768 MiB on >=12 GiB GPUs (512 MiB on 8 GiB) so MAX LOD
+    // expanded near/MIDDIST radii and highway regathers avoid arena eviction churn.
+    const uint64_t max_vert_bytes = (device_local_bytes >= (12ULL << 30)) ? (768ULL << 20) : (512ULL << 20);
     b.vertex_arena_bytes = std::clamp<uint64_t>(device_local_bytes / 10, 256ULL << 20, max_vert_bytes);
     const uint64_t max_tex_bytes = (device_local_bytes >= (16ULL << 30))
                                        ? (1536ULL << 20)

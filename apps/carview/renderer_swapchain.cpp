@@ -1,9 +1,9 @@
-#include "renderer_internal.h"
-
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include "renderer_internal.h"
+#include "windows_perf_policy.h"
 
 #if defined(__ANDROID__)
 #include <android/native_window.h>
@@ -399,10 +399,9 @@ bool Renderer::create_swapchain(std::string& error) {
     return true;
   }
   uint32_t image_count = caps.minImageCount + 1;
-#if defined(__ANDROID__) || defined(__APPLE__)
-  // With 3 frames in flight under FIFO (SurfaceFlinger / CAMetalLayer holds 1-2 buffers),
-  // request 4 swapchain images (clamped to caps.maxImageCount) so vkAcquireNextImageKHR
-  // returns an already-free image and image_ready never blocks offscreen HDR/env passes.
+#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
+  // Request frames_in_flight_ + 1 swapchain images (clamped to caps.maxImageCount) so
+  // vkAcquireNextImageKHR returns an already-free image without blocking offscreen passes.
   image_count = std::max(image_count, frames_in_flight_ + 1u);
   if (active_frame_gen() == modern::FrameGen::kMetalFx) image_count = std::max(image_count, 4u);
 #endif
@@ -445,14 +444,13 @@ bool Renderer::create_swapchain(std::string& error) {
       if (m == VK_PRESENT_MODE_MAILBOX_KHR) mask |= modern::vsync_bit(modern::VSync::kMailbox);
       if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) mask |= modern::vsync_bit(modern::VSync::kImmediate);
     }
-    vsync_active_ = modern::resolve_vsync(vsync_, mask);
-#ifdef __ANDROID__
-    // On high-refresh Android displays (120 Hz OLED), prefer tear-free triple-buffered
-    // MAILBOX over FIFO when available so a single 8.4 ms frame never snaps 120 -> 60 FPS.
-    if (vsync_ == modern::VSync::kFifo && (mask & modern::vsync_bit(modern::VSync::kMailbox)) != 0u) {
-      vsync_active_ = modern::VSync::kMailbox;
-    }
+#if defined(__ANDROID__) || defined(_WIN32)
+    const char* force_fifo_env = std::getenv("SHIFT_FORCE_FIFO");
+    const bool prefer_mailbox = !(force_fifo_env && *force_fifo_env == '1');
+#else
+    const bool prefer_mailbox = false;
 #endif
+    vsync_active_ = modern::choose_present_vsync(vsync_, mask, prefer_mailbox);
     info.presentMode = vsync_active_ == modern::VSync::kImmediate ? VK_PRESENT_MODE_IMMEDIATE_KHR
                        : vsync_active_ == modern::VSync::kMailbox ? VK_PRESENT_MODE_MAILBOX_KHR
                                                                    : VK_PRESENT_MODE_FIFO_KHR;

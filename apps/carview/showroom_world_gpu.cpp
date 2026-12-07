@@ -612,9 +612,8 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
   if (!arena_use_rt_resident_) {
     std::vector<const WorldArenaLru::Entry*> placed(st.draws.size(), nullptr);
     auto attempt_lru = [&]() {
-      vertex_copies.clear();
-      index_copies.clear();
-      st.uploaded_keys.clear();
+      vertex_copies.clear(), index_copies.clear(), st.uploaded_keys.clear();
+      st.uploaded_keys.reserve(st.draws.size() / 4 + 64);
       vertex_copies.reserve(st.draws.size());
       index_copies.reserve(st.draws.size());
       for (size_t i = 0; i < st.draws.size(); ++i) {
@@ -1305,23 +1304,18 @@ bool Showroom::build_gpu_table(std::string& error) {
   uint32_t per_batch[gpuworld::kBatchCount] = {};
   const bool single_sample = r_.samples_ == VK_SAMPLE_COUNT_1_BIT;
   const bool instanced_trees = !world_trees_.empty();
-  std::unordered_map<uint32_t, uint32_t> slot_cache;
-  slot_cache.reserve(2048);
-  active_gpu_table_records_.reserve(1024);
+  thread_local std::unordered_map<uint32_t, uint32_t> slot_snap;
+  thread_local gpuworld::FlatSlotCache slot_cache;
+  gpu_world_->snapshot_texture_slots(slot_snap);
+  slot_cache.begin(slot_snap);
+  active_gpu_table_records_.reserve(slot_snap.size() + 64);
   auto resolve_slot = [&](uint32_t record, bool& present) -> uint32_t {
     if (record == kNoWorldTexture) {
       present = true;
       return WorldGpu::kDefaultWhite;
     }
-    if (auto cit = slot_cache.find(record); cit != slot_cache.end()) {
-      present = (cit->second != UINT32_MAX);
-      return present ? cit->second : WorldGpu::kDefaultWhite;
-    }
     uint32_t s = UINT32_MAX;
-    if (gpu_world_->has_texture(record)) {
-      s = gpu_world_->texture_slot(record);
-    } else {
-      // Re-sync any texture that is resident in world_textures_ but missed a bindless slot earlier.
+    if (!slot_cache.find(record, s)) {
       VkImageView view = VK_NULL_HANDLE;
       {
         std::lock_guard<std::mutex> lock(world_textures_mutex_);
@@ -1331,15 +1325,14 @@ bool Showroom::build_gpu_table(std::string& error) {
         const uint32_t added = gpu_world_->add_texture(record, view);
         if (added != WorldGpu::kDefaultWhite) s = added;
       }
+      slot_cache.store(record, s);
     }
-    slot_cache.emplace(record, s);
-    if (s != UINT32_MAX) {
-      active_gpu_table_records_.push_back(record);
-      present = true;
+    present = (s != UINT32_MAX);
+    if (present) {
+      slot_cache.mark_active(record, active_gpu_table_records_);
       return s;
     }
     gpu_table_missing_textures_.insert(record);
-    present = false;
     return WorldGpu::kDefaultWhite;
   };
   for (auto& d : world_draws_) {
@@ -1462,43 +1455,38 @@ bool Showroom::build_gpu_table(std::string& error) {
     };
     std::unordered_map<uint32_t, TreeTmpl> tmpl_by_tex;
     gpu_trees.reserve(world_trees_.size());
+    uint32_t last_tex = kNoWorldTexture;
+    TreeTmpl last_tmpl{};
     for (const auto& t : world_trees_) {
       if (t.texture == kNoWorldTexture) continue;
-      auto [it, added] = tmpl_by_tex.emplace(t.texture, TreeTmpl{});
-      if (added) {
-        bool present = false;
-        const uint32_t tslot = resolve_slot(t.texture, present);
-        if (present && rows.size() < WorldGpu::kMaxTableRows) {
-          it->second = {uint32_t(rows.size()), tslot, true};
-          gpuworld::DrawGpu row{};
-          // Enable kFlagLodFar (256u) so GPU tree billboards smoothly cross-fade via v_fade in world_tree_gpu.vert.
-          uint32_t fl = 1u | 32u | 256u;
-          if (single_sample) fl |= 64u;
-          row.tint[0] = row.tint[1] = row.tint[2] = row.tint[3] = 1.0f;
-          row.params[0] = 1.0f;  // coverage
-          row.params[1] = float(fl);
-          row.params[3] = 1.0f;
-          row.tex0[0] = tslot;
-          row.tex0[1] = WorldGpu::kDefaultWhite;
-          row.tex0[2] = WorldGpu::kDefaultWhite;
-          row.tex0[3] = WorldGpu::kDefaultBlack;
-          row.tex1[0] = WorldGpu::kDefaultFlatNormal;
-          row.tex1[1] = WorldGpu::kDefaultWhite;
-          row.tex1[2] = WorldGpu::kDefaultWhite;
-          row.tex1[3] = WorldGpu::kDefaultWhite << 1u;
-          row.draw[0] = 0u;  // template-only row: skipped by world_cull.comp
-          row.draw[3] = gpuworld::kCutout;
-          rows.push_back(row);
+      if (t.texture != last_tex) {
+        auto [it, added] = tmpl_by_tex.emplace(t.texture, TreeTmpl{});
+        if (added) {
+          bool present = false;
+          const uint32_t tslot = resolve_slot(t.texture, present);
+          if (present && rows.size() < WorldGpu::kMaxTableRows) {
+            it->second = {uint32_t(rows.size()), tslot, true};
+            gpuworld::DrawGpu row{};
+            uint32_t fl = 1u | 32u | 256u | (single_sample ? 64u : 0u);
+            row.tint[0] = row.tint[1] = row.tint[2] = row.tint[3] = 1.0f;
+            row.params[0] = 1.0f, row.params[1] = float(fl), row.params[3] = 1.0f;
+            row.tex0[0] = tslot;
+            row.tex0[1] = row.tex0[2] = WorldGpu::kDefaultWhite, row.tex0[3] = WorldGpu::kDefaultBlack;
+            row.tex1[0] = WorldGpu::kDefaultFlatNormal;
+            row.tex1[1] = row.tex1[2] = WorldGpu::kDefaultWhite, row.tex1[3] = WorldGpu::kDefaultWhite << 1u;
+            row.draw[0] = 0u, row.draw[3] = gpuworld::kCutout;
+            rows.push_back(row);
+          }
         }
+        last_tex = t.texture;
+        last_tmpl = it->second;
       }
-      if (!it->second.valid) continue;
+      if (!last_tmpl.valid) continue;
       gpuworld::TreeInstanceGpu gt{};
       gt.base_hw[0] = t.base[0], gt.base_hw[1] = t.base[1], gt.base_hw[2] = t.base[2], gt.base_hw[3] = t.half_width;
       gt.up_h[0] = t.up[0], gt.up_h[1] = t.up[1], gt.up_h[2] = t.up[2], gt.up_h[3] = t.height;
       for (int k = 0; k < 4; ++k) gt.uv_rect[k] = t.uv[k];
-      gt.col_tex[0] = t.rgba8;
-      gt.col_tex[1] = it->second.tex_slot;
-      gt.col_tex[2] = it->second.row_idx;
+      gt.col_tex[0] = t.rgba8, gt.col_tex[1] = last_tmpl.tex_slot, gt.col_tex[2] = last_tmpl.row_idx;
       gpu_trees.push_back(gt);
     }
   }

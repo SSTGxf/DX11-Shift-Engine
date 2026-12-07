@@ -1414,9 +1414,7 @@ bool Showroom::begin_world(StagedWorld staged, std::string& error) {
       !p->deferred_arena_place && had_world_before && p->staged.arena && arena_on() && world_draws_.empty() &&
       p->staged.vertices && p->staged.indices && !p->staged.draws.empty();
   pending_world_ = std::move(p);
-  evict_world_textures();
-  // Only if an undersized arena emergency-reset cleared world_draws_, complete the short DMA fence
-  // so the next rendered frame never flashes an empty sky. Under O(1) LRU driving this never fires.
+  if (!pending_world_->fence) evict_world_textures();
   if (need_immediate_swap) (void)poll_world(true, nullptr);
   return true;
 }
@@ -1451,18 +1449,20 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
     // Resident draws: the new scenery's references were taken in begin_world. What the old scenery drew that the
     // new one does not is kept, dithered out; the rest of its references go (the arenas keep the content cached).
     const uint64_t tag = r_.frames_submitted();
-    std::unordered_set<uint64_t> new_keys;
-    new_keys.reserve(p.staged.draws.size() * 2 + 16);
+    std::vector<uint64_t> new_keys;
+    new_keys.reserve(p.staged.draws.size());
     for (const auto& d : p.staged.draws)
       if (d.resident) {
-        new_keys.insert(d.key);
-        arena_mark_draw_valid(d.key);  // the copy is done (the fence above)
+        new_keys.push_back(d.key);
+        arena_mark_draw_valid(d.key);
       }
+    std::sort(new_keys.begin(), new_keys.end());
     install_world_prop_spans(p.staged);
-    std::unordered_set<uint64_t> old_keys;
-    old_keys.reserve(world_draws_.size() * 2 + 16);
+    std::vector<uint64_t> old_keys;
+    old_keys.reserve(world_draws_.size());
     for (const auto& d : world_draws_)
-      if (d.resident) old_keys.insert(d.key);
+      if (d.resident) old_keys.push_back(d.key);
+    std::sort(old_keys.begin(), old_keys.end());
     const bool fade = swap_fade_seconds_ > 0 && world_textured_ && !world_draws_.empty();
     fading_ = FadingWorld{};
     fading_.arena = true;
@@ -1472,9 +1472,9 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
     if (fade) fading_.draws.reserve(world_draws_.size() / 4 + 16);
     for (auto& d : world_draws_) {
       if (!d.resident) continue;
-      if (fade && d.cull && !new_keys.count(d.key)) {
+      if (fade && d.cull && !std::binary_search(new_keys.begin(), new_keys.end(), d.key)) {
         d.fade_in = false;
-        fading_.draws.push_back(d);  // keeps its reference until the fade ends
+        fading_.draws.push_back(d);
       } else {
         arena_release_draw(d.key, tag);
       }
@@ -1482,7 +1482,7 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
     world_draws_ = std::move(p.staged.draws);
     bool any_fade_in = false;
     for (auto& d : world_draws_) {
-      d.fade_in = fade && d.resident && d.cull && !old_keys.count(d.key);
+      d.fade_in = fade && d.resident && d.cull && !std::binary_search(old_keys.begin(), old_keys.end(), d.key);
       any_fade_in = any_fade_in || d.fade_in;
     }
     if (!fading_.draws.empty() || any_fade_in) {
@@ -1492,22 +1492,6 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
     world_triangles_ = p.staged.triangles;
     world_textured_ = p.staged.textured;
     world_near_prop_reach_ = std::max(kPropReach, p.staged.near_prop_reach);
-    {
-      std::lock_guard<std::mutex> lock(world_textures_mutex_);
-      for (const auto& d : world_draws_) {
-        if (d.texture != kNoWorldTexture) world_lru_.touch(d.texture, world_frame_);
-        if (d.texture_b != kNoWorldTexture) world_lru_.touch(d.texture_b, world_frame_);
-        if (d.splat != kNoWorldTexture) world_lru_.touch(d.splat, world_frame_);
-        if (d.light_map != kNoWorldTexture) world_lru_.touch(d.light_map, world_frame_);
-        if (d.normal_map != kNoWorldTexture) world_lru_.touch(d.normal_map, world_frame_);
-        if (d.ao_map != kNoWorldTexture) world_lru_.touch(d.ao_map, world_frame_);
-        if (d.layer_c != kNoWorldTexture) world_lru_.touch(d.layer_c, world_frame_);
-        if (d.spec_map != kNoWorldTexture) world_lru_.touch(d.spec_map, world_frame_);
-      }
-      for (const auto& t : p.staged.trees) {
-        if (t.texture != kNoWorldTexture) world_lru_.touch(t.texture, world_frame_);
-      }
-    }
     const bool origin_changed = (world_origin_[0] != p.staged.origin_x || world_origin_[1] != p.staged.origin_z);
     world_origin_[0] = p.staged.origin_x;
     world_origin_[1] = p.staged.origin_z;
@@ -1519,6 +1503,11 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
     gpu_table_dirty_ = false;
     std::string table_error;
     if (!build_gpu_table(table_error)) add_note("world draw table: " + table_error);
+    {
+      // Touch each unique active texture record once (instead of 180k per-draw/per-tree LRU touches).
+      std::lock_guard<std::mutex> lock(world_textures_mutex_);
+      for (uint32_t rec : active_gpu_table_records_) world_lru_.touch(rec, world_frame_);
+    }
     drop_pending_world();
     evict_world_textures();
     release_retired();

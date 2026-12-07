@@ -237,6 +237,10 @@ add_executable(render_modern_tests render_modern_tests.cpp ../apps/carview/rende
 target_include_directories(render_modern_tests PRIVATE ../apps/carview)
 target_link_libraries(render_modern_tests PRIVATE shift_stb fh1data shift_ui SDL3::SDL3-static)
 add_test(NAME render_modern_tests COMMAND render_modern_tests)
+add_executable(windows_perf_policy_tests windows_perf_policy_tests.cpp ../apps/carview/windows_perf_policy.cpp
+               ../apps/carview/render_modern.cpp ../apps/carview/rt_logic.cpp)
+target_include_directories(windows_perf_policy_tests PRIVATE ../apps/carview)
+add_test(NAME windows_perf_policy_tests COMMAND windows_perf_policy_tests)
 add_executable(benchmark_tests benchmark_tests.cpp ../apps/carview/benchmark.cpp
                ../apps/carview/perf_overlay.cpp ../apps/carview/engine_overlay_ui.cpp ../apps/carview/ui.cpp)
 target_include_directories(benchmark_tests PRIVATE ../apps/carview)

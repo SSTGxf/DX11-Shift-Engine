@@ -1530,23 +1530,26 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
     }
   };
 
-  const bool has_disc = scene.road_discovery && scene.road_discovery->ready();
-  // Horizon Rally (rallymapprofileminimap.xml) suppresses all non-stage Colorado roads.
+  const bool has_disc = !scene.discovered_words.empty() || (scene.road_discovery && scene.road_discovery->ready());
+  auto node_disc = [&](uint32_t n) {
+    return !scene.discovered_words.empty()
+               ? ((n >> 5u) < scene.discovered_words.size() && ((scene.discovered_words[n >> 5u] >> (n & 31u)) & 1u))
+               : scene.road_discovery->is_node_discovered(n);
+  };
   if (!rally_mode_) {
     for (int pass = 0; pass < 2; ++pass)
       for (int style = 0; style < kRoadTypeCount; ++style) {
         const auto st = active_mini.roads.find(kRoadTypes[style]);
         if (st == active_mini.roads.end()) continue;
         const LineStyle& ls = st->second;
-        // The profile's line Size is its width in px at the car (b roads 14).
         const double road_world_w = 12.6 * double(ls.line_size) / 14.0;
         const bool is_dirt = (style == 0);
         const Rgba shadow_vis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 68.0f)};
         const Rgba shadow_unvis{ls.under.r, ls.under.g, ls.under.b, std::min(ls.under.a, 68.0f) * 0.65f};
-        const Rgba core_vis = is_dirt ? Rgba{196.0f, 178.0f, 156.0f, 234.0f}
-                                      : Rgba{ls.core.r, ls.core.g, ls.core.b, 248.0f};
-        const Rgba core_unvis = is_dirt ? Rgba{126.0f, 118.0f, 108.0f, 142.0f}
-                                        : Rgba{ls.edge.r, ls.edge.g, ls.edge.b, 148.0f};
+        const Rgba core_vis =
+            is_dirt ? Rgba{196.0f, 178.0f, 156.0f, 234.0f} : Rgba{ls.core.r, ls.core.g, ls.core.b, 248.0f};
+        const Rgba core_unvis =
+            is_dirt ? Rgba{126.0f, 118.0f, 108.0f, 142.0f} : Rgba{ls.edge.r, ls.edge.g, ls.edge.b, 148.0f};
         for (int driven_layer = 0; driven_layer < 2; ++driven_layer) {
           const bool want_driven = (driven_layer == 1);
           bool any = false;
@@ -1555,8 +1558,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
             if (roads_[r].style != style) continue;
             bool driven = true;
             if (has_disc && s + 1 < roads_[r].nodes.size()) {
-              driven = scene.road_discovery->is_node_discovered(roads_[r].nodes[s]) &&
-                       scene.road_discovery->is_node_discovered(roads_[r].nodes[s + 1]);
+              driven = node_disc(roads_[r].nodes[s]) && node_disc(roads_[r].nodes[s + 1]);
             }
             if (driven != want_driven) continue;
             any = true;
@@ -1623,9 +1625,7 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
     }
   }
 
-  // Free-roam GPS route (MapProfileMinimap.xml group "route": r=74 g=238 b=97),
-  // centered cleanly inside the wider road ribbon (~46% width) so both road
-  // shoulders and dark road outlines remain crisp underneath.
+  // Free-roam GPS route (MapProfileMinimap.xml group "route": r=74 g=238 b=97).
   if (scene.gps_route.size() >= 2) {
     for (int pass = 0; pass < 2; ++pass) {
       std::memset(road_mask.data(), 0, road_mask.size() * sizeof(float));

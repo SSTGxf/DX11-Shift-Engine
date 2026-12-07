@@ -138,6 +138,7 @@ add_library(carview_render STATIC
   gamepad_db.cpp
   touch_controls.cpp
   render_modern.cpp
+  windows_perf_policy.cpp
   rt_logic.cpp
   rt_scene.cpp
   rt_pipeline.cpp
@@ -231,6 +232,7 @@ set(carview_sources
   drive_world_sync.cpp
   drive_hud_sync.cpp
   drive_map_radio.cpp
+  minimap_async.cpp
   drive_map_screen.cpp
   drive_menus_dispatch.cpp
   drive_race_screens.cpp

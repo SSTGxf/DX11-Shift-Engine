@@ -22,9 +22,11 @@
 #include "fh1data/cjk_font.h"
 #include "fh1data/members.h"
 #include "fh1data/worker_pool.h"
+#include "minimap_async.h"
 #include "platform_support.h"
 #include "race/route.h"
 #include "settings.h"
+#include "windows_perf_policy.h"
 #include "world_view.h"
 
 #ifdef _WIN32
@@ -408,73 +410,43 @@ ShowroomOptions DriveWorldHost::build_car_options() {
 }
 
 void DriveWorldHost::apply_lod_and_draw_distance(const modern::GraphicsSettings& g, bool trigger_regather) {
-  const float lod_mul = g.model_lod == modern::LodQuality::kLow ? 0.55f
+  const float lod_mul = g.model_lod == modern::LodQuality::kLow      ? 0.55f
                         : g.model_lod == modern::LodQuality::kMedium ? 0.80f
-                        : g.model_lod == modern::LodQuality::kUltra ? 1.45f
-                                                                    : 1.0f;
-  const double dist_mul = g.draw_distance == modern::LodQuality::kLow ? 0.60
-                          : g.draw_distance == modern::LodQuality::kMedium ? 0.80
-                          : g.draw_distance == modern::LodQuality::kUltra ? 1.35
-                                                                          : 1.0;
+                        : g.model_lod == modern::LodQuality::kUltra  ? 1.45f
+                                                                     : 1.0f;
   showroom.set_model_lod_scale(g.max_lod ? 1.8f : lod_mul);
   showroom.set_force_max_lod(g.max_lod);
   world_gather_options.force_max_lod = g.max_lod;
   if (g.max_lod) showroom.set_texture_cap(modern::TextureCap::kFull);
   if (app.flat_world) return;
+  modern::WorldLodInputs in{};
 #ifdef __ANDROID__
-  constexpr double kAndroidRegather = 70.0;
-  constexpr double kAndroidSwapLag = 30.0;
-  const bool is_fast =
-      (app.preset_name == "low-power" || app.preset_name == "low_power" || app.preset_name == "ultra-low-30" ||
-       app.preset_name == "performance-120" || app.preset_name == "performance_120");
-  const bool is_retail = (app.preset_name == "retail" || app.preset_name == "default" || app.preset_name.empty());
-  const double base_far = is_fast ? 1800.0 : (app.low_preset ? 2400.0 : (is_retail ? 2600.0 : 3200.0));
-  const double base_uber = is_fast ? 7500.0 : (app.low_preset ? 9000.0 : (is_retail ? 10000.0 : 12000.0));
-  const double base_tree = is_fast ? 620.0 : (app.low_preset ? 720.0 : (is_retail ? 800.0 : 1150.0));
-  // With BIG-core streaming (~0.3s regather) and 70m regather + 30m swap lag (100m total),
-  // 380-440m props / 520-580m models keep 280-340m of props and 420-480m of buildings/hills
-  // visible ahead at all times without building popping or terrain cutouts.
-  const double base_prop = is_fast ? 300.0 : (app.low_preset ? 380.0 : (is_retail ? 440.0 : 540.0));
-  const double base_model = is_fast ? 440.0 : (app.low_preset ? 520.0 : (is_retail ? 580.0 : 700.0));
-#else
-  const double base_far = 3400.0;
-  const double base_uber = 13000.0;
-  const double base_tree = kTreeRadius;
-  const double base_prop = app.low_preset ? kLowPropRadius : kPropRadius;
-  const double base_model = app.low_preset ? kLowModelRadius : kModelRadius;
+  in.is_android = true;
 #endif
+  in.low_preset = app.low_preset;
+  in.preset_name = app.preset_name;
+  in.no_far = app.no_far;
+  in.no_trees = app.no_trees;
+  in.base_model = app.low_preset ? kLowModelRadius : kModelRadius;
+  in.base_prop = app.low_preset ? kLowPropRadius : kPropRadius;
+  in.base_tree = kTreeRadius;
+  in.regather_r = kRegather;
+  in.swap_lag_r = kSwapLag;
+  in.prop_lod0 = kPropLod0;
+  in.prop_lod_band = kPropLodBand;
+  in.prop_edge_band = kPropEdgeBand;
+  const modern::WorldLodRadii r = modern::compute_world_lod_radii(g, in);
   if (!app.no_far) {
-    world_gather_options.far_radius = std::clamp(base_far * dist_mul, 1500.0, 5200.0);
-    world_gather_options.uberlod_radius = std::clamp(base_uber * dist_mul, 6000.0, 16000.0);
+    world_gather_options.far_radius = r.far_radius;
+    world_gather_options.uberlod_radius = r.uberlod_radius;
   }
-  if (!app.no_trees) world_gather_options.tree_radius = std::clamp(base_tree * dist_mul, 500.0, 3200.0);
-#ifdef __ANDROID__
-  const double regather_r = kAndroidRegather;
-  const double swap_lag_r = kAndroidSwapLag;
-  const double lod0_scale = is_fast ? 0.72 : (app.low_preset ? 0.88 : (is_retail ? 0.95 : 1.0));
-  const double lod0 = std::clamp(kPropLod0 * lod0_scale * double(lod_mul), 65.0, 240.0);
-  const double min_prop_r = lod0 + kPropLodBand + regather_r + swap_lag_r + 35.0;
-  const double prop_r = std::clamp(std::max(base_prop * dist_mul, min_prop_r), 280.0, 1050.0);
-  world_gather_options.radius = std::clamp(std::max(base_model * dist_mul, prop_r + 120.0), 420.0, 1400.0);
-  const double near_safe = std::max(240.0, world_gather_options.radius - regather_r - swap_lag_r);
-#else
-  const double regather_r = kRegather;
-  const double swap_lag_r = kSwapLag;
-  const double prop_r = std::clamp(base_prop * dist_mul, 320.0, 1050.0);
-  world_gather_options.radius = std::clamp(base_model * dist_mul, 420.0, 1400.0);
-  const double near_safe = std::max(180.0, world_gather_options.radius - regather_r - swap_lag_r);
-  const double lod0 = std::clamp(kPropLod0 * double(lod_mul), 70.0, 240.0);
-#endif
-  // Dynamically tie MIDDIST & UberLOD inner cutouts to near radius so Low/Med/Android never
-  // open a spatial gap between near terrain and distant mountains.
-  world_gather_options.far_inner = std::min(280.0, std::max(110.0, near_safe * 0.45));
-  world_gather_options.far_inner_uberlod = std::clamp(near_safe - 100.0, world_gather_options.far_inner + 100.0, 720.0);
-  world_gather_options.prop_radius = prop_r;
-  const double eff_lod0 = g.max_lod ? prop_r : lod0;
-  world_gather_options.prop_near_radius = eff_lod0 + kPropLodBand + regather_r + swap_lag_r;
-  const double edge_end = std::max(eff_lod0 + kPropLodBand + 20.0, prop_r - regather_r - swap_lag_r);
-  const double edge_start = std::max(eff_lod0 + kPropLodBand, edge_end - kPropEdgeBand);
-  showroom.set_world_fade(float(eff_lod0), float(kPropLodBand), float(edge_start), float(edge_end));
+  if (!app.no_trees) world_gather_options.tree_radius = r.tree_radius;
+  world_gather_options.radius = r.radius;
+  world_gather_options.far_inner = r.far_inner;
+  world_gather_options.far_inner_uberlod = r.far_inner_uberlod;
+  world_gather_options.prop_radius = r.prop_radius;
+  world_gather_options.prop_near_radius = r.prop_near_radius;
+  showroom.set_world_fade(float(r.eff_lod0), float(kPropLodBand), float(r.edge_start), float(r.edge_end));
   if (const char* e = std::getenv("SHIFT_WORLD_FADE")) {
     float f[4];
     if (std::sscanf(e, "%f %f %f %f", &f[0], &f[1], &f[2], &f[3]) == 4) {
@@ -919,7 +891,8 @@ bool DriveWorldHost::open_world_and_car() {
           if (dm->refresh_rate > 10.0f) display_hz = int(std::lround(dm->refresh_rate));
         }
         renderer.set_display_hz(display_hz);
-        frame_pacer.set_interval(carview::modern::fps_cap_interval(active_graphics.fps_cap, display_hz));
+        frame_pacer.set_interval(modern::effective_frame_pacer_interval(
+            active_graphics.fps_cap, display_hz, active_graphics.vsync, renderer.vsync_active()));
       }
       if (!active_graphics.lut.empty()) {
         std::string lut_err;
@@ -936,8 +909,7 @@ bool DriveWorldHost::open_world_and_car() {
           std::fprintf(stderr, "carview: sky upload note: %s\n", sky_err.c_str());
       }
       {
-        const auto groot = app.game_root_of();
-        if (!groot.empty()) {
+        if (const auto groot = app.game_root_of(); !groot.empty()) {
           showroom.load_car_lamps(groot, app.car);
           std::string cl_err;
           if (!showroom.upload_carlights(groot / "media", cl_err))
@@ -1652,6 +1624,7 @@ void DriveWorldHost::run() {
     DriveSession session(app, *this);
     session.init_session();
     session.run(session_again);
+    stop_async_minimap(&session);
   }
   {
     std::lock_guard<std::mutex> lock(g_loaded_cars_mutex);

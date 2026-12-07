@@ -788,21 +788,21 @@ class Renderer {
   // Live-reconfigures sun shadow map resolution / cascade count (2 <-> 3) / radius / taps.
   bool reconfigure_shadows(const ShadowSettings& s, std::string& error);
   // The anisotropy, mip LOD bias, and maxLod clamp the scene's samplers use.
-  // Keep full mipmapping active (VK_LOD_CLAMP_NONE) even when max_lod is on:
-  // clamping maxLod to 0 disables mipmaps completely and causes severe shimmering
-  // noise on roads/fences/foliage even at 4x MSAA. Pair max_lod with high
-  // anisotropy + a subtle negative mip bias for crisp, shimmer-free detail.
-  float sampler_anisotropy() const { return anisotropy_; }
+  // When max_lod is ON, force full device anisotropy + maxLod = 0.0f so every surface
+  // (including distant hills and mountains) samples maximum-resolution mip-0 textures.
+  float sampler_anisotropy() const {
+    return graphics_.max_lod ? std::max(anisotropy_, device_max_anisotropy_) : anisotropy_;
+  }
   float sampler_mip_bias() const {
-    const float base = graphics_.max_lod ? std::min(mip_bias_, -0.35f) : mip_bias_;
+    if (graphics_.max_lod) return 0.0f;
     if (render_width_ > 0 && render_width_ < target_width_ && active_upscaler().temporal) {
       const float ratio_bias =
           std::clamp(-std::log2(float(target_width_) / float(render_width_)), -2.0f, 0.0f);
-      return std::clamp(base + ratio_bias, -2.0f, std::max(base, 0.0f));
+      return std::clamp(mip_bias_ + ratio_bias, -2.0f, std::max(mip_bias_, 0.0f));
     }
-    return base;
+    return mip_bias_;
   }
-  float sampler_max_lod() const { return VK_LOD_CLAMP_NONE; }
+  float sampler_max_lod() const { return graphics_.max_lod ? 0.0f : VK_LOD_CLAMP_NONE; }
   // Updates sampler filtering parameters (clamped to device limits); returns true if changed.
   bool set_sampler_filtering(float anisotropy, float mip_bias);
   // Windowed: renders and presents one frame. Returns false on a fatal error.

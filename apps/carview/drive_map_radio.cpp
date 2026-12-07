@@ -8,6 +8,7 @@
 
 #include "freeroam/fast_travel.h"
 #include "map_screen.h"
+#include "minimap_async.h"
 
 namespace carview {
 
@@ -386,24 +387,59 @@ MapScene DriveSession::map_scene() {
 
 void DriveSession::set_minimap(int height, bool force, int width_override) {
         if (!app.map_view.ready() || !host.streamer) return;
-        app.map_view.set_rally_mode(!app.colorado_world(), app.state_root);
+        const bool want_rally = !app.colorado_world();
+        if (app.map_view.rally_mode() != want_rally) stop_async_minimap(this);
+        app.map_view.set_rally_mode(want_rally, app.state_root);
         if (live_minimap_mode == 2) {
+          stop_async_minimap(this);
           if (mm_size > 0) mm_size = 0;
           return;
         }
         // The results card: no minimap.
         if (app.race && app.race->player_finished()) {
+          stop_async_minimap(this);
           if (minimap_at > -2) mm_size = 0, minimap_at = -2;
           return;
         }
+        const carview::modern::HudLayout mhl = carview::modern::hud_layout(
+            float(width_override > 0 ? width_override : int(app.width)), float(height),
+            host.active_graphics.hud_lock_16_9, host.active_graphics.hud_scale, host.active_graphics.safe_zone);
+        const float eff_w = std::max(1.0f, mhl.virtual_w);
+        const float eff_h = std::max(1.0f, mhl.virtual_h);
+        const double k = double(eff_h) / 720.0;
+        const bool touch_vis = app.touch_controls.visible(touch_clock_s()) && !touch_blocks_driving();
+        carview::TouchRect mm_safe, tach_safe;
+        int display_px = std::max(96, int(std::lround(184 * k)));
+        if (touch_vis) {
+          carview::TouchControls::hud_safe_rects(eff_w, eff_h, mm_safe, tach_safe, app.touch_controls.safe_insets(),
+                                                 app.touch_controls.scale());
+          display_px = std::max(96, int(std::lround(std::min(mm_safe.w() * eff_w, mm_safe.h() * eff_h))));
+        }
+        auto apply_minimap_img = [&](const HudImage& img, int px) {
+          if (img.width > 0 && img.height > 0 &&
+              carview::ui::atlas_update("minimap", img.width, img.height, img.rgba, mm_uv)) {
+            mm_size = float(px);
+            if (touch_vis) {
+              mm_x = mm_safe.x0 * eff_w;
+              mm_y = mm_safe.y1 * eff_h - mm_size;
+            } else {
+              mm_x = float(82 * k), mm_y = eff_h - float(126 * k) - mm_size;
+            }
+          } else {
+            mm_size = 0;
+          }
+        };
+        if (!force && !app.headless) {
+          HudImage ready_img;
+          int ready_px = display_px;
+          if (poll_async_minimap(this, ready_img, ready_px)) {
+            apply_minimap_img(ready_img, display_px);
+          }
+        }
         const double t = vehicle.time();
 #ifdef __ANDROID__
-        // 25 Hz minimap cadence on Android (with stationary skip) saves ~1-2 ms/frame CPU
-        // and halves 2D UI atlas re-uploads at 120 Hz.
         constexpr double kMinimapInterval = 1.0 / 25.0;
 #else
-        // 30 Hz minimap cadence on desktop halves per-frame CPU float rasterization and
-        // 234 KB UI atlas staging uploads + full-atlas barriers at 120 Hz.
         constexpr double kMinimapInterval = 1.0 / 30.0;
 #endif
         if (!force && minimap_at >= 0 && t >= minimap_at && t - minimap_at < kMinimapInterval) return;
@@ -419,29 +455,13 @@ void DriveSession::set_minimap(int height, bool force, int width_override) {
           const double dh = std::fabs(cur_hdg - s_mm_h);
           if (dx * dx + dz * dz < 0.16 && dh < 0.015 && !app.race) return;
         }
+        const bool use_async = !force && !app.headless && !app.bench && mm_size > 0.0f;
+        if (use_async && async_minimap_busy(this)) return;
         minimap_at = t;
         frame_minimap_updated = true;
         s_mm_x = cur_pos.x;
         s_mm_z = cur_pos.z;
         s_mm_h = cur_hdg;
-        // SPEC-UI-LAYOUTS a: 90,420-280,600 at 1280x720, no frame.
-        // When Android touch controls are visible, lift into non-overlapping safe rect.
-        const carview::modern::HudLayout mhl = carview::modern::hud_layout(
-            float(width_override > 0 ? width_override : int(app.width)), float(height),
-            host.active_graphics.hud_lock_16_9, host.active_graphics.hud_scale, host.active_graphics.safe_zone);
-        const float eff_w = std::max(1.0f, mhl.virtual_w);
-        const float eff_h = std::max(1.0f, mhl.virtual_h);
-        const double k = double(eff_h) / 720.0;
-        const bool touch_vis = app.touch_controls.visible(touch_clock_s()) && !touch_blocks_driving();
-        carview::TouchRect mm_safe, tach_safe;
-        int display_px = std::max(96, int(std::lround(184 * k)));
-        if (touch_vis) {
-          carview::TouchControls::hud_safe_rects(eff_w, eff_h, mm_safe, tach_safe,
-                                                 app.touch_controls.safe_insets(), app.touch_controls.scale());
-          display_px = std::max(96, int(std::lround(std::min(mm_safe.w() * eff_w, mm_safe.h() * eff_h))));
-        }
-        // Cap minimap CPU raster size (180 px on Android, 240 px on desktop); GPU bilinearly
-        // scales cleanly to `display_px`.
 #ifdef __ANDROID__
         const int req_px = std::clamp(display_px, 96, 180);
 #else
@@ -497,18 +517,13 @@ void DriveSession::set_minimap(int height, bool force, int width_override) {
           ms.markers = cached_map_markers;
           ms.selected_marker = map_selected_marker;
         }
-        HudImage img = app.map_view.minimap(ms, req_px);
-        if (carview::ui::atlas_update("minimap", img.width, img.height, img.rgba, mm_uv)) {
-          mm_size = float(display_px);
-          if (touch_vis) {
-            mm_x = mm_safe.x0 * eff_w;
-            mm_y = mm_safe.y1 * eff_h - mm_size;
-          } else {
-            mm_x = float(82 * k), mm_y = eff_h - float(126 * k) - mm_size;
-          }
-        } else {
-          mm_size = 0;
+        if (use_async) {
+          submit_async_minimap(this, &app.map_view, std::move(ms), req_px, display_px);
+          return;
         }
+        stop_async_minimap(this);
+        HudImage img = app.map_view.minimap(ms, req_px);
+        apply_minimap_img(img, display_px);
 }
 
 }  // namespace carview

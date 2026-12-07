@@ -368,6 +368,10 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
         pruned_out->push_back(std::move(it->second));
       }
       by_draw_key[key] = std::move(spans);
+    } else if (pruned_out) {
+      // Hand unconsumed duplicate prop spans to the background reaper so saved_indices
+      // allocations are never freed synchronously on the render thread.
+      pruned_out->push_back(std::move(spans));
     }
     if (touched_seen.insert(key).second) touched_keys.push_back(key);
   }

@@ -71,6 +71,10 @@ class WorldGpu {
   // ---- bindless textures ----
   uint32_t texture_slot(uint32_t record) const;
   bool has_texture(uint32_t record) const;
+  void snapshot_texture_slots(std::unordered_map<uint32_t, uint32_t>& out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    out = texture_slots_;
+  }
   uint32_t add_texture(uint32_t record, VkImageView view);
   bool update_texture(uint32_t record, VkImageView view);
   void remove_texture(uint32_t record);
@@ -105,8 +109,9 @@ class WorldGpu {
   bool hiz_valid() const { return hiz_valid_; }
   // Live-rebuilds graphics/compute pipelines (e.g. after Renderer::set_msaa()).
   bool rebuild_pipelines(std::string& error);
-  // Live-updates the shared bindless sampler (e.g. after AF / mip-bias change; caller must wait_idle first).
+  // Live-updates the shared bindless sampler (e.g. after AF / mip-bias / max_lod change; caller must wait_idle first).
   void set_sampler(VkSampler sampler);
+  void rebuild_clamp_sampler();
   // Updates world LOD fade bands (lod0, band, edge_start, edge_end, prop_reach) for GPU cull parity.
   void set_world_fade(float lod0, float band, float edge_start, float edge_end, float prop_reach = 40.0f);
 
@@ -173,7 +178,11 @@ class WorldGpu {
   VkDescriptorPool bindless_pool_ = VK_NULL_HANDLE, table_pool_ = VK_NULL_HANDLE, vis_pool_ = VK_NULL_HANDLE;
   VkDescriptorSet bindless_set_ = VK_NULL_HANDLE;
   std::unordered_map<uint32_t, uint32_t> texture_slots_;
-  std::unordered_set<uint32_t> active_table_slots_;
+  static constexpr size_t kSlotBitWords = (kMaxTextures + 63u) / 64u;
+  std::array<uint64_t, kSlotBitWords> active_table_slots_{};
+  bool slot_active(uint32_t s) const {
+    return s < kMaxTextures && ((active_table_slots_[s >> 6u] >> (s & 63u)) & 1ull) != 0ull;
+  }
   std::vector<uint32_t> held_evicted_slots_;
   std::vector<std::pair<uint64_t, uint32_t>> retiring_slots_;
   std::vector<uint32_t> free_slots_;

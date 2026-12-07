@@ -1568,8 +1568,17 @@ bool Showroom::rebuild_sampler(std::string& error) {
   VK_TRY(vkCreateSampler(r_.device_, &si, nullptr, &next_sampler), "rebuild sampler");
   VkSampler old_sampler = sampler_;
   sampler_ = next_sampler;
-
-  if (gpu_world_) gpu_world_->set_sampler(sampler_);
+  VkSampler old_clamp = VK_NULL_HANDLE;
+  if (world_clamp_sampler_) {
+    VkSamplerCreateInfo cs = si;
+    cs.addressModeU = cs.addressModeV = cs.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    cs.anisotropyEnable = VK_FALSE, cs.maxAnisotropy = 1.0f, cs.mipLodBias = 0.0f;
+    VkSampler nc = VK_NULL_HANDLE;
+    if (vkCreateSampler(r_.device_, &cs, nullptr, &nc) == VK_SUCCESS) {
+      old_clamp = world_clamp_sampler_, world_clamp_sampler_ = nc;
+    }
+  }
+  if (gpu_world_) gpu_world_->set_sampler(sampler_), gpu_world_->rebuild_clamp_sampler();
 
   // Rebind car material descriptor sets (preserving active custom livery on paint binding 2).
   if (!gpu_textures_.empty()) {
@@ -1791,14 +1800,11 @@ bool Showroom::rebuild_sampler(std::string& error) {
   }
   if (vfx_ready_ && skid_sampler_ && skid_sets_[0] && skid_sets_[1] && skid_asphalt_tex_.view && skid_rut_tex_.view) {
     VkSamplerCreateInfo ssamp{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    ssamp.magFilter = VK_FILTER_LINEAR;
-    ssamp.minFilter = VK_FILTER_LINEAR;
+    ssamp.magFilter = ssamp.minFilter = VK_FILTER_LINEAR;
     ssamp.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-    ssamp.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    ssamp.addressModeU = ssamp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     ssamp.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    ssamp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    ssamp.maxLod = r_.sampler_max_lod();
-    ssamp.mipLodBias = r_.sampler_mip_bias();
+    ssamp.maxLod = r_.sampler_max_lod(), ssamp.mipLodBias = r_.sampler_mip_bias();
     ssamp.anisotropyEnable = r_.sampler_anisotropy() > 1.0f ? VK_TRUE : VK_FALSE;
     ssamp.maxAnisotropy = r_.sampler_anisotropy();
     VkSampler next_skid = VK_NULL_HANDLE;
@@ -1808,12 +1814,8 @@ bool Showroom::rebuild_sampler(std::string& error) {
           {next_skid, skid_rut_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
       VkWriteDescriptorSet w[2]{};
       for (uint32_t i = 0; i < 2; ++i) {
-        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w[i].dstSet = skid_sets_[i];
-        w[i].dstBinding = 0;
-        w[i].descriptorCount = 1;
-        w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w[i].pImageInfo = &imgs[i];
+        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,  skid_sets_[i], 0,      0, 1,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[i], nullptr,       nullptr};
       }
       vkUpdateDescriptorSets(r_.device_, 2, w, 0, nullptr);
       vkDestroySampler(r_.device_, skid_sampler_, nullptr);
@@ -1821,12 +1823,11 @@ bool Showroom::rebuild_sampler(std::string& error) {
     }
   }
   vkDestroySampler(r_.device_, old_sampler, nullptr);
-
+  if (old_clamp) vkDestroySampler(r_.device_, old_clamp, nullptr);
   if (!guest_ && !instances_.empty()) {
     std::vector<Showroom*> seen;
     for (const auto& in : instances_) {
-      if (!in.car || in.car == this) continue;
-      if (std::find(seen.begin(), seen.end(), in.car) != seen.end()) continue;
+      if (!in.car || in.car == this || std::find(seen.begin(), seen.end(), in.car) != seen.end()) continue;
       seen.push_back(in.car);
       std::string gerr;
       (void)in.car->rebuild_sampler(gerr);
@@ -1834,6 +1835,4 @@ bool Showroom::rebuild_sampler(std::string& error) {
   }
   return true;
 }
-
-
 }  // namespace carview
