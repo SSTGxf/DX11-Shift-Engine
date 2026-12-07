@@ -189,22 +189,22 @@ status = "verified"
 notes = "Binary ForzaProfile.body + PlayerDatabase.sqlite active-mutation round-trip export verified by fh2_profile_parity_tests"
 
 [[contract]]
-id = "fh2.catalog.parity_tables"
+id = "fh2.catalog.transmission_upgrades"
 subsystem = "catalog"
-engine_file = "games/fh2/src/fh2_parity_tables.cpp"
-engine_symbol = "Fh2ParityTables::load"
+engine_file = "games/fh2/src/fh2_transmission_upgrades.cpp"
+engine_symbol = "Fh2TransmissionUpgradeTable::load"
 ctest_target = "fh2_profile_parity_tests"
 status = "verified"
-notes = "FH2 single-player SQLite tables, key column queries, .str string tables, and Southern Europe/localized .fev banks"
+notes = "Loads List_UpgradeDrivetrainTransmission gear ratios and shift timing from gamedb.slt"
 
 [[contract]]
-id = "fh2.ui.ui4_scene_registry"
+id = "fh2.ui.retail_ui4_runtime"
 subsystem = "ui"
-engine_file = "games/fh2/src/fh2_ui4_registry.cpp"
-engine_symbol = "Fh2Ui4SceneRegistry::index"
-ctest_target = "fh2_profile_parity_tests"
+engine_file = "apps/carview/fh2_retail_ui.cpp"
+engine_symbol = "install_fh2_retail_ui_vfs"
+ctest_target = "fh2_gameplay_tests"
 status = "verified"
-notes = "FH2 single-player UI4 scene registry covering all 47 Road Trip, Bucket List, Car Challenge, Livery, Upgrade, and HUD scenes"
+notes = "Live FH2 Anark UI4 retail scene loader and HUD/menu renderer"
 
 [[contract]]
 id = "fh2.harness.spva_headless_runner"

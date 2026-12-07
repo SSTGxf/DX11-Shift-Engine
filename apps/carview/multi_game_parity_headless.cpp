@@ -10,9 +10,7 @@
 #include "fh2_audio_bridge.h"
 #include "ftue_script_runner.h"
 #include "games/fh2/fh2_audio_master.h"
-#include "games/fh2/fh2_parity_tables.h"
-#include "games/fh2/fh2_ui4_registry.h"
-#include "games/fh2/fh2_xml_schemas.h"
+#include "games/fh2/fh2_transmission_upgrades.h"
 #include "multi_game_asset_audit.h"
 #include "renderer.h"
 #include "shift/core/string_utils.h"
@@ -529,25 +527,17 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
 }
 
 namespace {
-shift::games::fh2::Fh2ParityTables& fh2_cached_tables() {
-  static shift::games::fh2::Fh2ParityTables inst;
+shift::games::fh2::Fh2TransmissionUpgradeTable& fh2_cached_transmissions() {
+  static shift::games::fh2::Fh2TransmissionUpgradeTable inst;
   return inst;
 }
 }  // namespace
 
-void init_fh2_parity_runtime(const shift::vfs::VirtualFileSystem& vfs, sqlite3* catalog_db,
-                             std::string_view locale_code) {
-  auto& tables = fh2_cached_tables();
-  tables.load(vfs, catalog_db, locale_code);
-  shift::games::fh2::Fh2Ui4SceneRegistry ui4_reg;
-  const size_t ui4_present = ui4_reg.index(vfs);
-  shift::games::fh2::Fh2XmlSchemaRuntime xml_rt;
-  (void)xml_rt.load(vfs);
-  const auto& s = tables.summary();
-  const auto& xs = xml_rt.summary();
-  std::printf("[FH2] parity-runtime: db_tables=%zu rows=%zu str=%zu fev=%zu ui4_extra=%zu/%zu xml=%zu(%zu/%zu)\n",
-              s.db_tables_queried, s.db_rows_total, s.string_tables_indexed, s.audio_fev_banks_indexed, ui4_present,
-              ui4_reg.registered_count(), xs.files_parsed, xs.tags_matched, xs.attrs_matched);
+void init_fh2_parity_runtime(const shift::vfs::VirtualFileSystem& /*vfs*/, sqlite3* catalog_db,
+                             std::string_view /*locale_code*/) {
+  auto& transmissions = fh2_cached_transmissions();
+  (void)transmissions.load(catalog_db);
+  std::printf("[FH2] runtime-upgrades: transmission_rows=%zu\n", transmissions.size());
 }
 
 void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u, drive::CarParams& params) {
@@ -566,7 +556,7 @@ void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u
     params.engine_inertia *= 0.88;
   }
   // Apply exact fitted List_UpgradeDrivetrainTransmission ratios & shift timing from gamedb.slt.
-  if (const auto* tr = fh2_cached_tables().find_transmission_upgrade(u.transmission_part_id)) {
+  if (const auto* tr = fh2_cached_transmissions().find(u.transmission_part_id)) {
     if (tr->gear_shift_time > 0.005 && tr->gear_shift_time < 0.8) {
       params.gear_shift_time = tr->gear_shift_time;
     }

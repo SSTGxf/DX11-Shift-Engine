@@ -1077,6 +1077,9 @@ def main() -> None:
     archival_sum = 0.0
     meas_num = 0.0
     meas_den = 0.0
+    behav_num = 0.0
+    behav_den = 0.0
+    behavioral_keys = {"p3_physics_gameplay", "p4_visual_render", "p5_ui_ux", "p6_audio_mix"}
     measured_gate_results: list[bool] = []
     failed_gates: list[str] = []
 
@@ -1087,18 +1090,23 @@ def main() -> None:
         p["gate_detail"] = gdetail
         sc = p.get("score_pct")
         st = p.get("status")
+        if k in behavioral_keys:
+            behav_den += w
         if st == "measured" and sc is not None:
             archival_sum += w * float(sc)
             meas_num += w * float(sc)
             meas_den += w
+            if k in behavioral_keys:
+                behav_num += w * float(sc)
             if gp is not None:
                 measured_gate_results.append(gp)
                 if not gp:
                     failed_gates.append(f"{k} ({gdetail})")
 
+    behavioral_pct = (behav_num / behav_den) if behav_den > 0 else 0.0
     tiers_cfg = reg.get("tiers", {})
     tier_info = evaluate_tiers(
-        args.game, pillars, archival_sum, tiers_cfg, ftue_smoke, flicker, asset_audit, p6, p5
+        args.game, pillars, behavioral_pct, tiers_cfg, ftue_smoke, flicker, asset_audit, p6, p5
     )
     overall_gates_passed = (
         bool(measured_gate_results)

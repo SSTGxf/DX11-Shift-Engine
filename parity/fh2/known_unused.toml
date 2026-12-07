@@ -38,27 +38,6 @@ TrialLoadingImages = "Xbox Live Arcade / Demo trial upsell loading images"
 VipDiscounts = "Xbox Live VIP Marketplace storefront discount multipliers"
 VolatileHostOptions = "Xbox Live Multiplayer host lobby options (unreachable offline)"
 
-[audio_fev_locale_families.vo]
-prefix = "VO_"
-canonical_locale = "EN"
-file = "games/fh2/src/fh2_parity_tables.cpp"
-pattern = 'resolve_localized_vo_fev'
-reason = "Runtime locale bank resolver dynamically mounts VO_<LOC>.fev for all shipping locales"
-
-[audio_fev_locale_families.tu1_vo]
-prefix = "TU1_VO_"
-canonical_locale = "EN"
-file = "games/fh2/src/fh2_parity_tables.cpp"
-pattern = 'resolve_localized_vo_fev'
-reason = "Runtime locale bank resolver dynamically mounts TU1_VO_<LOC>.fev for all shipping locales"
-
-[audio_fev_locale_families.satnav]
-prefix = "SatNav_"
-canonical_locale = "EN"
-file = "games/fh2/src/fh2_parity_tables.cpp"
-pattern = 'resolve_localized_vo_fev'
-reason = "Runtime locale bank resolver dynamically mounts SatNav_<LOC>.fev for all shipping locales"
-
 [ui4_scenes]
 # Xbox Live Marketplace, Storefront, Multiplayer, Car Clubs, Rivals, Leaderboards (unreachable offline):
 039_i_spinner_list = "Xbox Live Multiplayer lobby option spinner list"

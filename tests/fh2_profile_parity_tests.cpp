@@ -11,10 +11,8 @@
 
 #include "fh1data/pgeo_header.h"
 #include "games/fh2/fh2_audio_master.h"
-#include "games/fh2/fh2_parity_tables.h"
 #include "games/fh2/fh2_profile_export.h"
-#include "games/fh2/fh2_ui4_registry.h"
-#include "games/fh2/fh2_xml_schemas.h"
+#include "games/fh2/fh2_transmission_upgrades.h"
 #include "profile/profile.h"
 #include "shift/vfs/vfs.h"
 #include "world/world.h"
@@ -125,13 +123,7 @@ void test_active_save_mutation_roundtrip() {
   fs::remove_all(tmp, ec);
 }
 
-void test_parity_tables_and_ui4_registry() {
-  CHECK(Fh2ParityTables::single_player_string_tables().size() >= 45u);
-  CHECK(Fh2ParityTables::single_player_ambient_fev_banks().size() >= 16u);
-  CHECK(Fh2ParityTables::resolve_localized_vo_fev("VO_", "fr") == "media/audio/VO_FR.fev");
-  CHECK(Fh2ParityTables::resolve_localized_vo_fev("TU1_VO_", "de") == "media/audio/TU1_VO_DE.fev");
-  CHECK(Fh2ParityTables::resolve_localized_vo_fev("SatNav_", "mx") == "media/audio/SatNav_MX.fev");
-
+void test_transmission_upgrade_table() {
   sqlite3* db = nullptr;
   CHECK(sqlite3_open_v2(":memory:", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK);
   const char* ddl =
@@ -141,25 +133,15 @@ void test_parity_tables_and_ui4_registry() {
       "NumGears INTEGER, GearRatio0 REAL, GearRatio1 REAL, GearRatio2 REAL, GearRatio3 REAL, "
       "GearRatio4 REAL, GearRatio5 REAL, GearRatio6 REAL, GearRatio7 REAL, GearRatio8 REAL, CVTShiftTime REAL);"
       "INSERT INTO List_UpgradeDrivetrainTransmission VALUES "
-      "(2085003, 2085, 3, 0, 1, -12.0, 13300, 0.05, 0.08, 3.89, 7, -3.1, 3.4, 2.2, 1.6, 1.2, 0.96, 0.78, 0.64, 0, 0);"
-      "CREATE TABLE BarnfindCars(Ordinal INTEGER); INSERT INTO BarnfindCars VALUES (1);"
-      "CREATE TABLE RoadTripEventTypes(Id INTEGER, Name TEXT); INSERT INTO RoadTripEventTypes VALUES (1, 'Circuit');";
+      "(2085003, 2085, 3, 0, 1, -12.0, 13300, 0.05, 0.08, 3.89, 7, -3.1, 3.4, 2.2, 1.6, 1.2, 0.96, 0.78, 0.64, 0, 0);";
   CHECK(sqlite3_exec(db, ddl, nullptr, nullptr, nullptr) == SQLITE_OK);
 
-  shift::vfs::VirtualFileSystem vfs;
-  Fh2ParityTables tables;
-  CHECK(tables.load(vfs, db, "EN"));
-  CHECK(tables.summary().db_tables_queried >= 3u);
-  const auto* tr = tables.find_transmission_upgrade(2085003);
+  Fh2TransmissionUpgradeTable table;
+  CHECK(table.load(db));
+  CHECK(table.size() == 1u);
+  const auto* tr = table.find(2085003);
   CHECK(tr != nullptr && tr->num_gears == 7 && std::fabs(tr->final_drive_ratio - 3.89) < 1e-4);
   sqlite3_close(db);
-
-  Fh2Ui4SceneRegistry reg;
-  (void)reg.index(vfs);
-  CHECK(reg.registered_count() == 47u);
-  CHECK(reg.find("Anth_Roadtrip_Dest_Select") != nullptr);
-  CHECK(reg.find("h_barn_find_hud") != nullptr);
-  CHECK(reg.find("968_TELEMETRY") != nullptr);
 }
 
 void test_audio_master_bus() {
@@ -207,22 +189,7 @@ void test_audio_master_bus() {
   fs::remove(wav, ec);
 }
 
-void test_xml_schemas_and_world_lod() {
-  Fh2XmlSchemaRuntime rt;
-  Fh2XmlCategoryStats st{};
-  CHECK(rt.parse_xml_text(fh2_track_xml_spec(),
-                          "<Track><AmbientColour numKeys=\"2\"/><AtmosphereTopColour numKeys=\"1\"/></Track>", st));
-  CHECK(st.files_parsed == 1u && st.tags_matched >= 2u && st.attrs_matched >= 2u);
-
-  Fh2XmlCategoryStats ui_st{};
-  CHECK(rt.parse_xml_text(fh2_ui_xml_spec(),
-                          "<MapRenderProfiles><LoadingGroup name=\"fh2\" order=\"1\"/></MapRenderProfiles>", ui_st));
-  CHECK(ui_st.tags_matched >= 2u && ui_st.attrs_matched >= 2u);
-
-  Fh2XmlCategoryStats cc_st{};
-  CHECK(rt.parse_xml_text(fh2_carchallenges_xml_spec(), "<Challenge><NamedTransforms/></Challenge>", cc_st));
-  CHECK(cc_st.tags_matched == 1u);
-
+void test_world_lod() {
   world::WorldLodFilter lod;
   const std::array<float, 3> bmin{0.0f, 0.0f, 0.0f};
   const std::array<float, 3> bmax{10.0f, 10.0f, 10.0f};
@@ -319,9 +286,9 @@ void test_profile_display_metrics() {
 
 int main() {
   test_active_save_mutation_roundtrip();
-  test_parity_tables_and_ui4_registry();
+  test_transmission_upgrade_table();
   test_audio_master_bus();
-  test_xml_schemas_and_world_lod();
+  test_world_lod();
   test_pgeo_header_layout();
   test_profile_display_metrics();
   if (g_failed == 0) {

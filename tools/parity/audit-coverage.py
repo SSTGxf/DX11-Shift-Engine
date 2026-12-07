@@ -526,9 +526,18 @@ def compute_runtime_reachability(
     lib_headers: set[Path] = set()
     other_files: set[Path] = set()
 
+    # Exclude headless-only parity harness from live reachability roots so dead
+    # registry files wired only into multi_game_parity_headless.cpp get 0% credit.
+    _HEADLESS_ONLY_FILES = {"apps/carview/multi_game_parity_headless.cpp"}
+    has_apps_root = any(
+        r.replace("\\", "/").startswith("apps/") or r == "apps" for r in engine_roots
+    )
     for p in all_cpp_files:
         rel = p.relative_to(base_root).as_posix()
-        if rel.startswith("libs/"):
+        if rel in _HEADLESS_ONLY_FILES:
+            continue
+        is_checked_lib = rel.startswith("libs/") or (has_apps_root and rel.startswith("games/"))
+        if is_checked_lib:
             if p.suffix.lower() in (".cpp", ".cc", ".c"):
                 lib_cpps.append(p)
             elif p.suffix.lower() in (".h", ".hpp"):
@@ -615,7 +624,7 @@ def compute_runtime_reachability(
         for tok in ids:
             ident_counts[tok] += 1
         rel = fp.relative_to(base_root).as_posix()
-        if rel.startswith("libs/"):
+        if rel.startswith("libs/") or rel.startswith("games/"):
             parts = rel.split("/")
             lp = "/".join(parts[:2]) + "/" if len(parts) >= 2 else "libs/"
             lib_reach_idents[lp].update(ids)
