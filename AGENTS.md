@@ -27,21 +27,40 @@ Enforced mechanically by `tools/check-code-quality.py` (in-turn hook, pre-commit
 - Do not write file-local clones of ASCII string or file-reading helpers (`Q013` blocks new duplicates).
 - Reuse `shift/core/string_utils.h` (`lower_ascii`, `upper_ascii`, `trim_ascii`, `iequals_ascii`, `istarts_with_ascii`, `iends_with_ascii`, `icontains_ascii`, `json_escape`, `strip_xml_comments`) and `shift/core/io_utils.h` (`read_binary_file`, `read_text_file`).
 
-## 4. Formatting, Hooks & Static Analysis
+## 4. Build, Formatting, Hooks & Static Analysis
 
+- **Fast incremental Windows builds**: Use `.\tools\fast-build.ps1` (skips CMake reconfigure, auto-loads MSVC x64 `VsDevCmd.bat`, defaults to `-Jobs 10` to build fast without choking the machine). Reserve `.\tools\build-windows.ps1` for initial configure or `-Clean` / `-NoLtcg` reconfigures:
+  ```powershell
+  .\tools\fast-build.ps1 -Target carview -Jobs 10
+  .\tools\fast-build.ps1 -Target fh2_flow_controller_tests -Test -TestRegex "fh2_flow" -Jobs 10
+  .\tools\fast-build.ps1 -Test -Jobs 10
+  ```
 - Activate local hooks once per clone: `python tools/install-hooks.py`.
 - Match `.clang-format` (Google C++20, 120 columns, 2-space indent, left-aligned pointers) on all new files and modified lines:
   ```sh
-  python tools/check-code-quality.py --ci
+  python tools/check-code-quality.py --self-test --ci --verify-baseline origin/main
   python tools/check-clang-format.py --staged
   python tools/run-clang-tidy-diff.py --build-dir build --base HEAD~1
   ```
 
-## 5. Clean-Room Provenance & SPVA Parity Workflow
+## 5. Architecture Convergence & Per-Title Boundaries
+
+- `shift-engine` is a single converged multi-game racing engine shared across **FH1, FH2, FM3, FM4, and Demo Arcade**.
+- Shared racing infrastructure (renderer, audio host/SFX, real WMV9/WMA Pro FMV player, UI4 runtime, core drive/sim/rewind loop) lives strictly under `libs/*/` and `apps/carview/{render,audio,fmv,ui,screens,runtime}/` (`Q015` blocks title-specific branching in shared subdirs; `Q017` blocks new flat files in `apps/carview/`).
+- Game-specific content, flows, UI bindings, and career rules live strictly under `games/<title>/` and `apps/carview/titles/<title>/`, dispatched through `ITitleSessionDirector` (`apps/carview/titles/shared/title_director_registry.cpp`).
+- SIMD assembly kernels (`libs/*/src/*_neon.S`, `*_x64.S`) must keep scalar C++ reference fallbacks bit-compatible and covered by `asm_kernels_tests`.
+
+## 6. Sub-Agents & Parallel CLI Delegation
+
+- For Antigravity sub-agents (`invoke_subagent`), use `Model: "inherit"` so sub-agents run on the active Claude subscription instead of downgrading models (unless a browser sub-agent explicitly requires its default).
+- For independent parallel workstreams (parallel codebase audits, isolated module refactors, unit-test authoring, or parity diagnostics), leverage the local **Codex CLI** (`codex exec ...` via `codex.ps1`) in parallel on non-overlapping files/scopes, then review, build, and verify all changes through the local quality gates before committing.
+
+## 7. Clean-Room Provenance & Oracle-First SPVA Parity
 
 - Engine code under `libs/`, `apps/`, `games/`, and `tests/` must be independently written — never paste decompiler output, guest symbols (`sub_82...`), or retail assets (`python tools/check-provenance.py`).
-- For retail parity work across FH1, FH2, FM3, and FM4, follow the **SPVA** loop (**S**pec -> **P**lan -> **V**erify -> **A**udit): ground changes in documented format/behavior specs, verify with synthetic `ctest --test-dir build -LE corpus --output-on-failure` and parity checks under `tools/parity/` and `parity/`, and preserve multi-title compatibility.
+- **Zero self-referential test theater (`Q016`):** Never use `jump_stage`, `trigger_event`, headless-only parity forks, or synthetic FMV fallback bars. Verify retail slices by driving both the live oracle (`lavender_shift.exe` via `Local\FH2OraclePad`) and live windowed `carview.exe` with the exact same pure `.xpad.json` XInput timeline (`python tools/parity/compare-live-session.py --timeline config/parity/<slice>.xpad.json --record-slice`).
+- Follow the **SPVA** loop (**S**pec -> **P**lan -> **V**erify -> **A**udit): always inspect rendered PNGs visually, run temporal flicker detection (`python tools/parity/detect-flicker.py`) on 3D driving changes, regenerate honest scorecards (`python tools/parity/scorecard.py --game fh2`), verify `ctest --test-dir build -LE corpus -j 8 --output-on-failure`, and preserve multi-title (especially FH1) compatibility.
 
-## 6. Commit Messages
+## 8. Commit Messages
 
 Use Conventional Commits: `<type>(optional-scope): <imperative lowercase summary <= 72 chars>` (`feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`; no trailing period). Include a `Tests: <commands/result>` line in the body when validation ran. Never include `Co-Authored-By`, "Generated with", or any AI assistant attribution in commits, PRs, or release notes.
