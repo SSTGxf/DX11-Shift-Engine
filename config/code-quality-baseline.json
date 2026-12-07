@@ -287,14 +287,6 @@
     "apps/carview/mods_page.cpp": {
       "max_func_loc": 140
     },
-    "apps/carview/multi_game_audio_host.cpp": {
-      "max_loc": 1096,
-      "max_func_loc": 221
-    },
-    "apps/carview/multi_game_audio_host.h": {
-      "max_loc": 417,
-      "max_func_loc": 147
-    },
     "apps/carview/multi_game_boot.cpp": {
       "max_loc": 10415,
       "max_func_loc": 7622,
@@ -1392,7 +1384,7 @@
       "max_func_loc": 288
     },
     "tests/fh2_gameplay_tests.cpp": {
-      "max_loc": 2636,
+      "max_loc": 2635,
       "max_func_loc": 332,
       "relative_includes": 1
     },
@@ -1451,7 +1443,7 @@
       "max_nesting": 6
     },
     "tests/multi_game_audio_tests.cpp": {
-      "max_loc": 1011,
+      "max_loc": 1010,
       "relative_includes": 1
     },
     "tests/multi_game_camera_controls_tests.cpp": {

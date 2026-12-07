@@ -7,7 +7,6 @@
 #include <memory>
 
 #include "fh1test_runner.h"
-#include "fh2_audio_bridge.h"
 #include "ftue_script_runner.h"
 #include "games/fh2/fh2_audio_master.h"
 #include "games/fh2/fh2_transmission_upgrades.h"
@@ -15,6 +14,7 @@
 #include "renderer.h"
 #include "shift/core/string_utils.h"
 #include "stb_image_write.h"
+#include "titles/fh2/fh2_audio_adapter.h"
 #include "world/tod.h"
 
 namespace carview {
@@ -177,7 +177,7 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
   std::vector<audio::LiveAudioTelemetry> audio_frames;
   const bool want_audio = script.has_audio_capture || !cfg.audio_out.empty() || !cfg.audio_tap_path.empty();
   if (want_audio) audio_frames.reserve(size_t(total_frames));
-  Fh2LiveAudioBridge* live_bridge = (want_audio && game_id == "fh2") ? active_fh2_audio_bridge() : nullptr;
+  Fh2LiveAudioAdapter* live_bridge = (want_audio && game_id == "fh2") ? active_fh2_audio_adapter() : nullptr;
   const fs::path tap_wav_p = !cfg.audio_tap_path.empty()
                                  ? cfg.audio_tap_path
                                  : (!cfg.audio_out.empty() ? cfg.audio_out : (out_dir / "audio_capture.wav"));
@@ -457,7 +457,7 @@ int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, c
 
   std::vector<audio::LiveAudioTelemetry> audio_frames;
   const fs::path headless_wav = !cfg.audio_tap_path.empty() ? cfg.audio_tap_path : cfg.audio_out;
-  Fh2LiveAudioBridge* live_bridge = (!headless_wav.empty() && game_id == "fh2") ? active_fh2_audio_bridge() : nullptr;
+  Fh2LiveAudioAdapter* live_bridge = (!headless_wav.empty() && game_id == "fh2") ? active_fh2_audio_adapter() : nullptr;
   const bool use_live_fh2 = (live_bridge && live_bridge->fh2_active());
   const size_t frames_per_step = static_cast<size_t>(std::max(1l, std::lround(drive::Vehicle::kStep * 48000.0)));
   if (use_live_fh2) {

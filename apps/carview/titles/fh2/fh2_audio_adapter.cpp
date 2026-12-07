@@ -1,0 +1,210 @@
+#include "titles/fh2/fh2_audio_adapter.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+
+#include "audio/vfs_audio_host.h"
+#include "multi_game_asset_audit.h"
+#include "shift/catalog/racing_catalog.h"
+#include "shift/core/string_utils.h"
+
+namespace carview {
+namespace {
+std::atomic<Fh2LiveAudioAdapter*> g_active_adapter{nullptr};
+}  // namespace
+
+Fh2LiveAudioAdapter::~Fh2LiveAudioAdapter() {
+  detach();
+}
+
+bool Fh2LiveAudioAdapter::external_render_trampoline(void* ctx, float* out_stereo, size_t frames) {
+  auto* self = static_cast<Fh2LiveAudioAdapter*>(ctx);
+  if (!self || !self->engine_ || !self->engine_->active()) return false;
+  self->engine_->render_stereo_block(out_stereo, frames);
+  return true;
+}
+
+void Fh2LiveAudioAdapter::pcm_tap_trampoline(void* ctx, const float* stereo, size_t frames) {
+  auto* self = static_cast<Fh2LiveAudioAdapter*>(ctx);
+  if (!self || !self->generic_tap_enabled_.load(std::memory_order_acquire)) return;
+  const size_t cur = self->generic_tap_frames_.load(std::memory_order_relaxed);
+  if (cur >= self->generic_tap_cap_frames_) return;
+  const size_t avail = std::min(frames, self->generic_tap_cap_frames_ - cur);
+  std::memcpy(self->generic_tap_pcm_.data() + cur * 2u, stereo, avail * 2u * sizeof(float));
+  self->generic_tap_frames_.store(cur + avail, std::memory_order_release);
+}
+
+bool Fh2LiveAudioAdapter::attach_fh2(VfsAudioHost* host, const std::filesystem::path& disc_root,
+                                     const std::filesystem::path& cache_dir, const std::string& car_media,
+                                     const shift::games::fh2::Fh2ActiveCarUpgrades& upgrades, double idle_rpm,
+                                     double redline_rpm, const drive::Vec3& spawn_pos, bool wait_for_sfx_decode,
+                                     std::string* note) {
+  detach();
+  auto eng = std::make_unique<shift::games::fh2::Fh2LiveAudioEngine>();
+  if (!eng->open(disc_root, cache_dir, car_media, upgrades, idle_rpm, redline_rpm, spawn_pos, wait_for_sfx_decode,
+                 note)) {
+    return false;
+  }
+  host_ = host;
+  engine_ = std::move(eng);
+  if (host_) {
+    host_->set_external_renderer(&Fh2LiveAudioAdapter::external_render_trampoline, this);
+    host_->set_radio_pcm_observer(
+        [this](std::shared_ptr<const std::vector<float>> pcm, int rate) { sync_music_pcm(std::move(pcm), rate); });
+  }
+  g_active_adapter.store(this, std::memory_order_release);
+  return true;
+}
+
+void Fh2LiveAudioAdapter::attach_tap_only(VfsAudioHost* host, const std::filesystem::path& wav_path,
+                                          double max_seconds) {
+  if (host_ && host_ != host) detach();
+  host_ = host;
+  generic_tap_enabled_.store(false, std::memory_order_release);
+  generic_tap_path_ = wav_path;
+  const double clamped_s = std::clamp(max_seconds, 1.0, 180.0);
+  generic_tap_cap_frames_ = static_cast<size_t>(clamped_s * 48000.0);
+  generic_tap_pcm_.assign(generic_tap_cap_frames_ * 2u, 0.0f);
+  generic_tap_frames_.store(0u, std::memory_order_release);
+  generic_tap_enabled_.store(!wav_path.empty(), std::memory_order_release);
+  if (host_) host_->set_pcm_tap(&Fh2LiveAudioAdapter::pcm_tap_trampoline, this);
+  g_active_adapter.store(this, std::memory_order_release);
+}
+
+void Fh2LiveAudioAdapter::enable_pcm_tap(const std::filesystem::path& wav_path, double max_seconds,
+                                         bool include_preroll) {
+  if (engine_) {
+    engine_->enable_pcm_tap(wav_path, max_seconds, include_preroll);
+  } else if (host_) {
+    attach_tap_only(host_, wav_path, max_seconds);
+  }
+}
+
+bool Fh2LiveAudioAdapter::flush_pcm_tap(std::string* summary) {
+  if (engine_ && engine_->pcm_tap_enabled()) return engine_->flush_pcm_tap(summary);
+  if (!generic_tap_enabled_.load(std::memory_order_acquire)) return false;
+  generic_tap_enabled_.store(false, std::memory_order_release);
+  const size_t n = std::min(generic_tap_frames_.load(std::memory_order_acquire), generic_tap_cap_frames_);
+  if (n == 0u || generic_tap_path_.empty()) return false;
+  const bool ok = shift::games::fh2::write_fh2_pcm16_stereo_wav(generic_tap_path_, 48000, generic_tap_pcm_.data(), n);
+  if (ok && summary) {
+    char buf[192];
+    std::snprintf(buf, sizeof(buf), "live-audio-tap: wrote %s (%zu frames, %.3fs @ 48000 Hz, source=live_sdl_tap)",
+                  generic_tap_path_.string().c_str(), n, double(n) / 48000.0);
+    *summary = buf;
+  }
+  return ok;
+}
+
+bool Fh2LiveAudioAdapter::swap_car(const std::string& car_media,
+                                   const shift::games::fh2::Fh2ActiveCarUpgrades& upgrades, double idle_rpm,
+                                   double redline_rpm, std::string* note) {
+  return engine_ ? engine_->swap_car(car_media, upgrades, idle_rpm, redline_rpm, note) : false;
+}
+
+void Fh2LiveAudioAdapter::push_vehicle(const drive::Vehicle& vehicle, bool muted, bool vo_ducking) {
+  if (!engine_ || !engine_->active()) return;
+  engine_->set_muted(muted);
+  engine_->set_music_duck_gain(vo_ducking ? audio::LiveMultiTitleMixer::kVoDuckGainLinear : 1.0f);
+  engine_->push_vehicle(vehicle);
+}
+
+void Fh2LiveAudioAdapter::sync_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate) {
+  if (engine_) engine_->set_music_pcm(std::move(stereo_pcm), src_rate);
+}
+
+void Fh2LiveAudioAdapter::set_music_gain(float gain) {
+  if (engine_) engine_->set_music_gain(gain);
+}
+
+void Fh2LiveAudioAdapter::step_offline_frames(size_t frames) {
+  if (!engine_ || !engine_->active() || frames == 0u) return;
+  if (offline_scratch_.size() < frames * 2u) offline_scratch_.resize(frames * 2u, 0.0f);
+  engine_->render_stereo_block(offline_scratch_.data(), frames);
+}
+
+void Fh2LiveAudioAdapter::detach() {
+  if (g_active_adapter.load(std::memory_order_acquire) == this) {
+    g_active_adapter.store(nullptr, std::memory_order_release);
+  }
+  if (host_) {
+    host_->set_external_renderer(nullptr, nullptr);
+    host_->set_pcm_tap(nullptr, nullptr);
+    host_->set_radio_pcm_observer({});
+  }
+  generic_tap_enabled_.store(false, std::memory_order_release);
+  if (engine_) {
+    engine_->shutdown();
+    engine_.reset();
+  }
+  host_ = nullptr;
+}
+
+Fh2LiveAudioAdapter* active_fh2_audio_adapter() {
+  return g_active_adapter.load(std::memory_order_acquire);
+}
+
+void configure_vfs_audio_adapter(Fh2LiveAudioAdapter& adapter, VfsAudioHost& audio_host,
+                                 const std::filesystem::path& game_root, const std::filesystem::path& sound_dir,
+                                 const std::filesystem::path& audio_tap_path, std::string_view game_id,
+                                 std::string_view badge, const std::string& car_media,
+                                 const shift::games::fh2::Fh2ActiveCarUpgrades& upgrades,
+                                 const drive::Vehicle* player_vehicle, bool headless, bool start_muted) {
+  if (game_id == "fh2" && !game_root.empty() && !car_media.empty()) {
+    const double idle_rpm = player_vehicle ? player_vehicle->params().idle_rpm : 850.0;
+    const double redline_rpm = player_vehicle ? player_vehicle->params().redline_rpm : 7500.0;
+    const drive::Vec3 pos = player_vehicle ? player_vehicle->position() : drive::Vec3{};
+    std::string note;
+    if (adapter.attach_fh2(&audio_host, game_root, sound_dir, car_media, upgrades, idle_rpm, redline_rpm, pos,
+                           /*wait_for_sfx_decode=*/headless, &note)) {
+      adapter.engine()->set_muted(start_muted);
+      std::printf("[%.*s] %s\n", int(badge.size()), badge.data(), note.c_str());
+    } else if (!note.empty()) {
+      std::fprintf(stderr, "[%.*s] fh2-live-audio fallback: %s\n", int(badge.size()), badge.data(), note.c_str());
+    }
+  }
+  if (!audio_tap_path.empty()) {
+    adapter.enable_pcm_tap(audio_tap_path, 90.0, /*include_preroll=*/false);
+    if (!adapter.fh2_active()) adapter.attach_tap_only(&audio_host, audio_tap_path, 90.0);
+  }
+}
+
+bool load_vfs_car_engine_audio(Fh2LiveAudioAdapter& adapter, VfsAudioHost& audio_host,
+                               const shift::catalog::IRacingCatalog* catalog, std::string_view media_name,
+                               double idle_rpm, double redline_rpm,
+                               const shift::games::fh2::Fh2ActiveCarUpgrades& upgrades) {
+  int cyl = 0;
+  char asp = 'N';
+  bool rot = false;
+  if (catalog && !media_name.empty()) {
+    std::string lk(media_name);
+    if (shift::core::iends_with_ascii(lk, "_slod") && lk.size() > 5u) lk.resize(lk.size() - 5u);
+    if (const auto* c = catalog->find_car_by_media(lk)) {
+      cyl = static_cast<int>(c->cylinder_count);
+      if (c->aspiration_code != '\0') asp = c->aspiration_code;
+      rot = c->is_rotary;
+    }
+  }
+  if (adapter.fh2_active()) {
+    (void)adapter.swap_car(std::string(media_name), upgrades, idle_rpm, redline_rpm, nullptr);
+  }
+  return audio_host.load_car_engine_bank(media_name, redline_rpm, cyl, asp, rot);
+}
+
+void shutdown_vfs_audio_adapter(Fh2LiveAudioAdapter& adapter, VfsAudioHost& audio_host, std::string_view badge,
+                                const std::filesystem::path& audit_out_path) {
+  std::string tap_sum;
+  if (adapter.flush_pcm_tap(&tap_sum)) {
+    std::printf("[%.*s] %s\n", int(badge.size()), badge.data(), tap_sum.c_str());
+  }
+  if (!audit_out_path.empty()) {
+    std::string aerr;
+    (void)write_asset_audit_json(audit_out_path, active_multi_game_asset_audit(), aerr);
+  }
+  adapter.detach();
+  audio_host.shutdown();
+}
+
+}  // namespace carview

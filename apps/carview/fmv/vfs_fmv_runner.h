@@ -1,7 +1,6 @@
-// Live and headless FMV runner for multi-game disc videos (.wmv / .bik)
-// (FLOW-201). Routes `.wmv` through the unified VFS-streaming FmvPlayer
-// (Media Foundation / FFmpeg with real WMA Pro audio -> MultiGameAudioHost)
-// and `.bik` through audio::Bink1VideoDecoder.
+// Unified VFS-backed FMV runner for disc videos (.wmv / .bik).
+// Routes `.wmv` through FmvPlayer (Media Foundation / FFmpeg with WMA Pro
+// audio -> VfsAudioHost) and `.bik` through audio::Bink1VideoDecoder.
 #pragma once
 
 #include <cstdint>
@@ -20,14 +19,14 @@
 
 namespace carview {
 
-class MultiGameAudioHost;
+class VfsAudioHost;
 
-class MultiGameFmvRunner {
+class VfsFmvRunner {
  public:
-  MultiGameFmvRunner() = default;
-  ~MultiGameFmvRunner() { stop(); }
+  VfsFmvRunner() = default;
+  ~VfsFmvRunner() { stop(); }
 
-  void attach_audio_host(MultiGameAudioHost* audio_host);
+  void attach_audio_host(VfsAudioHost* audio_host);
 
   bool start(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, bool skippable = true, bool loop = false,
              double fallback_duration_s = 1.5, std::string* note = nullptr);
@@ -42,9 +41,6 @@ class MultiGameFmvRunner {
   const std::string& active_vpath() const { return active_vpath_; }
   uint32_t frames_decoded() const { return frames_decoded_; }
 
-  // Steps playback clock by `dt_s`, decodes any due video frame, uploads it to
-  // `bridge`, and draws a fullscreen letterboxed quad into `out_ui`.
-  // Returns true while the FMV is actively presenting on screen.
   bool step_and_render(Renderer* renderer, Ui4GpuBridge& bridge, double dt_s, uint32_t fb_w, uint32_t fb_h,
                        ui::List& out_ui);
 
@@ -53,7 +49,7 @@ class MultiGameFmvRunner {
   static void fmv_audio_trampoline(void* ctx, float* out_stereo, int frames);
 
   FmvPlayer wmv_player_;
-  MultiGameAudioHost* audio_host_ = nullptr;
+  VfsAudioHost* audio_host_ = nullptr;
   bool using_wmv_ = false;
   bool audio_attached_ = false;
   std::unique_ptr<audio::IVideoDecoder> decoder_;
@@ -73,11 +69,9 @@ class MultiGameFmvRunner {
   std::string active_vpath_;
 };
 
-// Handles explicit `--play-intro [vpath]` headless capture (extracted from
-// multi_game_boot.cpp to keep the monolith under baseline LOC).
-// Returns >= 0 when the caller should exit immediately with that exit code,
-// or -1 when execution should continue normally.
-int run_multi_game_play_intro_cli(const DriveConfig& cfg, const shift::vfs::VirtualFileSystem& vfs,
-                                  std::string_view game_id, std::string_view badge);
+// Handles explicit `--play-intro [vpath]` headless capture.
+// Returns >= 0 to exit immediately with that code, or -1 to continue normally.
+int run_vfs_play_intro_cli(const DriveConfig& cfg, const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id,
+                           std::string_view badge);
 
 }  // namespace carview

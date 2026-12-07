@@ -52,7 +52,7 @@ bool should_bypass_retail_boot(const DriveConfig& cfg) {
 
 void Fh2BootFlowHost::init(const DriveConfig& cfg, const shift::vfs::VirtualFileSystem& vfs, bool is_fh2,
                            bool has_existing_save, std::string_view initial_car_media, MultiGameUi4Host& ui4_host,
-                           MultiGameAudioHost* audio_host) {
+                           VfsAudioHost* audio_host) {
   enabled_ = is_fh2;
   if (!enabled_) return;
   fmv_.attach_audio_host(audio_host);

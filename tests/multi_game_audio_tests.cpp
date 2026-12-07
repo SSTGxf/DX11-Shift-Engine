@@ -15,8 +15,7 @@
 #include "audio/live_multi_title_mixer.h"
 #include "audio/multi_title_audio.h"
 
-#define CARVIEW_AUDIO_HOST_SCORING_ONLY 1
-#include "../apps/carview/multi_game_audio_host.h"
+#include "../apps/carview/audio/engine_bank_scorer.h"
 
 namespace {
 

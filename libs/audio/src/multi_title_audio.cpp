@@ -53,6 +53,8 @@ AudioTitleProfile audio_profile_for_game(std::string_view game_id) {
     p.music_default_gain = 0.34f;
     p.vo_duck_gain = 0.30f;
     p.uses_loose_xma_music = true;
+    p.default_soundtrack_label = "FM3 Soundtrack";
+    p.default_stations = {"FM3 Soundtrack"};
     return p;
   }
   if (id == "fm4") {
@@ -69,6 +71,8 @@ AudioTitleProfile audio_profile_for_game(std::string_view game_id) {
     p.music_default_gain = 0.32f;
     p.vo_duck_gain = 0.25f;
     p.uses_loose_xma_music = true;
+    p.default_soundtrack_label = "FM4 Soundtrack";
+    p.default_stations = {"FM4 Soundtrack"};
     return p;
   }
   if (id == "fh2") {
@@ -85,6 +89,8 @@ AudioTitleProfile audio_profile_for_game(std::string_view game_id) {
     p.music_default_gain = 0.42f;
     p.vo_duck_gain = 0.35f;
     p.uses_loose_xma_music = false;
+    p.default_stations = {"Horizon Pulse",    "Horizon Bass Arena", "Horizon XS",
+                          "Hospital Records", "Ninja Tune",         "Levante FM"};
     return p;
   }
   if (id == "demo_arcade" || id == "arcade") {
@@ -101,10 +107,12 @@ AudioTitleProfile audio_profile_for_game(std::string_view game_id) {
     p.music_default_gain = 0.40f;
     p.vo_duck_gain = 0.40f;
     p.uses_loose_xma_music = false;
+    p.default_stations = {"Horizon Pulse", "Horizon Bass Arena", "Horizon Rocks"};
     return p;
   }
   p.game_id = "fh1";
   p.label = "Forza Horizon (Colorado Open-World)";
+  p.default_stations = {"Horizon Pulse", "Horizon Bass Arena", "Horizon Rocks"};
   return p;
 }
 

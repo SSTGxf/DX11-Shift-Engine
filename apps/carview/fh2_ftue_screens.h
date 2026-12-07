@@ -9,8 +9,8 @@
 #include <string_view>
 
 #include "drive_cli.h"
+#include "fmv/vfs_fmv_runner.h"
 #include "games/fh2/fh2_flow_controller.h"
-#include "multi_game_fmv_runner.h"
 #include "renderer.h"
 #include "shift/vfs/vfs.h"
 #include "ui.h"
@@ -20,19 +20,19 @@ union SDL_Event;
 
 namespace carview {
 
-class MultiGameAudioHost;
+class VfsAudioHost;
 
 class Fh2BootFlowHost {
  public:
   ~Fh2BootFlowHost() { fmv_.stop(); }
 
   void init(const DriveConfig& cfg, const shift::vfs::VirtualFileSystem& vfs, bool is_fh2, bool has_existing_save,
-            std::string_view initial_car_media, MultiGameUi4Host& ui4_host, MultiGameAudioHost* audio_host = nullptr);
+            std::string_view initial_car_media, MultiGameUi4Host& ui4_host, VfsAudioHost* audio_host = nullptr);
 
   bool enabled() const { return enabled_; }
   shift::games::fh2::Fh2FlowController& controller() { return flow_; }
   const shift::games::fh2::Fh2FlowController& controller() const { return flow_; }
-  MultiGameFmvRunner& fmv() { return fmv_; }
+  VfsFmvRunner& fmv() { return fmv_; }
 
   bool is_blocking_driving() const { return enabled_ && flow_.is_blocking_driving(); }
   bool is_fmv_presenting() const { return enabled_ && flow_.is_fmv_stage() && fmv_.active(); }
@@ -61,7 +61,7 @@ class Fh2BootFlowHost {
 
   bool enabled_ = false;
   shift::games::fh2::Fh2FlowController flow_;
-  MultiGameFmvRunner fmv_;
+  VfsFmvRunner fmv_;
 };
 
 // Global active flow host pointer so headless FTUE runner (Wave E) can inspect

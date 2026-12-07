@@ -329,9 +329,10 @@ set(carview_sources
   titles/shared/vfs_carbin_bake.cpp
   titles/shared/vfs_carbin_procedural.cpp
   titles/shared/vfs_scene_assets.cpp
-  multi_game_audio_host.cpp
+  audio/vfs_audio_host.cpp
+  audio/vfs_engine_bank_loader.cpp
   radio_stream_decoder.cpp
-  fh2_audio_bridge.cpp
+  titles/fh2/fh2_audio_adapter.cpp
   multi_game_controls.cpp
   multi_game_cameras.cpp
   multi_game_replay_rewind.cpp
@@ -341,7 +342,7 @@ set(carview_sources
   multi_game_preset_config.cpp
   multi_game_asset_audit.cpp
   multi_game_car_filter.cpp
-  multi_game_fmv_runner.cpp
+  fmv/vfs_fmv_runner.cpp
   fh2_ftue_screens.cpp
   autopilot_pad.cpp
   ftue_script_parser.cpp

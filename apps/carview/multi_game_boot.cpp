@@ -20,12 +20,12 @@
 #include <vector>
 
 #include "audio/multi_title_audio.h"
+#include "audio/vfs_audio_host.h"
 #include "audio/video_decoder.h"
 #include "cars/livery_compositor.h"
 #include "drive/motorsport_sim.h"
 #include "drive/surface_types.h"
 #include "drive/vehicle.h"
-#include "fh2_audio_bridge.h"
 #include "fh2_ftue_screens.h"
 #include "fh2_retail_ui.h"
 #include "fh2_retail_ui_tiles.h"
@@ -42,7 +42,6 @@
 #include "games/fm4/fm4_module.h"
 #include "minimap_hud.h"
 #include "multi_game_asset_audit.h"
-#include "multi_game_audio_host.h"
 #include "multi_game_cameras.h"
 #include "multi_game_controls.h"
 #include "multi_game_parity_headless.h"
@@ -61,6 +60,7 @@
 #include "shift/catalog/string_table_resolver.h"
 #include "shift/vfs/vfs.h"
 #include "telemetry_hud.h"
+#include "titles/fh2/fh2_audio_adapter.h"
 #include "ui.h"
 #include "ui4_gpu_bridge.h"
 #include "ui4_tree_export.h"
@@ -7042,19 +7042,19 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     return markers;
   };
 
-  MultiGameAudioHost audio_host;
-  Fh2LiveAudioBridge fh2_audio_bridge;
+  VfsAudioHost audio_host;
+  Fh2LiveAudioAdapter fh2_audio_bridge;
   auto load_engine_audio_for_car = [&](std::string_view media_name, double redline_rpm) -> bool {
     const double idle_r = vehicles.empty() ? 850.0 : vehicles[0]->params().idle_rpm;
-    return load_multi_game_car_engine_audio(fh2_audio_bridge, audio_host, catalog.get(), media_name, idle_r,
-                                            redline_rpm, fh2_retail_mirror.active_car_upgrades);
+    return load_vfs_car_engine_audio(fh2_audio_bridge, audio_host, catalog.get(), media_name, idle_r, redline_rpm,
+                                     fh2_retail_mirror.active_car_upgrades);
   };
   const bool start_muted = !cfg.sound;
   if (audio_host.init(vfs, game_id, start_muted, cfg.headless, nullptr)) {
     const drive::Vehicle* pv0 = vehicles.empty() ? nullptr : vehicles[0].get();
-    configure_multi_game_audio_bridge(fh2_audio_bridge, audio_host, cfg.game_root_given, cfg.sound_dir,
-                                      cfg.audio_tap_path, game_id, badge, car_stats.media_name,
-                                      fh2_retail_mirror.active_car_upgrades, pv0, cfg.headless, start_muted);
+    configure_vfs_audio_adapter(fh2_audio_bridge, audio_host, cfg.game_root_given, cfg.sound_dir, cfg.audio_tap_path,
+                                game_id, badge, car_stats.media_name, fh2_retail_mirror.active_car_upgrades, pv0,
+                                cfg.headless, start_muted);
     if (!fh2_audio_bridge.fh2_active())
       (void)load_engine_audio_for_car(car_stats.media_name, vehicles[0]->params().redline_rpm);
     std::printf("[%s] audio-live: dev=%d tracks=%zu muted=%d fh2_live=%d xma=%d now=%s\n", badge.c_str(),
@@ -7063,8 +7063,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                 audio_host.now_playing_label().c_str());
   }
 
-  if (const int intro_rc = run_multi_game_play_intro_cli(cfg, vfs, game_id, badge); intro_rc >= 0) {
-    shutdown_multi_game_audio_bridge(fh2_audio_bridge, audio_host, badge, cfg.audit_out_path);
+  if (const int intro_rc = run_vfs_play_intro_cli(cfg, vfs, game_id, badge); intro_rc >= 0) {
+    shutdown_vfs_audio_adapter(fh2_audio_bridge, audio_host, badge, cfg.audit_out_path);
     gpu_host.shutdown();
     return intro_rc;
   }
@@ -10218,7 +10218,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (fm3_session) (void)fm3_session->save(nullptr);
       if (fm4_career && !fm4_save_path.empty()) (void)fm4_career->save(fm4_save_path, nullptr);
     }
-    shutdown_multi_game_audio_bridge(fh2_audio_bridge, audio_host, badge, cfg.audit_out_path);
+    shutdown_vfs_audio_adapter(fh2_audio_bridge, audio_host, badge, cfg.audit_out_path);
     input_host.shutdown();
     renderer.wait_idle();
     gpu_host.shutdown();

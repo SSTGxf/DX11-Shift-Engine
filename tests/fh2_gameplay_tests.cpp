@@ -47,8 +47,7 @@
 #include "shift/vfs/vfs.h"
 #include "world/world_backend.h"
 
-#define CARVIEW_AUDIO_HOST_SCORING_ONLY 1
-#include "../apps/carview/multi_game_audio_host.h"
+#include "../apps/carview/audio/engine_bank_scorer.h"
 
 namespace fs = std::filesystem;
 namespace fh2 = shift::games::fh2;

@@ -1,9 +1,9 @@
-#include "multi_game_fmv_runner.h"
+#include "fmv/vfs_fmv_runner.h"
 
 #include <algorithm>
 #include <cstdio>
 
-#include "multi_game_audio_host.h"
+#include "audio/vfs_audio_host.h"
 #include "shift/core/string_utils.h"
 #include "stb_image_write.h"
 
@@ -43,8 +43,7 @@ bool read_fmv_bytes_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::stri
 std::string read_companion_def_xml(const shift::vfs::VirtualFileSystem& vfs, std::string_view resolved_vpath) {
   const size_t dot = resolved_vpath.find_last_of('.');
   if (dot == std::string_view::npos) return {};
-  const std::string def_req = std::string(resolved_vpath.substr(0, dot)) + ".def";
-  const std::string def_vpath = resolve_fmv_vpath_ci(vfs, def_req);
+  const std::string def_vpath = resolve_fmv_vpath_ci(vfs, std::string(resolved_vpath.substr(0, dot)) + ".def");
   if (def_vpath.empty()) return {};
   std::vector<uint8_t> raw;
   if (!vfs.read_file(def_vpath, raw, nullptr) || raw.empty()) return {};
@@ -73,35 +72,33 @@ void draw_letterboxed_frame(Renderer* renderer, Ui4GpuBridge& bridge, uint32_t v
 
 }  // namespace
 
-void MultiGameFmvRunner::fmv_audio_trampoline(void* ctx, float* out_stereo, int frames) {
+void VfsFmvRunner::fmv_audio_trampoline(void* ctx, float* out_stereo, int frames) {
   (void)static_cast<FmvPlayer*>(ctx)->read_audio(out_stereo, frames);
 }
 
-void MultiGameFmvRunner::attach_audio_host(MultiGameAudioHost* audio_host) {
+void VfsFmvRunner::attach_audio_host(VfsAudioHost* audio_host) {
   if (audio_host_ == audio_host) return;
   detach_audio();
   audio_host_ = audio_host;
 }
 
-void MultiGameFmvRunner::detach_audio() {
+void VfsFmvRunner::detach_audio() {
   if (audio_attached_ && audio_host_) {
     audio_host_->set_fmv_audio(nullptr, nullptr);
   }
   audio_attached_ = false;
 }
 
-bool MultiGameFmvRunner::start(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, bool skippable,
-                               bool loop, double fallback_duration_s, std::string* note) {
+bool VfsFmvRunner::start(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, bool skippable, bool loop,
+                         double fallback_duration_s, std::string* note) {
   stop();
   active_vpath_ = std::string(vpath);
   skippable_ = skippable;
   loop_ = loop;
   fallback_duration_s_ = std::clamp(fallback_duration_s, 0.1, 10.0);
-  clock_s_ = 0.0;
-  next_frame_s_ = 0.0;
+  clock_s_ = next_frame_s_ = 0.0;
   frames_decoded_ = 0u;
-  has_frame_ = false;
-  finished_ = false;
+  has_frame_ = finished_ = false;
   active_ = true;
 
   const std::string resolved = resolve_fmv_vpath_ci(vfs, vpath);
@@ -112,8 +109,7 @@ bool MultiGameFmvRunner::start(const shift::vfs::VirtualFileSystem& vfs, std::st
   active_vpath_ = resolved;
 
   std::vector<uint8_t> bytes;
-  const bool ok = read_fmv_bytes_from_vfs(vfs, resolved, bytes);
-  if (!ok) {
+  if (!read_fmv_bytes_from_vfs(vfs, resolved, bytes)) {
     if (note) *note = "fmv read failed (" + resolved + "), using timed splash fallback";
     return false;
   }
@@ -128,7 +124,7 @@ bool MultiGameFmvRunner::start(const shift::vfs::VirtualFileSystem& vfs, std::st
       video_h_ = uint32_t(std::max(0, wmv_player_.height()));
       video_fps_ = wmv_player_.fps();
       if (audio_host_ && !loop) {
-        audio_host_->set_fmv_audio(&MultiGameFmvRunner::fmv_audio_trampoline, &wmv_player_);
+        audio_host_->set_fmv_audio(&VfsFmvRunner::fmv_audio_trampoline, &wmv_player_);
         audio_attached_ = true;
       }
       if (note) {
@@ -169,38 +165,32 @@ bool MultiGameFmvRunner::start(const shift::vfs::VirtualFileSystem& vfs, std::st
   return true;
 }
 
-void MultiGameFmvRunner::skip() {
+void VfsFmvRunner::skip() {
   if (!active_ || !skippable_) return;
   detach_audio();
   if (using_wmv_) wmv_player_.skip();
-  using_wmv_ = false;
-  active_ = false;
+  using_wmv_ = active_ = false;
   finished_ = true;
 }
 
-void MultiGameFmvRunner::stop() {
+void VfsFmvRunner::stop() {
   detach_audio();
   wmv_player_.close();
   using_wmv_ = false;
   decoder_.reset();
   frame_rgba_.clear();
-  video_w_ = 0u;
-  video_h_ = 0u;
-  clock_s_ = 0.0;
-  next_frame_s_ = 0.0;
+  video_w_ = video_h_ = 0u;
+  clock_s_ = next_frame_s_ = 0.0;
   frames_decoded_ = 0u;
-  has_frame_ = false;
-  active_ = false;
-  finished_ = false;
+  has_frame_ = active_ = finished_ = false;
   active_vpath_.clear();
 }
 
-bool MultiGameFmvRunner::step_and_render(Renderer* renderer, Ui4GpuBridge& bridge, double dt_s, uint32_t fb_w,
-                                         uint32_t fb_h, ui::List& out_ui) {
+bool VfsFmvRunner::step_and_render(Renderer* renderer, Ui4GpuBridge& bridge, double dt_s, uint32_t fb_w, uint32_t fb_h,
+                                   ui::List& out_ui) {
   if (!active_) return false;
   const double step_dt = std::clamp(dt_s, 0.0, 0.1);
   clock_s_ += step_dt;
-
   const float w = float(std::max<uint32_t>(1u, fb_w));
   const float h = float(std::max<uint32_t>(1u, fb_h));
 
@@ -208,8 +198,7 @@ bool MultiGameFmvRunner::step_and_render(Renderer* renderer, Ui4GpuBridge& bridg
     const bool audio_synced = audio_attached_ && audio_host_ && audio_host_->device_active() && !audio_host_->muted();
     if (!wmv_player_.update(step_dt, audio_synced)) {
       detach_audio();
-      using_wmv_ = false;
-      active_ = false;
+      using_wmv_ = active_ = false;
       finished_ = true;
       return false;
     }
@@ -253,9 +242,7 @@ bool MultiGameFmvRunner::step_and_render(Renderer* renderer, Ui4GpuBridge& bridg
   }
 
   out_ui.rect(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, 255));
-  if (has_frame_) {
-    draw_letterboxed_frame(renderer, bridge, video_w_, video_h_, frame_rgba_, w, h, out_ui);
-  }
+  if (has_frame_) draw_letterboxed_frame(renderer, bridge, video_w_, video_h_, frame_rgba_, w, h, out_ui);
   if (skippable_ && !loop_) {
     ui::TextStyle hint{};
     hint.size = std::max(12.0f, h * 0.018f);
@@ -265,8 +252,8 @@ bool MultiGameFmvRunner::step_and_render(Renderer* renderer, Ui4GpuBridge& bridg
   return true;
 }
 
-int run_multi_game_play_intro_cli(const DriveConfig& cfg, const shift::vfs::VirtualFileSystem& vfs,
-                                  std::string_view game_id, std::string_view badge) {
+int run_vfs_play_intro_cli(const DriveConfig& cfg, const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id,
+                           std::string_view badge) {
   if (!cfg.play_intro) return -1;
   std::string intro_vpath = resolve_fmv_vpath_ci(vfs, cfg.intro_video_vpath);
   if (intro_vpath.empty()) {

@@ -33,6 +33,8 @@ struct AudioTitleProfile {
   float music_default_gain = 0.35f;
   float vo_duck_gain = 0.35f;           // music gain multiplier when VO is active
   bool uses_loose_xma_music = false;    // true on FM3/FM4
+  std::string default_soundtrack_label;
+  std::vector<std::string> default_stations;
 };
 
 // Returns the acoustic calibration profile for a registered game id.

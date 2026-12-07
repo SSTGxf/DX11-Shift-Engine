@@ -10,13 +10,13 @@
 #include "autopilot_pad.h"
 #include "fh1test_runner.h"
 #include "fh1test_ui_dump.h"
-#include "fh2_audio_bridge.h"
 #include "fh2_ftue_screens.h"
 #include "games/fh2/fh2_flow_controller.h"
 #include "multi_game_asset_audit.h"
 #include "shift/core/io_utils.h"
 #include "shift/core/string_utils.h"
 #include "stb_image_write.h"
+#include "titles/fh2/fh2_audio_adapter.h"
 
 namespace carview {
 namespace {
@@ -152,7 +152,7 @@ struct FtueSessionExec {
     for (int ss = 0; ss < substeps; ++ss) {
       cb.step_sim(int(sim_frames * uint64_t(substeps) + uint64_t(ss) + 1), /*interactive_player=*/true, inp);
       if (!tap_audio) continue;
-      auto* bridge = active_fh2_audio_bridge();
+      auto* bridge = active_fh2_audio_adapter();
       if (bridge && bridge->fh2_active() && cb.player_vehicle && cb.player_vehicle()) {
         bridge->push_vehicle(*cb.player_vehicle(), false, false);
         bridge->step_offline_frames(audio_frames_per_substep);
@@ -257,7 +257,7 @@ struct FtueSessionExec {
 
   void exec_audio_tap(const FtueScriptStep& step) {
     const fs::path wav_p = out_dir / step.arg1;
-    auto* bridge = active_fh2_audio_bridge();
+    auto* bridge = active_fh2_audio_adapter();
     if (!bridge || !bridge->fh2_active()) return;
     bridge->enable_pcm_tap(wav_p, step.duration_s + 2.0, false);
     const int ticks = std::max(1, int(std::ceil(step.duration_s / dt)));
