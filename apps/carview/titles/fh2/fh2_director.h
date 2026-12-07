@@ -1,0 +1,286 @@
+// Forza Horizon 2 session director: Southern Europe open world, Horizon Festival modes,
+// road AI, skill chains, showcases, retail UI4/profile bridge, and live FTUE boot flow.
+#pragma once
+
+#include <array>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "games/fh2/fh2_module.h"
+#include "games/fh2/fh2_profile_export.h"
+#include "games/fh2/fh2_session.h"
+#include "games/fh2/fh2_showcases.h"
+#include "runtime/game_session_director.h"
+#include "titles/fh2/fh2_audio_adapter.h"
+#include "titles/fh2/fh2_ftue_screens.h"
+#include "titles/fh2/fh2_world_fx.h"
+
+namespace carview {
+
+struct Fh2RetailMenuContext;
+struct Fh2RetailUiBridge;
+
+struct Fh2LiveShowdownState {
+  bool active = false;
+  size_t opponent_idx = 0;
+  std::string opponent_name;
+  std::array<double, 3> start_pos{};
+  std::array<double, 3> finish_pos{};
+  float finish_heading_rad = 0.0f;
+  double distance_m = 804.67;
+  double elapsed_s = 0.0;
+};
+
+struct Fh2CarMeetShowcaseCar {
+  drive::Vec3 position{};
+  drive::Quat orientation{};
+  size_t asset_index = 0;
+  std::array<float, 3> paint{0.85f, 0.14f, 0.14f};
+};
+
+class Fh2SessionDirector final : public ITitleSessionDirector {
+ public:
+  Fh2SessionDirector();
+  ~Fh2SessionDirector() override;
+
+  TitleSessionCaps caps() const override;
+  bool mount_and_open_catalog(GameSession& s, int& out_exit_code) override;
+  bool open_world_backend(GameSession& s, int& out_exit_code) override;
+  std::string preferred_world_dir_stem(const GameSession& s) const override;
+  std::string default_showroom_cam_seq(const GameSession& s, std::string_view room) const override;
+  std::string override_initial_car_media(const GameSession& s, std::string_view mode_lo) const override;
+  std::vector<std::string> discover_hot_swap_tracks(const GameSession& s) const override;
+  int adjust_effective_ai_count(const GameSession& s, int current_ai_count, bool ai_count_explicit,
+                                std::string_view mode_lo) const override;
+
+  void on_gpu_ready(GameSession& s) override;
+  void on_ui_init_before_host(GameSession& s) override;
+  void on_base_vehicle_params_ready(GameSession& s) override;
+  void on_world_and_grid_ready(GameSession& s) override;
+  void init_title_audio(GameSession& s, bool start_muted) override;
+  bool load_engine_audio_for_car(GameSession& s, std::string_view media_name, double redline_rpm,
+                                 bool& out_handled) override;
+  void push_vehicle_audio(GameSession& s, const drive::Vehicle& v) override;
+  void shutdown_title_audio(GameSession& s) override;
+
+  void get_initial_shell_progression(const GameSession& s, uint64_t& start_cr, uint32_t& start_lv,
+                                     uint64_t& start_xp) const override;
+  bool is_car_owned_in_garage(int64_t car_id) const override;
+  std::vector<ShellEventEntry> build_initial_shell_events(const GameSession& s) const override;
+  std::string initial_race_flow_title(const GameSession& s) const override;
+  void on_shell_ready(GameSession& s) override;
+  void ensure_title_shell_artwork(GameSession& s) override;
+
+  bool reload_world_or_hub(GameSession& s, std::string_view target_name, uint32_t target_laps,
+                           bool& out_success) override;
+  void on_after_car_swap(GameSession& s, std::string_view media_name) override;
+
+  RewindAuxSnapshot build_rewind_aux(const GameSession& s) const override;
+  void record_rewind_sidecar(GameSession& s, double vfx_time) override;
+  void capture_pre_rewind_sidecar(GameSession& s, double vfx_time) override;
+  void restore_rewind_sidecar_at(GameSession& s, double time_s, bool truncate_after) override;
+  void restore_pre_rewind_sidecar(GameSession& s) override;
+  void reset_rewind_sidecar(GameSession& s) override;
+  void sync_assists(GameSession& s) override;
+  const traffic::Roads* active_roads_for_surface() const override;
+  void get_extra_contact_rival(drive::Vehicle*& out_veh, std::array<float, 3>& out_extents,
+                               void*& out_dmg_mods) override;
+  void on_tod_hour_changed(double hour) override;
+  bool pause_sim_on_map_overlay() const override { return true; }
+
+  bool is_driving_input_blocked(const GameSession& s) const override;
+  void pre_step_field(GameSession& s, float dt_sec) override;
+  void step_extra_vehicles(GameSession& s, float dt_sec) override;
+  void post_step_field(GameSession& s, bool interactive_player, const drive::Input& player_in, float dt_sec,
+                       const std::vector<drive::CarContactEvent>& car_contacts) override;
+  void on_post_race_award(GameSession& s, uint32_t finish_pos, uint32_t total_racers, uint64_t base_cr,
+                          uint64_t total_award_cr, uint32_t xp_earned, bool clean_lap) override;
+  void on_shell_credits_mutated(GameSession& s, const ShellStepResult& sres) override;
+
+  void begin_interactive_frame(GameSession& s) override;
+  void on_sdl_event(GameSession& s, const SDL_Event& ev, bool overlay_open, int px_w, int px_h, bool& running,
+                    bool& out_consumed) override;
+  void on_interactive_actions(GameSession& s, const MultiGameControlActions& actions, bool overlay_open,
+                              float dt_sec) override;
+  bool on_toggle_pause_from_hud(GameSession& s) override;
+  void on_toggle_map_opened(GameSession& s) override;
+  void on_overlay_nav(GameSession& s, int screen_id, int nav_input, bool& out_handled) override;
+  void handle_title_pointer(GameSession& s, float mx_px, float my_px, int px_w, int px_h, bool clicked,
+                            bool overlay_open, const std::vector<ui::HitZone>& hits, bool& out_handled) override;
+  void try_handle_restart_race(GameSession& s, bool& out_handled) override;
+  void on_radio_changed(GameSession& s, std::string_view label) override;
+  bool step_and_render_blocking_flow(GameSession& s, float dt_sec, uint32_t fb_w, uint32_t fb_h,
+                                     ui::List& out_ui) override;
+
+  void handle_shell_result(GameSession& s, const ShellStepResult& sres) override;
+  void augment_audio_telemetry(const GameSession& s, audio::LiveAudioTelemetry& tel) const override;
+  PostCalibrationFn post_calibration_fn(const GameSession& s) const override;
+  std::string build_career_status(const GameSession& s) const override;
+  std::string active_hub_name(const GameSession& s) const override;
+  void get_ui_progression(const GameSession& s, int64_t& credits, int64_t& xp, int& level) const override;
+  void augment_ui_view_model(const GameSession& s, shift::ui::UiViewModel& vm, double sim_time_s) const override;
+  bool render_title_shell_screen(GameSession& s, double anim_time_s, uint32_t fb_w, uint32_t fb_h,
+                                 ui::List& out_ui) override;
+  void append_minimap_markers(const GameSession& s, std::vector<MinimapCarMarker>& out) const override;
+  void append_extra_poses(GameSession& s, bool dusk_or_night, bool night_lights,
+                          std::vector<GpuCarPose>& poses) override;
+  void push_title_vfx(GameSession& s, const std::array<float, 3>& cam_eye, float sim_time_s,
+                      std::vector<world::ParticleSprite>& alpha_sprites,
+                      std::vector<world::ParticleSprite>& add_sprites,
+                      std::vector<CheckpointArchGpuPose>& frame_checkpoints,
+                      std::vector<world::SkidVertex>& gps_ribbon_tris) override;
+  void populate_mode_overlay(const GameSession& s, bool capture_clean_photo, HudModeOverlay& ov) const override;
+  void augment_mode_overlay_hud(const GameSession& s, const float vp[16], const std::array<float, 3>& eye,
+                                bool fullscreen_overlay, HudModeOverlay& ov) const override;
+  TitleHudHooks make_title_hud_hooks(GameSession& s, double anim_time_s) override;
+  void render_post_hud_overlays(GameSession& s, double anim_time_s, uint32_t fb_w, uint32_t fb_h,
+                                ui::List& out_ui) override;
+
+  void save_session(GameSession& s) override;
+  void export_profile(const GameSession& s, const std::filesystem::path& out_dir, double driven_m,
+                      double peak_spd_mps) override;
+  void attach_parity_hooks(GameSession& s, MultiGameHeadlessParityCallbacks& cb) override;
+
+ private:
+  // World helpers (fh2_director_world.cpp)
+  void populate_speed_traps(GameSession& s);
+  void sync_ocean_and_post_zone(GameSession& s, bool log_startup);
+  void sync_showcase_pgeo_model(GameSession& s, std::string_view hint = {});
+  void setup_fnf_finish_waypoint(GameSession& s);
+  bool fast_travel_to_world_pos(GameSession& s, double wx, double wz, std::string_view label, bool is_hub);
+  void try_map_fast_travel(GameSession& s);
+  void sync_map_waypoint_from_selection(GameSession& s);
+  void toggle_map_waypoint_from_selection(GameSession& s);
+  void teleport_to_coastal_spawn(GameSession& s);
+  const shift::games::fh2::Fh2BucketListDef* find_nearby_bucket_list(double px, double pz) const;
+  bool find_nearby_festival_or_hub(const GameSession& s, double px, double pz, std::string& out_label) const;
+  void trigger_radio_toast(std::string_view label);
+
+  // Event & mode launchers (fh2_director_events.cpp)
+  void ensure_race_ai_grid(GameSession& s, size_t desired_total_cars);
+  shift::games::fh2::Fh2CarEligibilityInput build_eligibility_for_car(const shift::catalog::CatalogCar* cc) const;
+  bool setup_championship_route(GameSession& s);
+  bool start_championship_live(GameSession& s, int64_t champ_id);
+  bool launch_next_championship_stage(GameSession& s);
+  bool start_road_trip_live(GameSession& s, int hub_idx);
+  bool start_bucket_list_live_core(GameSession& s, int bl_id);
+  bool start_bucket_list_live(GameSession& s, int bl_id);
+  bool start_h2h_live(GameSession& s, uint8_t h2h_ai_diff = 3u);
+  bool enter_car_meet_live(GameSession& s, std::string_view hub_key);
+  bool start_car_meet_showdown_live(GameSession& s);
+
+  // Shell & retail menu helpers (fh2_director_shell.cpp)
+  void sync_map_selection_to_hub(GameSession& s, std::string_view hub_name);
+  void sync_shell_and_map_state(GameSession& s, std::string_view wheelspin_label_override = {});
+  void populate_shell_career_events(GameSession& s);
+  void populate_shell_starter_options(GameSession& s);
+  void populate_shell_barn_finds(GameSession& s);
+  void populate_shell_perks(GameSession& s);
+  void sync_garage_ownership_to_shell(GameSession& s);
+  void handle_shell_launch_mode(GameSession& s, const ShellStepResult& sres);
+  Fh2RetailMenuContext build_retail_menu_ctx(const GameSession& s, double anim_time_sec) const;
+
+  // Sim helpers (fh2_director_sim.cpp)
+  void step_speed_and_roads(GameSession& s);
+  void step_boards_and_barns(GameSession& s, const drive::Vec3& p_now);
+  void step_championship_stage(GameSession& s, const drive::Vec3& p_now);
+  void step_side_modes(GameSession& s, const drive::Vec3& p_now);
+  void step_skill_bank_and_timers(GameSession& s, const SkillChainBankEvent& pending_skill_bank, float step_dt_f);
+
+  // Render helpers (fh2_director_render.cpp)
+  void populate_mode_toasts(const GameSession& s, HudModeOverlay& ov) const;
+  void populate_mode_event_banner(const GameSession& s, HudModeOverlay& ov) const;
+  void populate_mode_freeroam_banner(const GameSession& s, HudModeOverlay& ov) const;
+
+  // Init helpers (fh2_director_init.cpp)
+  void snap_initial_freeroam_spawn(GameSession& s);
+  void load_traffic_and_drivatar_pools(GameSession& s);
+  void trigger_boot_mode(GameSession& s);
+
+  shift::games::fh2::Fh2GameModule fh2_mod_;
+  ft360::Forza360Layout layout_{};
+  std::unique_ptr<shift::games::fh2::Fh2OpenWorldSession> fh2_session_;
+  shift::games::fh2::Fh2RetailProfileMirror retail_mirror_{};
+  bool have_retail_mirror_ = false;
+  std::shared_ptr<Fh2RetailUiBridge> retail_ui_;
+  Fh2LiveAudioAdapter audio_bridge_;
+  Fh2BootFlowHost boot_flow_;
+  shift::games::fh2::Fh2FlowInput flow_in_{};
+  double flow_stage_driven_m_ = 0.0;
+  drive::Vec3 flow_last_pos_{};
+  bool boot_flow_registered_ = false;
+
+  shift::games::fh2::Fh2ShowcaseDirector showcase_dir_;
+  std::set<int> completed_showcases_;
+  Fh2RoadAiSystem road_ai_;
+  Fh2SkillChainTracker skill_chain_;
+  Fh2HeadToHeadDuel h2h_;
+  WaveDRewindSidecarRing rewind_sidecar_;
+
+  std::vector<size_t> traffic_asset_indices_;
+  std::vector<size_t> drivatar_asset_indices_;
+  std::vector<std::string> traffic_asset_media_;
+  std::vector<std::string> drivatar_asset_media_;
+  std::vector<Fh2SpeedTrapInstance> speed_traps_;
+  std::vector<BoardDebrisParticle> board_debris_;
+  uint64_t debris_rng_state_ = 0x534D415348424F44ULL;
+  std::vector<uint8_t> prev_board_smashed_;
+  std::vector<shift::games::fh2::Fh2BarnState> prev_barn_states_;
+  size_t prev_car_challenges_completed_ = 0u;
+
+  std::array<float, 3> festival_anchor_{0.0f, 0.0f, 0.0f};
+  float festival_anchor_heading_ = 0.0f;
+  bool has_festival_anchor_ = false;
+  bool map_waypoint_active_ = false;
+  std::array<double, 3> map_waypoint_pos_{0.0, 0.0, 0.0};
+  int map_waypoint_hub_idx_ = -1;
+  float map_stick_x_ = 0.0f;
+  float map_stick_y_ = 0.0f;
+
+  bool intro_active_ = false;
+  bool intro_picker_opened_ = false;
+  double intro_driven_m_ = 0.0;
+  drive::Vec3 intro_last_pos_{};
+  bool intro_has_last_pos_ = false;
+  bool champ_stage_awarded_ = false;
+  bool champ_next_stage_ready_ = false;
+  int champ_last_completed_stage_ = 0;
+  bool bl_was_active_ = false;
+  int bl_active_id_ = 0;
+  double bl_peak_kmh_ = 0.0;
+
+  size_t h2h_rival_asset_idx_ = 0;
+  std::array<float, 3> h2h_rival_paint_{0.92f, 0.14f, 0.62f};
+  std::array<float, 3> h2h_rival_extents_{0.95f, 0.68f, 2.25f};
+  drive::Vehicle::DamageMods h2h_rival_sim_damage_{};
+  Fh2LiveShowdownState showdown_{};
+  std::vector<Fh2CarMeetShowcaseCar> car_meet_cars_;
+  bool car_meet_active_ = false;
+  bool fnf_active_ = false;
+  int fnf_event_idx_ = 0;
+  bool fnf_has_finish_ = false;
+  std::array<double, 3> fnf_finish_pos_{};
+
+  float speed_trap_flash_timer_ = 0.0f;
+  float speed_trap_banner_timer_ = 0.0f;
+  double speed_trap_banner_kmh_ = 0.0;
+  bool speed_trap_banner_pb_ = true;
+  bool speed_trap_banner_is_zone_ = false;
+  std::string speed_trap_banner_name_;
+  float board_toast_timer_ = 0.0f;
+  std::string board_toast_title_;
+  std::string board_toast_detail_;
+  float fast_travel_banner_timer_ = 0.0f;
+  std::string fast_travel_banner_title_;
+  std::string fast_travel_banner_detail_;
+  float radio_toast_timer_ = 0.0f;
+  std::string radio_toast_station_;
+  std::string radio_toast_track_;
+  Ui4AtlasSlot logo_slot_{};
+  uint64_t last_shell_credits_ = 0;
+  std::unique_ptr<Fh2RetailMenuContext> cached_hud_menu_ctx_;
+};
+
+}  // namespace carview

@@ -397,7 +397,26 @@ set(carview_sources
   titles/fh2/fh2_hud_overlays.cpp
   runtime/parity_headless.cpp
   titles/fh2/fh2_parity_hooks.cpp
-  multi_game_boot.cpp)
+  runtime/game_session_init.cpp
+  runtime/game_session_world.cpp
+  runtime/game_session_vehicles.cpp
+  runtime/game_session_sim.cpp
+  runtime/game_session_shell.cpp
+  runtime/game_session_render.cpp
+  runtime/game_session_input.cpp
+  runtime/game_session_loop.cpp
+  titles/shared/title_director_registry.cpp
+  titles/fh1/fh1_director.cpp
+  titles/demo_arcade/demo_arcade_director.cpp
+  titles/fm3/fm3_director.cpp
+  titles/fm4/fm4_director.cpp
+  titles/fh2/fh2_director_init.cpp
+  titles/fh2/fh2_director_world.cpp
+  titles/fh2/fh2_director_events.cpp
+  titles/fh2/fh2_director_shell.cpp
+  titles/fh2/fh2_director_sim.cpp
+  titles/fh2/fh2_director_input.cpp
+  titles/fh2/fh2_director_render.cpp)
 # Android (M7): libmain.so for SDL's activity (tools/android-apk.py makes the
 # APK); SHIFT_ANDROID_EXECUTABLE keeps the executable run over adb.
 option(SHIFT_ANDROID_EXECUTABLE "Android: build carview as an executable, not the app's libmain.so" OFF)

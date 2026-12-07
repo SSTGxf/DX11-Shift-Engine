@@ -1,0 +1,362 @@
+#include "runtime/game_session.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+#include "minimap_hud.h"
+#include "ui.h"
+
+namespace carview {
+
+void GameSession::flush_ui_atlas_patches() {
+  for (auto& patch : ui::atlas_take_dirty_patches()) {
+    if (patch.w > 0 && patch.h > 0 && !patch.rgba.empty()) {
+      sys.renderer.ui_atlas_put(patch.x, patch.y, patch.w, patch.h, std::move(patch.rgba));
+    }
+  }
+}
+
+std::vector<GpuCarPose> GameSession::build_poses_with_fx(bool is_cockpit) {
+  if (sys.field_fx.size() < total_cars) sys.field_fx.resize(total_cars);
+  std::vector<GpuCarPose> poses;
+  poses.reserve(total_cars + 24u);
+  const std::vector<ReplayCarPose> replay_cars =
+      sys.replay_dir.is_active() ? sys.replay_dir.evaluate_cars() : std::vector<ReplayCarPose>{};
+  const double cur_hour = has_tod ? tod_clock.hour() : cfg->hour;
+  double wrapped_hour = std::fmod(cur_hour, 24.0);
+  if (wrapped_hour < 0.0) wrapped_hour += 24.0;
+  const bool has_switch_curve = has_tod && (tod_system.active_preset(tod_clock).curves.count("SwitchOnLights") > 0);
+  const bool dusk_or_night =
+      has_switch_curve
+          ? (tod_state.switch_on_lights > 0.15f)
+          : (has_tod ? (tod_state.switch_on_lights > 0.15f || tod_state.is_moon ||
+                        tod_state.night_color_grade > 0.25f || wrapped_hour < 6.5 || wrapped_hour > 18.0)
+                     : (wrapped_hour < 6.5 || wrapped_hour > 18.0 ||
+                        (caps.use_ibl_preset_for_dusk_lights &&
+                         (tod_preset == world::IblTodPreset::kDusk || tod_preset == world::IblTodPreset::kNight))));
+  const bool night_lights =
+      dusk_or_night || (has_tod && tod_state.night_color_grade > 0.25f) || (sky_sample.sun_direction[1] < 0.08f);
+
+  for (size_t i = 0; i < total_cars && i < sys.vehicles.size(); ++i) {
+    auto p = make_gpu_car_pose(*sys.vehicles[i], sys.car_paints[i], car_asset_indices[i]);
+    if (i < replay_cars.size()) {
+      const auto& rc = replay_cars[i];
+      p.position = {rc.pos[0], rc.pos[1], rc.pos[2]};
+      p.orientation = drive::Quat{rc.ori_wxyz[1], rc.ori_wxyz[2], rc.ori_wxyz[3], rc.ori_wxyz[0]};
+      for (size_t wi = 0; wi < 4; ++wi) {
+        p.wheels[wi].steer_rad = (wi < 2) ? rc.steer_rad : 0.0f;
+        p.wheels[wi].spin_rad = rc.wheel_spin_rad;
+      }
+      p.brake_lights_on = (rc.brake > 0.1f);
+    } else {
+      p.brake_lights_on = sys.field_fx[i].brake_lights_on;
+    }
+    p.brake_glow_front = sys.field_fx[i].brake_glow_front;
+    p.brake_glow_rear = sys.field_fx[i].brake_glow_rear;
+    p.active_aero_deploy = sys.field_fx[i].active_aero_deploy;
+    p.headlights_on = dusk_or_night;
+    p.reverse_lights_on = sys.field_fx[i].reverse_lights_on;
+    p.steer_wheel_rad = float(sys.vehicles[i]->shaped_input().steer) * 2.2f;
+    p.is_cockpit_view = (i == 0 && is_cockpit);
+    poses.push_back(p);
+  }
+  title->append_extra_poses(*this, dusk_or_night, night_lights, poses);
+  return poses;
+}
+
+void GameSession::sync_post_and_lut(const float vp[16], const CameraProjParams& cam_proj, bool is_cockpit, float dt_sec,
+                                    float sim_time_s) {
+  if (!sys.renderer.post()) return;
+  int zone_idx = -1;
+  if (has_tod && !sys.vehicles.empty()) {
+    const drive::Vec3 vpos = sys.vehicles[0]->position();
+    zone_idx = tod_system.zones.find_zone(float(vpos.x), float(vpos.z));
+    const bool reset_zones = !zone_blender.initialized || cfg->headless;
+    if (reset_zones) {
+      zone_blender.update(tod_system.zones, tod_system.post_config, float(vpos.x), float(vpos.z), 0.0f, true);
+    } else if (dt_sec > 0.0f) {
+      zone_blender.update(tod_system.zones, tod_system.post_config, float(vpos.x), float(vpos.z), dt_sec, false);
+    }
+  }
+
+  const bool active_lut = has_tod ? has_tod_lut : has_track_lut;
+  const bool is_night_preset = caps.use_ibl_preset_for_dusk_lights && (tod_preset == world::IblTodPreset::kNight);
+  const PostSettings ps = build_session_post_settings(
+      *cfg, has_tod, tod_system, tod_state, zone_blender, backend->lighting(), sky_sample, is_night_preset,
+      showroom_mode, active_lut, is_cockpit, vp, cam_proj, dt_sec, sim_time_s, title->post_calibration_fn(*this));
+  sys.renderer.set_post_settings(ps);
+
+  if (has_tod) sys.gpu_host.set_moon_phase(tod_clock.moon_phase());
+  if (has_tod && has_tod_lut) {
+    sys.gpu_host.set_external_post_lut_active(true);
+    const bool reset_lut = !have_uploaded_tod_lut || cfg->headless;
+    if (!have_uploaded_tod_lut || zone_idx != last_lut_zone ||
+        std::fabs(tod_state.day_color_grade - last_lut_day) > 0.005f ||
+        std::fabs(tod_state.night_color_grade - last_lut_night) > 0.005f) {
+      last_lut_zone = zone_idx;
+      last_lut_day = tod_state.day_color_grade;
+      last_lut_night = tod_state.night_color_grade;
+      target_post_lut =
+          world::ColorLut16::blend(tod_system.zones.day_lut_for(zone_idx), tod_system.zones.night_lut_for(zone_idx),
+                                   tod_state.day_color_grade, tod_state.night_color_grade);
+      if (reset_lut) {
+        lut_blender.snap(target_post_lut);
+        have_uploaded_tod_lut = true;
+        post_lut_blending = false;
+        sys.renderer.set_post_lut(lut_blender.current.rgba);
+      } else {
+        post_lut_blending = true;
+      }
+    }
+    if (post_lut_blending && have_uploaded_tod_lut && dt_sec > 0.0f) {
+      const float zone_lerp_s = (zone_idx >= 0 && size_t(zone_idx) < tod_system.zones.zones.size())
+                                    ? std::max(tod_system.zones.zones[size_t(zone_idx)].lerp_time, 1.0f)
+                                    : 15.0f;
+      const float lut_tau = std::clamp(zone_lerp_s * 0.20f, 2.0f, 4.0f);
+      if (lut_blender.update(target_post_lut, std::clamp(dt_sec, 0.0f, 0.25f), lut_tau, false)) {
+        sys.renderer.set_post_lut(lut_blender.current.rgba);
+      }
+      if (lut_blender.settled(target_post_lut, 0.25f)) {
+        lut_blender.snap(target_post_lut);
+        sys.renderer.set_post_lut(target_post_lut.rgba);
+        post_lut_blending = false;
+      }
+    }
+  }
+}
+
+void GameSession::push_frame_vfx(const std::array<float, 3>& cam_eye, float sim_time_s) {
+  skid_sys.build_geometry(asphalt_skids, rut_skids);
+  particle_sys.build_sprites(cam_eye, alpha_sprites, add_sprites);
+  frame_checkpoints.clear();
+  gps_ribbon_tris.clear();
+  title->push_title_vfx(*this, cam_eye, sim_time_s, alpha_sprites, add_sprites, frame_checkpoints, gps_ribbon_tris);
+
+  sys.gpu_host.set_vfx(asphalt_skids, rut_skids, alpha_sprites, add_sprites, particle_sys.used_textures());
+  sys.gpu_host.set_checkpoints(frame_checkpoints);
+  sys.gpu_host.set_gps_ribbon(gps_ribbon_tris);
+
+  debris_tris.clear();
+  if (smash_world_loaded && !showroom_mode) smash_world.build_debris_mesh(debris_tris);
+  if (anim_world_loaded && !showroom_mode) {
+    spec_verts.clear();
+    spec_shadows.clear();
+    anim_world.build_spectator_mesh(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, sys.ground, spec_verts,
+                                    &spec_shadows);
+    sys.gpu_host.set_spectator_mesh(spec_verts, spec_shadows);
+    anim_debris.clear();
+    anim_world.build_mesh(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, sys.ground, anim_debris, true, false);
+    if (!anim_debris.empty()) debris_tris.insert(debris_tris.end(), anim_debris.begin(), anim_debris.end());
+  }
+  sys.gpu_host.set_debris_mesh(debris_tris);
+
+  racing_line_verts.clear();
+  if (!showroom_mode && !sys.photo_mode.active() && sys.racing_line &&
+      sys.assists_cfg.suggested_line != SuggestedLineMode::kOff && !sys.vehicles.empty()) {
+    const drive::Vec3 p = sys.vehicles[0]->position();
+    const auto sampler = [&](double x, double z, double& out_y) -> bool {
+      return backend->collision().sample_height(x, z, out_y);
+    };
+    const RacingLineMesh rl = build_3d_racing_line_ribbon(*sys.racing_line, {float(p.x), float(p.y), float(p.z)},
+                                                          std::max(std::fabs(sys.vehicles[0]->speed()), 34.0),
+                                                          sys.assists_cfg.suggested_line, sampler, 260.0, 3.0);
+    const size_t node_count = rl.vertices.size() / 2u;
+    std::vector<float> node_arc_s(node_count, 0.0f);
+    for (size_t k = 1; k < node_count; ++k) {
+      const auto& l0 = rl.vertices[(k - 1u) * 2u].pos;
+      const auto& r0 = rl.vertices[(k - 1u) * 2u + 1u].pos;
+      const auto& l1 = rl.vertices[k * 2u].pos;
+      const auto& r1 = rl.vertices[k * 2u + 1u].pos;
+      node_arc_s[k] = node_arc_s[k - 1u] + std::hypot(0.5f * (l1[0] + r1[0]) - 0.5f * (l0[0] + r0[0]),
+                                                      std::hypot(0.5f * (l1[1] + r1[1]) - 0.5f * (l0[1] + r0[1]),
+                                                                 0.5f * (l1[2] + r1[2]) - 0.5f * (l0[2] + r0[2])));
+    }
+    racing_line_verts.reserve(rl.indices.size());
+    for (uint32_t idx : rl.indices) {
+      if (idx >= rl.vertices.size()) continue;
+      const auto& rv = rl.vertices[idx];
+      const size_t node_i = size_t(idx / 2u);
+      world::SkidVertex sv{};
+      sv.pos = rv.pos;
+      sv.normal = {0.0f, 1.0f, 0.0f};
+      sv.uv = {(idx & 1u) ? 1.0f : -1.0f, (node_i < node_arc_s.size()) ? node_arc_s[node_i] : 0.0f};
+      for (int c = 0; c < 4; ++c) sv.rgba[c] = uint8_t(std::clamp(rv.rgba[c] * 255.0f, 0.0f, 255.0f));
+      racing_line_verts.push_back(sv);
+    }
+  }
+  sys.gpu_host.set_racing_line(racing_line_verts);
+}
+
+HudModeOverlay GameSession::build_mode_overlay(bool capture_clean_photo) const {
+  HudModeOverlay ov{};
+  ov.is_showroom = showroom_mode;
+  if (capture_clean_photo) {
+    ov.hide_all_hud = true;
+    return ov;
+  }
+  if (!showroom_mode) {
+    ov.abs_enabled = sys.assists_cfg.abs;
+    ov.tcs_enabled = sys.assists_cfg.tcs;
+    ov.stm_enabled = sys.assists_cfg.stm;
+    ov.abs_active = sys.assists_cfg.abs && sys.last_assist_tel.abs_active;
+    ov.tcs_active = sys.assists_cfg.tcs && sys.last_assist_tel.tcs_active;
+    ov.stm_active = sys.assists_cfg.stm && sys.last_assist_tel.stm_active;
+    ov.rpm_rate = player_rpm_rate;
+    ov.last_lap_s = player_last_lap_s;
+    const std::string cd_lbl = sys.race_flow.countdown_label();
+    if (!cd_lbl.empty()) {
+      ov.in_countdown = true;
+      ov.countdown_digit = (cd_lbl == "3") ? 3 : ((cd_lbl == "2") ? 2 : ((cd_lbl == "1") ? 1 : 0));
+      ov.countdown_remaining_s = std::max(
+          0.0, (1.0 - double(sys.race_flow.countdown_progress_01())) * RaceFlowController::kCountdownDurationSec);
+    }
+    char abuf[96];
+    const char* lstr = (sys.assists_cfg.suggested_line == SuggestedLineMode::kFull)          ? "FULL"
+                       : (sys.assists_cfg.suggested_line == SuggestedLineMode::kBrakingOnly) ? "BRAKE"
+                                                                                             : "OFF";
+    std::snprintf(abuf, sizeof(abuf), "ABS:%s TCS:%s STM:%s LINE:%s +%d%%CR",
+                  sys.assists_cfg.abs ? (sys.last_assist_tel.abs_active ? "ACT" : "ON") : "OFF",
+                  sys.assists_cfg.tcs ? (sys.last_assist_tel.tcs_active ? "ACT" : "ON") : "OFF",
+                  sys.assists_cfg.stm ? (sys.last_assist_tel.stm_active ? "ACT" : "ON") : "OFF", lstr,
+                  difficulty_cr_bonus_pct(sys.assists_cfg));
+    ov.assist_badge = abuf;
+  }
+
+  if (sys.photo_mode.active()) {
+    ov.show_banner = true;
+    ov.banner_title = sys.photo_mode.status_summary();
+    ov.banner_detail = "MOUSE/WASD: ORBIT/DOLLY  -  F: PRESET  -  ENTER: SAVE PNG  -  F6: EXIT";
+    ov.banner_accent = ui::rgba(72, 188, 252, 255);
+  } else if (sys.rewind_buf.is_rewinding_or_preview()) {
+    ov.show_banner = true;
+    const bool paused_preview = (sys.rewind_buf.rewind_flow_state() == RewindFlowState::kPausedPreview);
+    ov.banner_title = paused_preview ? "REWIND PAUSED  //  [A] RESUME   [Y] REWIND MORE   [B] CANCEL" : "REWINDING...";
+    char rbuf[128];
+    std::snprintf(rbuf, sizeof(rbuf), "T=%.2FS  (WINDOW %.2FS..%.2FS - %zu FRAMES)",
+                  sys.rewind_buf.current_scrub_time_s(), sys.rewind_buf.oldest_time_s(), sys.rewind_buf.newest_time_s(),
+                  sys.rewind_buf.frame_count());
+    ov.banner_detail = rbuf;
+    ov.banner_progress = sys.rewind_buf.scrub_progress_01();
+    ov.banner_accent = ui::rgba(246, 178, 36, 255);
+  } else if (sys.racing_line && sys.director.racer(0) && sys.director.racer(0)->missed_checkpoint) {
+    const double rem_s = std::max(
+        0.0, race::RaceDirector::kMissedCheckpointResetDelayS - sys.director.racer(0)->missed_checkpoint_timer_s);
+    char mcbuf[128];
+    std::snprintf(mcbuf, sizeof(mcbuf), "AUTO-RESET TO LAST CHECKPOINT IN %.1FS", rem_s);
+    ov.show_banner = true;
+    ov.banner_title = "MISSED CHECKPOINT - PRESS Y TO REWIND";
+    ov.banner_detail = mcbuf;
+    ov.banner_progress = std::clamp(float(rem_s / race::RaceDirector::kMissedCheckpointResetDelayS), 0.0f, 1.0f);
+    ov.banner_accent = ui::rgba(236, 56, 48, 255);
+  } else if (sys.replay_dir.is_active()) {
+    ov.show_banner = true;
+    char rtitle[96], rdet[128];
+    std::snprintf(rtitle, sizeof(rtitle), "REPLAY DIRECTOR - %s (%.2fX)",
+                  replay_camera_mode_name(sys.replay_dir.camera_mode()), sys.replay_dir.speed());
+    std::snprintf(rdet, sizeof(rdet), "T=%.2FS / %.2FS  -  TV PODS: %zu  -  C: CAMERA  -  F7: EXIT",
+                  sys.replay_dir.playback_time_s(), sys.replay_dir.end_time_s(), sys.replay_dir.track_cameras().size());
+    ov.banner_title = rtitle;
+    ov.banner_detail = rdet;
+    ov.banner_progress = sys.replay_dir.normalized_time_01();
+    ov.banner_accent = ui::rgba(56, 206, 134, 255);
+  }
+  title->populate_mode_overlay(*this, capture_clean_photo, ov);
+  if (!ov.show_banner && !sys.pit_ctrls.empty()) {
+    const PitBannerInfo pb = format_pit_banner(sys.pit_ctrls[0], sys.consumables[0]);
+    if (pb.visible) {
+      ov.show_banner = true;
+      ov.banner_title = pb.title;
+      ov.banner_detail = pb.detail;
+      ov.banner_progress = pb.progress_01;
+      ov.banner_accent = ui::rgba(232, 64, 48, 255);
+    }
+  }
+  return ov;
+}
+
+void GameSession::update_cockpit_gauge_overlay(bool is_cockpit) {
+  if (is_cockpit && sys.gauge_host.loaded() && !sys.gauge_host.rtt_rgba().empty() && !sys.vehicles.empty()) {
+    const auto q =
+        MultiGameCameraRig::compute_cockpit_gauge_quad(*sys.vehicles[0], sys.gpu_host.body_lift_y(player_asset_idx));
+    (void)sys.gpu_host.update_cockpit_gauge_3d(q, sys.gauge_host.rtt_rgba(), DigitalGaugeRttHost::kRttWidth,
+                                               DigitalGaugeRttHost::kRttHeight);
+  } else {
+    sys.gpu_host.clear_cockpit_gauge_3d();
+  }
+}
+
+bool GameSession::should_show_rearview_mirror(bool is_cockpit_cam) const {
+  if (showroom_mode || sys.photo_mode.active() || sys.replay_dir.is_active() || sys.game_shell.is_open()) return false;
+  if (sys.ui4_host.active_screen() != MultiGameUiScreen::kHud) return false;
+  if (is_cockpit_cam) return true;
+  const DriveCameraMode m = sys.cam_rig.mode();
+  return (m == DriveCameraMode::kCockpit || m == DriveCameraMode::kHood || m == DriveCameraMode::kBumper);
+}
+
+void GameSession::update_rearview_mirror(uint32_t w, uint32_t h, bool want_mirror) {
+  if (!want_mirror || !sys.gpu_host.has_rearview_mirror() || sys.vehicles.empty()) {
+    sys.gpu_host.set_rearview_mirror(false, nullptr, {0.0f, 0.0f, 0.0f});
+    return;
+  }
+  float mx0 = 0.0f;
+  float my0 = 0.0f;
+  float mx1 = 0.0f;
+  float my1 = 0.0f;
+  std::array<float, 4> ndc{};
+  compute_mirror_layout(w, h, mx0, my0, mx1, my1, ndc);
+  float mirror_vp[16];
+  std::array<float, 3> mirror_eye{};
+  build_rearview_mirror_camera(*sys.vehicles[0], 4.0f, mirror_vp, mirror_eye);
+  sys.gpu_host.set_rearview_mirror(true, mirror_vp, mirror_eye, ndc);
+}
+
+void GameSession::build_session_frame_hud(double anim_time_s, float dt_sec, const std::string& display_track_label,
+                                          const std::string& cam_name, bool hide_hud, bool is_cockpit, bool want_mirror,
+                                          const float* vp_opt, const std::array<float, 3>* eye_opt, ui::List& out_ui,
+                                          bool* out_title_hud_drawn) {
+  const auto mm_cars = build_minimap_markers();
+  const std::string career_line = title->build_career_status(*this);
+  const std::string radio_line = sys.audio_host.now_playing_label();
+  const auto ui_vm = build_ui_view_model(career_line, radio_line, anim_time_s);
+  HudModeOverlay mode_ov = build_mode_overlay(hide_hud);
+  mode_ov.show_mirror = want_mirror;
+  if (vp_opt && eye_opt) {
+    const bool fullscreen_ov = !sys.game_shell.is_open() && is_fullscreen_overlay_screen(sys.ui4_host.active_screen());
+    title->augment_mode_overlay_hud(*this, vp_opt, *eye_opt, fullscreen_ov, mode_ov);
+  }
+  SessionHudParams sp{};
+  sp.renderer = &sys.renderer;
+  sp.ui_bridge = &sys.ui_bridge;
+  sp.gauge_host = &sys.gauge_host;
+  sp.ui4_host = hide_hud ? nullptr : &sys.ui4_host;
+  sp.ui_vm = &ui_vm;
+  sp.dt_seconds = dt_sec;
+  sp.vehicle = sys.vehicles[0].get();
+  sp.consumables = &sys.consumables[0];
+  sp.player_prog = sys.racing_line ? sys.director.racer(0) : nullptr;
+  sp.minimap_line = sys.racing_line;
+  sp.minimap_cars = mm_cars;
+  sp.total_cars = total_cars;
+  sp.tel_page = tel_page;
+  sp.accent_rgba = caps.hud_accent_rgba;
+  sp.suppress_showroom_dev_hud = caps.suppress_showroom_dev_hud;
+  sp.active_hub = title->active_hub_name(*this);
+  sp.badge = badge;
+  sp.car_media = active_car_label;
+  sp.track_label = display_track_label;
+  sp.gpu_label = gpu_label;
+  sp.cam_label = cam_name;
+  sp.radio_label = radio_line;
+  sp.vo_subtitle = sys.audio_host.active_vo_subtitle();
+  sp.career_status = career_line;
+  sp.mode_overlay = &mode_ov;
+  sp.fb_w = fb_w;
+  sp.fb_h = fb_h;
+  sp.metric_units = cfg->metric_units;
+  (void)is_cockpit;
+  const TitleHudHooks hooks = title->make_title_hud_hooks(*this, anim_time_s);
+  build_session_hud(sp, hooks, out_ui, out_title_hud_drawn);
+}
+
+}  // namespace carview

@@ -1,0 +1,532 @@
+#include "titles/fh2/fh2_director.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+#include "runtime/game_session.h"
+#include "shift/core/string_utils.h"
+
+namespace carview {
+
+using shift::core::upper_ascii;
+
+RewindAuxSnapshot Fh2SessionDirector::build_rewind_aux(const GameSession& s) const {
+  return build_fh2_rewind_aux(s.sys.racing_line, s.sys.director, skill_chain_, h2h_, showcase_dir_);
+}
+
+void Fh2SessionDirector::record_rewind_sidecar(GameSession& s, double vfx_time) {
+  rewind_sidecar_.record(
+      vfx_time, capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director, s.sys.brains, road_ai_, h2h_,
+                                           skill_chain_, showcase_dir_.elapsed_sec()));
+}
+
+void Fh2SessionDirector::capture_pre_rewind_sidecar(GameSession& s, double vfx_time) {
+  rewind_sidecar_.capture_pre_rewind(capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director,
+                                                                s.sys.brains, road_ai_, h2h_, skill_chain_,
+                                                                showcase_dir_.elapsed_sec()));
+}
+
+void Fh2SessionDirector::restore_rewind_sidecar_at(GameSession& s, double time_s, bool truncate_after) {
+  restore_fh2_rewind_sidecar(rewind_sidecar_.find_nearest(time_s), s.sys.racing_line, s.sys.director, s.sys.brains,
+                             road_ai_, h2h_, skill_chain_);
+  if (truncate_after) rewind_sidecar_.truncate_after(time_s);
+}
+
+void Fh2SessionDirector::restore_pre_rewind_sidecar(GameSession& s) {
+  restore_fh2_rewind_sidecar(rewind_sidecar_.pre_rewind(), s.sys.racing_line, s.sys.director, s.sys.brains, road_ai_,
+                             h2h_, skill_chain_);
+}
+
+void Fh2SessionDirector::reset_rewind_sidecar(GameSession& /*s*/) {
+  rewind_sidecar_.clear();
+}
+
+void Fh2SessionDirector::sync_assists(GameSession& s) {
+  if (s.sys.assists_cfg.damage_mode != DamageMode::kSimulation) {
+    h2h_rival_sim_damage_ = s.sys.assists_cfg.to_damage_mods_baseline();
+  }
+}
+
+const traffic::Roads* Fh2SessionDirector::active_roads_for_surface() const {
+  return (fh2_session_ && fh2_session_->navigation().ready()) ? &fh2_session_->navigation().roads() : nullptr;
+}
+
+void Fh2SessionDirector::get_extra_contact_rival(drive::Vehicle*& out_veh, std::array<float, 3>& out_extents,
+                                                 void*& out_dmg_mods) {
+  out_veh = h2h_.active() ? h2h_.rival_vehicle() : nullptr;
+  out_extents = h2h_rival_extents_;
+  out_dmg_mods = &h2h_rival_sim_damage_;
+}
+
+void Fh2SessionDirector::on_tod_hour_changed(double hour) {
+  if (fh2_session_) fh2_session_->navigation().set_hour(hour);
+}
+
+bool Fh2SessionDirector::is_driving_input_blocked(const GameSession& /*s*/) const {
+  return boot_flow_.enabled() && boot_flow_.is_blocking_driving();
+}
+
+void Fh2SessionDirector::pre_step_field(GameSession& s, float /*dt_sec*/) {
+  if (s.sys.assists_cfg.damage_mode != DamageMode::kSimulation) {
+    h2h_rival_sim_damage_ = s.sys.assists_cfg.to_damage_mods_baseline();
+  }
+}
+
+void Fh2SessionDirector::step_extra_vehicles(GameSession& s, float dt_sec) {
+  if (!s.showroom_mode && h2h_.active() && !s.sys.vehicles.empty()) {
+    h2h_.step(double(dt_sec), *s.sys.ground, *s.sys.vehicles[0]);
+  }
+}
+
+void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
+  if (!fh2_session_->last_speed_events().empty()) {
+    skill_chain_.set_perk_max_mult_bonus(fh2_session_->progression().perks().skill_chain_multiplier_bonus());
+    bool speed_changed = false;
+    for (const auto& sev : fh2_session_->last_speed_events()) {
+      if (sev.kind == freeroam::SpeedActivityEvent::kTrapTriggered) {
+        const double kmh = sev.speed_mph * 1.609344;
+        speed_trap_flash_timer_ = 0.45f;
+        speed_trap_banner_timer_ = 4.0f;
+        speed_trap_banner_kmh_ = kmh;
+        speed_trap_banner_pb_ = sev.is_new_pb;
+        speed_trap_banner_is_zone_ = false;
+        speed_trap_banner_name_ = sev.label.empty() ? "SPEED TRAP" : sev.label;
+        for (auto& trap : speed_traps_) {
+          if (trap.id == sev.id) {
+            trap.triggered = true;
+            trap.best_kmh = std::max(trap.best_kmh, kmh);
+            s.particle_sys.trigger_speed_camera_flash(trap.gantry_pos);
+            break;
+          }
+        }
+        skill_chain_.award_skill("SPEED TRAP", 1500, 0.50);
+        speed_changed = true;
+      } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCompleted) {
+        const double kmh = sev.speed_mph * 1.609344;
+        speed_trap_flash_timer_ = 0.45f;
+        speed_trap_banner_timer_ = 4.5f;
+        speed_trap_banner_kmh_ = kmh;
+        speed_trap_banner_pb_ = sev.is_new_pb;
+        speed_trap_banner_is_zone_ = true;
+        speed_trap_banner_name_ = sev.label.empty() ? "SPEED ZONE" : sev.label;
+        skill_chain_.award_skill("SPEED ZONE", 2000, 0.60);
+        speed_changed = true;
+      } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCancelled) {
+        board_toast_timer_ = 3.0f;
+        board_toast_title_ = "SPEED ZONE FAILED";
+        board_toast_detail_ = sev.failed_off_road ? "OFF-ROAD FOR TOO LONG" : "LEFT SPEED ZONE CORRIDOR";
+      }
+    }
+    if (speed_changed) {
+      sync_shell_and_map_state(s);
+      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+    }
+  }
+  if (!fh2_session_->last_road_events().empty()) {
+    const auto hs = fh2_session_->hud_summary();
+    const auto& last_rev = fh2_session_->last_road_events().back();
+    board_toast_timer_ = 3.6f;
+    board_toast_title_ =
+        "ROAD DISCOVERED  (" + std::to_string(hs.roads_discovered) + " / " + std::to_string(hs.roads_total) + ")";
+    board_toast_detail_ =
+        last_rev.road_name.empty() ? std::string("SOUTHERN EUROPE ROAD NETWORK") : upper_ascii(last_rev.road_name);
+  }
+  const size_t now_cc_done = fh2_session_->car_challenges().total_completed();
+  if (now_cc_done > prev_car_challenges_completed_) {
+    const size_t gained = now_cc_done - prev_car_challenges_completed_;
+    prev_car_challenges_completed_ = now_cc_done;
+    board_toast_timer_ = 4.2f;
+    board_toast_title_ = "CAR CHALLENGE COMPLETE!  +" + format_comma_int(int(gained * 1500u)) + " XP";
+    board_toast_detail_ = upper_ascii(s.active_car_label) + "  //  " + std::to_string(now_cc_done) + " COMPLETED";
+    sync_shell_and_map_state(s);
+    if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+  }
+}
+
+void Fh2SessionDirector::step_boards_and_barns(GameSession& s, const drive::Vec3& p_now) {
+  const auto& now_smashed = fh2_session_->collectibles().board_smashed_flags();
+  const auto& boards = fh2_session_->collectibles().boards();
+  if (prev_board_smashed_.size() != now_smashed.size()) {
+    prev_board_smashed_ = now_smashed;
+  } else {
+    const drive::Vec3 pvel = s.sys.vehicles[0]->velocity();
+    const std::array<float, 3> pvel_f{float(pvel.x), float(pvel.y), float(pvel.z)};
+    for (size_t bi = 0; bi < now_smashed.size() && bi < boards.size(); ++bi) {
+      if (now_smashed[bi] == 0 || prev_board_smashed_[bi] != 0) continue;
+      double gy = boards[bi].position[1], hit_y = 0.0;
+      if (s.backend->collision().sample_height(boards[bi].position[0], boards[bi].position[2], hit_y)) gy = hit_y;
+      const std::array<float, 3> bpos{float(boards[bi].position[0]), float(gy + 0.9), float(boards[bi].position[2])};
+      carview::spawn_board_splinter_burst(board_debris_, debris_rng_state_, bpos, pvel_f, float(gy));
+      s.particle_sys.spawn_burst("sparkscollision", bpos, {0.0f, 1.0f, 0.0f}, pvel_f, 18, 1.25f, float(gy));
+      s.particle_sys.spawn_burst("dust1", bpos, {0.0f, 1.0f, 0.0f}, pvel_f, 14, 1.10f, float(gy));
+      prev_board_smashed_[bi] = now_smashed[bi];
+      board_toast_timer_ = 4.0f;
+      if (boards[bi].kind == shift::games::fh2::Fh2BonusBoardKind::kFastTravel) {
+        board_toast_title_ = "FAST TRAVEL DISCOUNT  -  BONUS BOARD SMASHED";
+      } else {
+        const int xp_val = (boards[bi].xp_value > 0) ? boards[bi].xp_value : 1000;
+        board_toast_title_ = "+" + format_comma_int(xp_val) + " XP  -  BONUS BOARD SMASHED";
+      }
+      char bdet[96];
+      std::snprintf(bdet, sizeof(bdet), "BOARDS SMASHED: %d / %d", fh2_session_->collectibles().boards_smashed(),
+                    fh2_session_->collectibles().total_boards());
+      board_toast_detail_ = bdet;
+      skill_chain_.set_perk_max_mult_bonus(fh2_session_->progression().perks().skill_chain_multiplier_bonus());
+      skill_chain_.award_skill("BONUS BOARD", 1000, 0.50);
+      sync_shell_and_map_state(s);
+    }
+  }
+
+  const auto& bdefs = fh2_session_->collectibles().barn_defs();
+  const auto& bstates = fh2_session_->collectibles().barn_states();
+  if (prev_barn_states_.size() != bstates.size()) {
+    prev_barn_states_.clear();
+    for (const auto& bs : bstates) prev_barn_states_.push_back(bs.state);
+  }
+  bool barns_changed = false;
+  for (size_t bi = 0; bi < bdefs.size() && bi < bstates.size(); ++bi) {
+    const auto& bdef = bdefs[bi];
+    auto cur_st = bstates[bi].state;
+    const double bdist = std::hypot(p_now.x - bdef.position[0], p_now.z - bdef.position[2]);
+    const double rdist = std::hypot(p_now.x - bdef.rumour_center[0], p_now.z - bdef.rumour_center[2]);
+    if (cur_st == shift::games::fh2::Fh2BarnState::kNotSpawned || cur_st == shift::games::fh2::Fh2BarnState::kPending) {
+      if (std::min(bdist, rdist) < 180.0) {
+        (void)fh2_session_->collectibles().trigger_barn_rumour(bdef.id);
+        cur_st = fh2_session_->collectibles().barn_state(bdef.id);
+      }
+    } else if (cur_st == shift::games::fh2::Fh2BarnState::kRumour && bdist < 30.0) {
+      if (fh2_session_->collectibles().discover_barn(bdef.id)) {
+        (void)fh2_session_->collectibles().begin_barn_restoration(bdef.id);
+      }
+      cur_st = fh2_session_->collectibles().barn_state(bdef.id);
+    }
+    if (bi < prev_barn_states_.size() && cur_st != prev_barn_states_[bi]) {
+      const auto old_st = prev_barn_states_[bi];
+      prev_barn_states_[bi] = cur_st;
+      std::string car_lbl = s.resolve_car_label(bdef.car_media);
+      if (car_lbl.empty()) car_lbl = bdef.car_name;
+      if (static_cast<int>(old_st) < static_cast<int>(shift::games::fh2::Fh2BarnState::kRumour) &&
+          cur_st == shift::games::fh2::Fh2BarnState::kRumour) {
+        board_toast_timer_ = 4.5f;
+        board_toast_title_ = "BARN FIND RUMOUR IN AREA";
+        board_toast_detail_ = "SEARCH NEARBY BARNS TO DISCOVER A HIDDEN CLASSIC";
+        barns_changed = true;
+      } else if (static_cast<int>(old_st) < static_cast<int>(shift::games::fh2::Fh2BarnState::kFound) &&
+                 static_cast<int>(cur_st) >= static_cast<int>(shift::games::fh2::Fh2BarnState::kFound)) {
+        board_toast_timer_ = 4.5f;
+        board_toast_title_ = "BARN FIND DISCOVERED!";
+        board_toast_detail_ = car_lbl + "  -  SENT TO HORIZON GARAGE FOR RESTORATION";
+        barns_changed = true;
+      } else if (old_st != shift::games::fh2::Fh2BarnState::kReady &&
+                 cur_st == shift::games::fh2::Fh2BarnState::kReady) {
+        board_toast_timer_ = 4.5f;
+        board_toast_title_ = "BARN FIND RESTORED!";
+        board_toast_detail_ = car_lbl + "  -  READY TO CLAIM IN GARAGE";
+        barns_changed = true;
+      }
+    }
+  }
+  if (barns_changed) {
+    populate_shell_barn_finds(s);
+    sync_shell_and_map_state(s);
+    if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+  }
+}
+
+void Fh2SessionDirector::step_championship_stage(GameSession& s, const drive::Vec3& p_now) {
+  if (intro_active_ && !fh2_session_->opening().is_completed()) {
+    if (intro_has_last_pos_) intro_driven_m_ += std::hypot(p_now.x - intro_last_pos_.x, p_now.z - intro_last_pos_.z);
+    intro_last_pos_ = p_now;
+    intro_has_last_pos_ = true;
+    bool arrived = (intro_driven_m_ >= 280.0);
+    if (!fh2_session_->catalog().hubs.empty()) {
+      const auto& nh = fh2_session_->catalog().hubs.front();
+      if (std::hypot(p_now.x - nh.position[0], p_now.z - nh.position[2]) <= 65.0) arrived = true;
+    }
+    if (arrived && !intro_picker_opened_ && !s.cfg->headless && !s.sys.game_shell.is_open()) {
+      intro_picker_opened_ = true;
+      populate_shell_starter_options(s);
+      s.sys.game_shell.open_starter_car_picker();
+    }
+  }
+
+  if (!fh2_session_->championship().is_active() || champ_stage_awarded_ || champ_next_stage_ready_ ||
+      !s.sys.racing_line) {
+    return;
+  }
+  const auto* rp0 = s.sys.director.racer(0);
+  bool stage_fin = (rp0 != nullptr && rp0->finished);
+  if (!stage_fin && !s.sys.racing_line->is_closed_circuit() && !s.sys.racing_line->ai_line().points.empty()) {
+    const auto& fin_pt = s.sys.racing_line->ai_line().points.back();
+    if (std::hypot(p_now.x - double(fin_pt.x), p_now.z - double(fin_pt.z)) <= 35.0) stage_fin = true;
+  }
+  if (!stage_fin) return;
+
+  const int place = std::clamp(int(rp0 ? rp0->position : 1u), 1, 8);
+  std::vector<int> ai_places;
+  for (size_t ri = 1; ri < s.total_cars; ++ri) {
+    if (const auto* rpi = s.sys.director.racer(ri)) ai_places.push_back(std::clamp(int(rpi->position), 1, 8));
+  }
+  const int total_stages = std::max(1, int(fh2_session_->championship().total_stages()));
+  const auto payout = fh2_session_->complete_championship_stage(place, ai_places);
+  const bool has_next = fh2_session_->advance_championship_stage();
+  char ctitle[160], cdet[160];
+  if (has_next && !fh2_session_->championship().is_championship_complete()) {
+    champ_stage_awarded_ = false;
+    champ_next_stage_ready_ = true;
+    champ_last_completed_stage_ = payout.stage_index + 1;
+    std::snprintf(ctitle, sizeof(ctitle), "STAGE %d/%d COMPLETE  //  NEXT STAGE READY", champ_last_completed_stage_,
+                  total_stages);
+    std::snprintf(cdet, sizeof(cdet), "P%d (+%d PTS, +%s CR, +%s XP) - PRESS [X] OR [ENTER] FOR NEXT STAGE",
+                  payout.place, payout.points_awarded, format_comma_int(int(payout.credits)).c_str(),
+                  format_comma_int(payout.xp).c_str());
+    board_toast_timer_ = 5.5f;
+    board_toast_title_ = ctitle;
+    board_toast_detail_ = cdet;
+  } else {
+    champ_stage_awarded_ = true;
+    champ_next_stage_ready_ = false;
+    const auto outcome = fh2_session_->finalize_championship();
+    if (outcome.finished) {
+      std::snprintf(ctitle, sizeof(ctitle),
+                    (outcome.trophy_awarded || outcome.won) ? "CHAMPIONSHIP TROPHY WON!  //  P%d (%d PTS)"
+                                                            : "CHAMPIONSHIP FINISHED P%d  (%d PTS)",
+                    outcome.final_position, outcome.player_points);
+      std::snprintf(cdet, sizeof(cdet), "CHAMPIONSHIP BONUS +%s CR  //  +%s XP",
+                    format_comma_int(int(outcome.bonus_credits)).c_str(), format_comma_int(outcome.bonus_xp).c_str());
+      board_toast_timer_ = 5.5f;
+      board_toast_title_ = ctitle;
+      board_toast_detail_ = cdet;
+    }
+  }
+  populate_shell_career_events(s);
+  sync_shell_and_map_state(s);
+  if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+}
+
+void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_now) {
+  const double bl_speed_kmh = std::fabs(s.sys.vehicles[0]->speed()) * 3.6;
+  if (fh2_session_->bucket_list().is_active()) {
+    bl_was_active_ = true;
+    bl_active_id_ = fh2_session_->bucket_list().active_id();
+    bl_peak_kmh_ = std::max(bl_peak_kmh_, bl_speed_kmh);
+  } else if (bl_was_active_) {
+    bl_was_active_ = false;
+    const auto bl_st = fh2_session_->bucket_list().status();
+    const auto* bdef = fh2_session_->catalog().find_bucket_list(bl_active_id_);
+    if (bl_st == shift::games::fh2::Fh2BucketListStatus::kPassed) {
+      board_toast_timer_ = 4.5f;
+      board_toast_title_ = "BUCKET LIST COMPLETE!";
+      board_toast_detail_ = bdef ? (bdef->name + "  -  +" + format_comma_int(int(bdef->reward_credits)) + " CR  //  +" +
+                                    format_comma_int(bdef->reward_xp) + " XP")
+                                 : std::string("CHALLENGE PASSED  -  CR & XP AWARDED");
+      populate_shell_career_events(s);
+      sync_shell_and_map_state(s);
+      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+    } else if (bl_st == shift::games::fh2::Fh2BucketListStatus::kFailed) {
+      board_toast_timer_ = 4.0f;
+      board_toast_title_ = "BUCKET LIST FAILED";
+      board_toast_detail_ = "TIME EXPIRED  -  SELECT FROM HORIZON EVENTS TO RETRY";
+    }
+  }
+
+  if (h2h_.finished()) {
+    const bool won = h2h_.player_won();
+    const std::string rival_nm = h2h_.rival_name();
+    const int64_t stake = h2h_.stake_cr();
+    h2h_.reset();
+    map_waypoint_active_ = false;
+    fh2_session_->navigation().clear_gps();
+    if (won) {
+      fh2_session_->progression().add_credits(stake, true);
+      (void)fh2_session_->progression().add_xp(1500, true);
+      (void)fh2_session_->progression().record_sponsor_action("h2h", 1);
+      sync_shell_and_map_state(s);
+      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+      board_toast_timer_ = 4.5f;
+      board_toast_title_ = "HEAD-TO-HEAD VICTORY!  +" + format_comma_int(int(stake)) + " CR  //  +1,500 XP";
+      board_toast_detail_ = "DEFEATED " + rival_nm + " TO THE FINISH LINE";
+    } else {
+      board_toast_timer_ = 4.0f;
+      board_toast_title_ = "HEAD-TO-HEAD DEFEAT";
+      board_toast_detail_ = rival_nm + " REACHED THE FINISH FIRST";
+    }
+  }
+
+  if (showdown_.active) {
+    showdown_.elapsed_s += drive::Vehicle::kStep;
+    if (std::hypot(p_now.x - showdown_.finish_pos[0], p_now.z - showdown_.finish_pos[2]) <= 30.0) {
+      showdown_.active = false;
+      map_waypoint_active_ = false;
+      fh2_session_->navigation().clear_gps();
+      const auto sd_res = fh2_session_->car_meets().complete_showdown(
+          showdown_.elapsed_s, fh2_session_->progression().perks().credits_multiplier(),
+          fh2_session_->progression().perks().xp_multiplier(),
+          fh2_session_->progression().perks().car_meet_perk_active());
+      if (sd_res.reward_credits > 0) fh2_session_->progression().add_credits(sd_res.reward_credits, false);
+      if (sd_res.reward_xp > 0) (void)fh2_session_->progression().add_xp(sd_res.reward_xp, false);
+      board_toast_timer_ = 4.5f;
+      board_toast_title_ = sd_res.player_won ? "CAR MEET SHOWDOWN VICTORY!" : "CAR MEET SHOWDOWN FINISHED";
+      char sdbuf[160];
+      std::snprintf(sdbuf, sizeof(sdbuf), "TIME %.2FS VS %.2FS  //  +%s CR  //  +%s XP", sd_res.player_time_s,
+                    sd_res.opponent_time_s, format_comma_int(int(sd_res.reward_credits)).c_str(),
+                    format_comma_int(sd_res.reward_xp).c_str());
+      board_toast_detail_ = sdbuf;
+      sync_shell_and_map_state(s);
+      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+    }
+  }
+
+  if (fnf_active_ && !fh2_session_->fnf_events().empty()) {
+    const auto* rp0 = s.sys.racing_line ? s.sys.director.racer(0) : nullptr;
+    bool fnf_done = (rp0 != nullptr && rp0->finished);
+    if (!fnf_done && fnf_has_finish_ &&
+        std::hypot(p_now.x - fnf_finish_pos_[0], p_now.z - fnf_finish_pos_[2]) <= 35.0) {
+      fnf_done = true;
+    }
+    if (fnf_done) {
+      fnf_active_ = false;
+      fnf_has_finish_ = false;
+      map_waypoint_active_ = false;
+      fh2_session_->navigation().clear_gps();
+      if (fh2_session_->complete_fnf_event(fnf_event_idx_)) {
+        const size_t fi = size_t(std::clamp(fnf_event_idx_, 0, int(fh2_session_->fnf_events().size()) - 1));
+        const auto& fev = fh2_session_->fnf_events()[fi];
+        board_toast_timer_ = 5.0f;
+        board_toast_title_ = "FAST & FURIOUS EVENT COMPLETE!  +" + format_comma_int(int(fev.reward_cr)) + " CR";
+        board_toast_detail_ = upper_ascii(fev.title) + "  -  HERO CAR AWARDED TO GARAGE";
+        sync_garage_ownership_to_shell(s);
+        populate_shell_career_events(s);
+        sync_shell_and_map_state(s);
+        if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+      }
+    }
+  }
+}
+
+void Fh2SessionDirector::step_skill_bank_and_timers(GameSession& s, const SkillChainBankEvent& pending_skill_bank,
+                                                    float step_dt_f) {
+  if (pending_skill_bank.banked && pending_skill_bank.base_score > 0) {
+    int xp_awarded = 0;
+    int64_t banked_pts = pending_skill_bank.total_banked_score;
+    int sp_earned = 0;
+    if (fh2_session_) {
+      const auto bank_res = fh2_session_->progression().bank_skill_chain(
+          pending_skill_bank.base_score, pending_skill_bank.base_multiplier, pending_skill_bank.skill_song_active);
+      (void)fh2_session_->progression().record_sponsor_action("skills", 1);
+      xp_awarded = bank_res.xp_awarded;
+      banked_pts = bank_res.banked_points;
+      sp_earned = bank_res.skill_points_earned;
+      sync_shell_and_map_state(s);
+      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+    } else {
+      xp_awarded = std::max(50, int(banked_pts / 10));
+    }
+    skill_chain_.banked_toast_timer = 2.5f;
+    skill_chain_.banked_toast_title = "SKILL CHAIN BANKED!  +" + format_comma_int(xp_awarded) + " XP";
+    skill_chain_.banked_toast_detail = format_comma_int(int(banked_pts)) + " SKILL PTS" +
+                                       (sp_earned > 0 ? ("  -  +" + std::to_string(sp_earned) + " SKILL POINT") : "");
+  }
+  if (speed_trap_flash_timer_ > 0.0f) speed_trap_flash_timer_ = std::max(0.0f, speed_trap_flash_timer_ - step_dt_f);
+  if (speed_trap_banner_timer_ > 0.0f) speed_trap_banner_timer_ = std::max(0.0f, speed_trap_banner_timer_ - step_dt_f);
+  if (board_toast_timer_ > 0.0f) board_toast_timer_ = std::max(0.0f, board_toast_timer_ - step_dt_f);
+  if (fast_travel_banner_timer_ > 0.0f) {
+    fast_travel_banner_timer_ = std::max(0.0f, fast_travel_banner_timer_ - step_dt_f);
+  }
+  advance_board_debris(board_debris_, step_dt_f);
+}
+
+void Fh2SessionDirector::post_step_field(GameSession& s, bool /*interactive_player*/, const drive::Input& /*player_in*/,
+                                         float dt_sec, const std::vector<drive::CarContactEvent>& car_contacts) {
+  if (s.showroom_mode || s.sys.vehicles.empty()) return;
+  const bool skill_song_active = fh2_session_ ? fh2_session_->hud_summary().skill_song_active : false;
+  const bool step_offroad = (s.player_offroad_intensity > 0.25f);
+  const traffic::Roads* roads_ptr = active_roads_for_surface();
+  const SkillChainBankEvent pending_skill_bank = step_fh2_road_and_skills(
+      s.sys.vehicles, s.total_cars, road_ai_, h2h_, skill_chain_, roads_ptr, s.backend->collision(), s.vfx_time,
+      s.smash_world_loaded, s.smash_events, car_contacts, fh2_session_.get(), skill_song_active, s.particle_sys);
+
+  if (fh2_session_) {
+    fh2_session_->step(double(dt_sec), *s.sys.vehicles[0], skill_chain_.step_skill_delta, skill_chain_.step_drift_delta,
+                       skill_chain_.step_near_miss_delta, step_offroad, skill_song_active);
+    const drive::Vec3 p_now = s.sys.vehicles[0]->position();
+    if (showcase_dir_.active()) {
+      showcase_dir_.step(double(dt_sec), {float(p_now.x), float(p_now.y), float(p_now.z)});
+    }
+    if (showcase_dir_.finished() && !showcase_dir_.completion_claimed()) {
+      int64_t sc_cr = 0;
+      int sc_xp = 0;
+      if (showcase_dir_.claim_completion(sc_cr, sc_xp)) {
+        const auto* sev = showcase_dir_.active_event();
+        if (sev) {
+          completed_showcases_.insert(sev->id);
+          if (sev->event_id > 0) completed_showcases_.insert(sev->event_id);
+        }
+        if (sc_cr > 0) fh2_session_->progression().add_credits(sc_cr, true);
+        if (sc_xp > 0) (void)fh2_session_->progression().add_xp(sc_xp, true);
+        board_toast_timer_ = 5.2f;
+        const std::string sc_title = sev ? upper_ascii(sev->title) : std::string("HORIZON SHOWCASE");
+        board_toast_title_ =
+            (showcase_dir_.player_won() ? "SHOWCASE VICTORY!  //  " : "SHOWCASE COMPLETE  //  ") + sc_title;
+        board_toast_detail_ = "+" + format_comma_int(int(sc_cr)) + " CR  //  +" + format_comma_int(sc_xp) + " XP";
+        PostRaceSummary sc_sum{};
+        sc_sum.event_title = sev ? sev->title : std::string("Horizon Showcase");
+        sc_sum.finish_position = showcase_dir_.player_won() ? 1u : 2u;
+        sc_sum.total_racers = 2u;
+        sc_sum.best_lap_s = showcase_dir_.elapsed_sec();
+        sc_sum.clean_lap = true;
+        sc_sum.base_cr = uint64_t(std::max<int64_t>(0, sc_cr));
+        sc_sum.xp_earned = uint32_t(std::max(0, sc_xp));
+        sc_sum.driver_level = uint32_t(std::max(1, fh2_session_->progression().driver_level()));
+        const std::string r_lbl = sev ? sev->rival_vehicle : std::string("SHOWCASE RIVAL");
+        sc_sum.standings_rows = {
+            showcase_dir_.player_won() ? ("1. PLAYER (" + s.active_car_label + ")") : ("1. " + r_lbl),
+            showcase_dir_.player_won() ? ("2. " + r_lbl) : ("2. PLAYER (" + s.active_car_label + ")"),
+        };
+        s.sys.game_shell.set_post_race(sc_sum);
+        populate_shell_career_events(s);
+        sync_shell_and_map_state(s);
+        if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+      }
+    }
+    if (s.backend->update_streaming(p_now.x, p_now.z, 450.0) &&
+        s.backend->visual_generation() != s.uploaded_world_gen) {
+      s.uploaded_world_gen = s.backend->visual_generation();
+      s.sys.ground = s.backend->collision().ground() ? s.backend->collision().ground() : &s.sys.fallback_ground;
+      if (s.anim_world_loaded) {
+        s.anim_world.invalidate_spectator_ground_cache();
+        s.anim_world.invalidate_grass_ground_cache();
+      }
+      size_t new_tris = 0, new_tex = 0;
+      std::string st_err;
+      (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, s.sys.has_mlp ? &s.sys.mlp : nullptr, s.vfs,
+                                        new_tris, new_tex, st_err);
+    }
+    step_speed_and_roads(s);
+    step_boards_and_barns(s, p_now);
+    step_championship_stage(s, p_now);
+    step_side_modes(s, p_now);
+  }
+  step_skill_bank_and_timers(s, pending_skill_bank, dt_sec);
+}
+
+void Fh2SessionDirector::on_post_race_award(GameSession& s, uint32_t /*finish_pos*/, uint32_t /*total_racers*/,
+                                            uint64_t /*base_cr*/, uint64_t total_award_cr, uint32_t xp_earned,
+                                            bool /*clean_lap*/) {
+  if (!fh2_session_) return;
+  if (fnf_active_ && !fh2_session_->fnf_events().empty()) {
+    fnf_active_ = false;
+    fnf_has_finish_ = false;
+    (void)fh2_session_->complete_fnf_event(fnf_event_idx_);
+    sync_garage_ownership_to_shell(s);
+    populate_shell_career_events(s);
+  } else if (!fh2_session_->championship().is_active() && !champ_next_stage_ready_) {
+    fh2_session_->progression().add_credits(int64_t(total_award_cr), false);
+    (void)fh2_session_->progression().add_xp(int(xp_earned), false);
+  }
+  sync_shell_and_map_state(s);
+  if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+}
+
+}  // namespace carview

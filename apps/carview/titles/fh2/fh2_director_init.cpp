@@ -1,0 +1,481 @@
+#include "titles/fh2/fh2_director.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+
+#include "runtime/game_session.h"
+#include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_parity_hooks.h"
+#include "titles/fh2/fh2_retail_ui.h"
+#include "ui.h"
+
+namespace carview {
+
+namespace fs = std::filesystem;
+using shift::core::lower_ascii;
+
+Fh2SessionDirector::Fh2SessionDirector() = default;
+
+Fh2SessionDirector::~Fh2SessionDirector() {
+  if (boot_flow_registered_) {
+    set_active_fh2_boot_flow_host(nullptr);
+    boot_flow_registered_ = false;
+  }
+}
+
+TitleSessionCaps Fh2SessionDirector::caps() const {
+  TitleSessionCaps c{};
+  c.badge = "FH2";
+  c.hud_accent_rgba = ui::rgba(246, 152, 24, 255);
+  c.default_showroom_room = "uiautoshow";
+  c.tod_vfs_dir = "media/tracks/anthem";
+  c.supports_tuning = true;
+  c.suppress_showroom_dev_hud = true;
+  c.use_horizon_surface_table = true;
+  c.load_disc_surface_xml = true;
+  c.load_world_smashables = true;
+  c.load_world_tod = true;
+  c.has_realtimesky = true;
+  c.allow_open_world_hubs = true;
+  c.max_distinct_rivals = 7u;
+  return c;
+}
+
+bool Fh2SessionDirector::mount_and_open_catalog(GameSession& s, int& out_exit_code) {
+  if (s.game_root.empty()) {
+    const char* env_primary = std::getenv("SHIFT_FH2_ISO");
+    const char* env_alt = std::getenv("SHIFT_FH2_ROOT");
+    if (env_primary && *env_primary)
+      s.game_root = env_primary;
+    else if (env_alt && *env_alt)
+      s.game_root = env_alt;
+  }
+  if (s.game_root.empty()) {
+    std::fprintf(stderr, "carview: --game %s requires --game-dir <disc-dir-or-iso>\n", s.game_id.c_str());
+    out_exit_code = 2;
+    return false;
+  }
+
+  layout_ = fh2_mod_.layout();
+  fs::path tu_root = s.cfg->tu_path;
+  if (tu_root.empty()) {
+    if (const char* env_tu = std::getenv("SHIFT_FH2_TU"); env_tu && *env_tu) tu_root = env_tu;
+  }
+  const fs::path* tu_ptr = tu_root.empty() ? nullptr : &tu_root;
+  shift::games::fh2::Fh2MountStats mstats{};
+  std::string err;
+  if (!fh2_mod_.mount_content(s.vfs, s.game_root, &s.cfg->resolved_state_paths.root, &err, tu_ptr, &mstats)) {
+    std::fprintf(stderr, "carview(fh2): mount failed: %s\n", err.c_str());
+    out_exit_code = 1;
+    return false;
+  }
+  if (mstats.tu_mounted) {
+    std::printf("[FH2] tu2: mounted=1 pkgs=%zu files=%zu media_zip=%zu title='%s'\n", mstats.tu_packages_mounted,
+                mstats.tu_file_count, mstats.tu_media_zip_members, mstats.tu_display_name.c_str());
+  }
+  const auto detected_edition = shift::games::fh2::detect_fh2_edition(s.vfs);
+  std::printf("[FH2] edition: %s\n", detected_edition == shift::games::fh2::Fh2EditionKind::kFastAndFurious
+                                         ? "Fast & Furious (4D530AB5)"
+                                         : "Base Southern Europe (4D530AA4)");
+
+  auto sql_cat = std::make_unique<shift::catalog::ForzaSqliteCatalog>();
+  if (!sql_cat->load_from_vfs(s.vfs, layout_, &err)) {
+    std::fprintf(stderr, "carview(%s): catalog load failed: %s\n", s.game_id.c_str(), err.c_str());
+    out_exit_code = 1;
+    return false;
+  }
+  s.catalog = std::move(sql_cat);
+  return true;
+}
+
+bool Fh2SessionDirector::open_world_backend(GameSession& s, int& out_exit_code) {
+  auto ow = std::make_unique<world::OpenWorldBackend>();
+  auto manifest = s.showroom_mode ? fh2_mod_.showroom_manifest(s.showroom_room) : fh2_mod_.default_world_manifest();
+  double fx = 0.0, fz = 0.0;
+  if (!s.showroom_mode) {
+    if (s.cfg->have_spawn) {
+      fx = s.cfg->spawn[0];
+      fz = s.cfg->spawn[2];
+      manifest.default_spawn = {float(s.cfg->spawn[0]), float(s.cfg->spawn[1]), float(s.cfg->spawn[2])};
+      manifest.default_heading_rad = float(s.cfg->spawn[3]);
+    } else if (!s.cfg->hub_name.empty()) {
+      std::array<float, 3> hpos{};
+      float hhead = 0.0f;
+      if (world::try_hub_spawn_for_name(s.cfg->hub_name, hpos, &hhead)) {
+        fx = hpos[0];
+        fz = hpos[2];
+        manifest.default_spawn = hpos;
+        manifest.default_heading_rad = hhead;
+      }
+    }
+  }
+  std::string err;
+  if (!ow->open_from_vfs(s.vfs, manifest, fx, fz, s.showroom_mode ? 200.0 : 500.0, &err)) {
+    std::fprintf(stderr, "carview(fh2): world '%s' load failed: %s\n", manifest.world_name.c_str(), err.c_str());
+    out_exit_code = 1;
+    return false;
+  }
+  s.track_label = s.showroom_mode
+                      ? ("Showroom: " + s.showroom_room)
+                      : (s.cfg->hub_name.empty() ? s.default_world : (s.default_world + " (" + s.cfg->hub_name + ")"));
+  s.backend = std::move(ow);
+  return true;
+}
+
+std::string Fh2SessionDirector::preferred_world_dir_stem(const GameSession& /*s*/) const {
+  return "anthem";
+}
+
+std::string Fh2SessionDirector::default_showroom_cam_seq(const GameSession& /*s*/, std::string_view room) const {
+  const std::string room_lo = lower_ascii(room);
+  if (room_lo == "uiworkshop") return "WorkshopCams.xml";
+  if (room_lo == "uipaintshop") return "HomeSpaceCams";
+  return {};
+}
+
+std::string Fh2SessionDirector::override_initial_car_media(const GameSession& s, std::string_view mode_lo) const {
+  if (mode_lo == "intro") {
+    for (const char* cover_cand : {"LAM_Huracan_15", "LAM_Huracan_14"}) {
+      if (s.vfs.exists("media/cars/" + lower_ascii(cover_cand) + ".zip")) return cover_cand;
+    }
+  } else if (mode_lo == "fnf") {
+    for (const char* fnf_cand : {"DOD_ChargerRT_70_FnF", "TOY_Supra_98_FnF", "NIS_GTR_12_FnF", "PLY_RoadRunner_70_FnF",
+                                 "LAM_Huracan_15", "LAM_Huracan_14"}) {
+      if (s.vfs.exists("media/cars/" + lower_ascii(fnf_cand) + ".zip")) return fnf_cand;
+    }
+  }
+  return {};
+}
+
+std::vector<std::string> Fh2SessionDirector::discover_hot_swap_tracks(const GameSession& /*s*/) const {
+  return {"Nice", "Sisteron", "Montellino", "Castelletto", "SanGiovanni", "SaintMartin"};
+}
+
+int Fh2SessionDirector::adjust_effective_ai_count(const GameSession& s, int current_ai_count, bool ai_count_explicit,
+                                                  std::string_view mode_lo) const {
+  if (!s.showroom_mode && mode_lo == "championship" && !ai_count_explicit) return 7;
+  return current_ai_count;
+}
+
+void Fh2SessionDirector::on_gpu_ready(GameSession& s) {
+  if (s.showroom_mode) return;
+  std::vector<uint8_t> day_dds, night_dds, day_lut, night_lut;
+  if (s.vfs.read_file("Media/Tracks/Anthem/ColorGradingLookup.dds", day_dds, nullptr) ||
+      s.vfs.read_file("media/tracks/anthem/colorgradinglookup.dds", day_dds, nullptr)) {
+    if (!world::parse_dds_3d_lut_rgba16(day_dds, day_lut)) day_lut.clear();
+  }
+  if (s.vfs.read_file("Media/Tracks/Anthem/ColorGradingLookup_Night.dds", night_dds, nullptr) ||
+      s.vfs.read_file("media/tracks/anthem/colorgradinglookup_night.dds", night_dds, nullptr)) {
+    if (!world::parse_dds_3d_lut_rgba16(night_dds, night_lut)) night_lut.clear();
+  }
+  if (!day_lut.empty() || !night_lut.empty()) {
+    s.sys.gpu_host.set_disc_color_luts(day_lut, night_lut);
+    std::printf("[FH2] disc-lut: day=%d night=%d\n", day_lut.empty() ? 0 : 1, night_lut.empty() ? 0 : 1);
+  }
+}
+
+void Fh2SessionDirector::on_ui_init_before_host(GameSession& s) {
+  retail_ui_ = install_fh2_retail_ui_vfs(s.vfs, s.loc);
+}
+
+void Fh2SessionDirector::on_base_vehicle_params_ready(GameSession& s) {
+  init_fh2_parity_runtime(s.vfs, nullptr, "EN");
+  if (s.cfg->import_dir.empty()) return;
+  std::string imp_err;
+  if (shift::games::fh2::import_fh2_retail_profile(s.cfg->import_dir, retail_mirror_, &imp_err)) {
+    have_retail_mirror_ = true;
+    if (retail_mirror_.active_car_upgrades.valid) {
+      apply_fh2_profile_upgrades(retail_mirror_.active_car_upgrades, s.sys.base_params);
+    }
+    std::printf("[FH2] imported retail profile from %s (cr=%lld, cars=%zu, perks=%zu, mass=%.1fkg, tq=%.1fNm)\n",
+                s.cfg->import_dir.string().c_str(), static_cast<long long>(retail_mirror_.save.credits),
+                retail_mirror_.save.garage.cars.size(), retail_mirror_.unlocked_perks.size(), s.sys.base_params.mass,
+                s.sys.base_params.torque_scale);
+  } else {
+    std::fprintf(stderr, "[FH2] retail profile import warning: %s\n", imp_err.c_str());
+  }
+}
+
+void Fh2SessionDirector::snap_initial_freeroam_spawn(GameSession& s) {
+  if (s.cfg->have_spawn || s.sys.vehicles.empty() || fh2_session_->navigation().nav().ways.empty()) return;
+  const auto& nav = fh2_session_->navigation().nav();
+  const drive::Vec3 cur = s.sys.vehicles[0]->position();
+  double best_d2 = 1e18;
+  double rx = cur.x, ry = cur.y, rz = cur.z, rhead = 0.0;
+  bool found_road = false;
+  static constexpr std::array<std::array<double, 2>, 4> kRoadFootprint{{
+      {-1.2, -1.2},
+      {1.2, -1.2},
+      {-1.2, 1.2},
+      {1.2, 1.2},
+  }};
+
+  for (size_t wi = 0; wi < nav.ways.size(); ++wi) {
+    const auto& w = nav.ways[wi];
+    if (w.node_count < 2) continue;
+    for (uint32_t k = 0; k + 1 < w.node_count; ++k) {
+      const uint32_t n0i = nav.way_node(uint32_t(wi), k);
+      const uint32_t n1i = nav.way_node(uint32_t(wi), k + 1);
+      if (n0i >= nav.nodes.size() || n1i >= nav.nodes.size()) continue;
+      const auto& n0 = nav.nodes[n0i];
+      const auto& n1 = nav.nodes[n1i];
+      const double dx = double(n0.x) - cur.x;
+      const double dz = double(n0.z) - cur.z;
+      const double d2 = dx * dx + dz * dz;
+      if (d2 >= best_d2 || d2 > 650.0 * 650.0) continue;
+      double gy = double(n0.y);
+      if (!s.backend->collision().sample_height(double(n0.x), double(n0.z), gy)) continue;
+      if (std::fabs(double(n0.y)) > 0.01 && std::fabs(gy - double(n0.y)) > 4.0) continue;
+      const double sdx = double(n1.x - n0.x);
+      const double sdz = double(n1.z - n0.z);
+      if (sdx * sdx + sdz * sdz < 4.0) continue;
+      bool flat_node = true;
+      for (const auto& off : kRoadFootprint) {
+        double wy = 0.0;
+        if (!s.backend->collision().sample_height(double(n0.x) + off[0], double(n0.z) + off[1], wy) ||
+            std::fabs(wy - gy) > 0.85) {
+          flat_node = false;
+          break;
+        }
+      }
+      if (!flat_node) continue;
+      best_d2 = d2;
+      rx = double(n0.x);
+      ry = gy;
+      rz = double(n0.z);
+      rhead = std::atan2(sdx, sdz);
+      found_road = true;
+    }
+  }
+  if (found_road) {
+    s.sys.vehicles[0]->reset(drive::Vec3{rx, ry + 0.18, rz}, rhead);
+    s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
+  }
+  const drive::Vec3 p0 = s.sys.vehicles[0]->position();
+  const drive::Vec3 fwd0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+  const double h0 = std::atan2(fwd0.x, fwd0.z);
+  const traffic::P3 tp0{float(p0.x), float(p0.y), float(p0.z)};
+  (void)fh2_session_->navigation().spawn_drivatar_ahead(tp0, h0, 16.0);
+  (void)fh2_session_->navigation().spawn_drivatar_ahead(tp0, h0, 34.0);
+  for (int warm = 0; warm < 12; ++warm) {
+    (void)fh2_session_->navigation().step(0.1, double(warm) * 0.1, tp0, {0.0f, 0.0f, 0.0f}, h0, 0.0);
+  }
+}
+
+void Fh2SessionDirector::load_traffic_and_drivatar_pools(GameSession& s) {
+  if (s.swappable_cars.empty()) return;
+  const std::string player_lo = lower_ascii(s.car_stats.media_name);
+  std::vector<std::string> road_cands, sport_cands, general_cands;
+  for (const auto& cname : s.swappable_cars) {
+    const std::string lo = lower_ascii(cname);
+    if (lo.empty() || lo == "null" || lo == player_lo) continue;
+    const auto* cc = s.catalog->find_car_by_media(cname);
+    if (cc && (cc->class_id >= 4 || cc->performance_index >= 650))
+      sport_cands.push_back(cname);
+    else if (cc && cc->class_id > 0 && cc->class_id <= 3)
+      road_cands.push_back(cname);
+    else
+      general_cands.push_back(cname);
+  }
+
+  auto try_from = [&](std::vector<size_t>& dst, std::vector<std::string>& dst_media, const std::vector<size_t>& avoid,
+                      const std::vector<std::string>& src, size_t target_count) {
+    if (src.empty() || dst.size() >= target_count) return;
+    const size_t stride = std::max<size_t>(1, src.size() / std::max<size_t>(1, target_count * 3u));
+    size_t attempts = 0;
+    for (size_t k = 0; k < src.size() && dst.size() < target_count && attempts < 20u; k += stride) {
+      ++attempts;
+      LoadedCarStats tstats{};
+      size_t tidx = s.player_asset_idx;
+      std::string terr;
+      if (!s.sys.gpu_host.load_and_upload_car(s.vfs, *s.catalog, src[k], s.default_car, s.mat_profile, tstats, tidx,
+                                              terr)) {
+        continue;
+      }
+      if (tidx == s.player_asset_idx) continue;
+      if (std::find(dst.begin(), dst.end(), tidx) != dst.end()) continue;
+      if (std::find(avoid.begin(), avoid.end(), tidx) != avoid.end()) continue;
+      dst.push_back(tidx);
+      dst_media.push_back(tstats.media_name.empty() ? src[k] : tstats.media_name);
+    }
+  };
+  try_from(traffic_asset_indices_, traffic_asset_media_, {}, road_cands, 5u);
+  try_from(traffic_asset_indices_, traffic_asset_media_, {}, general_cands, 5u);
+  try_from(traffic_asset_indices_, traffic_asset_media_, {}, s.swappable_cars, 5u);
+  try_from(drivatar_asset_indices_, drivatar_asset_media_, traffic_asset_indices_, sport_cands, 5u);
+  try_from(drivatar_asset_indices_, drivatar_asset_media_, traffic_asset_indices_, general_cands, 5u);
+  try_from(drivatar_asset_indices_, drivatar_asset_media_, traffic_asset_indices_, s.swappable_cars, 5u);
+
+  if (traffic_asset_indices_.empty()) {
+    traffic_asset_indices_ = drivatar_asset_indices_;
+    traffic_asset_media_ = drivatar_asset_media_;
+  }
+  if (drivatar_asset_indices_.empty()) {
+    drivatar_asset_indices_ = traffic_asset_indices_;
+    drivatar_asset_media_ = traffic_asset_media_;
+  }
+  if (traffic_asset_indices_.empty()) {
+    traffic_asset_indices_.push_back(s.player_asset_idx);
+    traffic_asset_media_.push_back(s.car_stats.media_name);
+  }
+  if (drivatar_asset_indices_.empty()) {
+    drivatar_asset_indices_.push_back(s.player_asset_idx);
+    drivatar_asset_media_.push_back(s.car_stats.media_name);
+  }
+  std::printf("[%s] traffic-cars: loaded=%zu traffic + %zu drivatar distinct models\n", s.badge.c_str(),
+              traffic_asset_indices_.size(), drivatar_asset_indices_.size());
+}
+
+void Fh2SessionDirector::trigger_boot_mode(GameSession& s) {
+  if (!fh2_session_ || s.sys.vehicles.empty()) return;
+  if (s.mode_lo == "intro") {
+    fh2_session_->start_opening_sequence();
+    while (fh2_session_->opening().stage() != shift::games::fh2::Fh2OpeningStage::kHuracanArrivalDrive &&
+           fh2_session_->opening().advance_stage()) {}
+    intro_active_ = true;
+    intro_picker_opened_ = false;
+    intro_driven_m_ = 0.0;
+    intro_last_pos_ = s.sys.vehicles[0]->position();
+    intro_has_last_pos_ = true;
+    if (!fh2_session_->catalog().hubs.empty()) {
+      const auto& nice_hub = fh2_session_->catalog().hubs.front();
+      map_waypoint_active_ = true;
+      map_waypoint_pos_ = nice_hub.position;
+      if (fh2_session_->navigation().ready()) {
+        const drive::Vec3 p0 = s.sys.vehicles[0]->position();
+        (void)fh2_session_->navigation().set_gps_destination(
+            nice_hub.position[0], nice_hub.position[2], traffic::GpsDestKind::kFestival, "Nice Festival", p0.x, p0.z);
+      }
+    }
+    std::printf("[FH2] intro-sequence started: car=%s stage=%s\n", s.car_stats.media_name.c_str(),
+                shift::games::fh2::to_string(fh2_session_->opening().stage()));
+  } else if (s.mode_lo == "championship") {
+    (void)start_championship_live(s, 1);
+  } else if (s.mode_lo == "bucketlist") {
+    (void)start_bucket_list_live_core(s, 1);
+  } else if (s.mode_lo == "roadtrip") {
+    (void)start_road_trip_live(s, 0);
+  } else if (s.mode_lo == "carmeet") {
+    (void)enter_car_meet_live(s, active_hub_name(s));
+  } else if (s.mode_lo == "h2h" || s.mode_lo == "headtohead") {
+    (void)start_h2h_live(s);
+  } else if (s.mode_lo == "fnf") {
+    fnf_active_ = true;
+    fnf_event_idx_ = 0;
+    const auto& fevs = fh2_session_->fnf_events();
+    for (size_t fi = 0; fi < fevs.size(); ++fi) {
+      if (!fevs[fi].completed) {
+        fnf_event_idx_ = int(fi);
+        break;
+      }
+    }
+    setup_fnf_finish_waypoint(s);
+    std::printf("[FH2] fnf-mode started: event=%d/%zu\n", fnf_event_idx_ + 1, fevs.size());
+  }
+}
+
+void Fh2SessionDirector::on_world_and_grid_ready(GameSession& s) {
+  if (s.showroom_mode) return;
+  fh2_session_ = std::make_unique<shift::games::fh2::Fh2OpenWorldSession>();
+  std::string serr;
+  if (fh2_session_->init(s.vfs, s.base_state_root, &serr)) {
+    auto nav_ground_cb = [b = s.backend.get()](double x, double z, double /*y_hint*/, double& out_y) -> bool {
+      return b->collision().sample_height(x, z, out_y);
+    };
+    if (auto* pop = fh2_session_->navigation().traffic_population()) pop->set_ground(nav_ground_cb);
+    if (auto* driv = fh2_session_->navigation().drivatars()) driv->set_ground(nav_ground_cb);
+    fh2_session_->navigation().set_hour(s.cfg->hour);
+
+    snap_initial_freeroam_spawn(s);
+
+    prev_board_smashed_ = fh2_session_->collectibles().board_smashed_flags();
+    prev_barn_states_.clear();
+    for (const auto& bs : fh2_session_->collectibles().barn_states()) prev_barn_states_.push_back(bs.state);
+    if (!s.car_stats.media_name.empty()) {
+      (void)fh2_session_->car_challenges().select_car_by_media(s.car_stats.media_name);
+    }
+    prev_car_challenges_completed_ = fh2_session_->car_challenges().total_completed();
+
+    const drive::Vec3 p_anch = s.sys.vehicles[0]->position();
+    const drive::Vec3 f_anch = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+    festival_anchor_ = {float(p_anch.x), float(p_anch.y), float(p_anch.z)};
+    festival_anchor_heading_ = float(std::atan2(f_anch.x, f_anch.z));
+    has_festival_anchor_ = true;
+
+    const size_t sc_recs = showcase_dir_.load_from_vfs(s.vfs);
+    if (s.mode_lo == "showcase" || !s.cfg->showcase_name.empty()) {
+      const std::string sc_target = s.cfg->showcase_name.empty() ? "jets" : s.cfg->showcase_name;
+      if (!showcase_dir_.start_showcase_by_name(sc_target, &festival_anchor_, festival_anchor_heading_)) {
+        (void)showcase_dir_.start_showcase(1, &festival_anchor_, festival_anchor_heading_);
+      }
+      sync_showcase_pgeo_model(s, sc_target);
+      std::printf("[FH2] showcase: started '%s' (vfs_recordings=%zu real_rec=%d pgeo=%d)\n",
+                  showcase_dir_.hud_banner().c_str(), sc_recs, showcase_dir_.using_real_recording() ? 1 : 0,
+                  s.sys.gpu_host.has_showcase_pgeo_model() ? 1 : 0);
+    }
+    const auto hs = fh2_session_->hud_summary();
+    std::printf("[%s] career: hub=%s hubs=%d/%d boards=%d/%d barns=%d/%d cr=%lld xp=%d\n", s.badge.c_str(),
+                hs.active_hub_name.c_str(), hs.hubs_visited, hs.total_hubs, hs.bonus_boards_smashed,
+                hs.bonus_boards_total, hs.barns_collected, hs.barns_total, static_cast<long long>(hs.credits),
+                hs.driver_xp);
+  } else {
+    fh2_session_.reset();
+  }
+
+  load_traffic_and_drivatar_pools(s);
+  if (!s.sys.vehicles.empty()) {
+    const drive::Vec3 p0 = s.sys.vehicles[0]->position();
+    const drive::Vec3 fwd0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+    const double h0 = std::atan2(fwd0.x, fwd0.z);
+    const traffic::Roads* roads_ptr =
+        (fh2_session_ && fh2_session_->navigation().ready()) ? &fh2_session_->navigation().roads() : nullptr;
+    road_ai_.populate_initial(roads_ptr, s.backend->collision(), p0, h0);
+    populate_speed_traps(s);
+    sync_ocean_and_post_zone(s, /*log_startup=*/true);
+    std::printf("[FH2] road-ai: traffic=%zu drivatars=%zu speed_traps=%zu\n", road_ai_.traffic().size(),
+                road_ai_.drivatars().size(), speed_traps_.size());
+  }
+  trigger_boot_mode(s);
+}
+
+void Fh2SessionDirector::init_title_audio(GameSession& s, bool start_muted) {
+  const drive::Vehicle* pv0 = s.sys.vehicles.empty() ? nullptr : s.sys.vehicles[0].get();
+  configure_vfs_audio_adapter(audio_bridge_, s.sys.audio_host, s.cfg->game_root_given, s.cfg->sound_dir,
+                              s.cfg->audio_tap_path, s.game_id, s.badge, s.car_stats.media_name,
+                              retail_mirror_.active_car_upgrades, pv0, s.cfg->headless, start_muted);
+  if (!audio_bridge_.fh2_active() && !s.sys.vehicles.empty()) {
+    bool handled = false;
+    (void)load_engine_audio_for_car(s, s.car_stats.media_name, s.sys.vehicles[0]->params().redline_rpm, handled);
+  }
+  const bool has_existing_save =
+      !s.cfg->no_save && (have_retail_mirror_ || (fh2_session_ && fh2_session_->progression().driver_xp() > 0));
+  boot_flow_.init(*s.cfg, s.vfs, /*is_fh2=*/true, has_existing_save, s.car_stats.media_name, s.sys.ui4_host,
+                  &s.sys.audio_host);
+  set_active_fh2_boot_flow_host(&boot_flow_);
+  boot_flow_registered_ = true;
+  flow_stage_driven_m_ = 0.0;
+  flow_last_pos_ = s.sys.vehicles.empty() ? drive::Vec3{} : s.sys.vehicles[0]->position();
+}
+
+bool Fh2SessionDirector::load_engine_audio_for_car(GameSession& s, std::string_view media_name, double redline_rpm,
+                                                   bool& out_handled) {
+  out_handled = true;
+  const double idle_r = s.sys.vehicles.empty() ? 850.0 : s.sys.vehicles[0]->params().idle_rpm;
+  return load_vfs_car_engine_audio(audio_bridge_, s.sys.audio_host, s.catalog.get(), media_name, idle_r, redline_rpm,
+                                   retail_mirror_.active_car_upgrades);
+}
+
+void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle& v) {
+  if (audio_bridge_.fh2_active()) {
+    audio_bridge_.push_vehicle(v, s.sys.audio_host.muted(), !s.sys.audio_host.active_vo_subtitle().empty());
+  }
+}
+
+void Fh2SessionDirector::shutdown_title_audio(GameSession& s) {
+  shutdown_vfs_audio_adapter(audio_bridge_, s.sys.audio_host, s.badge, s.cfg->audit_out_path);
+}
+
+}  // namespace carview

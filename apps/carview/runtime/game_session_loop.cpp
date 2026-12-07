@@ -1,0 +1,559 @@
+#include <stb_image_write.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+
+#include "audio/multi_title_audio.h"
+#include "drive_app.h"
+#include "fmv/vfs_fmv_runner.h"
+#include "render/render_depth.h"
+#include "runtime/game_session.h"
+#include "runtime/parity_headless.h"
+#include "ui4_tree_export.h"
+
+namespace carview {
+
+namespace {
+
+void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions, double dt, bool sim_paused,
+                          double& sim_accum) {
+  if (!sim_paused && s.has_tod && s.tod_clock.speed_scale > 0.0 && dt > 0.0) {
+    s.tod_clock.advance(dt, s.tod_state.time_speed);
+    s.tod_state = s.tod_system.evaluate(s.tod_clock);
+    s.sky_sample = s.sky_model->evaluate(float(s.tod_clock.hour()));
+    s.title->on_tod_hour_changed(s.tod_clock.hour());
+  }
+  if (s.showroom_mode) {
+    if (!sim_paused) {
+      s.sys.showroom_cam.advance(float(dt));
+      s.update_field_fx(float(dt));
+    }
+  } else if (s.sys.replay_dir.is_active()) {
+    if (!sim_paused) s.sys.replay_dir.step(dt);
+  } else if (!sim_paused) {
+    if (s.sys.assists_cfg.rewind_enabled && actions.rewind_trigger && s.sys.rewind_buf.can_rewind()) {
+      if (!s.sys.rewind_buf.is_rewinding_or_preview()) s.title->capture_pre_rewind_sidecar(s, s.vfx_time);
+      (void)s.sys.rewind_buf.begin_rewind_step(MultiCarRewindBuffer::kDefaultStepBackS);
+    }
+    if (s.sys.rewind_buf.is_rewinding_or_preview()) {
+      auto vcopy = s.snapshot_vehicles_vec();
+      RewindAuxSnapshot aux{};
+      if (actions.rewind_confirm) {
+        double resumed_t = s.vfx_time;
+        (void)s.sys.rewind_buf.confirm_resume(vcopy, s.sys.consumables, s.sys.pit_ctrls, resumed_t, &aux);
+        s.restore_vehicles_vec(vcopy);
+        s.vfx_time = resumed_t;
+        s.title->restore_rewind_sidecar_at(s, resumed_t, /*truncate_after=*/true);
+        sim_accum = 0.0;
+      } else if (actions.rewind_cancel) {
+        double restored_t = s.vfx_time;
+        s.sys.rewind_buf.cancel_rewind(vcopy, s.sys.consumables, s.sys.pit_ctrls, restored_t, &aux);
+        s.restore_vehicles_vec(vcopy);
+        s.vfx_time = restored_t;
+        s.title->restore_pre_rewind_sidecar(s);
+        sim_accum = 0.0;
+      } else {
+        (void)s.sys.rewind_buf.step_rewind_flow(dt, &vcopy, &s.sys.consumables, &s.sys.pit_ctrls, &aux);
+        s.restore_vehicles_vec(vcopy);
+        s.title->restore_rewind_sidecar_at(s, s.sys.rewind_buf.current_scrub_time_s(), /*truncate_after=*/false);
+        s.update_field_fx(float(dt));
+      }
+    } else {
+      sim_accum += dt;
+      int steps_this_frame = 0;
+      drive::Input effective_in = actions.drive_input;
+      if (actions.clutch_hold) effective_in.clutch = std::max(effective_in.clutch, 1.0);
+      if (s.caps.always_shape_simulation_steering || s.sys.handling_policy.simulation_steering) {
+        effective_in.steer = drive::shape_simulation_steering(effective_in.steer, s.sys.vehicles[0]->speed(),
+                                                              s.sys.vehicles[0]->angular_velocity().y,
+                                                              s.sys.handling_policy.simulation_steering);
+      }
+      if (s.sys.race_flow.controls_locked() || s.title->is_driving_input_blocked(s)) {
+        effective_in.throttle = 0.0;
+        effective_in.brake = 1.0;
+        effective_in.handbrake = 1.0;
+        effective_in.steer = 0.0;
+      }
+      while (sim_accum >= drive::Vehicle::kStep && steps_this_frame < 8) {
+        s.step_field(true, effective_in);
+        sim_accum -= drive::Vehicle::kStep;
+        ++steps_this_frame;
+      }
+      if (s.sys.race_flow.state() != RaceFlowState::kIdle) {
+        const auto* rp0 = s.sys.racing_line ? s.sys.director.racer(0) : nullptr;
+        const uint32_t cur_lap = rp0 ? rp0->lap : 1u;
+        const bool fin = rp0 ? rp0->finished : false;
+        const uint32_t cur_pos = rp0 ? rp0->position : 1u;
+        const double best_s =
+            (rp0 && rp0->best_lap_s > 1.0) ? rp0->best_lap_s : (rp0 ? std::max(1.0, rp0->current_lap_s) : 82.45);
+        const bool clean = rp0 ? !rp0->dirty_lap : true;
+        s.sys.race_flow.step(dt, cur_lap, fin, cur_pos, uint32_t(s.total_cars), best_s, clean);
+        if (s.sys.race_flow.should_open_post_race()) {
+          std::vector<std::string> rows{"1. PLAYER (" + s.active_car_label + ")"};
+          for (size_t ri = 1; ri < std::min<size_t>(s.total_cars, 4u); ++ri) {
+            char rbuf[96];
+            std::snprintf(rbuf, sizeof(rbuf), "%zu. RIVAL #%zu (+%.2fs)", ri + 1u, ri, 0.75 * double(ri));
+            rows.push_back(rbuf);
+          }
+          const PostRaceSummary sum = s.sys.race_flow.build_post_race_summary(
+              s.sys.assists_cfg, s.sys.game_shell.driver_level(), s.sys.game_shell.driver_xp(), 2u, rows);
+          const uint64_t total_award = sum.base_cr + sum.assist_bonus_cr + sum.clean_bonus_cr;
+          s.title->on_post_race_award(s, cur_pos, uint32_t(s.total_cars), sum.base_cr, total_award, sum.xp_earned,
+                                      clean);
+          s.sys.game_shell.set_post_race(sum);
+          s.sys.game_shell.open(ShellScreen::kPostRace);
+        }
+      }
+    }
+  }
+  s.title->step_autovista(s, float(dt), -1, -1);
+}
+
+void evaluate_interactive_camera(GameSession& s, uint32_t rw, uint32_t rh, float dt_sec, float elapsed_sec,
+                                 float out_vp[16], std::array<float, 3>& out_eye, CameraProjParams& out_proj,
+                                 bool& out_is_cockpit, std::string& out_cam_name) {
+  const float aspect = rh > 0 ? float(rw) / float(rh) : (16.0f / 9.0f);
+  out_proj = compute_vulkan_proj_params(52.0f, aspect, 0.25f, 4500.0f);
+  out_is_cockpit = false;
+  float title_near = 0.14f, title_far = 2500.0f;
+
+  if (s.sys.photo_mode.active()) {
+    const auto ppose = s.sys.photo_mode.evaluate_pose();
+    out_eye = ppose.eye;
+    out_cam_name = "PHOTO MODE";
+    build_vulkan_camera_vp_with_up(ppose.eye, ppose.target, ppose.up, ppose.fovy_deg, aspect, ppose.near_z, ppose.far_z,
+                                   out_vp);
+    out_proj = compute_vulkan_proj_params(ppose.fovy_deg, aspect, ppose.near_z, ppose.far_z);
+  } else if (s.title->eval_title_camera(s, rw, rh, out_vp, out_eye, title_near, title_far, out_cam_name)) {
+    out_proj = extract_vulkan_proj_params(out_vp, title_near, title_far);
+  } else if (s.sys.replay_dir.is_active()) {
+    const auto rcars = s.sys.replay_dir.evaluate_cars();
+    const ReplayCarPose focus = !rcars.empty() ? rcars[0] : capture_replay_car_pose(*s.sys.vehicles[0]);
+    float track_s = 0.0f;
+    if (s.sys.racing_line && !s.sys.racing_line->ai_line().points.empty()) {
+      const auto& pts = s.sys.racing_line->ai_line().points;
+      double best_d2 = 1e30, accum = 0.0;
+      for (size_t k = 0; k < pts.size(); ++k) {
+        if (k > 0)
+          accum += std::hypot(double(pts[k].x) - double(pts[k - 1].x), double(pts[k].z) - double(pts[k - 1].z));
+        const double d2 = (double(pts[k].x) - focus.pos[0]) * (double(pts[k].x) - focus.pos[0]) +
+                          (double(pts[k].z) - focus.pos[2]) * (double(pts[k].z) - focus.pos[2]);
+        if (d2 < best_d2) {
+          best_d2 = d2;
+          track_s = float(accum);
+        }
+      }
+    }
+    const auto rview = s.sys.replay_dir.evaluate_camera(focus, track_s);
+    out_eye = rview.eye;
+    out_is_cockpit = rview.is_cockpit;
+    out_cam_name = replay_camera_mode_name(s.sys.replay_dir.camera_mode());
+    build_vulkan_camera_vp(rview.eye, rview.target, rview.fovy_deg, aspect, rview.near_z, rview.far_z, out_vp);
+    out_proj = compute_vulkan_proj_params(rview.fovy_deg, aspect, rview.near_z, rview.far_z);
+  } else if (s.showroom_mode) {
+    const auto view = s.sys.showroom_cam.current_view();
+    out_cam_name = s.sys.showroom_cam.status_label();
+    const float gx = float(s.sys.vehicles[0]->position().x);
+    const float gy = float(s.sys.vehicles[0]->position().y) + 0.55f;
+    const float gz = float(s.sys.vehicles[0]->position().z);
+    const float dist = std::hypot(view.eye[0] - gx, std::hypot(view.eye[1] - gy, view.eye[2] - gz));
+    if (s.sys.game_shell.is_open()) {
+      out_eye = {gx + std::sin(0.62f) * 7.0f, gy + 1.35f, gz + std::cos(0.62f) * 7.0f};
+      build_vulkan_camera_vp(out_eye, {gx, gy, gz}, 38.0f, aspect, 0.15f, 1200.0f, out_vp);
+      out_proj = compute_vulkan_proj_params(38.0f, aspect, 0.15f, 1200.0f);
+    } else if (dist < 3.6f || dist > 18.0f) {
+      const float ang = 0.65f + elapsed_sec * 0.25f;
+      out_eye = {gx + std::sin(ang) * 5.6f, gy + 1.25f, gz + std::cos(ang) * 5.6f};
+      build_vulkan_camera_vp(out_eye, {gx, gy, gz}, 38.0f, aspect, 0.15f, 1200.0f, out_vp);
+      out_proj = compute_vulkan_proj_params(38.0f, aspect, 0.15f, 1200.0f);
+    } else {
+      out_eye = view.eye;
+      const float sr_fov = std::clamp(view.fovy_deg, 32.0f, 52.0f);
+      build_vulkan_camera_vp(view.eye, {gx, gy, gz}, sr_fov, aspect, 0.15f, 1200.0f, out_vp);
+      out_proj = compute_vulkan_proj_params(sr_fov, aspect, 0.15f, 1200.0f);
+    }
+  } else {
+    auto cview = s.sys.cam_rig.update_and_evaluate(*s.sys.vehicles[0], dt_sec);
+    if (!cview.is_cockpit) {
+      double cam_gy = 0.0;
+      if (s.backend->collision().sample_height(cview.eye[0], cview.eye[2], cam_gy)) {
+        cview.eye[1] = std::max(cview.eye[1], float(cam_gy) + 1.15f);
+      }
+    }
+    out_eye = cview.eye;
+    out_is_cockpit = cview.is_cockpit;
+    out_cam_name = drive_camera_mode_name(s.sys.cam_rig.mode());
+    build_vulkan_camera_vp(cview.eye, cview.target, cview.fovy_deg, aspect, cview.near_z, cview.far_z, out_vp);
+    out_proj = compute_vulkan_proj_params(cview.fovy_deg, aspect, cview.near_z, cview.far_z);
+  }
+}
+
+void render_interactive_frame(GameSession& s, const MultiGameControlActions& actions, double dt, float elapsed_sec,
+                              bool sim_paused, uint32_t& photo_seq, bool& running) {
+  int ww = int(s.fb_w), wh = int(s.fb_h);
+  SDL_GetWindowSizeInPixels(s.win, &ww, &wh);
+  const uint32_t rw = uint32_t(std::max(1, ww)), rh = uint32_t(std::max(1, wh));
+  s.fb_w = rw;
+  s.fb_h = rh;
+
+  float vp[16];
+  std::array<float, 3> eye{};
+  CameraProjParams cam_proj{};
+  bool is_cockpit = false;
+  std::string cam_name;
+  evaluate_interactive_camera(s, rw, rh, float(dt), elapsed_sec, vp, eye, cam_proj, is_cockpit, cam_name);
+
+  const MultiGameUiScreen scr = s.sys.ui4_host.active_screen();
+  const bool fullscreen_ov = !s.sys.game_shell.is_open() && is_fullscreen_overlay_screen(scr);
+  const bool want_mirror = !s.title->is_autovista_active(s) && !fullscreen_ov &&
+                           s.should_show_rearview_mirror(is_cockpit) && s.sys.gpu_host.has_rearview_mirror();
+  const std::string display_track = s.resolve_track_label(s.track_label, s.track_label);
+
+  if (s.title->step_and_render_blocking_flow(s, float(dt), rw, rh, s.ui_list)) {
+    // Fullscreen blocking flow stage rendered directly.
+  } else if (s.sys.game_shell.is_open()) {
+    s.ensure_shell_visible_artwork();
+    s.ui_list.clear();
+    if (!s.title->render_title_shell_screen(s, double(elapsed_sec), rw, rh, s.ui_list)) {
+      s.sys.game_shell.render(s.ui_list, rw, rh, display_track, s.active_car_label);
+    }
+  } else if (s.title->render_title_hud_override(s, double(elapsed_sec), rw, rh, vp, s.ui_list)) {
+    // Title custom HUD override rendered directly.
+  } else {
+    bool title_hud_drawn = false;
+    s.build_session_frame_hud(double(elapsed_sec), float(dt), display_track, cam_name, /*hide_hud=*/false, is_cockpit,
+                              want_mirror, vp, &eye, s.ui_list, &title_hud_drawn);
+    s.title->render_post_hud_overlays(s, double(elapsed_sec), rw, rh, s.ui_list);
+    const std::string cd_label = s.sys.race_flow.countdown_label();
+    if (!cd_label.empty() && scr == MultiGameUiScreen::kHud && !title_hud_drawn) {
+      s.sys.game_shell.render_countdown_overlay(s.ui_list, rw, rh, cd_label, s.sys.race_flow.countdown_progress_01(),
+                                                s.caps.hud_accent_rgba);
+    }
+  }
+
+  s.last_ui_hits.assign(s.ui_list.hits().begin(), s.ui_list.hits().end());
+  s.flush_ui_atlas_patches();
+  s.sys.renderer.set_ui(s.ui_list.items());
+  s.update_cockpit_gauge_overlay(is_cockpit);
+  s.update_rearview_mirror(rw, rh, want_mirror);
+
+  const auto poses = s.build_poses_with_fx(is_cockpit);
+  sync_multi_game_motion_objects(s.sys.renderer, poses, s.sys.car_half_extents);
+  s.sys.gpu_host.set_frame_state(vp, eye, s.sky_sample, poses, s.has_tod ? &s.tod_state : nullptr, elapsed_sec);
+  s.push_frame_vfx(eye, elapsed_sec);
+  s.sys.renderer.set_camera_projection(cam_proj.near_z, cam_proj.far_z, cam_proj.proj00, cam_proj.proj11);
+  s.sys.renderer.set_camera_vp(vp);
+  s.sync_post_and_lut(vp, cam_proj, is_cockpit, sim_paused ? 0.0f : float(dt), elapsed_sec);
+
+  if (s.sys.photo_mode.active() && actions.photo_capture) {
+    s.ui_list.clear();
+    s.flush_ui_atlas_patches();
+    s.sys.renderer.set_ui(s.ui_list.items());
+    FrameConstants pfc{};
+    std::vector<uint8_t> prgba;
+    std::string perr;
+    if (s.sys.renderer.render_offscreen(pfc, rw, rh, prgba, perr)) {
+      for (size_t pi = 3; pi < prgba.size(); pi += 4) prgba[pi] = 255;
+      MultiGamePhotoMode::apply_photo_grade_rgba(prgba.data(), rw, rh, s.sys.photo_mode.settings());
+      char fname[128];
+      std::snprintf(fname, sizeof(fname), "shift_photo_%03u.png", ++photo_seq);
+      if (stbi_write_png(fname, int(rw), int(rh), 4, prgba.data(), int(rw * 4u))) {
+        std::printf("[%s] photo-wrote %s (%ux%u, preset=%s)\n", s.badge.c_str(), fname, rw, rh,
+                    photo_filter_preset_name(s.sys.photo_mode.settings().preset));
+      }
+    }
+  }
+
+  FrameConstants dummy_fc{};
+  std::string derr;
+  if (!s.sys.renderer.draw_frame(dummy_fc, derr)) {
+    std::fprintf(stderr, "carview(%s): draw_frame failed: %s\n", s.game_id.c_str(), derr.c_str());
+    running = false;
+  }
+}
+
+void step_headless_parity_sim(GameSession& s, int step, int total_steps, int rewind_start, int replay_start,
+                              bool interactive_player, const drive::Input& input, double& driven_m,
+                              double& peak_spd_mps) {
+  if (s.title->is_autovista_active(s)) {
+    s.title->step_autovista(s, float(drive::Vehicle::kStep), step, total_steps);
+    s.update_field_fx(float(drive::Vehicle::kStep));
+  } else if (s.showroom_mode) {
+    s.sys.showroom_cam.advance(float(drive::Vehicle::kStep));
+    s.update_field_fx(float(drive::Vehicle::kStep));
+  } else if (s.cfg->rewind_demo && step >= rewind_start && s.sys.rewind_buf.can_rewind()) {
+    if (!s.sys.rewind_buf.is_rewinding()) (void)s.sys.rewind_buf.begin_rewind();
+    auto vcopy = s.snapshot_vehicles_vec();
+    (void)s.sys.rewind_buf.step_rewind(drive::Vehicle::kStep, vcopy, s.sys.consumables, s.sys.pit_ctrls);
+    s.restore_vehicles_vec(vcopy);
+    s.update_field_fx(float(drive::Vehicle::kStep));
+    (void)s.sys.cam_rig.update_and_evaluate(*s.sys.vehicles[0], float(drive::Vehicle::kStep));
+  } else if (s.cfg->replay_demo && step >= replay_start) {
+    if (!s.sys.replay_dir.is_active()) (void)s.sys.replay_dir.enter_replay();
+    s.sys.replay_dir.step(drive::Vehicle::kStep);
+  } else {
+    s.step_field(interactive_player, input);
+    if (s.cfg->pit_demo && !s.sys.pit_ctrls.empty() && s.sys.pit_ctrls[0].state == drive::PitState::kPitEntry &&
+        step >= std::max(1, total_steps / 2)) {
+      s.sys.pit_ctrls[0].state = drive::PitState::kPitServicing;
+      s.sys.pit_ctrls[0].service_timer_s = 1.8;
+    }
+    (void)s.sys.cam_rig.update_and_evaluate(*s.sys.vehicles[0], float(drive::Vehicle::kStep));
+  }
+  if (!s.sys.vehicles.empty()) {
+    const double cur_rpm = s.sys.vehicles[0]->rpm();
+    if (s.have_prev_player_rpm) {
+      s.player_rpm_rate = std::clamp((cur_rpm - s.prev_player_rpm) / drive::Vehicle::kStep, -30000.0, 30000.0);
+    }
+    s.prev_player_rpm = cur_rpm;
+    s.have_prev_player_rpm = true;
+    const double spd_abs = std::fabs(s.sys.vehicles[0]->speed());
+    driven_m += spd_abs * drive::Vehicle::kStep;
+    peak_spd_mps = std::max(peak_spd_mps, spd_abs);
+  }
+}
+
+void eval_headless_parity_camera(GameSession& s, int step, const drive::CameraView* lock_view,
+                                 MultiGameParityFrame& out) {
+  const float aspect = s.fb_h > 0 ? float(s.fb_w) / float(s.fb_h) : (16.0f / 9.0f);
+  CameraProjParams cp = compute_vulkan_proj_params(52.0f, aspect, 0.25f, 4500.0f);
+  float t_near = 0.14f, t_far = 2500.0f;
+  if (lock_view) {
+    out.eye = {float(lock_view->eye[0]), float(lock_view->eye[1]), float(lock_view->eye[2])};
+    const std::array<float, 3> tgt{float(lock_view->eye[0] + lock_view->forward[0] * 10.0),
+                                   float(lock_view->eye[1] + lock_view->forward[1] * 10.0),
+                                   float(lock_view->eye[2] + lock_view->forward[2] * 10.0)};
+    const std::array<float, 3> up{float(lock_view->up[0]), float(lock_view->up[1]), float(lock_view->up[2])};
+    build_vulkan_camera_vp_with_up(out.eye, tgt, up, float(lock_view->fov_degrees), aspect, float(lock_view->near_clip),
+                                   4500.0f, out.vp);
+    cp = compute_vulkan_proj_params(float(lock_view->fov_degrees), aspect, float(lock_view->near_clip), 4500.0f);
+    out.cam_name = "LOCKED";
+  } else if (s.cfg->photo_mode) {
+    const drive::Vec3 p = s.sys.vehicles[0]->position();
+    const drive::Vec3 fwd = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+    s.sys.photo_mode.set_ground_floor_y(float(p.y));
+    s.sys.photo_mode.enter({float(p.x), float(p.y), float(p.z)}, float(std::atan2(fwd.x, fwd.z)), 0.72f, 5.4f, 1.35f);
+    s.sys.photo_mode.adjust_roll(-4.5f);
+    const auto ppose = s.sys.photo_mode.evaluate_pose();
+    out.eye = ppose.eye;
+    out.cam_name = "PHOTO MODE";
+    build_vulkan_camera_vp_with_up(ppose.eye, ppose.target, ppose.up, ppose.fovy_deg, aspect, ppose.near_z, ppose.far_z,
+                                   out.vp);
+    cp = compute_vulkan_proj_params(ppose.fovy_deg, aspect, ppose.near_z, ppose.far_z);
+  } else if (s.title->eval_title_camera(s, s.fb_w, s.fb_h, out.vp, out.eye, t_near, t_far, out.cam_name)) {
+    cp = extract_vulkan_proj_params(out.vp, t_near, t_far);
+  } else if (s.showroom_mode) {
+    const auto view = s.sys.showroom_cam.current_view();
+    out.cam_name = s.sys.showroom_cam.status_label();
+    const float gx = float(s.sys.vehicles[0]->position().x);
+    const float gy = float(s.sys.vehicles[0]->position().y) + 0.55f;
+    const float gz = float(s.sys.vehicles[0]->position().z);
+    const float ang = 0.65f + float(double(step) * drive::Vehicle::kStep) * 0.25f;
+    out.eye = s.sys.game_shell.is_open()
+                  ? std::array<float, 3>{gx + std::sin(0.62f) * 7.0f, gy + 1.35f, gz + std::cos(0.62f) * 7.0f}
+                  : std::array<float, 3>{gx + std::sin(ang) * 5.6f, gy + 1.25f, gz + std::cos(ang) * 5.6f};
+    const float sr_fov = std::clamp(view.fovy_deg, 32.0f, 52.0f);
+    build_vulkan_camera_vp(out.eye, {gx, gy, gz}, sr_fov, aspect, 0.15f, 1200.0f, out.vp);
+    cp = compute_vulkan_proj_params(sr_fov, aspect, 0.15f, 1200.0f);
+  } else {
+    auto cview = s.sys.cam_rig.update_and_evaluate(*s.sys.vehicles[0], 0.0f);
+    if (!cview.is_cockpit) {
+      double cam_gy = 0.0;
+      if (s.backend->collision().sample_height(cview.eye[0], cview.eye[2], cam_gy)) {
+        cview.eye[1] = std::max(cview.eye[1], float(cam_gy) + 1.15f);
+      }
+    }
+    out.eye = cview.eye;
+    out.is_cockpit = cview.is_cockpit;
+    out.cam_name = drive_camera_mode_name(s.sys.cam_rig.mode());
+    build_vulkan_camera_vp(cview.eye, cview.target, cview.fovy_deg, aspect, cview.near_z, cview.far_z, out.vp);
+    cp = compute_vulkan_proj_params(cview.fovy_deg, aspect, cview.near_z, cview.far_z);
+  }
+  out.near_z = cp.near_z;
+  out.far_z = cp.far_z;
+  out.proj00 = cp.proj00;
+  out.proj11 = cp.proj11;
+}
+
+}  // namespace
+
+int GameSession::run_interactive_loop() {
+  sys.input_host.init();
+  sys.input_host.set_steering_mode(int(sys.assists_cfg.steering_mode));
+  if (sys.input_host.has_gamepad()) {
+    std::printf("[%s] input: gamepad connected (%s)\n", badge.c_str(), sys.input_host.gamepad_name().c_str());
+  }
+  bool running = true;
+  uint32_t frames = 0, photo_seq = 0;
+  int prev_gear = sys.vehicles.empty() ? 1 : sys.vehicles[0]->gear();
+  auto prev_clock = std::chrono::steady_clock::now();
+  double sim_accum = 0.0;
+  float elapsed_sec = 0.0f;
+  last_radio_label = sys.audio_host.now_playing_label();
+
+  while (running) {
+    const auto now_clock = std::chrono::steady_clock::now();
+    const double dt = std::clamp(std::chrono::duration<double>(now_clock - prev_clock).count(), 0.0, 0.05);
+    prev_clock = now_clock;
+    elapsed_sec += float(dt);
+
+    MultiGameControlActions actions{};
+    bool post_race_restart_key = false;
+    process_interactive_input(actions, running, float(dt), photo_seq, post_race_restart_key);
+
+    const MultiGameUiScreen scr = sys.ui4_host.active_screen();
+    const bool sim_paused = (scr == MultiGameUiScreen::kPause) || (scr == MultiGameUiScreen::kControls) ||
+                            (scr == MultiGameUiScreen::kPreRace) || (scr == MultiGameUiScreen::kPostRace) ||
+                            (scr == MultiGameUiScreen::kMapOrSeason && title->pause_sim_on_map_overlay()) ||
+                            sys.photo_mode.active() || sys.game_shell.is_open();
+    step_interactive_sim(*this, actions, dt, sim_paused, sim_accum);
+
+    if (!sys.vehicles.empty()) {
+      const double cur_rpm = sys.vehicles[0]->rpm();
+      player_rpm_rate =
+          (have_prev_player_rpm && dt > 1e-4) ? std::clamp((cur_rpm - prev_player_rpm) / dt, -30000.0, 30000.0) : 0.0;
+      prev_player_rpm = cur_rpm;
+      have_prev_player_rpm = true;
+    }
+    if (const auto* rp0 = sys.racing_line ? sys.director.racer(0) : nullptr) {
+      if (rp0->lap > prev_player_lap) {
+        if (prev_player_lap_s > 0.5)
+          player_last_lap_s = prev_player_lap_s;
+        else if (rp0->best_lap_s > 0.5)
+          player_last_lap_s = rp0->best_lap_s;
+        prev_player_lap = rp0->lap;
+      }
+      prev_player_lap_s = rp0->current_lap_s;
+    }
+
+    const audio::LiveAudioTelemetry atel = build_live_audio_telemetry(actions.drive_input.handbrake);
+    if (atel.gear != prev_gear) {
+      sys.audio_host.mixer().trigger_gearshift_pop();
+      prev_gear = atel.gear;
+    }
+    sys.audio_host.update(atel, float(dt));
+    if (!sys.vehicles.empty()) title->push_vehicle_audio(*this, *sys.vehicles[0]);
+
+    render_interactive_frame(*this, actions, dt, elapsed_sec, sim_paused, photo_seq, running);
+    if (cfg->window_frames_limit > 0 && ++frames >= cfg->window_frames_limit) running = false;
+  }
+
+  title->save_session(*this);
+  title->shutdown_title_audio(*this);
+  sys.input_host.shutdown();
+  sys.renderer.wait_idle();
+  sys.gpu_host.shutdown();
+  return 0;
+}
+
+int GameSession::run_headless_loop() {
+  const double total_sec = std::clamp(cfg->seconds > 0.0 ? cfg->seconds : 1.5, 0.05, 60.0);
+  const int total_steps = std::max(1, int(std::round(total_sec / drive::Vehicle::kStep)));
+  const int rewind_start = cfg->rewind_demo ? std::max(12, int(total_steps * 0.65)) : total_steps + 1;
+  const int replay_start = cfg->replay_demo ? std::max(12, int(total_steps * 0.65)) : total_steps + 1;
+  double driven_m = 0.0, peak_spd_mps = 0.0;
+
+  MultiGameHeadlessParityCallbacks parity_cb;
+  parity_cb.step_sim = [&](int step, bool interactive_player, const drive::Input& input) {
+    step_headless_parity_sim(*this, step, total_steps, rewind_start, replay_start, interactive_player, input, driven_m,
+                             peak_spd_mps);
+  };
+  parity_cb.eval_camera = [&](int step, const drive::CameraView* lock_view, MultiGameParityFrame& out) {
+    eval_headless_parity_camera(*this, step, lock_view, out);
+  };
+  parity_cb.build_ui = [&](int step, const MultiGameParityFrame& cam, ui::List& out_ui,
+                           std::vector<Fh1UiTextNode>& out_nodes) {
+    const std::string display_track = resolve_track_label(track_label, track_label);
+    const double t_s = double(step) * drive::Vehicle::kStep;
+    if (sys.game_shell.is_open() && !cfg->photo_mode) {
+      ensure_shell_visible_artwork();
+      if (!title->render_title_shell_screen(*this, t_s, fb_w, fb_h, out_ui)) {
+        sys.game_shell.render(out_ui, fb_w, fb_h, display_track, active_car_label);
+      }
+      out_nodes.push_back({"shell/active", active_car_label, {0.0f, 0.0f, float(fb_w), float(fb_h)}, true, "shell"});
+      return;
+    }
+    const bool want_mirror =
+        !cam.hide_hud && should_show_rearview_mirror(cam.is_cockpit) && sys.gpu_host.has_rearview_mirror();
+    build_session_frame_hud(t_s, float(drive::Vehicle::kStep), display_track, cam.cam_name, cam.hide_hud,
+                            cam.is_cockpit, want_mirror, nullptr, nullptr, out_ui);
+    export_real_ui4_nodes(out_ui.items(), sys.ui4_host.active_scene_name(), fb_w, fb_h, out_nodes);
+  };
+  parity_cb.render_frame = [&](int step, const MultiGameParityFrame& cam, const ui::List& ui_items,
+                               std::vector<uint8_t>& out_rgba, std::string& rerr) -> bool {
+    flush_ui_atlas_patches();
+    sys.renderer.set_ui(ui_items.items());
+    update_cockpit_gauge_overlay(cam.is_cockpit);
+    update_rearview_mirror(fb_w, fb_h, !cam.hide_hud && should_show_rearview_mirror(cam.is_cockpit));
+    const auto poses = build_poses_with_fx(cam.is_cockpit);
+    sync_multi_game_motion_objects(sys.renderer, poses, sys.car_half_extents);
+    const float shot_t = float(double(step) * drive::Vehicle::kStep);
+    sys.gpu_host.set_frame_state(cam.vp, cam.eye, sky_sample, poses, has_tod ? &tod_state : nullptr, shot_t);
+    push_frame_vfx(cam.eye, shot_t);
+    sys.renderer.set_camera_projection(cam.near_z, cam.far_z, cam.proj00, cam.proj11);
+    sys.renderer.set_camera_vp(cam.vp);
+    sync_post_and_lut(cam.vp, {cam.near_z, cam.far_z, cam.proj00, cam.proj11}, cam.is_cockpit, 0.0f, shot_t);
+    FrameConstants dummy_fc{};
+    if (!sys.renderer.render_offscreen(dummy_fc, fb_w, fb_h, out_rgba, rerr)) return false;
+    if (cfg->photo_mode)
+      MultiGamePhotoMode::apply_photo_grade_rgba(out_rgba.data(), fb_w, fb_h, sys.photo_mode.settings());
+    return true;
+  };
+  parity_cb.sample_audio = [&](bool hb) { return build_live_audio_telemetry(hb); };
+  parity_cb.write_audio_wav = [&](const std::filesystem::path& wav_p,
+                                  const std::vector<audio::LiveAudioTelemetry>& frames, std::string& summary) -> bool {
+    audio::MultiTitleAudioStats astats{};
+    std::string aerr;
+    if (!sys.audio_host.render_wav_capture(wav_p, frames, drive::Vehicle::kStep, &astats, &aerr)) {
+      std::fprintf(stderr, "[%s] audio-out failed: %s\n", badge.c_str(), aerr.c_str());
+      return false;
+    }
+    summary = "audio-wrote " + wav_p.string() + " (" + std::to_string(astats.total_frames) + " frames @ " +
+              std::to_string(astats.sample_rate) +
+              "Hz, real_xma=" + (sys.audio_host.using_real_xma_engine() ? "1" : "0") + ")";
+    return true;
+  };
+  parity_cb.set_ui_screen = [&](MultiGameUiScreen s) { sys.ui4_host.set_screen(s); };
+  parity_cb.get_ui_screen = [&]() { return sys.ui4_host.active_screen(); };
+  parity_cb.player_vehicle = [&]() -> const drive::Vehicle* {
+    return sys.vehicles.empty() ? nullptr : sys.vehicles[0].get();
+  };
+  parity_cb.export_profile = [&](const std::filesystem::path& out_dir) {
+    title->export_profile(*this, out_dir, driven_m, peak_spd_mps);
+  };
+  title->attach_parity_hooks(*this, parity_cb);
+  const int rc = run_multi_game_headless_parity(*cfg, sys.renderer, game_id, badge, fb_w, fb_h, parity_cb);
+  title->shutdown_title_audio(*this);
+  sys.gpu_host.shutdown();
+  return rc;
+}
+
+int run_game_session(DriveApp& app, const shift::IGameModule& game_module) {
+  const shift::GameDescriptor& desc = game_module.descriptor();
+  auto director = create_title_session_director(desc.id, desc.format_family);
+  if (!director) {
+    std::fprintf(stderr, "carview: unsupported game id '%s'\n", desc.id.c_str());
+    return 2;
+  }
+  int standalone_rc = 0;
+  if (director->try_run_standalone(app, game_module, standalone_rc)) {
+    return standalone_rc;
+  }
+
+  GameSession session;
+  session.title = std::move(director);
+  int exit_code = 0;
+  if (!session.init_all(app, game_module, exit_code)) {
+    return exit_code;
+  }
+  if (const int intro_rc = run_vfs_play_intro_cli(app, session.vfs, session.game_id, session.badge); intro_rc >= 0) {
+    session.title->shutdown_title_audio(session);
+    session.sys.gpu_host.shutdown();
+    return intro_rc;
+  }
+  return app.headless ? session.run_headless_loop() : session.run_interactive_loop();
+}
+
+}  // namespace carview
