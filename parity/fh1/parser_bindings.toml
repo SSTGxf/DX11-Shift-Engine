@@ -58,7 +58,9 @@ ui_xml = [
   "libs/ui/src/anark_runtime.cpp",
   "libs/ui/src/overlay_theme.cpp",
   "apps/carview/ui4_chrome.cpp",
-  "apps/carview/ui4_gpu_bridge.cpp",
+  "apps/carview/ui/ui4_atlas.cpp",
+  "apps/carview/ui/ui4_scene_emitter.cpp",
+  "apps/carview/ui/ui4_scene_host.cpp",
   "apps/carview/ui.cpp",
 ]
 effects_xml = [

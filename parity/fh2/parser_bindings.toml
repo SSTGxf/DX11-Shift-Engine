@@ -54,8 +54,12 @@ track_xml = [
 ]
 ui_xml = [
   "apps/carview/ui4_chrome.cpp",
-  "apps/carview/ui4_gpu_bridge.cpp",
-  "apps/carview/fh2_retail_ui.cpp",
+  "apps/carview/ui/ui4_atlas.cpp",
+  "apps/carview/ui/ui4_scene_emitter.cpp",
+  "apps/carview/ui/ui4_scene_host.cpp",
+  "apps/carview/titles/fh2/fh2_retail_vfs_bridge.cpp",
+  "apps/carview/titles/fh2/fh2_retail_hud_overlays.cpp",
+  "apps/carview/titles/fh2/fh2_retail_overlays.cpp",
   "apps/carview/map_view.cpp",
   "libs/ui/src/anark_runtime.cpp",
   "libs/ui/src/overlay_theme.cpp",

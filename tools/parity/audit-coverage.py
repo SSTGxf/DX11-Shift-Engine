@@ -527,8 +527,8 @@ def compute_runtime_reachability(
     other_files: set[Path] = set()
 
     # Exclude headless-only parity harness from live reachability roots so dead
-    # registry files wired only into multi_game_parity_headless.cpp get 0% credit.
-    _HEADLESS_ONLY_FILES = {"apps/carview/multi_game_parity_headless.cpp"}
+    # registry files wired only into runtime/parity_headless.cpp get 0% credit.
+    _HEADLESS_ONLY_FILES = {"apps/carview/runtime/parity_headless.cpp"}
     has_apps_root = any(
         r.replace("\\", "/").startswith("apps/") or r == "apps" for r in engine_roots
     )

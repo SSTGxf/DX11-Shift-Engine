@@ -1,6 +1,6 @@
 # Wave 0 Plan — Full-Engine Convergence (FH1 + FH2 + FM3 + FM4 + Demo)
 
-**Status:** Active Execution (Wave 0.1 in progress)  
+**Status:** Complete (Wave 0.1 – 0.4 converged; verified on full Release build, CTest suite, and multi-title live Vulkan smoke)  
 **Parent Goal:** [FH2_1TO1_ENGINE_REFACTOR_AND_ORACLE_PARITY.md](FH2_1TO1_ENGINE_REFACTOR_AND_ORACLE_PARITY.md)  
 **Mandate:** Transform `shift-engine` into **ONE general racing game engine + thin per-game specifics** — refactoring **BOTH** FH1 (`showroom_*`, `drive_*`, `audio_host`, `sfx_engine`, `map_view`, `settings_page`, `photo_mode`, `livery_editor`, `upgrade_shop`, `ui4_*`) and Multi-Game/FH2 (`multi_game_*`, `fh2_*`, `fm4_*`) onto the exact same shared core subsystems, deleting **~41,400 LOC** of duplicated engine code and removing the root `if (mod->descriptor().id != "fh1")` split in `apps/carview/showroom_main.cpp`.
 
@@ -119,3 +119,12 @@ Every commit runs: `-j 4` Release build (`carview`, `shift-launcher`, tests), `p
 - **ONE Global Renderer, Audio Host, FMV Player, UI4 Runtime, Shared Screens Suite, and Drive Loop** — every file in `apps/carview/{render,audio,fmv,ui,screens,runtime}/` under `<= 750 LOC` (`.h <= 400 LOC`), zero title `if`s, zero `fh1data/`/`cars/sources.h`/`sqlite3.h` leaks.
 - **Zero hardcoded brand/car tables**, **zero FH2 parity-gaming dumps**, **zero synthetic FMV visualizers**, **zero `jump_stage`/`trigger_event` FTUE shortcuts**.
 - **`check-code-quality.py --ci`** running in `.github/workflows/ci.yml` with `Q013`–`Q017` active, tightened `config/code-quality-baseline.json` (all targeted FH1 & multi-game monoliths graduated), `check-provenance.py` green, and 100% of non-corpus CTests + live smoke green for both FH1 and FH2.
+
+---
+
+## 5. Wave 0 Completion Summary
+
+- **Zero `multi_game_*` parallel engine:** Deleted `multi_game_boot.{h,cpp}`, `multi_game_gpu.{h,cpp}`, `multi_game_shell.{h,cpp}`, `multi_game_audio_host.{h,cpp}`, `multi_game_fmv_runner.{h,cpp}`, `multi_game_photo_mode.{h,cpp}`, `multi_game_cameras.{h,cpp}`, `multi_game_controls.{h,cpp}`, `multi_game_replay_rewind.{h,cpp}`, `multi_game_parity_headless.{h,cpp}`, `multi_game_showroom.{h,cpp}`, `multi_game_world_lights.{h,cpp}`, `multi_game_render_depth.{h,cpp}`, `multi_game_car_filter.{h,cpp}`, `multi_game_preset_config.{h,cpp}`, `multi_game_asset_audit.{h,cpp}`, `ui4_gpu_bridge.{h,cpp}`, `fh2_retail_ui.{h,cpp}`, `fh2_road_gameplay.{h,cpp}`, and `fm4_autovista.{h,cpp}`.
+- **Unified Entry Point & Runtime:** `apps/carview/showroom_main.cpp` (32 LOC) dispatches every title (FH1, FH2, FM3, FM4, Demo Arcade) through `run_game_session(app, *mod)` in `apps/carview/runtime/` with zero `id != "fh1"` fork, delegating title specifics polymorphically to `ITitleSessionDirector` under `apps/carview/titles/{fh1,fh2,fm3,fm4,demo_arcade}/`.
+- **Wired FH2 Flow & Clean FTUE:** Wired all `Fh2FlowActions` outputs live in `Fh2SessionDirector` (`request_car_swap`, `request_coastal_spawn`, `is_blocking_driving()`, `request_fmv_vpath`, real `RaceDirector` finish/position), removed `jump_stage`/`trigger_event` from the FTUE parser/runner and all `config/ftue/fh2_first30_m*.shftue` scripts, and removed synthetic FMV fallback from `FmvPlayer::open_or_fallback`.
+- **Lint Guardrails & Baseline Reduction:** Activated `Q013`–`Q017` in `tools/check-code-quality.py` (with `--self-test` coverage and CI enforcement), tightened `config/code-quality-baseline.json` from `400` -> `373` baselined files, and removed ~9,600 net LOC across the Wave 0 convergence while keeping every new module under `<= 750 LOC` (`.h <= 400 LOC`).

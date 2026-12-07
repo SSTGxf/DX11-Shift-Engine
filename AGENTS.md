@@ -18,7 +18,7 @@ Enforced mechanically by `tools/check-code-quality.py` (in-turn hook, pre-commit
 ## 2. Monolith Zero-Growth Rule & Baseline Anti-Tamper
 
 - Existing oversized files are frozen at their exact current ceilings in `config/code-quality-baseline.json` with **+0 lines tolerance**.
-- **Never add +1 line** to any baselined monolith (`multi_game_boot.cpp`, `multi_game_gpu.cpp`, `multi_game_shell.cpp`, `sfx_engine.cpp`, `launcher_core.cpp`, `drive_*.cpp`, etc.). Extract new features into a focused `<750 LOC` translation unit and register it in `CMakeLists.txt`.
+- **Never add +1 line** to any baselined monolith (`sfx_engine.cpp`, `launcher_core.cpp`, `drive_*.cpp`, etc.). Extract new features into a focused `<750 LOC` translation unit under `apps/carview/{render,audio,fmv,ui,screens,runtime,titles}/` and register it in `CMakeLists.txt` (`Q015` enforces title-agnostic shared engine subdirs; `Q017` blocks new flat files in `apps/carview/`).
 - Put title-specific gameplay/UI logic under `games/<title>/`, not `apps/carview/`.
 - **Never edit `config/code-quality-baseline.json` upward** or add files to it — `--verify-baseline` rejects any increase. When a refactor shrinks a baselined file, run `python tools/check-code-quality.py --tighten` and commit the tightened baseline.
 
