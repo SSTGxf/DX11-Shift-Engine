@@ -157,6 +157,37 @@ void step_smashables_for_field(GameSession& s, float step_dt_f) {
   }
 }
 
+void snapshot_vehicle_poses_before(GameSession& s) {
+  const size_t n = std::min(s.total_cars, s.sys.vehicles.size());
+  s.sys.vehicle_poses_before.resize(n);
+  for (size_t i = 0; i < n; ++i) {
+    s.sys.vehicle_poses_before[i] = s.sys.vehicles[i]->pose();
+  }
+  s.sys.has_vehicle_poses_before = (n > 0u);
+}
+
+void emit_player_wall_sparks(GameSession& s, float step_dt_f) {
+  s.player_wall_spark_cd = std::max(0.0f, s.player_wall_spark_cd - step_dt_f);
+  if (s.showroom_mode || s.sys.vehicles.empty() || s.sys.vehicles[0]->body_contact_force() <= 1800.0 ||
+      s.player_wall_spark_cd > 0.0f) {
+    return;
+  }
+  const auto& bc = s.sys.vehicles[0]->strongest_body_contact();
+  const drive::Vec3 cpos = s.sys.vehicles[0]->position(), cvel = s.sys.vehicles[0]->velocity();
+  const drive::Vec3 cfwd = drive::rotate(s.sys.vehicles[0]->orientation(), drive::Vec3{0.0, 0.0, 1.0});
+  const bool valid_bc =
+      bc.force > 0.0 && std::isfinite(bc.point.x) && std::isfinite(bc.point.y) && std::isfinite(bc.point.z);
+  const std::array<float, 3> hit_pos =
+      valid_bc ? std::array<float, 3>{float(bc.point.x), float(bc.point.y), float(bc.point.z)}
+               : std::array<float, 3>{float(cpos.x + cfwd.x * 1.9), float(cpos.y + 0.55), float(cpos.z + cfwd.z * 1.9)};
+  const std::array<float, 3> hit_nrm =
+      valid_bc ? std::array<float, 3>{float(bc.normal.x), float(bc.normal.y), float(bc.normal.z)}
+               : std::array<float, 3>{float(-cfwd.x), 0.35f, float(-cfwd.z)};
+  s.particle_sys.spawn_collision_impact(hit_pos, hit_nrm, {float(cvel.x), float(cvel.y), float(cvel.z)},
+                                        std::max(6.0f, float(std::hypot(cvel.x, cvel.z))), /*should_spark=*/true);
+  s.player_wall_spark_cd = 0.08f;
+}
+
 }  // namespace
 
 void GameSession::update_field_fx(float dt_sec) {
@@ -181,6 +212,7 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
   const traffic::Roads* roads_ptr = title->active_roads_for_surface();
   std::vector<const drive::Vehicle*> const_ptrs(total_cars);
   for (size_t i = 0; i < total_cars; ++i) const_ptrs[i] = sys.vehicles[i].get();
+  snapshot_vehicle_poses_before(*this);
 
   for (size_t i = 0; i < total_cars; ++i) {
     drive::Input in{};
@@ -215,7 +247,13 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
         (i < sys.car_offroad_rear_grip.size()) ? sys.car_offroad_rear_grip[i] : 1.0,
         (i < sys.car_offroad_power.size()) ? sys.car_offroad_power[i] : 1.0,
         (i == 0) ? &player_offroad_intensity : nullptr, (i == 0) ? &player_audio_surface : nullptr);
-    sys.vehicles[i]->step(in, *sys.ground);
+    if (smash_world_loaded && !showroom_mode) {
+      const drive::Vec3 v0 = sys.vehicles[i]->velocity();
+      const world::SmashableGround sm_ground(*sys.ground, smash_world, std::sqrt(drive::dot(v0, v0)));
+      sys.vehicles[i]->step(in, sm_ground);
+    } else {
+      sys.vehicles[i]->step(in, *sys.ground);
+    }
     drive::step_consumables(sys.consumables[i], *sys.vehicles[i], sys.tuning, sys.handling_policy,
                             drive::Vehicle::kStep);
   }
@@ -234,27 +272,7 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
 
   const size_t vfx_car_count = std::min(total_cars, size_t(8));
   for (size_t i = 0; i < vfx_car_count; ++i) emit_vehicle_skids_and_particles(*this, i);
-
-  player_wall_spark_cd = std::max(0.0f, player_wall_spark_cd - step_dt_f);
-  if (!showroom_mode && !sys.vehicles.empty() && sys.vehicles[0]->body_contact_force() > 1800.0 &&
-      player_wall_spark_cd <= 0.0f) {
-    const auto& bc = sys.vehicles[0]->strongest_body_contact();
-    const drive::Vec3 cpos = sys.vehicles[0]->position(), cvel = sys.vehicles[0]->velocity();
-    const drive::Vec3 cfwd = drive::rotate(sys.vehicles[0]->orientation(), drive::Vec3{0.0, 0.0, 1.0});
-    const bool valid_bc =
-        bc.force > 0.0 && std::isfinite(bc.point.x) && std::isfinite(bc.point.y) && std::isfinite(bc.point.z);
-    const std::array<float, 3> hit_pos =
-        valid_bc
-            ? std::array<float, 3>{float(bc.point.x), float(bc.point.y), float(bc.point.z)}
-            : std::array<float, 3>{float(cpos.x + cfwd.x * 1.9), float(cpos.y + 0.55), float(cpos.z + cfwd.z * 1.9)};
-    const std::array<float, 3> hit_nrm =
-        valid_bc ? std::array<float, 3>{float(bc.normal.x), float(bc.normal.y), float(bc.normal.z)}
-                 : std::array<float, 3>{float(-cfwd.x), 0.35f, float(-cfwd.z)};
-    particle_sys.spawn_collision_impact(hit_pos, hit_nrm, {float(cvel.x), float(cvel.y), float(cvel.z)},
-                                        std::max(6.0f, float(std::hypot(cvel.x, cvel.z))), /*should_spark=*/true);
-    player_wall_spark_cd = 0.08f;
-  }
-
+  emit_player_wall_sparks(*this, step_dt_f);
   step_smashables_for_field(*this, step_dt_f);
 
   std::vector<drive::CarContactEvent> car_contacts;
@@ -274,9 +292,16 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
       sys.vehicles[0]->reset(drive::Vec3{rp.x, gy + 0.18, rp.z}, rp.heading_rad);
       sys.vehicles[0]->settle_on_ground(*sys.ground);
       sys.director.clear_missed_checkpoint(0u);
+      sys.drive_cam.reset();
+      sys.drive_cam_stepped = false;
+      sys.has_vehicle_poses_before = false;
     }
   }
   title->post_step_field(*this, interactive_player, player_in, step_dt_f, car_contacts);
+  if (!showroom_mode && !sys.vehicles.empty() && !title->is_driving_input_blocked(*this)) {
+    sys.drive_cam.step_substep(*sys.vehicles[0], sys.ground, drive::Vehicle::kStep);
+    sys.drive_cam_stepped = true;
+  }
   if (!showroom_mode && !sys.vehicles.empty()) {
     const drive::Vec3 p_emit = sys.vehicles[0]->position();
     particle_sys.update_world_emitters({float(p_emit.x), float(p_emit.y), float(p_emit.z)}, float(tod_clock.hour()),

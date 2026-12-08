@@ -33,6 +33,129 @@ double difficulty_to_ai_skill(uint8_t ai_difficulty) {
 
 }  // namespace
 
+drive::Quat quat_mul_norm(const drive::Quat& a, const drive::Quat& b) {
+  drive::Quat q{
+      a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+      a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+      a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+      a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  };
+  const double len = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+  if (len > 1e-9) {
+    q.x /= len;
+    q.y /= len;
+    q.z /= len;
+    q.w /= len;
+  } else {
+    q = {0.0, 0.0, 0.0, 1.0};
+  }
+  return q;
+}
+
+void ground_road_vehicle_4wheels(const world::ICollisionWorld& col, double x, double z, double fallback_y,
+                                 double heading, double& out_y, drive::Quat& out_ori) {
+  const double fx = std::sin(heading);
+  const double fz = std::cos(heading);
+  const double rx = fz;
+  const double rz = -fx;
+  constexpr double kHalfWb = 1.30;
+  constexpr double kHalfTr = 0.80;
+
+  double center_y = fallback_y;
+  const bool have_center = col.sample_height(x, z, center_y);
+  auto sample_wheel = [&](double lx, double lz) -> double {
+    const double wx = x + rx * lx + fx * lz;
+    const double wz = z + rz * lx + fz * lz;
+    double wy = center_y;
+    if (col.sample_height(wx, wz, wy) && std::fabs(wy - center_y) < 1.8) {
+      return wy;
+    }
+    return center_y;
+  };
+  const double y_fl = sample_wheel(-kHalfTr, kHalfWb);
+  const double y_fr = sample_wheel(kHalfTr, kHalfWb);
+  const double y_rl = sample_wheel(-kHalfTr, -kHalfWb);
+  const double y_rr = sample_wheel(kHalfTr, -kHalfWb);
+  out_y = have_center ? (0.25 * (y_fl + y_fr + y_rl + y_rr)) : fallback_y;
+
+  const double y_front = 0.5 * (y_fl + y_fr);
+  const double y_rear = 0.5 * (y_rl + y_rr);
+  const double y_right = 0.5 * (y_fr + y_rr);
+  const double y_left = 0.5 * (y_fl + y_rl);
+  const double slope_pitch = std::clamp(std::atan2(y_front - y_rear, 2.0 * kHalfWb), -0.26, 0.26);
+  const double slope_roll = std::clamp(std::atan2(y_right - y_left, 2.0 * kHalfTr), -0.22, 0.22);
+
+  const drive::Quat q_yaw{0.0, std::sin(heading * 0.5), 0.0, std::cos(heading * 0.5)};
+  const drive::Quat q_pitch{std::sin(-slope_pitch * 0.5), 0.0, 0.0, std::cos(-slope_pitch * 0.5)};
+  const drive::Quat q_roll{0.0, 0.0, std::sin(slope_roll * 0.5), std::cos(slope_roll * 0.5)};
+  out_ori = quat_mul_norm(q_yaw, quat_mul_norm(q_pitch, q_roll));
+}
+
+bool walk_roads_along(const traffic::Roads& roads, int& road_idx, double& s, int& dir, double dist_m,
+                      uint32_t branch_salt) {
+  if (road_idx < 0 || size_t(road_idx) >= roads.roads().size() || dist_m < 0.0) return false;
+  double rem = dist_m;
+  for (int hops = 0; hops < 12; ++hops) {
+    const auto& rd = roads.roads()[size_t(road_idx)];
+    if (rd.length <= 0.1 || rd.nodes.size() < 2u) return false;
+    const double next_s = s + double(dir) * rem;
+    if (next_s >= 0.0 && next_s <= rd.length) {
+      s = next_s;
+      return true;
+    }
+    const double consumed = (dir > 0) ? std::max(0.0, rd.length - s) : std::max(0.0, s);
+    rem = std::max(0.0, rem - consumed);
+    const uint32_t end_node = (dir > 0) ? rd.nodes.back() : rd.nodes.front();
+    std::array<double, 2> end_tan{0.0, 1.0};
+    (void)roads.point_at(road_idx, (dir > 0) ? rd.length : 0.0, nullptr, &end_tan);
+    const double in_x = end_tan[0] * double(dir);
+    const double in_z = end_tan[1] * double(dir);
+
+    int best_road = -1;
+    int best_dir = 1;
+    double best_s = 0.0;
+    double best_score = -1e9;
+    if (end_node < roads.node_count()) {
+      const auto& adj = roads.at_node(end_node);
+      for (size_t ai = 0; ai < adj.size(); ++ai) {
+        const int nr_idx = adj[ai].first;
+        const int npos = adj[ai].second;
+        if (nr_idx == road_idx || nr_idx < 0 || size_t(nr_idx) >= roads.roads().size()) continue;
+        const auto& nr = roads.roads()[size_t(nr_idx)];
+        if (nr.disabled || nr.nodes.size() < 2u || npos < 0 || size_t(npos) >= nr.s.size()) continue;
+        auto consider = [&](int cand_dir) {
+          const double cs = nr.s[size_t(npos)];
+          std::array<double, 2> ctan{0.0, 1.0};
+          (void)roads.point_at(nr_idx, cs, nullptr, &ctan);
+          const double dot_v = in_x * (ctan[0] * double(cand_dir)) + in_z * (ctan[1] * double(cand_dir));
+          if (dot_v < -0.35) return;
+          const double score = dot_v + double((branch_salt * 31u + uint32_t(nr_idx) * 17u) & 15u) * 0.012;
+          if (score > best_score) {
+            best_score = score;
+            best_road = nr_idx;
+            best_dir = cand_dir;
+            best_s = cs;
+          }
+        };
+        if (size_t(npos + 1) < nr.nodes.size()) consider(1);
+        if (npos > 0 && !nr.oneway) consider(-1);
+      }
+    }
+    if (best_road < 0) {
+      if (!rd.oneway) {
+        dir = -dir;
+        s = std::clamp(s, 0.0, rd.length);
+        return true;
+      }
+      return false;
+    }
+    road_idx = best_road;
+    dir = best_dir;
+    s = best_s;
+  }
+  return true;
+}
+
 void Fh2HeadToHeadDuel::reset() {
   active_ = false;
   finished_ = false;

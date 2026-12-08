@@ -17,6 +17,10 @@
 
 #include "drive/head_tracking.h"
 
+namespace shift::vfs {
+class VirtualFileSystem;
+}
+
 namespace drive {
 
 // The driving group, in the cycle's order (the game's modes 0 to 4).
@@ -29,16 +33,16 @@ enum class DrivingView { kNormal = 0, kWheel = 1, kReplay = 2 };
 const char* driving_view_name(DrivingView v);
 
 struct CameraEditorConfig {
-  double chase_height_m = 0.0;      // -0.50 .. +1.50 m
-  double chase_distance_m = 0.0;    // -1.00 .. +3.00 m
-  double chase_fov_scale = 1.0;     // 0.80 .. 1.30 (percentage of chase FOV)
-  double chase_stiffness = 1.0;     // 0.50 .. 2.00 (K *= s, D *= sqrt(s) preserves damping ratio)
+  double chase_height_m = 0.0;    // -0.50 .. +1.50 m
+  double chase_distance_m = 0.0;  // -1.00 .. +3.00 m
+  double chase_fov_scale = 1.0;   // 0.80 .. 1.30 (percentage of chase FOV)
+  double chase_stiffness = 1.0;   // 0.50 .. 2.00 (K *= s, D *= sqrt(s) preserves damping ratio)
   DrivingView driving_view = DrivingView::kNormal;
 
   void reset() { *this = CameraEditorConfig{}; }
   bool is_default() const {
-    return chase_height_m == 0.0 && chase_distance_m == 0.0 && chase_fov_scale == 1.0 &&
-           chase_stiffness == 1.0 && driving_view == DrivingView::kNormal;
+    return chase_height_m == 0.0 && chase_distance_m == 0.0 && chase_fov_scale == 1.0 && chase_stiffness == 1.0 &&
+           driving_view == DrivingView::kNormal;
   }
 };
 
@@ -139,8 +143,9 @@ struct CameraLayer {
 // CameraSettings.ini and CameraPhysics.xml.
 struct CameraTuning {
   struct Chase {
-    double height = 0, radius = 0, target = 0;  // the globals: HeightOffsetGlobal, RadiusOffsetGlobal, TargetYOffsetGlobal
-    double height_min = 0, height_max = 0;      // HeightMin/MaxAboveGround
+    double height = 0, radius = 0,
+           target = 0;                      // the globals: HeightOffsetGlobal, RadiusOffsetGlobal, TargetYOffsetGlobal
+    double height_min = 0, height_max = 0;  // HeightMin/MaxAboveGround
     double fov = 50, near_clip = 0.3;
     double yaw_k = 0, yaw_d = 0, yaw_car_damp = 0, yaw_max_speed = 2;
     double height_k = 0, height_d = 0;
@@ -172,10 +177,10 @@ struct CameraCar {
 struct CameraInput {
   // The car frame to the world (column-major; rotation and translation).
   double car_to_world[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-  double speed = 0;      // m/s
-  double heading = 0;    // the car's world yaw, atan2(forward x, forward z)
-  double yaw_rate = 0;   // rad/s
-  double contact = 1;    // the mean ground contact of the four wheels (0-1)
+  double speed = 0;          // m/s
+  double heading = 0;        // the car's world yaw, atan2(forward x, forward z)
+  double yaw_rate = 0;       // rad/s
+  double contact = 1;        // the mean ground contact of the four wheels (0-1)
   double pitch_degrees = 0;  // the car's pitch, nose up positive
   // The body's acceleration along its forward and right axes in g (9.81
   // m/s^2), gravity left out; forward positive speeding up (SPEC-CAMERAS,
@@ -240,14 +245,14 @@ bool intersect_ray_obb(const std::array<double, 3>& origin, const std::array<dou
 // Intersects a ray against all published vehicle OBBs within `max_player_dist`
 // of `player_pos`. Returns true and writes the nearest hit_dist in [0, max_dist].
 bool intersect_camera_vehicle_obbs(const std::array<double, 3>& origin, const std::array<double, 3>& dir,
-                                   double max_dist, const std::array<double, 3>& player_pos,
-                                   double max_player_dist, double& hit_dist);
+                                   double max_dist, const std::array<double, 3>& player_pos, double max_player_dist,
+                                   double& hit_dist);
 
 struct CameraView {
   std::array<double, 3> eye{}, forward{0, 0, 1}, up{0, 1, 0};  // world
-  double fov_degrees = 50, near_clip = 0.3;  // vertical
+  double fov_degrees = 50, near_clip = 0.3;                    // vertical
   CameraMode mode = CameraMode::kFollowLow;
-  bool interior = false;  // the cockpit: the game draws the interior there
+  bool interior = false;             // the cockpit: the game draws the interior there
   double steering_wheel_kick = 0.0;  // CameraPhysics.xml SteeringWheel layer output (rad)
 };
 
@@ -348,5 +353,9 @@ class DriveCamera {
   // False when start() ran airborne (< 3 wheels grounded) so c_ locks on first settled tick.
   bool c_locked_ = false;
 };
+
+// Loads both retail camera resources atomically; leaves cam unchanged on failure.
+bool load_drive_camera_from_vfs(const shift::vfs::VirtualFileSystem& vfs, DriveCamera& cam,
+                                std::string* note_out = nullptr);
 
 }  // namespace drive

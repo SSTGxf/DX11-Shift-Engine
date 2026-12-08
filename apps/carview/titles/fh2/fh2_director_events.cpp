@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "runtime/game_session.h"
+#include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_gps_checkpoints.h"
 #include "wave_d_physics_bridge.h"
@@ -355,6 +356,7 @@ bool Fh2SessionDirector::start_championship_live(GameSession& s, int64_t champ_i
 
   intro_active_ = false;
   h2h_.cancel();
+  if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
   showdown_.active = false;
   car_meet_active_ = false;
   car_meet_cars_.clear();
@@ -436,6 +438,7 @@ bool Fh2SessionDirector::start_bucket_list_live_core(GameSession& s, int bl_id) 
   }
   intro_active_ = false;
   h2h_.cancel();
+  if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
   car_meet_active_ = false;
   car_meet_cars_.clear();
   fnf_active_ = false;
@@ -485,18 +488,19 @@ bool Fh2SessionDirector::start_h2h_live(GameSession& s, uint8_t h2h_ai_diff) {
 
   uint32_t chosen_id = 0;
   std::string chosen_name = "L. ROSSI";
-  size_t chosen_slot = 0;
+  std::string chosen_media;
+  int64_t stake_cr = 5000;
   std::array<float, 3> chosen_paint{0.92f, 0.14f, 0.62f};
-  double chosen_dist = 1e30;
-  for (const auto& dr : road_ai_.drivatars()) {
-    if (!dr.active) continue;
-    const double d = std::hypot(dr.position.x - p0.x, dr.position.z - p0.z);
-    if (d < chosen_dist) {
-      chosen_dist = d;
-      chosen_id = dr.id;
-      chosen_name = dr.name;
-      chosen_slot = dr.asset_slot;
-      chosen_paint = dr.paint;
+  if (traffic_host_) {
+    const OpenWorldH2hCandidate cand = traffic_host_->nearest_h2h_candidate(p0, h0, 140.0, s.sim_elapsed_sec);
+    if (cand.valid) {
+      chosen_id = cand.drivatar_id;
+      if (!cand.driver_name.empty()) chosen_name = cand.driver_name;
+      chosen_media = cand.car_media;
+      if (cand.wager_credits > 0) stake_cr = cand.wager_credits;
+      traffic_host_->set_hidden_drivatar(int(cand.drivatar_id));
+    } else {
+      traffic_host_->set_hidden_drivatar(-1);
     }
   }
   (void)fh2_session_->start_head_to_head(chosen_id);
@@ -523,14 +527,39 @@ bool Fh2SessionDirector::start_h2h_live(GameSession& s, uint8_t h2h_ai_diff) {
 
   std::string rival_media = s.car_stats.media_name;
   h2h_rival_asset_idx_ = s.player_asset_idx;
-  if (!drivatar_asset_indices_.empty()) {
-    const size_t slot = chosen_slot % drivatar_asset_indices_.size();
-    h2h_rival_asset_idx_ = drivatar_asset_indices_[slot];
-    if (slot < drivatar_asset_media_.size()) rival_media = drivatar_asset_media_[slot];
-  } else if (!traffic_asset_indices_.empty()) {
-    const size_t slot = chosen_slot % traffic_asset_indices_.size();
-    h2h_rival_asset_idx_ = traffic_asset_indices_[slot];
-    if (slot < traffic_asset_media_.size()) rival_media = traffic_asset_media_[slot];
+  bool matched_media = false;
+  if (!chosen_media.empty()) {
+    const std::string target_lo = lower_ascii(chosen_media);
+    for (size_t i = 0; i < drivatar_asset_media_.size() && i < drivatar_asset_indices_.size(); ++i) {
+      if (lower_ascii(drivatar_asset_media_[i]) == target_lo) {
+        h2h_rival_asset_idx_ = drivatar_asset_indices_[i];
+        rival_media = drivatar_asset_media_[i];
+        matched_media = true;
+        break;
+      }
+    }
+    if (!matched_media) {
+      for (size_t i = 0; i < traffic_asset_media_.size() && i < traffic_asset_indices_.size(); ++i) {
+        if (lower_ascii(traffic_asset_media_[i]) == target_lo) {
+          h2h_rival_asset_idx_ = traffic_asset_indices_[i];
+          rival_media = traffic_asset_media_[i];
+          matched_media = true;
+          break;
+        }
+      }
+    }
+  }
+  if (!matched_media) {
+    const size_t fallback_slot = size_t(chosen_id);
+    if (!drivatar_asset_indices_.empty()) {
+      const size_t slot = fallback_slot % drivatar_asset_indices_.size();
+      h2h_rival_asset_idx_ = drivatar_asset_indices_[slot];
+      if (slot < drivatar_asset_media_.size()) rival_media = drivatar_asset_media_[slot];
+    } else if (!traffic_asset_indices_.empty()) {
+      const size_t slot = fallback_slot % traffic_asset_indices_.size();
+      h2h_rival_asset_idx_ = traffic_asset_indices_[slot];
+      if (slot < traffic_asset_media_.size()) rival_media = traffic_asset_media_[slot];
+    }
   }
   h2h_rival_paint_ = resolve_oem_paint_for_car(s.catalog.get(), rival_media, chosen_paint);
   WaveDVehicleBuildDetails hdet{};
@@ -543,7 +572,7 @@ bool Fh2SessionDirector::start_h2h_live(GameSession& s, uint8_t h2h_ai_diff) {
   if (double rgy = rival_start.y; s.backend->collision().sample_height(rival_start.x, rival_start.z, rgy)) {
     rival_start.y = rgy + 0.18;
   }
-  h2h_.start(rival_params, rival_start, h0, fin_pos, route_pts, chosen_name, 5000, h2h_ai_diff);
+  h2h_.start(rival_params, rival_start, h0, fin_pos, route_pts, chosen_name, stake_cr, h2h_ai_diff);
   map_waypoint_active_ = true;
   map_waypoint_pos_ = {fin_pos.x, fin_pos.y, fin_pos.z};
   if (fh2_session_->navigation().ready()) {
@@ -565,6 +594,7 @@ bool Fh2SessionDirector::enter_car_meet_live(GameSession& s, std::string_view hu
   if (!fh2_session_->enter_car_meet(key_lo)) (void)fh2_session_->enter_car_meet("nice");
   intro_active_ = false;
   h2h_.cancel();
+  if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
   if (showcase_dir_.active()) {
     showcase_dir_.reset();
     s.sys.gpu_host.clear_showcase_pgeo_model();
@@ -654,6 +684,7 @@ bool Fh2SessionDirector::start_car_meet_showdown_live(GameSession& s) {
   car_meet_active_ = false;
   car_meet_cars_.clear();
   h2h_.cancel();
+  if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
   if (s.backend) s.backend->set_active_route(0);
   showdown_ = Fh2LiveShowdownState{};
   showdown_.active = true;

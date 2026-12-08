@@ -38,34 +38,48 @@ namespace traffic {
 void set_active_wall_ground(const drive::Ground* ground);
 const drive::Ground* active_wall_ground();
 
+// RAII guard binding the active collision ground for kinematic AI wall/barrier clamping.
+class ScopedWallGround {
+ public:
+  explicit ScopedWallGround(const drive::Ground* ground) : prev_(active_wall_ground()) {
+    set_active_wall_ground(ground);
+  }
+  ~ScopedWallGround() { set_active_wall_ground(prev_); }
+  ScopedWallGround(const ScopedWallGround&) = delete;
+  ScopedWallGround& operator=(const ScopedWallGround&) = delete;
+
+ private:
+  const drive::Ground* prev_ = nullptr;
+};
+
 struct Car {
-  uint32_t id = 0;          // unique per population
-  int64_t model = 0;        // Data_Car.Id
+  uint32_t id = 0;    // unique per population
+  int64_t model = 0;  // Data_Car.Id
   int road = -1;
-  int dir = 1;              // +1: node order, -1: against
-  double s = 0;             // arc length along the road's centre line
-  int lane_index = 0;       // 0: right/normal lane (+2.2 m), 1: fast/left lane (-1.8 m on multi-lane freeways)
-  double lateral = 2.2;     // m right of the centre line, in its direction of travel
+  int dir = 1;           // +1: node order, -1: against
+  double s = 0;          // arc length along the road's centre line
+  int lane_index = 0;    // 0: right/normal lane (+2.2 m), 1: fast/left lane (-1.8 m on multi-lane freeways)
+  double lateral = 2.2;  // m right of the centre line, in its direction of travel
   double target_lateral = 2.2;
-  double avoid_offset = 0;  // lateral swerve away from an encroaching player (m)
+  double avoid_offset = 0;       // lateral swerve away from an encroaching player (m)
   double speed = 0, target = 0;  // m/s
-  double base_speed = 0;    // the road's speed with this car's variance
-  double accel = 0;         // longitudinal acceleration (m/s^2) for brake light threshold
-  int gear = 1;             // simulated gear (1..5) from GearMaxSpeed1st..4th or physics body
-  double rpm = 900.0;       // simulated engine RPM from GearMaxSpeed1st..4th or physics body
-  int last_node = -1;       // the node it last passed (no turning back there)
+  double base_speed = 0;         // the road's speed with this car's variance
+  double accel = 0;              // longitudinal acceleration (m/s^2) for brake light threshold
+  int gear = 1;                  // simulated gear (1..5) from GearMaxSpeed1st..4th or physics body
+  double rpm = 900.0;            // simulated engine RPM from GearMaxSpeed1st..4th or physics body
+  int last_node = -1;            // the node it last passed (no turning back there)
   // The pose on the lane: the body frame's origin (ground height when the
   // host gives one) and the heading (atan2 of forward x, z).
   P3 position;
-  double heading = 0, pitch = 0;
-  double steer_angle = 0;   // front road-wheel steer angle (rad)
-  double yaw_rate = 0;      // body yaw rate (rad/s)
+  double heading = 0, pitch = 0, roll = 0;
+  double steer_angle = 0;  // front road-wheel steer angle (rad)
+  double yaw_rate = 0;     // body yaw rate (rad/s)
   bool pose_initialized = false;
-  bool physics = false;     // in full physics (within the high-LOD distance, or knocked off its line)
-  bool off_line = false;    // knocked off its lane (stays in physics until back on it)
-  bool body = false;        // the host has a body for it (bodies.h): it is not placed on the lane
-  double age = 0;           // s since spawning
-  float alpha = 1.0f;       // spawn/despawn fade-in/out opacity [0, 1] (TRAFFIC.md:269)
+  bool physics = false;   // in full physics (within the high-LOD distance, or knocked off its line)
+  bool off_line = false;  // knocked off its lane (stays in physics until back on it)
+  bool body = false;      // the host has a body for it (bodies.h): it is not placed on the lane
+  double age = 0;         // s since spawning
+  float alpha = 1.0f;     // spawn/despawn fade-in/out opacity [0, 1] (TRAFFIC.md:269)
   // Multi-lane & collision-avoidance state
   double blocked_time = 0;
   double since_lane_change = 10.0;
@@ -139,8 +153,7 @@ class Population {
   std::vector<Car>& cars() { return cars_; }
   // Moves a car in full physics to its body's pose: finds its place on its
   // road (or the road it has reached) and whether it is back on its line.
-  void follow(size_t index, const P3& body, double heading, double speed, double up_y = 1.0,
-              bool newly_struck = false);
+  void follow(size_t index, const P3& body, double heading, double speed, double up_y = 1.0, bool newly_struck = false);
   // A full-physics car's wanted heading change and speed (the host turns
   // them into inputs): the point `ahead` m along its lane.
   P3 lane_point(const Car& car, double ahead) const;
@@ -176,8 +189,17 @@ class Population {
     std::map<uint32_t, JunctionReservation> junction_reservations;
   };
   Snapshot snapshot() const {
-    return {cars_, next_id_, started_, time_, smoothed_, target_, next_test_, next_spawn_, next_rotation_,
-            next_overspawn_, junction_reservations_};
+    return {cars_,
+            next_id_,
+            started_,
+            time_,
+            smoothed_,
+            target_,
+            next_test_,
+            next_spawn_,
+            next_rotation_,
+            next_overspawn_,
+            junction_reservations_};
   }
   void restore(const Snapshot& s) {
     cars_ = s.cars;

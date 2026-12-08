@@ -427,7 +427,7 @@ void Population::pose(Car& car) const {
   P3 p{c.x + right[0] * car.lateral, c.y, c.z + right[1] * car.lateral};
   double y = p.y;
   if (ground_ && ground_(p.x, p.z, c.y, y)) p.y = y;
-  car.pitch = 0;
+  car.pitch = car.roll = 0;
   if (ground_) {
     double yf, yb;
     constexpr double kHalf = 1.4;
@@ -454,11 +454,8 @@ bool Population::pick_junction_option(const Car& car, uint32_t node, const std::
 
   struct Cand {
     JunctionOption opt;
-    double cos_turn = 0.0;
-    double sin_turn = 0.0;
-    bool paved = false;
-    bool same_type = false;
-    bool allowed = false;
+    double cos_turn = 0.0, sin_turn = 0.0;
+    bool paved = false, same_type = false, allowed = false, deadend = false;
   };
   std::vector<Cand> options, allowed;
   for (const auto& [r2, i2] : roads_.at_node(node)) {
@@ -471,6 +468,7 @@ bool Population::pick_junction_option(const Car& car, uint32_t node, const std::
       if (d2 > 0 && i2 + 1 >= n2) continue;
       if (d2 < 0 && (i2 == 0 || o.oneway)) continue;
       if (r2 == car.road && d2 == -car.dir && !is_ut) continue;
+      if (roads_.branch_is_ai_disabled(r2, i2, d2)) continue;
       int nk = std::clamp(i2 + d2, 0, n2 - 1);
       double ox = o.points[size_t(nk)].x - o.points[size_t(i2)].x;
       double oz = o.points[size_t(nk)].z - o.points[size_t(i2)].z;
@@ -485,7 +483,13 @@ bool Population::pick_junction_option(const Car& car, uint32_t node, const std::
       else ox = in_tangent[0], oz = in_tangent[1];
       const double cos_turn = std::clamp(in_tangent[0] * ox + in_tangent[1] * oz, -1.0, 1.0);
       const double sin_turn = std::clamp(in_tangent[1] * ox - in_tangent[0] * oz, -1.0, 1.0);
-      Cand c{{r2, i2, d2}, cos_turn, sin_turn, is_paved(o.type), o.type == cur_type, ok_model};
+      Cand c{{r2, i2, d2},
+             cos_turn,
+             sin_turn,
+             is_paved(o.type),
+             o.type == cur_type,
+             ok_model,
+             roads_.branch_is_deadend(r2, i2, d2)};
       options.push_back(c);
       if (ok_model) allowed.push_back(c);
     }
@@ -493,23 +497,24 @@ bool Population::pick_junction_option(const Car& car, uint32_t node, const std::
   const auto& pool = allowed.empty() ? options : allowed;
   if (pool.empty()) return false;
 
-  bool has_non_turnback = false;
+  bool has_non_deadend = false, has_non_turnback = false, has_rb_safe = false, has_paved = false;
   for (const auto& c : pool)
+    if (!c.deadend) has_non_deadend = true;
+  for (const auto& c : pool) {
+    if (has_non_deadend && c.deadend) continue;
     if (c.cos_turn > -0.45) has_non_turnback = true;
-  bool has_rb_safe = false;
-  if (is_rb) {
-    for (const auto& c : pool)
-      if (c.cos_turn > -0.25 || c.sin_turn >= -0.25) has_rb_safe = true;
+    if (is_rb && (c.cos_turn > -0.25 || c.sin_turn >= -0.25)) has_rb_safe = true;
   }
-  bool has_paved = false;
   if (cur_paved) {
     for (const auto& c : pool)
-      if (c.paved && (is_ut || !has_non_turnback || c.cos_turn > -0.45)) has_paved = true;
+      if ((!has_non_deadend || !c.deadend) && c.paved && (is_ut || !has_non_turnback || c.cos_turn > -0.45))
+        has_paved = true;
   }
 
   std::vector<std::pair<JunctionOption, uint64_t>> weighted;
   uint64_t total_w = 0;
   for (const auto& c : pool) {
+    if (has_non_deadend && c.deadend) continue;
     if (!is_ut && has_non_turnback && c.cos_turn <= -0.45) continue;
     if (is_rb && has_rb_safe && c.cos_turn <= -0.25 && c.sin_turn < -0.25) continue;
     uint64_t w = 1;
@@ -667,6 +672,8 @@ void Population::steer_kinematic(Car& car, const P3& aim, double dt) const {
     }
   }
   car.pitch += (target_pitch - car.pitch) * std::min(1.0, dt / 0.12);
+  const double steady_roll = std::clamp(-car.yaw_rate * car.speed * 0.0085, -0.10, 0.10);
+  car.roll += (steady_roll - car.roll) * std::min(1.0, dt * 6.5);
 }
 
 P3 Population::lane_point(const Car& car, double ahead) const {
@@ -866,51 +873,42 @@ void Population::drive(Car& car, double dt, const P3& player, const P3& player_v
         car.turn_right = turn_angle > 0;
         car.indicator_hold = config_.time_to_keep_indicating;
       }
-      // Slow smoothly to SpeedAtGivewayJunctions for junction turns or forced give-way intersections.
+      const bool node_gw = roads_.is_give_way(jnode);
+      const bool node_ngw = !node_gw && roads_.is_no_give_way(jnode);
       const double v_giveway = std::clamp(config_.giveway_speed, config_.speed_min, car.base_speed);
       if (std::fabs(turn_angle) > 0.30) {
         const double vturn =
             std::min(v_giveway, std::clamp(16.0 - 7.0 * std::fabs(turn_angle), config_.speed_min, car.base_speed));
-        const double brk_d = std::max(0.0, jdist - 5.0);
-        target = std::min(target, std::sqrt(vturn * vturn + 2.0 * kBendDecel * brk_d));
-      } else if (config_.junction_force_give_way && jdist < 30.0) {
-        const double brk_d = std::max(0.0, jdist - 4.0);
-        target = std::min(target, std::sqrt(v_giveway * v_giveway + 2.0 * kBendDecel * brk_d));
+        target = std::min(target, std::sqrt(vturn * vturn + 2.0 * kBendDecel * std::max(0.0, jdist - 5.0)));
+      } else if ((config_.junction_force_give_way || node_gw) && !node_ngw && jdist < 30.0) {
+        target = std::min(target, std::sqrt(v_giveway * v_giveway + 2.0 * kBendDecel * std::max(0.0, jdist - 4.0)));
       }
-      // Per-junction right-of-way reservation: first approaching car holds priority
-      // until it clears the junction; cross-traffic approaching from another road
-      // yields cleanly at the stop line instead of ghosting through simultaneously.
-      bool holds_reservation = false;
-      bool reserved_by_cross = false;
+      bool holds_reservation = false, reserved_by_cross = false;
       if (const auto rit = junction_reservations_.find(jnode); rit != junction_reservations_.end()) {
-        if (rit->second.holder_id == car.id) {
+        if (rit->second.holder_id == car.id)
           holds_reservation = true;
-        } else {
-          const bool same_stream = (rit->second.holder_road == car.road && rit->second.holder_dir == car.dir);
-          if (!same_stream) reserved_by_cross = true;
-        }
+        else if (rit->second.holder_road != car.road || rit->second.holder_dir != car.dir)
+          reserved_by_cross = true;
       }
-      if (reserved_by_cross && !car.off_line && jdist > 1.5) {
+      if (reserved_by_cross && !node_ngw && !car.off_line && jdist > 1.5) {
         const double stop_d = std::max(0.0, jdist - 7.0);
         const double vstop = stop_d < 1.2 ? 0.0 : std::sqrt(2.0 * config_.decel_max * stop_d);
         target = std::min(target, std::min(vstop, v_giveway));
         if (jdist < 14.0) emergency_brake = true;
       }
-      // Give-way against approaching cross-traffic, player, or Race AI opponents.
       if (jdist > 2.5 && !car.off_line) {
         const double t_me = jdist / std::max(2.0, car.speed);
         auto check_cross = [&](const P3& op, double ovx, double ovz, bool priority) {
           if (std::fabs(op.y - car.position.y) > 3.5 && std::fabs(op.y - jpos.y) > 3.5) return;
-          const double dx = jpos.x - op.x, dz = jpos.z - op.z;
-          const double od = std::hypot(dx, dz);
+          const double dx = jpos.x - op.x, dz = jpos.z - op.z, od = std::hypot(dx, dz);
           if (od < 1.0 || od > config_.junction_max_collision_check_distance) return;
           const double ov = (ovx * dx + ovz * dz) / od;
           if (ov < 1.0) return;
-          const double t_other = od / ov;
-          const double gap = config_.junction_safe_time_gap;
+          const double t_other = od / ov, gap = config_.junction_safe_time_gap;
           if (t_other < t_me + gap && t_me < t_other + gap) {
-            const bool yield = config_.junction_force_give_way || priority || od < jdist - 2.0 ||
-                               (std::fabs(turn_angle) > 0.35 && od < jdist + 8.0);
+            const bool yield =
+                priority || (!node_ngw && (config_.junction_force_give_way || node_gw || od < jdist - 2.0 ||
+                                           (std::fabs(turn_angle) > 0.35 && od < jdist + 8.0)));
             if (yield) {
               const double stop_d = std::max(0.0, jdist - 6.0);
               const double vstop = stop_d < 1.5 ? 0.0 : std::sqrt(2.0 * config_.decel_max * stop_d);
@@ -918,7 +916,7 @@ void Population::drive(Car& car, double dt, const P3& player, const P3& player_v
             }
           }
         };
-        if (!holds_reservation) {
+        if (!holds_reservation || node_gw) {
           for (const auto& o : cars_) {
             if (o.id == car.id || o.road == car.road) continue;
             check_cross(o.position, std::sin(o.heading) * o.speed, std::cos(o.heading) * o.speed, false);
@@ -1085,6 +1083,7 @@ void Population::drive(Car& car, double dt, const P3& player, const P3& player_v
     sync_cursor(car, car.speed * dt * 3.0 + 10.0);
   } else {
     car.yaw_rate *= std::exp(-dt * 8.0);
+    car.roll *= std::exp(-dt * 6.5);
   }
 }
 

@@ -15,7 +15,8 @@
 
 namespace drive {
 struct CarContactEvent;
-}
+class Ground;
+}  // namespace drive
 namespace race {
 class IRacingLineProvider;
 class RaceDirector;
@@ -39,6 +40,7 @@ struct SmashEvent;
 namespace carview {
 
 struct CheckpointArchGpuPose;
+class OpenWorldTrafficHost;
 
 struct Fh2SpeedTrapInstance {
   std::string id;
@@ -85,18 +87,19 @@ RewindAuxSnapshot build_fh2_rewind_aux(const race::IRacingLineProvider* racing_l
                                        const shift::games::fh2::Fh2ShowcaseDirector& showcase_dir);
 WaveDRewindSidecarEntry capture_fh2_rewind_sidecar(
     double sim_time_s, const race::IRacingLineProvider* racing_line, const race::RaceDirector& director,
-    const std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>>& brains, const Fh2RoadAiSystem& road_ai,
+    const std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>>& brains, const OpenWorldTrafficHost* traffic_host,
     const Fh2HeadToHeadDuel& h2h, const Fh2SkillChainTracker& skill_chain, double showcase_elapsed_s);
 void restore_fh2_rewind_sidecar(const WaveDRewindSidecarEntry* se, const race::IRacingLineProvider* racing_line,
                                 race::RaceDirector& director,
                                 std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>>& brains,
-                                Fh2RoadAiSystem& road_ai, Fh2HeadToHeadDuel& h2h, Fh2SkillChainTracker& skill_chain);
+                                OpenWorldTrafficHost* traffic_host, Fh2HeadToHeadDuel& h2h,
+                                Fh2SkillChainTracker& skill_chain);
 
 SkillChainBankEvent step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::Vehicle>>& vehicles, size_t total_cars,
-                                             Fh2RoadAiSystem& fh2_road_ai, Fh2HeadToHeadDuel& fh2_h2h,
-                                             Fh2SkillChainTracker& fh2_skill_chain, const traffic::Roads* fh2_roads_ptr,
-                                             const world::ICollisionWorld& col, double vfx_time,
-                                             bool smash_world_loaded,
+                                             OpenWorldTrafficHost* traffic_host, Fh2HeadToHeadDuel& fh2_h2h,
+                                             Fh2SkillChainTracker& fh2_skill_chain, const drive::Ground& ground,
+                                             double sim_time, double tod_sec, bool traffic_suppressed,
+                                             bool reset_ghost_active, bool smash_world_loaded,
                                              const std::vector<world::SmashEvent>& smash_events,
                                              const std::vector<drive::CarContactEvent>& car_contacts,
                                              const shift::games::fh2::Fh2OpenWorldSession* fh2_session,
@@ -109,8 +112,5 @@ void append_fh2_checkpoint_smoke_flares(const std::vector<CheckpointArchGpuPose>
                                         const world::ICollisionWorld& col, const std::array<float, 3>& player_pos,
                                         float time_sec, std::vector<world::ParticleSprite>& alpha_sprites,
                                         std::vector<world::ParticleSprite>& add_sprites);
-
-void compute_fh2_traffic_doppler(const Fh2RoadAiSystem& road_ai, const drive::Vec3& player_pos,
-                                 const drive::Vec3& player_vel, float& out_passby_01, float& out_doppler_shift);
 
 }  // namespace carview

@@ -79,7 +79,7 @@ class WorldTextureCollector {
                         const Showroom* resident_check)
       : backend_(backend), out_(out), out_used_(out_used), resident_check_(resident_check) {}
 
-  uint32_t resolve(uint32_t id, const std::string& hint, bool srgb, bool is_cutout_hint) {
+  uint32_t resolve(uint32_t id, const std::string& hint, bool srgb) {
     if (id == 0u && hint.empty()) return kNoWorldTexture;
     const SlotKey key{id, shift::core::lower_ascii(hint), srgb};
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
@@ -109,7 +109,9 @@ class WorldTextureCollector {
     auto td = std::make_shared<WorldTextureData>();
     td->record = rec;
     td->srgb = srgb;
-    td->cutout_alpha = is_cutout_hint ? int8_t(1) : int8_t(-1);
+    // Leave cutout_alpha unknown (-1) so texture_has_cutout_alpha() inspects real alpha channels
+    // rather than forcing opaque bark/trunks into black cutout cards.
+    td->cutout_alpha = int8_t(-1);
     const std::string tname = !key.hint.empty() ? key.hint : ("wtex_" + std::to_string(id));
     td->texture = convert_world_texture_to_bake(wtex, tname, srgb);
     out_.textures.push_back(std::move(td));
@@ -132,20 +134,43 @@ class WorldTextureCollector {
   std::unordered_map<SlotKey, uint32_t, SlotKeyHash> cache_;
 };
 
+std::array<float, 3> compute_batch_anchor(const world::WorldVisualBatch& b, double origin_x, double origin_z) {
+  std::array<float, 3> bmin = b.aabb_min;
+  std::array<float, 3> bmax = b.aabb_max;
+  const bool valid_aabb = std::isfinite(bmin[0]) && std::isfinite(bmin[1]) && std::isfinite(bmin[2]) &&
+                          std::isfinite(bmax[0]) && std::isfinite(bmax[1]) && std::isfinite(bmax[2]) &&
+                          (bmax[0] > bmin[0] || bmax[1] > bmin[1] || bmax[2] > bmin[2]);
+  if (!valid_aabb && !b.vertices.empty()) {
+    bmin = b.vertices[0].pos;
+    bmax = b.vertices[0].pos;
+    for (const auto& v : b.vertices) {
+      for (int k = 0; k < 3; ++k) {
+        bmin[size_t(k)] = std::min(bmin[size_t(k)], v.pos[size_t(k)]);
+        bmax[size_t(k)] = std::max(bmax[size_t(k)], v.pos[size_t(k)]);
+      }
+    }
+  }
+  const double cx = 0.5 * (double(bmin[0]) + double(bmax[0])) - origin_x;
+  const double cz = 0.5 * (double(bmin[2]) + double(bmax[2])) - origin_z;
+  return {float(cx), bmin[1], float(cz)};
+}
+
 WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, WorldTextureCollector& tex) {
   WorldTriangles::Material m{};
   const bool is_water = (b.material_flags & world::kMatWater) != 0u;
-  const bool is_cutout = (b.blend_mode == 1u) || ((b.material_flags & (world::kMatCutout | world::kMatFoliage)) != 0u);
+  const bool is_billboard = (b.layers == 4u);
+  const bool is_cutout = (b.blend_mode == 1u) || ((b.material_flags & world::kMatCutout) != 0u);
   const bool is_decal = ((b.material_flags & world::kMatDecal) != 0u) || (b.blend_mode == 2u && !is_water);
+  const std::string eff_up = shift::core::upper_ascii(b.effect_name);
 
-  m.texture = tex.resolve(b.tex_record_id, b.tex_member_hint, /*srgb=*/true, is_cutout);
-  m.layer_b = tex.resolve(b.layer_b_tex_id, b.layer_b_tex_hint, /*srgb=*/!(is_water || b.has_water_normal_b), false);
-  m.splat = tex.resolve(b.splat_tex_id, b.splat_tex_hint, /*srgb=*/false, false);
-  m.light_map = tex.resolve(b.light_map_tex_id, b.light_map_tex_hint, /*srgb=*/true, false);
-  m.normal_map = tex.resolve(b.normal_map_tex_id, b.normal_map_tex_hint, /*srgb=*/false, false);
-  m.ao_map = tex.resolve(b.ao_map_tex_id, b.ao_map_tex_hint, /*srgb=*/false, false);
-  m.layer_c = tex.resolve(b.layer_c_tex_id, b.layer_c_tex_hint, /*srgb=*/true, false);
-  m.spec_map = tex.resolve(b.spec_map_tex_id, b.spec_map_tex_hint, /*srgb=*/false, false);
+  m.texture = tex.resolve(b.tex_record_id, b.tex_member_hint, /*srgb=*/true);
+  m.layer_b = tex.resolve(b.layer_b_tex_id, b.layer_b_tex_hint, /*srgb=*/!(is_water || b.has_water_normal_b));
+  m.splat = tex.resolve(b.splat_tex_id, b.splat_tex_hint, /*srgb=*/false);
+  m.light_map = tex.resolve(b.light_map_tex_id, b.light_map_tex_hint, /*srgb=*/true);
+  m.normal_map = tex.resolve(b.normal_map_tex_id, b.normal_map_tex_hint, /*srgb=*/false);
+  m.ao_map = tex.resolve(b.ao_map_tex_id, b.ao_map_tex_hint, /*srgb=*/false);
+  m.layer_c = tex.resolve(b.layer_c_tex_id, b.layer_c_tex_hint, /*srgb=*/true);
+  m.spec_map = tex.resolve(b.spec_map_tex_id, b.spec_map_tex_hint, /*srgb=*/false);
 
   if (is_water) {
     m.blend = 2u;  // kAlpha
@@ -161,16 +186,79 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
   m.layers = b.layers;
   m.tiling = {b.tiling[0], b.tiling[1], b.tiling[2], b.tiling[3]};
   m.tiling_c = {b.tiling_c[0], b.tiling_c[1]};
-  m.decal_noise_c4 = {b.decal_noise_c4[0], b.decal_noise_c4[1]};
   m.emissive_force = b.emissive_force;
-  m.is_emissive_map = b.is_emissive_map;
-  if ((b.material_flags & world::kMatEmissive) != 0u && m.is_emissive_map == 0u && !is_water) {
-    m.is_emissive_map = 1u;
-  }
-  m.is_grass = (b.is_grass || (b.material_flags & world::kMatFoliage) != 0u) ? 1u : 0u;
-  if ((b.material_flags & world::kMatFoliage) != 0u) m.anim_flag = 1u;
-  m.is_road = b.is_road;
   m.interior = b.is_interior ? 1u : 0u;
+
+  // Dual emissive + lightmap buildings vs standalone emissive maps.
+  m.is_emissive_map = b.is_emissive_map;
+  if (!is_water && m.is_emissive_map != world::kEmissiveDualLm && (b.material_flags & world::kMatEmissive) != 0u) {
+    const bool has_lm = (eff_up.find("_LM") != std::string::npos || b.has_lm_params);
+    if (has_lm && m.light_map != kNoWorldTexture && m.layer_c != kNoWorldTexture) {
+      m.is_emissive_map = world::kEmissiveDualLm;
+    } else if (m.is_emissive_map == world::kEmissiveNone) {
+      m.is_emissive_map = world::kEmissiveOnly;
+    }
+  }
+
+  // Road surface, noise (bit 1), and modulate (bit 2) flags.
+  m.is_road = b.is_road;
+  if (m.is_road == 0u && (b.material_flags & world::kMatRoad) != 0u && !is_decal && !is_water) {
+    m.is_road = world::kRoadSurface;
+  }
+  if (m.is_road != 0u) {
+    if (m.splat != kNoWorldTexture &&
+        (eff_up.find("_NOISE") != std::string::npos || (b.is_road & world::kRoadNoise) != 0u)) {
+      m.is_road |= world::kRoadNoise;
+    }
+    if (m.spec_map != kNoWorldTexture &&
+        (eff_up.find("_MODULATE") != std::string::npos || eff_up.find("_MOD_") != std::string::npos ||
+         (b.is_road & world::kRoadModulate) != 0u)) {
+      m.is_road |= world::kRoadModulate;
+    }
+  }
+
+  // Pack decal_noise_c4 for interior (c0.z, c2.x), road specular/glossiness, or lightmap params.
+  if (b.is_interior) {
+    m.decal_noise_c4 = {b.lm_scale, b.ao_floor};
+  } else if (b.is_decal_noise) {
+    m.decal_noise_c4 = {b.decal_noise_c4[0], b.decal_noise_c4[1]};
+  } else if (m.is_road != 0u) {
+    m.decal_noise_c4 = {b.road_spec_scale, b.road_glossiness};
+  } else if (b.has_lm_params) {
+    m.decal_noise_c4 = {b.lm_scale, b.ao_floor};
+  } else {
+    m.decal_noise_c4 = {b.decal_noise_c4[0], b.decal_noise_c4[1]};
+  }
+
+  // Reserve anim_flag=1 strictly for cloth flags/banners; use anim_flag=4 for 3D tree canopies.
+  const bool is_cloth_flag =
+      (eff_up.find("ANIM_FLAG") != std::string::npos || eff_up.find("FLAG") != std::string::npos) &&
+      eff_up.find("FLAGPOLE") == std::string::npos;
+  const bool is_noanim = eff_up.find("NOANIM") != std::string::npos;
+  if (eff_up.find("COUNTDOWN") != std::string::npos) {
+    m.anim_flag = world::kAnimCountdownLed;
+  } else if (eff_up.find("FLIPBOOK") != std::string::npos) {
+    m.anim_flag = world::kAnimFlipbookLed;
+  } else if (is_cloth_flag) {
+    m.anim_flag = world::kAnimFlagCloth;
+  } else if (!is_billboard && !is_water && !is_noanim && ((b.material_flags & world::kMatFoliage) != 0u)) {
+    m.anim_flag = world::kAnimTreeSway;
+  }
+  m.is_grass = b.is_grass ? 1u : 0u;
+  if (is_billboard && b.lod_tier >= 2u) {
+    m.fade = 2u;  // kFlagLodFar proxy billboard cross-fade
+  }
+
+  // Distant hill depth push (1 = MIDDIST, 2 = UberLOD) to prevent macro terrain Z-fighting.
+  if (eff_up.find("UBERLOD") != std::string::npos || eff_up == "H_BLND1_SPEC") {
+    m.far = 2u;
+  } else if (eff_up.find("MIDDIST") != std::string::npos) {
+    m.far = 1u;
+  } else if (!is_billboard && !is_water && !is_decal && m.is_road == 0u &&
+             (b.material_flags & world::kMatFoliage) == 0u && b.lod_tier >= 2u) {
+    const float span_xz = std::max(b.aabb_max[0] - b.aabb_min[0], b.aabb_max[2] - b.aabb_min[2]);
+    if (span_xz >= 80.0f) m.far = 1u;
+  }
   return m;
 }
 
@@ -179,6 +267,8 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
   if (b.vertices.empty() || b.indices.size() < 3u) return;
   const size_t tri_count = b.indices.size() / 3u;
   const uint8_t grp = ((b.material_flags & world::kMatRoad) != 0u) ? 0u : 1u;
+  const bool is_billboard = (b.layers == 4u);
+  const std::array<float, 3> batch_anchor = compute_batch_anchor(b, origin_x, origin_z);
 
   for (size_t t = 0; t < tri_count; ++t) {
     const uint32_t i0 = b.indices[t * 3u + 0u];
@@ -204,7 +294,12 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
     }
     out.group.push_back(grp);
     out.material.push_back(mat_idx);
-    out.instance.push_back({0.0f, 0.0f, 0.0f});
+    if (is_billboard) {
+      const auto& v0 = b.vertices[i0];
+      out.instance.push_back({float(double(v0.pos[0]) - origin_x), v0.pos[1], float(double(v0.pos[2]) - origin_z)});
+    } else {
+      out.instance.push_back(batch_anchor);
+    }
     ++out_tris;
   }
 }

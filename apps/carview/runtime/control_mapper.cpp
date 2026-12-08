@@ -29,12 +29,6 @@ float normalize_signed_axis(Sint16 raw) {
   return std::clamp(static_cast<float>(raw) / 32767.0f, -1.0f, 1.0f);
 }
 
-float normalize_trigger_axis(Sint16 raw, float deadzone = 0.03f) {
-  const float v = std::clamp(static_cast<float>(raw) / 32767.0f, 0.0f, 1.0f);
-  if (v <= deadzone) return 0.0f;
-  return std::clamp((v - deadzone) / (1.0f - deadzone), 0.0f, 1.0f);
-}
-
 float apply_symmetric_deadzone(float raw, float deadzone) {
   if (!std::isfinite(raw)) return 0.0f;
   const float dz = std::clamp(deadzone, 0.0f, 0.95f);
@@ -78,6 +72,10 @@ float shape_analog_steer_for_mode(float raw_axis, double speed_mps, int steering
 void MultiGameInputHost::set_steering_mode(int mode) {
   steering_mode_ = std::clamp(mode, 0, 2);
 }
+void MultiGameInputHost::set_deadzones(drive::ControlDeadzones deadzones) {
+  deadzones.clamp_valid();
+  deadzones_ = deadzones;
+}
 MultiGameInputHost::~MultiGameInputHost() {
   shutdown();
 }
@@ -117,6 +115,7 @@ void MultiGameInputHost::shutdown() {
   stick_nav_x_ = 0;
   stick_nav_y_ = 0;
   last_hat_value_ = SDL_HAT_CENTERED;
+  last_sample_ns_ = 0;
 }
 
 void MultiGameInputHost::open_gamepad_by_id(SDL_JoystickID id) {
@@ -537,7 +536,11 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
   }
 }
 
-void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameControlActions& actions) {
+void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameControlActions& actions, double dt) {
+  const uint64_t now_ns = SDL_GetTicksNS();
+  if (dt < 0.0) dt = last_sample_ns_ == 0 ? 0.0 : double(now_ns - last_sample_ns_) * 1e-9;
+  last_sample_ns_ = now_ns;
+  actions.input_dt_seconds = std::isfinite(dt) ? std::clamp(dt, 0.0, 0.1) : 0.0;
   double kb_throttle = 0.0, kb_brake = 0.0, kb_steer = 0.0, kb_clutch = 0.0;
   bool kb_handbrake = false;
 
@@ -562,24 +565,23 @@ void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameCo
 
   if (const PadEntry* entry = primary_pad(); entry && entry->pad) {
     SDL_Gamepad* pad = entry->pad;
-    pad_throttle = normalize_trigger_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
-    pad_brake = normalize_trigger_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+    const auto dz = entry->is_wheel ? drive::ControlDeadzones::wheel_defaults() : deadzones_;
+    pad_throttle = drive::apply_deadzone_unsigned(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0,
+                                                  dz.throttle_inside, dz.throttle_outside);
+    pad_brake = drive::apply_deadzone_unsigned(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0,
+                                               dz.brake_inside, dz.brake_outside);
     const float raw_lx = normalize_signed_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX));
-    if (entry->is_wheel) {
-      pad_steer = static_cast<double>(apply_symmetric_deadzone(raw_lx, 0.01f));
-      pad_linear_steer = true;
-    } else {
-      // Pass deadzone-linear stick to Vehicle::shape_input (which owns speed-sensitive lock and DynFindPeak),
-      // and never route a thumbstick into 900-degree steering-wheel mode.
-      pad_steer = static_cast<double>(apply_symmetric_deadzone(raw_lx, 0.08f));
-      pad_linear_steer = false;
-    }
+    // Vehicle::shape_input owns speed-sensitive thumbstick lock; only wheels use linear steering.
+    pad_steer = drive::apply_deadzone_signed(raw_lx, dz.steering_inside, dz.steering_outside);
+    pad_linear_steer = entry->is_wheel;
     const float rx =
         apply_symmetric_deadzone(normalize_signed_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX)), 0.14f);
     const float ry =
         apply_symmetric_deadzone(normalize_signed_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY)), 0.14f);
-    if (rx != 0.0f) actions.orbit_yaw_delta += -rx * 0.045f;
-    if (ry != 0.0f) actions.orbit_pitch_delta += ry * 0.035f;
+    actions.look_x = rx;
+    actions.look_y = ry;
+    actions.orbit_yaw_delta += -rx * 2.7f * static_cast<float>(actions.input_dt_seconds);
+    actions.orbit_pitch_delta += ry * 2.1f * static_cast<float>(actions.input_dt_seconds);
     if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH)) {
       pad_handbrake = true;
     }

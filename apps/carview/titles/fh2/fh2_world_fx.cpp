@@ -140,7 +140,7 @@ RewindAuxSnapshot build_fh2_rewind_aux(const race::IRacingLineProvider* racing_l
 
 WaveDRewindSidecarEntry capture_fh2_rewind_sidecar(
     double sim_time_s, const race::IRacingLineProvider* racing_line, const race::RaceDirector& director,
-    const std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>>& brains, const Fh2RoadAiSystem& road_ai,
+    const std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>>& brains, const OpenWorldTrafficHost* traffic_host,
     const Fh2HeadToHeadDuel& h2h, const Fh2SkillChainTracker& skill_chain, double showcase_elapsed_s) {
   WaveDRewindSidecarEntry se{};
   se.sim_time_s = sim_time_s;
@@ -152,7 +152,7 @@ WaveDRewindSidecarEntry capture_fh2_rewind_sidecar(
       se.brain_snapshots.push_back(b ? b->capture_snapshot() : race::AiBrainSnapshot{});
     }
   }
-  se.road_ai = road_ai.capture_snapshot();
+  if (traffic_host) se.traffic_host = traffic_host->capture_rewind();
   se.h2h = h2h.capture_snapshot();
   se.skill_chain = skill_chain.capture_snapshot();
   se.showcase_elapsed_s = showcase_elapsed_s;
@@ -162,7 +162,8 @@ WaveDRewindSidecarEntry capture_fh2_rewind_sidecar(
 void restore_fh2_rewind_sidecar(const WaveDRewindSidecarEntry* se, const race::IRacingLineProvider* racing_line,
                                 race::RaceDirector& director,
                                 std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>>& brains,
-                                Fh2RoadAiSystem& road_ai, Fh2HeadToHeadDuel& h2h, Fh2SkillChainTracker& skill_chain) {
+                                OpenWorldTrafficHost* traffic_host, Fh2HeadToHeadDuel& h2h,
+                                Fh2SkillChainTracker& skill_chain) {
   if (!se) return;
   if (se->has_race_snapshot && racing_line) {
     director.restore_snapshot(se->race_snapshot);
@@ -170,25 +171,20 @@ void restore_fh2_rewind_sidecar(const WaveDRewindSidecarEntry* se, const race::I
       if (brains[bi]) brains[bi]->restore_snapshot(se->brain_snapshots[bi]);
     }
   }
-  road_ai.restore_snapshot(se->road_ai);
+  if (traffic_host) traffic_host->restore_rewind(se->traffic_host);
   h2h.restore_snapshot(se->h2h);
   skill_chain.restore_snapshot(se->skill_chain);
 }
 
 SkillChainBankEvent step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::Vehicle>>& vehicles, size_t total_cars,
-                                             Fh2RoadAiSystem& fh2_road_ai, Fh2HeadToHeadDuel& fh2_h2h,
-                                             Fh2SkillChainTracker& fh2_skill_chain, const traffic::Roads* fh2_roads_ptr,
-                                             const world::ICollisionWorld& col, double vfx_time,
-                                             bool smash_world_loaded,
+                                             OpenWorldTrafficHost* traffic_host, Fh2HeadToHeadDuel& fh2_h2h,
+                                             Fh2SkillChainTracker& fh2_skill_chain, const drive::Ground& ground,
+                                             double sim_time, double tod_sec, bool traffic_suppressed,
+                                             bool reset_ghost_active, bool smash_world_loaded,
                                              const std::vector<world::SmashEvent>& smash_events,
                                              const std::vector<drive::CarContactEvent>& car_contacts,
                                              const shift::games::fh2::Fh2OpenWorldSession* fh2_session,
                                              bool skill_song_active, world::ParticleSystem& particle_sys) {
-  const drive::Vec3 p_now = vehicles[0]->position();
-  const drive::Vec3 pfwd = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-  fh2_road_ai.step(drive::Vehicle::kStep, fh2_roads_ptr, col, p_now, std::atan2(pfwd.x, pfwd.z),
-                   std::fabs(vehicles[0]->speed()));
-
   thread_local std::vector<drive::Vehicle*> ai_ptrs;
   thread_local std::vector<const drive::Vehicle*> opp_const_ptrs;
   ai_ptrs.clear();
@@ -203,16 +199,56 @@ SkillChainBankEvent step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::
     ai_ptrs.push_back(fh2_h2h.rival_vehicle());
     opp_const_ptrs.push_back(fh2_h2h.rival_vehicle());
   }
+
   thread_local std::vector<RoadCollisionEvent> road_collisions;
+  thread_local std::vector<OpenWorldNearMissActor> road_actors;
   road_collisions.clear();
-  fh2_road_ai.resolve_player_and_ai_collisions(*vehicles[0], ai_ptrs, vfx_time, road_collisions);
-  for (const auto& rc : road_collisions) {
-    if (rc.involves_player && rc.relative_speed_mps > 3.0) {
-      const drive::Vec3 pv = vehicles[0]->velocity();
-      particle_sys.spawn_collision_impact(
-          {float(rc.contact_point.x), float(rc.contact_point.y), float(rc.contact_point.z)},
-          {float(rc.contact_normal.x), 0.35f, float(rc.contact_normal.z)}, {float(pv.x), float(pv.y), float(pv.z)},
-          float(std::max(4.0, rc.relative_speed_mps)), true);
+  road_actors.clear();
+
+  if (traffic_host) {
+    const OpenWorldTrafficStepResult step_res =
+        traffic_host->step(drive::Vehicle::kStep, sim_time, *vehicles[0], ground, ai_ptrs, reset_ghost_active, tod_sec,
+                           traffic_suppressed);
+    const drive::Vec3 ppos = vehicles[0]->position();
+    const drive::Vec3 pfwd = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+    const drive::Vec3 pv = vehicles[0]->velocity();
+    if (step_res.traffic_player_impulse > 1.0 || step_res.traffic_player_closing_speed > 0.5) {
+      RoadCollisionEvent ev{};
+      ev.involves_player = true;
+      ev.is_drivatar = false;
+      ev.actor_id = 0u;
+      ev.impulse_ns = step_res.traffic_player_impulse;
+      ev.relative_speed_mps = step_res.traffic_player_closing_speed;
+      ev.contact_point = {ppos.x + pfwd.x * 1.8, ppos.y + 0.55, ppos.z + pfwd.z * 1.8};
+      ev.contact_normal = {-pfwd.x, 0.35, -pfwd.z};
+      road_collisions.push_back(ev);
+      if (ev.relative_speed_mps > 3.0) {
+        particle_sys.spawn_collision_impact(
+            {float(ev.contact_point.x), float(ev.contact_point.y), float(ev.contact_point.z)},
+            {float(ev.contact_normal.x), 0.35f, float(ev.contact_normal.z)}, {float(pv.x), float(pv.y), float(pv.z)},
+            float(std::max(4.0, ev.relative_speed_mps)), true);
+      }
+    }
+    const auto& fcol = step_res.festival_collision;
+    if (fcol.hit && fcol.impulse_magnitude > 1.0) {
+      RoadCollisionEvent ev{};
+      ev.involves_player = true;
+      ev.is_drivatar = true;
+      ev.actor_id = fcol.car_id;
+      ev.impulse_ns = fcol.impulse_magnitude;
+      ev.relative_speed_mps = fcol.closing_speed_mps;
+      ev.contact_point = {fcol.contact_point[0], fcol.contact_point[1], fcol.contact_point[2]};
+      ev.contact_normal = {-pfwd.x, 0.35, -pfwd.z};
+      road_collisions.push_back(ev);
+      if (ev.relative_speed_mps > 3.0) {
+        particle_sys.spawn_collision_impact(
+            {float(ev.contact_point.x), float(ev.contact_point.y), float(ev.contact_point.z)},
+            {float(ev.contact_normal.x), 0.35f, float(ev.contact_normal.z)}, {float(pv.x), float(pv.y), float(pv.z)},
+            float(std::max(4.0, ev.relative_speed_mps)), true);
+      }
+    }
+    if (!traffic_suppressed) {
+      traffic_host->collect_near_miss_actors(road_actors);
     }
   }
 
@@ -235,10 +271,10 @@ SkillChainBankEvent step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::
 
   SkillChainStepContext sc_ctx{};
   sc_ctx.player = vehicles[0].get();
-  sc_ctx.road_ai = &fh2_road_ai;
+  sc_ctx.road_actors = road_actors;
   sc_ctx.opponents = opp_const_ptrs;
   sc_ctx.collisions = road_collisions;
-  sc_ctx.sim_time_s = vfx_time;
+  sc_ctx.sim_time_s = sim_time;
   sc_ctx.perk_max_mult_bonus = fh2_session ? fh2_session->progression().perks().skill_chain_multiplier_bonus() : 0.0;
   sc_ctx.skill_song_active = skill_song_active;
   sc_ctx.has_extra_life_perk = has_extra_life;
@@ -419,42 +455,6 @@ void append_fh2_checkpoint_smoke_flares(const std::vector<CheckpointArchGpuPose>
         add_sprites.push_back(gl);
       }
     }
-  }
-}
-
-void compute_fh2_traffic_doppler(const Fh2RoadAiSystem& road_ai, const drive::Vec3& player_pos,
-                                 const drive::Vec3& player_vel, float& out_passby_01, float& out_doppler_shift) {
-  out_passby_01 = 0.0f;
-  out_doppler_shift = 0.0f;
-  constexpr double kMaxDistM = 28.0;
-  double best_dist = kMaxDistM;
-
-  auto evaluate_agent = [&](const drive::Vec3& pos, double heading, double speed) {
-    const double dx = pos.x - player_pos.x;
-    const double dy = pos.y - player_pos.y;
-    const double dz = pos.z - player_pos.z;
-    const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-    if (dist >= best_dist || dist < 0.25) return;
-
-    const double rvx = std::sin(heading) * speed - player_vel.x;
-    const double rvy = -player_vel.y;
-    const double rvz = std::cos(heading) * speed - player_vel.z;
-    const double rel_speed = std::sqrt(rvx * rvx + rvy * rvy + rvz * rvz);
-    if (rel_speed < 2.0) return;
-
-    best_dist = dist;
-    const double prox = std::clamp(1.0 - dist / kMaxDistM, 0.0, 1.0);
-    const double spd_w = std::clamp(rel_speed / 36.0, 0.0, 1.0);
-    out_passby_01 = static_cast<float>(std::clamp(prox * std::sqrt(prox) * (0.25 + 0.75 * spd_w), 0.0, 1.0));
-    const double v_closing = -(dx * rvx + dy * rvy + dz * rvz) / std::max(dist, 0.5);
-    out_doppler_shift = static_cast<float>(std::clamp(v_closing / 55.0, -1.0, 1.0));
-  };
-
-  for (const auto& t : road_ai.traffic()) {
-    if (t.active) evaluate_agent(t.position, t.heading, t.speed);
-  }
-  for (const auto& dr : road_ai.drivatars()) {
-    if (dr.active) evaluate_agent(dr.position, dr.heading, dr.speed);
   }
 }
 

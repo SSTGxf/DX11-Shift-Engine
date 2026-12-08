@@ -256,12 +256,19 @@ class Fh2OpenWorldSession {
   const std::map<int64_t, drive::MotorsportTuning>& car_tunes() const { return car_tunes_; }
 
   bool initialized() const { return initialized_; }
+  void set_external_traffic_host(bool enabled) noexcept { external_traffic_host_ = enabled; }
+  bool external_traffic_host() const noexcept { return external_traffic_host_; }
+  void set_external_traffic_counts(size_t traffic_count, size_t drivatar_count) noexcept {
+    last_traffic_count_ = traffic_count;
+    last_drivatar_count_ = drivatar_count;
+  }
 
  private:
   void apply_save_state(const Fh2SaveState& state);
   void step_challenges(double dt, const Fh2VehicleInput& input);
 
   bool initialized_ = false;
+  bool external_traffic_host_ = false;
   bool has_loaded_save_ = false;
   bool arrived_at_festival_ = false;
   uint8_t flow_stage_ = 0u;

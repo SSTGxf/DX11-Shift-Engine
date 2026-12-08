@@ -43,10 +43,11 @@ Enforced mechanically by `tools/check-code-quality.py` (in-turn hook, pre-commit
   python tools/run-clang-tidy-diff.py --build-dir build --base HEAD~1
   ```
 
-## 5. Architecture Convergence & Per-Title Boundaries
+## 5. Architecture Convergence, FH1-First Shared Core Extraction & Per-Title Boundaries
 
 - `shift-engine` is a single converged multi-game racing engine shared across **FH1, FH2, FM3, FM4, and Demo Arcade**.
-- Shared racing infrastructure (renderer, audio host/SFX, real WMV9/WMA Pro FMV player, UI4 runtime, core drive/sim/rewind loop) lives strictly under `libs/*/` and `apps/carview/{render,audio,fmv,ui,screens,runtime}/` (`Q015` blocks title-specific branching in shared subdirs; `Q017` blocks new flat files in `apps/carview/`).
+- **FH1 Reference-First & Shared Core Extraction (Mandatory):** Because FH2 (and FM3/FM4) share the ForzaTech architecture with FH1, ALWAYS inspect FH1's proven working reference implementation (`apps/carview/drive_*.cpp`, `libs/drive/`, `libs/world/`, `libs/traffic/`, `libs/race/`) BEFORE writing or fixing any core subsystem (driving physics/input/assists/camera, rendering/ToD/sky/headlights/world/shaders, traffic/drivatars, audio, UI). Whenever touching a core subsystem that FH1 already implements well and that can be extracted into the shared core (`libs/*/` or `apps/carview/{render,audio,fmv,ui,screens,runtime}/`), **extract and unify it into the shared core** so FH1, FH2, FM3, FM4, and Demo Arcade run the exact same rock-solid code instead of maintaining duplicate per-game implementations.
+- Shared racing infrastructure (renderer, audio host/SFX, real WMV9/WMA Pro FMV player, UI4 runtime, core drive/sim/rewind loop, traffic/AI, ToD/lighting) lives strictly under `libs/*/` and `apps/carview/{render,audio,fmv,ui,screens,runtime}/` (`Q015` blocks title-specific branching in shared subdirs; `Q017` blocks new flat files in `apps/carview/`).
 - Game-specific content, flows, UI bindings, and career rules live strictly under `games/<title>/` and `apps/carview/titles/<title>/`, dispatched through `ITitleSessionDirector` (`apps/carview/titles/shared/title_director_registry.cpp`).
 - SIMD assembly kernels (`libs/*/src/*_neon.S`, `*_x64.S`) must keep scalar C++ reference fallbacks bit-compatible and covered by `asm_kernels_tests`.
 

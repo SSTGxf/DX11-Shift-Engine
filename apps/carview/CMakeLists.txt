@@ -163,7 +163,9 @@ add_library(carview_render STATIC
   render/showroom_bake_assembly.cpp
   render/showroom_bake_wheels.cpp
   render/showroom_multi_title_hooks.cpp
+  render/showroom_vfs_assets.cpp
   render/texture_swizzle.cpp
+  render/tod_post_sync.cpp
   render/world_lights.cpp
   render/world_props_overlay.cpp
   ${shader_headers})
@@ -173,7 +175,7 @@ target_compile_definitions(carview_render PUBLIC
   SHIFT_GIT_COMMIT="${SHIFT_GIT_COMMIT}"
   SHIFT_BUILD_CONFIG="$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,${CMAKE_BUILD_TYPE}>"
   $<$<BOOL:${SHIFT_ENABLE_RAY_TRACING}>:SHIFT_ENABLE_RAY_TRACING=1>)
-target_link_libraries(carview_render PUBLIC fh1data shift_ui shift_cars shift_drive shift_world shift_rhi shift_volk shift_vma SDL3::SDL3-static)
+target_link_libraries(carview_render PUBLIC fh1data shift_vfs shift_ui shift_cars shift_drive shift_world shift_rhi shift_volk shift_vma SDL3::SDL3-static)
 if(EMSCRIPTEN)
   target_sources(carview_render PRIVATE webgpu/vk_wgpu_shim.cpp)
   target_include_directories(carview_render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/webgpu")
@@ -357,8 +359,6 @@ set(carview_sources
   titles/fh2/fh2_retail_career_scenes.cpp
   titles/fh2/fh2_retail_shop_scenes.cpp
   titles/fh2/fh2_retail_ui_tiles.cpp
-  titles/fh2/fh2_road_collision.cpp
-  titles/fh2/fh2_road_ai.cpp
   titles/fh2/fh2_head_to_head.cpp
   titles/fh2/fh2_skill_chain.cpp
   wave_d_physics_bridge.cpp
@@ -376,6 +376,9 @@ set(carview_sources
   titles/fh2/fh2_audio_adapter.cpp
   runtime/control_mapper.cpp
   runtime/camera_rig.cpp
+  runtime/drive_camera_controller.cpp
+  runtime/open_world_traffic_host.cpp
+  runtime/open_world_traffic_poses.cpp
   runtime/replay_buffer.cpp
   runtime/replay_director.cpp
   runtime/driving_assists.cpp

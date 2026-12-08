@@ -5,7 +5,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <regex>
 #include <utility>
+
+#include "shift/core/string_utils.h"
 
 namespace carview {
 namespace {
@@ -115,9 +119,60 @@ UpgradeCategory catalog_category_to_shell(shift::catalog::UpgradeCategory cat) {
   return UpgradeCategory::kEngine;
 }
 
+bool maxdata_attribute(const std::string& xml, std::string_view tag, std::string_view attr, double& value) {
+  const std::regex pattern("<" + std::string(tag) + R"(\b[^>]*\b)" + std::string(attr) + R"(\s*=\s*["']([^"']+)["'])",
+                           std::regex::icase);
+  std::smatch match;
+  if (!std::regex_search(xml, match, pattern)) return false;
+  const std::string number = match[1].str();
+  char* end = nullptr;
+  value = std::strtod(number.c_str(), &end);
+  return end == number.c_str() + number.size() && std::isfinite(value);
+}
+
+void put_maxdata_tables(const std::vector<uint8_t>& bytes, const std::vector<drive::CarCollisionSphere>& spheres,
+                        shift::catalog::CatalogCarPhysicsRows& rows) {
+  // MAXData numeric tags are ASCII, including in retail UTF-16 documents.
+  std::string xml;
+  for (const uint8_t byte : bytes) {
+    if (byte != 0) xml.push_back(static_cast<char>(byte));
+  }
+  xml = shift::core::strip_xml_comments(xml);
+  cars::CarCollisionSpheres data;
+  data.has_bounds = true;
+  for (auto [name, value] : {std::pair{"MinX", &data.min_x},
+                             {"MaxX", &data.max_x},
+                             {"MinY", &data.min_y},
+                             {"MaxY", &data.max_y},
+                             {"MinZ", &data.min_z},
+                             {"MaxZ", &data.max_z}}) {
+    data.has_bounds = maxdata_attribute(xml, "BoundingBox", name, *value) && data.has_bounds;
+  }
+  maxdata_attribute(xml, "BottomCenterWheelbasePos", "z", data.wheelbase_z);
+  for (const auto& sphere : spheres) {
+    data.spheres.push_back({sphere.centre.x, sphere.centre.y + data.min_y, sphere.centre.z + data.wheelbase_z,
+                            sphere.radius, double(sphere.flags)});
+  }
+  data.has_spheres = !data.spheres.empty();
+  cars::CarPhysics car;
+  cars::put_collision_spheres(data, car);
+  // Bounds remain useful even when a chassis has no collision spheres.
+  if (data.has_bounds && !data.has_spheres) {
+    car.values = {{"MAXData.BoundingBox.MinX", data.min_x},
+                  {"MAXData.BoundingBox.MaxX", data.max_x},
+                  {"MAXData.BoundingBox.MinY", data.min_y},
+                  {"MAXData.BoundingBox.MaxY", data.max_y},
+                  {"MAXData.BoundingBox.MinZ", data.min_z},
+                  {"MAXData.BoundingBox.MaxZ", data.max_z},
+                  {"MAXData.BottomCenterWheelbasePos.z", data.wheelbase_z}};
+  }
+  for (const auto& [key, value] : car.values) rows.values[key] = value;
+  for (const auto& [key, value] : car.curves) rows.curves[key] = value;
+}
+
 bool load_maxdata_from_car_zip(const shift::vfs::VirtualFileSystem& vfs, std::string_view media_name,
                                std::vector<drive::CarCollisionSphere>& out_spheres,
-                               std::array<float, 3>* out_half_extents) {
+                               std::array<float, 3>* out_half_extents, shift::catalog::CatalogCarPhysicsRows& rows) {
   if (media_name.empty()) return false;
   const std::string stem_lo = shift::vfs::normalize_vpath(strip_slod_suffix(media_name));
   const std::string zip_vpath = "media/cars/" + stem_lo + ".zip";
@@ -143,7 +198,9 @@ bool load_maxdata_from_car_zip(const shift::vfs::VirtualFileSystem& vfs, std::st
   if (!car_zip.read_member(target_member, xml_bytes, nullptr) || xml_bytes.empty()) {
     return false;
   }
-  return drive::parse_maxdata_collision_spheres(xml_bytes, out_spheres, out_half_extents);
+  const bool parsed = drive::parse_maxdata_collision_spheres(xml_bytes, out_spheres, out_half_extents);
+  if (parsed) put_maxdata_tables(xml_bytes, out_spheres, rows);
+  return parsed;
 }
 
 void classify_offroad_and_audio(const drive::SurfacePhysicsEntry& surf, float& out_offroad_01,
@@ -434,13 +491,14 @@ drive::CarParams build_vehicle_params_from_catalog_detailed(
                                            catalog ? catalog->find_car_by_media(lookup_media) : nullptr, lookup_media);
 
   std::array<float, 3> maxdata_extents{0.0f, 0.0f, 0.0f};
-  const bool have_maxdata = load_maxdata_from_car_zip(vfs, lookup_media, input.collision_spheres, &maxdata_extents);
+  const bool have_maxdata =
+      load_maxdata_from_car_zip(vfs, lookup_media, input.collision_spheres, &maxdata_extents, rows);
   if (have_maxdata && maxdata_extents[0] > 0.2f && maxdata_extents[1] > 0.2f && maxdata_extents[2] > 0.5f) {
     input.body_half_extents = maxdata_extents;
   }
 
   drive::CarParams params;
-  if (got_rows && rows.loaded_from_db && !rows.values.empty()) {
+  if ((got_rows && rows.loaded_from_db && !rows.values.empty()) || have_maxdata) {
     const cars::PhysicsSettings settings = catalog_physics_settings(vfs);
     params = drive::build_car_params_from_catalog_tables(input, rows.values, rows.curves, &settings, out_note);
   } else {
@@ -529,6 +587,22 @@ void sync_race_director_and_brains(race::RaceDirector& director,
   }
 }
 
+bool load_surface_table_from_vfs(const shift::vfs::VirtualFileSystem& vfs, drive::SurfacePhysicsTable& out) {
+  std::vector<uint8_t> bytes;
+  for (const auto path : {"media/physics/surfacetypes.xml", "media/physics/surfaceTypes.xml"}) {
+    if (vfs.read_file(path, bytes, nullptr)) {
+      return drive::parse_surface_types_xml(std::string(bytes.begin(), bytes.end()), out, nullptr);
+    }
+  }
+  for (const auto member : {"surfacetypes.xml", "surfaceTypes.xml", "Physics/surfaceTypes.xml"}) {
+    if (vfs.read_nested_member("media/physics.zip", member, bytes, nullptr)) {
+      return drive::parse_surface_types_xml(std::string(bytes.begin(), bytes.end()), out, nullptr);
+    }
+  }
+  out = drive::SurfacePhysicsTable::make_fh2_offroad_defaults();
+  return false;
+}
+
 void apply_offroad_surface_mods_to_vehicle(drive::Vehicle& vehicle, const drive::SurfacePhysicsTable& surface_table,
                                            const drive::ConsumablesState& consumables,
                                            const drive::HandlingPolicyConfig& policy,
@@ -556,45 +630,34 @@ void apply_offroad_surface_mods_to_vehicle(drive::Vehicle& vehicle, const drive:
   }
 
   uint8_t ground_surf_id = 0u;
+  bool has_ground_surface = false;
   for (const auto& w : vehicle.wheels()) {
-    if (w.contact && w.surface > 0) {
+    if (w.contact && w.surface >= 0) {
       ground_surf_id = static_cast<uint8_t>(w.surface);
+      has_ground_surface = true;
       break;
     }
   }
-  drive::SurfacePhysicsEntry surf = surface_table.classify_from_ground_material(ground_surf_id, is_fh2);
+  const drive::SurfacePhysicsEntry& surf = surface_table.lookup(ground_surf_id);
   float offroad_01 = 0.0f;
   uint8_t audio_surf = 0u;
   classify_offroad_and_audio(surf, offroad_01, audio_surf);
 
-  if (is_fh2 && ground_surf_id == 0u && fh2_roads && !fh2_roads->roads().empty()) {
+  if (is_fh2 && !has_ground_surface && fh2_roads && !fh2_roads->roads().empty()) {
     const drive::Vec3 vp = vehicle.position();
     const auto rhit = fh2_roads->nearest(vp.x, vp.z, false, 36.0);
     if (rhit.road < 0 || rhit.distance > 15.0) {
       const float road_off = (rhit.road < 0) ? 1.0f : std::clamp(float((rhit.distance - 15.0) / 7.0), 0.0f, 1.0f);
       const drive::SurfacePhysicsEntry off_surf = surface_table.lookup_by_name(road_off > 0.60f ? "Vineyard" : "Dirt");
-      surf.grip_mult = 1.0 + double(road_off) * (off_surf.grip_mult - 1.0);
-      surf.rolling_resistance = 0.015 + double(road_off) * (off_surf.rolling_resistance - 0.015);
-      surf.aero_drag_mult = 1.0 + double(road_off) * (off_surf.aero_drag_mult - 1.0);
-      surf.dust_weight = std::max(surf.dust_weight, road_off * off_surf.dust_weight);
-      surf.category = off_surf.category;
       offroad_01 = std::max(offroad_01, road_off * std::max(off_surf.dust_weight, 0.85f));
       audio_surf = 1u;
     }
   }
 
-  dmods = drive::surface_to_vehicle_mods(surf, dmods);
-  if (offroad_01 > 0.01f) {
-    const double blend = double(offroad_01);
-    const double f_grip = 1.0 + blend * (offroad_front_grip - 1.0);
-    const double r_grip = 1.0 + blend * (offroad_rear_grip - 1.0);
-    const double p_scale = 1.0 + blend * (offroad_power - 1.0);
-    dmods.tyre_grip[0] *= f_grip;
-    dmods.tyre_grip[1] *= f_grip;
-    dmods.tyre_grip[2] *= r_grip;
-    dmods.tyre_grip[3] *= r_grip;
-    dmods.engine_torque *= p_scale;
-  }
+  // Vehicle::substep already applies Hit.grip and SurfaceTyre per wheel.
+  (void)offroad_front_grip;
+  (void)offroad_rear_grip;
+  (void)offroad_power;
 
   vehicle.set_damage_mods(dmods);
   if (out_offroad_01) *out_offroad_01 = offroad_01;

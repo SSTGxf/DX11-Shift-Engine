@@ -1,9 +1,9 @@
 // FH2 Free-Roam Road Gameplay Systems:
-//  1. Fh2RoadAiSystem      - Collidable Anthem traffic & roaming Drivatars with 3D OBB SAT
-//                            impulse physics, stun/spinout recovery, and Rewind snapshots.
+//  1. Road grounding & nav-graph walking utilities (quat_mul_norm, ground_road_vehicle_4wheels, walk_roads_along).
 //  2. Fh2HeadToHeadDuel    - Physical rival drive::Vehicle steered by race::UnifiedSplineAiBrain
 //                            along a road/destination spline to a 3D finish arch, with Rewind snapshots.
 //  3. Fh2SkillChainTracker - Full retail FH2 Skill Chain evaluator (in titles/fh2/fh2_skill_chain.h).
+// Open-world traffic & roaming Drivatars are hosted by shared-core OpenWorldTrafficHost.
 // Clean-room C++20; zero Vulkan/SDL dependencies; 100% headless-testable.
 #pragma once
 
@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <vector>
 
@@ -32,155 +31,12 @@ drive::Quat quat_mul_norm(const drive::Quat& a, const drive::Quat& b);
 void ground_road_vehicle_4wheels(const world::ICollisionWorld& col, double x, double z, double fallback_y,
                                  double heading, double& out_y, drive::Quat& out_ori);
 
-// ---------------------------------------------------------------------------
-// 1. Collidable Fh2RoadAiSystem (Traffic + Roaming Drivatars)
-// ---------------------------------------------------------------------------
-
-struct Fh2TrafficAgent {
-  uint32_t id = 0;
-  int road = -1;
-  int dir = 1;
-  double s = 0.0;
-  double lateral = 2.2;
-  double speed = 16.0;
-  double base_speed = 17.0;
-  double accel = 0.0;
-  drive::Vec3 position{};
-  drive::Vec3 velocity{};
-  drive::Quat orientation{};
-  double heading = 0.0;
-  double yaw_rate = 0.0;
-  double steer_angle = 0.0;
-  double wheel_spin = 0.0;
-  drive::Vec3 half_extents{0.95, 0.72, 2.25};  // m (width/2, height/2, length/2)
-  double mass_kg = 1450.0;
-  double stun_timer_s = 0.0;
-  double spin_yaw_rate = 0.0;
-  double last_hit_time_s = -1000.0;
-  bool braking = false;
-  bool active = false;
-  bool grounded_once = false;
-  double ground_x = 0.0;
-  double ground_z = 0.0;
-  size_t asset_slot = 0;
-  std::array<float, 3> paint{0.82f, 0.84f, 0.86f};
-};
-
-struct Fh2DrivatarAgent {
-  uint32_t id = 0;
-  std::string name;
-  std::string car_class;
-  int pi = 800;
-  int road = -1;
-  int dir = 1;
-  double s = 0.0;
-  double lateral = 2.2;
-  double target_lateral = 2.2;
-  double speed = 28.0;
-  double base_speed = 30.0;
-  double accel = 0.0;
-  drive::Vec3 position{};
-  drive::Vec3 velocity{};
-  drive::Quat orientation{};
-  double heading = 0.0;
-  double yaw_rate = 0.0;
-  double steer_angle = 0.0;
-  double wheel_spin = 0.0;
-  drive::Vec3 half_extents{0.95, 0.72, 2.25};  // m (width/2, height/2, length/2)
-  double mass_kg = 1520.0;
-  double stun_timer_s = 0.0;
-  double spin_yaw_rate = 0.0;
-  double last_hit_time_s = -1000.0;
-  bool braking = false;
-  bool active = false;
-  bool grounded_once = false;
-  double ground_x = 0.0;
-  double ground_z = 0.0;
-  size_t asset_slot = 0;
-  std::array<float, 3> paint{0.86f, 0.11f, 0.10f};
-};
-
-struct RoadAiSnapshot {
-  std::vector<Fh2TrafficAgent> traffic;
-  std::vector<Fh2DrivatarAgent> drivatars;
-  uint64_t rng = 0x464832524F414453ULL;
-  bool initialized = false;
-};
-
-class Fh2RoadAiSystem {
- public:
-  static constexpr size_t kTrafficTargetCount = 14u;
-  static constexpr size_t kDrivatarCount = 6u;
-  static constexpr double kEuroRightLaneM = 2.2;
-  static constexpr double kStunMinSec = 2.5;
-  static constexpr double kStunMaxSec = 4.0;
-
-  void reset();
-
-  void populate_initial(const traffic::Roads* roads, const world::ICollisionWorld& col, const drive::Vec3& player_pos,
-                        double player_heading);
-
-  void step(double dt, const traffic::Roads* roads, const world::ICollisionWorld& col, const drive::Vec3& player_pos,
-            double player_heading, double player_speed);
-
-  // Resolves 3D OBB collisions between player + active race AI vehicles and all active traffic/Drivatar actors.
-  void resolve_player_and_ai_collisions(drive::Vehicle& player, std::span<drive::Vehicle*> race_ai, double sim_time_s,
-                                        std::vector<RoadCollisionEvent>& out_events);
-
-  // Walks forward along an Anthem.nav road through connected junctions; returns false on dead-end.
-  static bool walk_along(const traffic::Roads& roads, int& road_idx, double& s, int& dir, double dist_m,
-                         uint32_t branch_salt);
-
-  RoadAiSnapshot capture_snapshot() const;
-  void restore_snapshot(const RoadAiSnapshot& snap);
-
-  const std::vector<Fh2TrafficAgent>& traffic() const { return traffic_; }
-  std::vector<Fh2TrafficAgent>& traffic_mut() { return traffic_; }
-  const std::vector<Fh2DrivatarAgent>& drivatars() const { return drivatars_; }
-  std::vector<Fh2DrivatarAgent>& drivatars_mut() { return drivatars_; }
-  bool initialized() const { return initialized_; }
-
- private:
-  static double wrap_angle(double a);
-  static double lerp_angle(double a, double b, double t);
-  uint32_t next_rand_u32();
-
-  bool has_spawn_clearance(const drive::Vec3& player_pos, double x, double z, double min_player_d,
-                           double min_car_d) const;
-  static bool place_agent_on_road(const traffic::Roads* roads, const world::ICollisionWorld& col,
-                                  const drive::Vec3& player_pos, int road_idx, double s, int dir, double lat,
-                                  drive::Vec3& out_pos, drive::Quat& out_ori, double& out_head);
-  bool try_add_traffic_at_walk(const traffic::Roads* roads, const world::ICollisionWorld& col,
-                               const drive::Vec3& player_pos, int player_road, double player_s, double dist_along,
-                               int walk_dir, int travel_dir, double speed_mps);
-  void populate_traffic_from_segments(const traffic::Roads& roads, const world::ICollisionWorld& col,
-                                      const drive::Vec3& player_pos);
-  void populate_traffic_fallback(const world::ICollisionWorld& col, const drive::Vec3& player_pos,
-                                 double player_heading);
-  void populate_drivatars(const traffic::Roads* roads, const world::ICollisionWorld& col, const drive::Vec3& player_pos,
-                          double player_heading, int player_road, double player_s, int player_dir);
-
-  bool nearest_obstacle_ahead(uint32_t self_id, const drive::Vec3& pos, double heading, const drive::Vec3& player_pos,
-                              double player_heading, double player_speed, double& out_gap, double& out_speed) const;
-  void recycle_agent(const traffic::Roads* roads, const world::ICollisionWorld& col, const drive::Vec3& player_pos,
-                     double player_heading, uint32_t id, int& road_io, double& s_io, int& dir_io, drive::Vec3& pos_io,
-                     drive::Vec3& vel_io, drive::Quat& ori_io, double& head_io, double& yaw_rate_io, double& stun_io,
-                     double& spin_io, double cruise_spd, double min_r, double max_r);
-  void step_traffic_agent(double dt, const traffic::Roads* roads, const world::ICollisionWorld& col,
-                          const drive::Vec3& player_pos, double player_heading, double player_speed,
-                          Fh2TrafficAgent& t);
-  void step_drivatar_agent(double dt, const traffic::Roads* roads, const world::ICollisionWorld& col,
-                           const drive::Vec3& player_pos, double player_heading, double player_speed,
-                           Fh2DrivatarAgent& dr);
-
-  std::vector<Fh2TrafficAgent> traffic_;
-  std::vector<Fh2DrivatarAgent> drivatars_;
-  uint64_t rng_ = 0x464832524F414453ULL;
-  bool initialized_ = false;
-};
+// Walks forward along an Anthem.nav road through connected junctions; returns false on dead-end.
+bool walk_roads_along(const traffic::Roads& roads, int& road_idx, double& s, int& dir, double dist_m,
+                      uint32_t branch_salt);
 
 // ---------------------------------------------------------------------------
-// 2. Physical Fh2HeadToHeadDuel (Real drive::Vehicle + UnifiedSplineAiBrain)
+// Physical Fh2HeadToHeadDuel (Real drive::Vehicle + UnifiedSplineAiBrain)
 // ---------------------------------------------------------------------------
 
 enum class H2hWinner : uint8_t {

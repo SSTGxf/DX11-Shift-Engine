@@ -14,6 +14,7 @@
 
 #include "drive/from_physics.h"
 #include "drive/surface_types.h"
+#include "runtime/open_world_traffic_host.h"
 #include "screens/shell_host.h"
 #include "shift/catalog/racing_catalog.h"
 #include "titles/fh2/fh2_road_director.h"
@@ -69,7 +70,10 @@ void sync_race_director_and_brains(race::RaceDirector& director,
                                    std::span<const std::unique_ptr<race::UnifiedSplineAiBrain>> brains,
                                    uint8_t ai_difficulty, bool rubberbanding);
 
-// Applies surface & FH2 off-road physics to any vehicle (player or AI) while honoring Simulation vs Cosmetic damage.
+// Loads retail surface IDs for telemetry; defaults are used only when XML is absent.
+bool load_surface_table_from_vfs(const shift::vfs::VirtualFileSystem& vfs, drive::SurfacePhysicsTable& out);
+
+// Applies persistent damage/wear and reports surface telemetry; native wheel contacts own surface physics.
 void apply_offroad_surface_mods_to_vehicle(drive::Vehicle& vehicle, const drive::SurfacePhysicsTable& surface_table,
                                            const drive::ConsumablesState& consumables,
                                            const drive::HandlingPolicyConfig& policy,
@@ -85,7 +89,7 @@ struct WaveDRewindSidecarEntry {
   bool has_race_snapshot = false;
   race::RaceDirectorSnapshot race_snapshot{};
   std::vector<race::AiBrainSnapshot> brain_snapshots;
-  RoadAiSnapshot road_ai{};
+  OpenWorldTrafficHost::RewindSnapshot traffic_host{};
   H2hSnapshot h2h{};
   SkillChainSnapshot skill_chain{};
   double showcase_elapsed_s = 0.0;

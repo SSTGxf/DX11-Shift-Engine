@@ -16,7 +16,7 @@
 
 namespace carview {
 
-class Fh2RoadAiSystem;
+struct OpenWorldNearMissActor;
 
 struct RoadCollisionEvent {
   double relative_speed_mps = 0.0;
@@ -41,7 +41,7 @@ struct SkillChainBankEvent {
 
 struct SkillChainStepContext {
   const drive::Vehicle* player = nullptr;
-  const Fh2RoadAiSystem* road_ai = nullptr;
+  std::span<const OpenWorldNearMissActor> road_actors{};
   std::span<const drive::Vehicle* const> opponents{};
   std::span<const RoadCollisionEvent> collisions{};
   double sim_time_s = 0.0;

@@ -47,13 +47,22 @@ void PgeoBillboardCollector::append_tile(const fh1::PgeoTile& tile, const fh1::P
 
   for (const auto& bb : tile.billboards) {
     if (bb.group >= tile.groups.size()) continue;
-    if (bb.half_width <= 0.05f || bb.height <= 0.05f || bb.half_width > 80.0f || bb.height > 120.0f) continue;
+    if (!std::isfinite(bb.half_width) || !std::isfinite(bb.height) || bb.half_width <= 0.05f || bb.height <= 0.05f ||
+        bb.half_width > 80.0f || bb.height > 120.0f) {
+      continue;
+    }
+    if (!std::isfinite(bb.near) || !std::isfinite(bb.far) || bb.near < 0.0f || bb.far < 0.0f || bb.near > 5000.0f ||
+        bb.far > 10000.0f || (bb.far > 1.0f && bb.near > bb.far * 1.05f)) {
+      continue;
+    }
 
+    // PGEO tile bounds and billboard offsets share world placement coordinates (consistent with props.cpp).
     const std::array<float, 3> base{
         tile.box_min[0] + bb.base[0],
         tile.box_min[1] + bb.base[1],
         tile.box_min[2] + bb.base[2],
     };
+    if (!std::isfinite(base[0]) || !std::isfinite(base[1]) || !std::isfinite(base[2])) continue;
     const double dx = double(base[0]) - focus_x;
     const double dz = double(base[2]) - focus_z;
     const double d2 = dx * dx + dz * dz;
@@ -81,17 +90,19 @@ void PgeoBillboardCollector::append_tile(const fh1::PgeoTile& tile, const fh1::P
       b.material_flags = kMatTextured | kMatCutout | kMatFoliage;
       b.blend_mode = 1;  // coverage / alpha-test
       b.layers = 4;      // Layers::kBillboard -> kWfBillboard in multi_game_gpu
+      b.lod_tier = 2;    // distant proxy billboard -> fade = 2 (kFlagLodFar)
       batches.push_back(std::move(b));
     }
 
     WorldVisualBatch& batch = batches[bi];
     expand_aabb(batch, base, bb.half_width, bb.height);
-    const double alen =
-        std::sqrt(double(bb.axis[0]) * bb.axis[0] + double(bb.axis[1]) * bb.axis[1] + double(bb.axis[2]) * bb.axis[2]);
-    const std::array<float, 3> up =
-        (alen > 0.25)
-            ? std::array<float, 3>{float(bb.axis[0] / alen), float(bb.axis[1] / alen), float(bb.axis[2] / alen)}
-            : std::array<float, 3>{0.0f, 1.0f, 0.0f};
+    const double ax = double(bb.axis[0]);
+    const double ay = double(bb.axis[1]);
+    const double az = double(bb.axis[2]);
+    const double alen = std::sqrt(ax * ax + ay * ay + az * az);
+    const std::array<float, 3> up = (std::isfinite(alen) && alen > 0.25)
+                                        ? std::array<float, 3>{float(ax / alen), float(ay / alen), float(az / alen)}
+                                        : std::array<float, 3>{0.0f, 1.0f, 0.0f};
     const uint32_t col = pack_rgba(bb.tint);
     const std::array<std::array<float, 2>, 4> off{{
         {-bb.half_width, 0.0f},

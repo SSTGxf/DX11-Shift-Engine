@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "runtime/game_session.h"
+#include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_gps_checkpoints.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
@@ -85,11 +86,13 @@ void Fh2SessionDirector::sync_ocean_and_post_zone(GameSession& s, bool log_start
   double player_gy = ppos.y;
   (void)s.backend->collision().sample_height(ppos.x, ppos.z, player_gy);
   double min_road_y = player_gy;
-  for (const auto& t : road_ai_.traffic()) {
-    if (t.active) min_road_y = std::min(min_road_y, t.position.y);
-  }
-  for (const auto& dr : road_ai_.drivatars()) {
-    if (dr.active) min_road_y = std::min(min_road_y, dr.position.y);
+  if (traffic_host_) {
+    if (const auto* pop = traffic_host_->population()) {
+      for (const auto& c : pop->cars()) min_road_y = std::min(min_road_y, c.position.y);
+    }
+    if (const auto* fest = traffic_host_->festival()) {
+      for (const auto& fc : fest->cars()) min_road_y = std::min(min_road_y, fc.position.y);
+    }
   }
   const float sea_level_y = std::min(-0.6f, float(min_road_y) - 2.4f);
   s.sys.gpu_host.set_ocean_plane(player_gy <= 15.0, sea_level_y, {0.04f, 0.24f, 0.42f});
@@ -244,32 +247,15 @@ bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view ta
     s.sys.vehicles[0]->reset(drive::Vec3{double(hpos[0]), gy + 0.18, double(hpos[2])}, double(hhead));
   }
   s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
-  if (fh2_session_) {
-    auto nav_ground_cb = [b = s.backend.get()](double x, double z, double /*y_hint*/, double& out_y) -> bool {
-      return b->collision().sample_height(x, z, out_y);
-    };
-    if (auto* pop = fh2_session_->navigation().traffic_population()) pop->set_ground(nav_ground_cb);
-    if (auto* driv = fh2_session_->navigation().drivatars()) driv->set_ground(nav_ground_cb);
-    const drive::Vec3 p0 = s.sys.vehicles[0]->position();
-    const traffic::P3 tp0{float(p0.x), float(p0.y), float(p0.z)};
-    (void)fh2_session_->navigation().spawn_drivatar_ahead(tp0, double(hhead), 18.0);
-    (void)fh2_session_->navigation().spawn_drivatar_ahead(tp0, double(hhead), 36.0);
-  }
   if (!s.showroom_mode && !s.sys.vehicles.empty()) {
-    const drive::Vec3 p0 = s.sys.vehicles[0]->position();
-    const drive::Vec3 f0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-    const double h0 = std::atan2(f0.x, f0.z);
-    const traffic::Roads* roads_ptr =
-        (fh2_session_ && fh2_session_->navigation().ready()) ? &fh2_session_->navigation().roads() : nullptr;
-    road_ai_.populate_initial(roads_ptr, s.backend->collision(), p0, h0);
-    populate_speed_traps(s);
-    board_debris_.clear();
+    repopulate_world_traffic_and_traps(s);
     sync_ocean_and_post_zone(s, /*log_startup=*/true);
   }
   skill_chain_.reset_chain();
   car_meet_active_ = false;
   car_meet_cars_.clear();
   h2h_.cancel();
+  if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
   if (fh2_session_) {
     fh2_session_->leave_car_meet();
     populate_shell_career_events(s);
@@ -357,25 +343,12 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   (void)s.backend->collision().sample_height(tx, tz, gy);
   s.sys.vehicles[0]->reset(drive::Vec3{tx, gy + 0.18, tz}, thead);
   s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
-
-  auto nav_ground_cb = [b = s.backend.get()](double x, double z, double /*y_hint*/, double& out_y) -> bool {
-    return b->collision().sample_height(x, z, out_y);
-  };
-  if (auto* pop = fh2_session_->navigation().traffic_population()) pop->set_ground(nav_ground_cb);
-  if (auto* driv = fh2_session_->navigation().drivatars()) driv->set_ground(nav_ground_cb);
-
-  const drive::Vec3 p0 = s.sys.vehicles[0]->position();
-  const drive::Vec3 f0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-  const double h0 = std::atan2(f0.x, f0.z);
-  const traffic::Roads* roads_ptr = fh2_session_->navigation().ready() ? &fh2_session_->navigation().roads() : nullptr;
-  road_ai_.populate_initial(roads_ptr, s.backend->collision(), p0, h0);
-  populate_speed_traps(s);
-  board_debris_.clear();
-  sync_ocean_and_post_zone(s, /*log_startup=*/false);
+  repopulate_world_traffic_and_traps(s);
   skill_chain_.reset_chain();
   car_meet_active_ = false;
   car_meet_cars_.clear();
   h2h_.cancel();
+  if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
   showdown_.active = false;
   fh2_session_->leave_car_meet();
   map_waypoint_active_ = false;
@@ -574,11 +547,6 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   }
 
   if (fh2_session_) {
-    auto nav_ground_cb = [b = s.backend.get()](double x, double z, double /*y_hint*/, double& out_y) -> bool {
-      return b->collision().sample_height(x, z, out_y);
-    };
-    if (auto* pop = fh2_session_->navigation().traffic_population()) pop->set_ground(nav_ground_cb);
-    if (auto* driv = fh2_session_->navigation().drivatars()) driv->set_ground(nav_ground_cb);
     const auto& fest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
     map_waypoint_active_ = true;
     map_waypoint_pos_ = fest;
@@ -589,7 +557,7 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   }
   const drive::Vec3 p0 = s.sys.vehicles[0]->position();
   // Retail FH2 keeps the Castelletto waterfront clear of oncoming traffic and speed-trap arches during arrival.
-  road_ai_ = Fh2RoadAiSystem{};
+  if (traffic_host_) traffic_host_->clear_agents();
   speed_traps_.clear();
   board_debris_.clear();
   sync_ocean_and_post_zone(s, /*log_startup=*/false);
@@ -605,20 +573,10 @@ void Fh2SessionDirector::repopulate_world_traffic_and_traps(GameSession& s) {
   if (s.showroom_mode || s.sys.vehicles.empty()) return;
   const drive::Vec3 p0 = s.sys.vehicles[0]->position();
   const drive::Vec3 f0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-  const double h0 = std::atan2(f0.x, f0.z);
-  if (fh2_session_) {
-    auto nav_ground_cb = [b = s.backend.get()](double x, double z, double /*y_hint*/, double& out_y) -> bool {
-      return b->collision().sample_height(x, z, out_y);
-    };
-    if (auto* pop = fh2_session_->navigation().traffic_population()) pop->set_ground(nav_ground_cb);
-    if (auto* driv = fh2_session_->navigation().drivatars()) driv->set_ground(nav_ground_cb);
-    const traffic::P3 tp0{float(p0.x), float(p0.y), float(p0.z)};
-    (void)fh2_session_->navigation().spawn_drivatar_ahead(tp0, h0, 18.0);
-    (void)fh2_session_->navigation().spawn_drivatar_ahead(tp0, h0, 36.0);
+  if (traffic_host_) {
+    const double tod_sec = s.has_tod ? s.tod_clock.tod_sec : (s.cfg->hour * 3600.0);
+    traffic_host_->repopulate(p0, f0, *s.sys.ground, tod_sec);
   }
-  const traffic::Roads* roads_ptr =
-      (fh2_session_ && fh2_session_->navigation().ready()) ? &fh2_session_->navigation().roads() : nullptr;
-  road_ai_.populate_initial(roads_ptr, s.backend->collision(), p0, h0);
   populate_speed_traps(s);
   board_debris_.clear();
   sync_ocean_and_post_zone(s, /*log_startup=*/false);
@@ -660,7 +618,7 @@ void Fh2SessionDirector::teleport_to_festival_point(GameSession& s, const std::a
   arrival_handoff_elapsed_s_ = 0.0;
   s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
   if (is_autoshow_stage) {
-    road_ai_ = Fh2RoadAiSystem{};
+    if (traffic_host_) traffic_host_->clear_agents();
     speed_traps_.clear();
     board_debris_.clear();
     sync_ocean_and_post_zone(s, /*log_startup=*/false);

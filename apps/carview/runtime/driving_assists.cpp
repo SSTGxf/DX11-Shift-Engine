@@ -13,10 +13,32 @@ using shift::core::lower_ascii;
 
 namespace {
 
+struct DrivingAssistsRuntime {
+  const race::IRacingLineProvider* line = nullptr;
+  const race::AiLinePoint* points = nullptr;
+  size_t point_count = 0;
+  bool closed = false;
+  SampledPolyline poly;
+
+  const SampledPolyline& sampled_line(const race::IRacingLineProvider& provider) {
+    const auto& ai = provider.ai_line();
+    const bool next_closed = provider.is_closed_circuit() || ai.closed;
+    if (line != &provider || points != ai.points.data() || point_count != ai.points.size() || closed != next_closed) {
+      poly = SampledPolyline::build(provider);
+      line = &provider;
+      points = ai.points.data();
+      point_count = ai.points.size();
+      closed = next_closed;
+    }
+    return poly;
+  }
+};
+
 void apply_line_lookahead_assists(const DrivingAssistsConfig& cfg, const drive::Vehicle& vehicle,
                                   const race::IRacingLineProvider& line, double speed, double abs_speed,
                                   drive::Input& io_input, AssistTelemetry& tel) {
-  const SampledPolyline poly = SampledPolyline::build(line);
+  thread_local DrivingAssistsRuntime runtime;
+  const SampledPolyline& poly = runtime.sampled_line(line);
   if (poly.empty()) return;
 
   const drive::Vec3 pos = vehicle.position();
@@ -236,12 +258,7 @@ AssistTelemetry apply_driving_assists(const DrivingAssistsConfig& cfg, const dri
   const double abs_speed = std::fabs(speed);
 
   io_input.clutch = std::clamp(io_input.clutch, 0.0, 1.0);
-  if (cfg.effective_shifting_mode() == ShiftingMode::kManualWithClutch) {
-    if (io_input.shift != 0 && io_input.clutch < 0.25) {
-      io_input.shift = 0;
-      tel.clutch_gated = true;
-    }
-  } else {
+  if (cfg.effective_shifting_mode() != ShiftingMode::kManualWithClutch) {
     io_input.clutch = 0.0;
   }
 

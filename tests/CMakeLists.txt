@@ -909,12 +909,12 @@ if(SHIFT_BUILD_CARVIEW)
   add_test(NAME carview_wave_d_assists_rewind_test COMMAND carview_wave_d_assists_rewind_test)
 
   add_executable(fh2_road_gameplay_test fh2_road_gameplay_test.cpp
-    ../apps/carview/titles/fh2/fh2_road_collision.cpp
-    ../apps/carview/titles/fh2/fh2_road_ai.cpp
+    ../apps/carview/runtime/open_world_traffic_host.cpp
+    ../apps/carview/runtime/open_world_traffic_poses.cpp
     ../apps/carview/titles/fh2/fh2_head_to_head.cpp
     ../apps/carview/titles/fh2/fh2_skill_chain.cpp)
   target_include_directories(fh2_road_gameplay_test PRIVATE ../apps/carview)
-  target_link_libraries(fh2_road_gameplay_test PRIVATE shift_drive shift_race shift_traffic shift_world)
+  target_link_libraries(fh2_road_gameplay_test PRIVATE shift_drive shift_race shift_traffic shift_freeroam shift_world shift_core)
   if(MSVC)
     target_compile_options(fh2_road_gameplay_test PRIVATE /W4)
   else()
@@ -970,4 +970,45 @@ if(SHIFT_BUILD_CARVIEW)
     target_compile_options(fh2_ftue_runner_tests PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME fh2_ftue_runner_tests COMMAND fh2_ftue_runner_tests)
+
+  add_executable(driving_shared_core_tests driving_shared_core_tests.cpp
+    ../apps/carview/runtime/drive_camera_controller.cpp
+    ../apps/carview/runtime/driving_assists.cpp
+    ../apps/carview/runtime/oracle_pad_source.cpp
+    ../apps/carview/runtime/control_mapper.cpp
+    ../apps/carview/wave_d_physics_bridge.cpp
+    ../apps/carview/ui.cpp)
+  target_include_directories(driving_shared_core_tests PRIVATE ../apps/carview)
+  target_link_libraries(driving_shared_core_tests PRIVATE carview_shell shift_drive shift_cars shift_catalog shift_vfs shift_race shift_traffic shift_freeroam shift_world shift_core SDL3::SDL3)
+  if(MSVC)
+    target_compile_options(driving_shared_core_tests PRIVATE /W4)
+  else()
+    target_compile_options(driving_shared_core_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME driving_shared_core_tests COMMAND driving_shared_core_tests)
+
+  add_executable(graphics_shared_core_tests graphics_shared_core_tests.cpp
+    ../apps/carview/runtime/asset_audit.cpp
+    ../apps/carview/runtime/session_post.cpp
+    ../apps/carview/titles/shared/world_backend_render_source.cpp)
+  target_include_directories(graphics_shared_core_tests PRIVATE ../apps/carview ../libs/world/src)
+  target_link_libraries(graphics_shared_core_tests PRIVATE carview_render carview_hud shift_core shift_vfs shift_world shift_catalog shift_race shift_audio)
+  if(MSVC)
+    target_compile_options(graphics_shared_core_tests PRIVATE /W4)
+  else()
+    target_compile_options(graphics_shared_core_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME graphics_shared_core_tests COMMAND graphics_shared_core_tests)
+
+  add_executable(open_world_traffic_host_tests open_world_traffic_host_tests.cpp
+    ../apps/carview/runtime/open_world_traffic_host.cpp
+    ../apps/carview/runtime/open_world_traffic_poses.cpp)
+  target_include_directories(open_world_traffic_host_tests PRIVATE ../apps/carview)
+  target_link_libraries(open_world_traffic_host_tests PRIVATE shift_freeroam shift_traffic shift_drive shift_core)
+  if(MSVC)
+    target_compile_options(open_world_traffic_host_tests PRIVATE /W4)
+  else()
+    target_compile_options(open_world_traffic_host_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME open_world_traffic_host_tests COMMAND open_world_traffic_host_tests)
 endif()

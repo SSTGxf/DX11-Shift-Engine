@@ -5,9 +5,38 @@
 #include <cstdio>
 
 #include "minimap_hud.h"
+#include "render/tod_post_sync.h"
 #include "ui.h"
 
 namespace carview {
+namespace {
+
+bool is_player_under_tunnel_roof(const drive::Ground* ground, const drive::Vec3& pos, const drive::Vec3& right) {
+  if (!ground || !std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) return false;
+  drive::Hit hit{};
+  if (!ground->raycast({pos.x, pos.y + 1.1, pos.z}, {0.0, 1.0, 0.0}, 35.0, hit)) return false;
+  if (hit.distance < 0.4 || std::fabs(hit.normal.y) < 0.40) return false;
+  const drive::Vec3 wall_origin{pos.x, pos.y + 1.2, pos.z};
+  drive::Hit wh{};
+  const bool wall_r = ground->raycast(wall_origin, right, 22.0, wh) && std::fabs(wh.normal.y) < 0.55;
+  const drive::Vec3 left{-right.x, -right.y, -right.z};
+  const bool wall_l = ground->raycast(wall_origin, left, 22.0, wh) && std::fabs(wh.normal.y) < 0.55;
+  return wall_l || wall_r;
+}
+
+GpuCarPose build_blended_gpu_pose(drive::Vehicle& veh, const drive::Vehicle::Pose& blended,
+                                  const std::array<float, 3>& paint, size_t asset_index) {
+  const drive::Vehicle::Pose saved = veh.pose();
+  veh.set_pose(blended);
+  GpuCarPose p = make_gpu_car_pose(veh, paint, asset_index);
+  veh.set_pose(saved);
+  for (size_t wi = 0; wi < 4u; ++wi) {
+    p.wheels[wi].omega_rad_s = float(blended.wheels[wi].omega);
+  }
+  return p;
+}
+
+}  // namespace
 
 void GameSession::flush_ui_atlas_patches() {
   for (auto& patch : ui::atlas_take_dirty_patches()) {
@@ -17,7 +46,49 @@ void GameSession::flush_ui_atlas_patches() {
   }
 }
 
-std::vector<GpuCarPose> GameSession::build_poses_with_fx(bool is_cockpit) {
+drive::Vehicle::Pose GameSession::blended_vehicle_pose(size_t idx) const {
+  if (idx >= sys.vehicles.size() || !sys.vehicles[idx]) return {};
+  const drive::Vehicle::Pose cur = sys.vehicles[idx]->pose();
+  if (!sys.has_vehicle_poses_before || idx >= sys.vehicle_poses_before.size()) return cur;
+  const double alpha = std::clamp(double(render_pose_alpha), 0.0, 1.0);
+  return drive::Vehicle::blend(sys.vehicle_poses_before[idx], cur, alpha);
+}
+
+void GameSession::sync_frame_tod_and_tunnel(float dt_sec, bool snap_zones) {
+  drive::Vec3 ppos{};
+  drive::Vec3 pright{1.0, 0.0, 0.0};
+  if (!sys.vehicles.empty() && sys.vehicles[0]) {
+    const drive::Vehicle::Pose bpose = blended_vehicle_pose(0u);
+    ppos = bpose.pos - drive::rotate(bpose.rot, sys.vehicles[0]->params().centre_of_mass);
+    pright = drive::rotate(bpose.rot, {1.0, 0.0, 0.0});
+  }
+  if (showroom_mode) {
+    last_tunnel_blend = 0.0f;
+  } else {
+    const bool under_roof = is_player_under_tunnel_roof(sys.ground, ppos, pright);
+    if (snap_zones || cfg->headless) {
+      last_tunnel_blend = under_roof ? 1.0f : 0.0f;
+    } else if (dt_sec > 0.0f) {
+      const float alpha = std::clamp(1.0f - std::exp(-dt_sec / 0.35f), 0.0f, 1.0f);
+      last_tunnel_blend =
+          std::clamp(last_tunnel_blend + ((under_roof ? 1.0f : 0.0f) - last_tunnel_blend) * alpha, 0.0f, 1.0f);
+    }
+  }
+  if (has_tod) {
+    update_post_zone_blender(zone_blender, tod_system, float(ppos.x), float(ppos.z), dt_sec,
+                             snap_zones || cfg->headless);
+    tod_state = tod_system.evaluate(tod_clock);
+    apply_zone_fog_to_tod(tod_state, zone_blender);
+    apply_tunnel_and_sun_bounds_to_tod(tod_state, tod_system.post_config, last_tunnel_blend);
+    title->calibrate_tod_state(tod_state);
+    float wx = 1.0f, wz = 0.0f;
+    normalize_wind_direction_xz(tod_system.post_config, wx, wz);
+    sys.gpu_host.set_wind_direction(wx, wz);
+  }
+  sys.gpu_host.set_tunnel_blend(last_tunnel_blend);
+}
+
+std::vector<GpuCarPose> GameSession::build_poses_with_fx(bool is_cockpit, float dt_sec) {
   if (sys.field_fx.size() < total_cars) sys.field_fx.resize(total_cars);
   std::vector<GpuCarPose> poses;
   poses.reserve(total_cars + 24u);
@@ -38,8 +109,30 @@ std::vector<GpuCarPose> GameSession::build_poses_with_fx(bool is_cockpit) {
   const bool night_lights =
       dusk_or_night || (has_tod && tod_state.night_color_grade > 0.25f) || (sky_sample.sun_direction[1] < 0.08f);
 
+  const bool under_roof = (last_tunnel_blend > 0.35f);
+  if (!sys.vehicles.empty() && sys.vehicles[0]) {
+    drive::LampInputs lin{};
+    const float brk = !replay_cars.empty() ? replay_cars[0].brake
+                                           : float(std::clamp(sys.vehicles[0]->shaped_input().brake, 0.0, 1.0));
+    lin.brake_cmd = brk;
+    lin.brake_pedal = brk;
+    const int raw_gear = sys.vehicles[0]->gear();
+    lin.gear = (raw_gear == -1) ? 0 : std::max(1, raw_gear);
+    lin.tod_sec = has_tod ? tod_clock.tod_sec : (wrapped_hour * 3600.0);
+    lin.dt = cfg->headless ? (1.0f / 60.0f) : std::clamp(dt_sec, 0.0f, 0.25f);
+    lin.indicator_mode = sys.vehicles[0]->is_rolled_over() ? 3 : 0;
+    const bool ibl_night_override = !has_tod && dusk_or_night;
+    lin.light_override = (under_roof || ibl_night_override) ? 1 : 0;
+    lin.popup_open = (!cfg->headless && sys.gpu_host.showroom()) ? sys.gpu_host.showroom()->popup_open() : 1.0f;
+    lin.snap_headlamps = cfg->headless;
+    sys.player_lamps.update(lin);
+  }
+
   for (size_t i = 0; i < total_cars && i < sys.vehicles.size(); ++i) {
-    auto p = make_gpu_car_pose(*sys.vehicles[i], sys.car_paints[i], car_asset_indices[i]);
+    GpuCarPose p = (i < replay_cars.size())
+                       ? make_gpu_car_pose(*sys.vehicles[i], sys.car_paints[i], car_asset_indices[i])
+                       : build_blended_gpu_pose(*sys.vehicles[i], blended_vehicle_pose(i), sys.car_paints[i],
+                                                car_asset_indices[i]);
     if (i < replay_cars.size()) {
       const auto& rc = replay_cars[i];
       p.position = {rc.pos[0], rc.pos[1], rc.pos[2]};
@@ -55,8 +148,19 @@ std::vector<GpuCarPose> GameSession::build_poses_with_fx(bool is_cockpit) {
     p.brake_glow_front = sys.field_fx[i].brake_glow_front;
     p.brake_glow_rear = sys.field_fx[i].brake_glow_rear;
     p.active_aero_deploy = sys.field_fx[i].active_aero_deploy;
-    p.headlights_on = dusk_or_night;
-    p.reverse_lights_on = sys.field_fx[i].reverse_lights_on;
+    if (i == 0) {
+      p.headlights_on = sys.player_lamps.headlamps_on;
+      p.brake_lights_on = sys.player_lamps.brake_on;
+      p.reverse_lights_on = sys.player_lamps.reverse_on;
+      p.turn_left_on = sys.player_lamps.left_ind_active;
+      p.turn_right_on = sys.player_lamps.right_ind_active;
+      p.hazard_on = sys.player_lamps.left_ind_active && sys.player_lamps.right_ind_active;
+      p.has_lamp_vectors = true;
+      p.lamp_vectors = sys.player_lamps.vectors();
+    } else {
+      p.headlights_on = dusk_or_night;
+      p.reverse_lights_on = sys.field_fx[i].reverse_lights_on;
+    }
     p.steer_wheel_rad = float(sys.vehicles[i]->shaped_input().steer) * 2.2f;
     p.is_cockpit_view = (i == 0 && is_cockpit);
     poses.push_back(p);
@@ -70,14 +174,11 @@ void GameSession::sync_post_and_lut(const float vp[16], const CameraProjParams& 
   if (!sys.renderer.post()) return;
   int zone_idx = -1;
   if (has_tod && !sys.vehicles.empty()) {
-    const drive::Vec3 vpos = sys.vehicles[0]->position();
-    zone_idx = tod_system.zones.find_zone(float(vpos.x), float(vpos.z));
-    const bool reset_zones = !zone_blender.initialized || cfg->headless;
-    if (reset_zones) {
-      zone_blender.update(tod_system.zones, tod_system.post_config, float(vpos.x), float(vpos.z), 0.0f, true);
-    } else if (dt_sec > 0.0f) {
-      zone_blender.update(tod_system.zones, tod_system.post_config, float(vpos.x), float(vpos.z), dt_sec, false);
+    if (!zone_blender.initialized) {
+      const drive::Vec3 vpos = sys.vehicles[0]->position();
+      update_post_zone_blender(zone_blender, tod_system, float(vpos.x), float(vpos.z), dt_sec, true);
     }
+    zone_idx = zone_blender.active_zone;
   }
 
   const bool active_lut = has_tod ? has_tod_lut : has_track_lut;

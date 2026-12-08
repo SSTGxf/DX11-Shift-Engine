@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 
+#include "drive/lamps.h"
 #include "drive/vehicle.h"
 
 namespace carview {
@@ -36,7 +37,14 @@ struct GpuCarPose {
   bool headlights_on = false;
   bool brake_lights_on = false;
   bool reverse_lights_on = false;
+  bool turn_left_on = false;
+  bool turn_right_on = false;
+  bool hazard_on = false;
   bool is_cockpit_view = false;
+  bool has_wheel_suspension = false;
+  float fade_alpha = 1.0f;
+  bool has_lamp_vectors = false;
+  drive::LampShaderVectors lamp_vectors{};
 };
 
 struct BonusBoardPose {

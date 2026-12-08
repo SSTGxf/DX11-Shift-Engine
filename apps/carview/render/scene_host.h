@@ -104,6 +104,11 @@ class SceneHost {
   void set_external_post_lut_active(bool active);
   bool external_post_lut_active() const { return grading_.external_lut_active(); }
   void set_moon_phase(int phase);
+  void set_world_fade(float lod0_end, float band, float edge_start, float edge_end);
+  void set_wind_direction(float wx, float wz);
+  void set_tunnel_blend(float blend);
+  bool car_wheel_geometry(size_t asset_index, std::array<std::array<float, 3>, 4>& out_centres,
+                          float& out_radius) const;
 
   void set_checkpoints(std::span<const CheckpointArchGpuPose> checkpoints);
   void set_bonus_boards(std::span<const BonusBoardPose> boards);
@@ -139,8 +144,10 @@ class SceneHost {
   void shutdown();
 
  private:
+  static constexpr size_t kMaxGuestWheelClones = 3u;
+
   struct CarAssetSlot {
-    std::unique_ptr<Showroom> guest;
+    std::vector<std::unique_ptr<Showroom>> guests;
     cars::bake::Bake car;
     cars::bake::Bake wheel;
     cars::bake::Bake tyre;
@@ -160,7 +167,9 @@ class SceneHost {
                           cars::bake::Bake tyre_textures, cars::bake::Bake shared, LoadedCarStats stats,
                           float body_lift_y, size_t& out_asset_index, std::string& error);
   bool ensure_primary_car_active(size_t asset_index);
-  Showroom* ensure_guest_car(size_t asset_index);
+  Showroom* ensure_guest_car(size_t asset_index, size_t clone_index = 0u);
+  void update_guest_instances(const double m_inv_d[16], const std::array<float, 3>& eye,
+                              std::span<const GpuCarPose> cars);
   void update_showcase_mesh();
 
   Renderer& r_;

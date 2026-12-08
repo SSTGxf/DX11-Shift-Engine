@@ -85,58 +85,76 @@ void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u
 void apply_fh2_retail_render_calibration(const DriveConfig& cfg, const world::TodState& tod_state, PostSettings& ps) {
   if (cfg.exposure_given > 0.0) return;
   const float lights = std::clamp(tod_state.switch_on_lights, 0.0f, 1.0f);
-  ps.auto_exposure = false;
-  // Retail FH2 Mediterranean midday renders crisp & luminous (luma ~138); night blends to 1.20.
-  ps.exposure = 1.94f - 0.74f * lights;
-  if (lights > 0.05f) {
-    ps.bloom_scale *= 0.85f;
-  }
+  const float day_w = 1.0f - lights;
+  // Keep FH1-style adaptive auto-exposure active with sunlit Mediterranean luminance (~140 mean luma)
+  // and rich color so sunlit paint, tree canopies, and azure sky match Oracle without dark crushed shadows.
+  ps.auto_exposure = true;
+  ps.exposure = std::clamp(ps.exposure + 0.22f * day_w, -0.25f, 0.85f);
+  ps.desaturate = std::clamp(ps.desaturate * (1.0f + 0.14f * day_w), 0.94f + 0.10f * day_w, 1.20f);
+  ps.contrast = std::clamp(ps.contrast, 0.98f, 1.12f);
+  ps.bloom_scale *= (1.0f - 0.15f * lights);
 }
 
 void apply_fh2_retail_tod_lighting(world::TodState& tod) {
-  const float day_w = std::clamp(1.0f - tod.switch_on_lights, 0.0f, 1.0f);
-  if (day_w <= 0.01f) return;
-  // FH2 TimeOfDayA.xml stores SunColor/HLTopColour/HLBottomColour/AmbientColour in a lower linear
-  // scale than the shared world + sky shaders expect; lift direct sun and hemisphere bounce to match
-  // retail sunlit Mediterranean noon (~luma 135-142) while keeping sky_gain below Hable white-clip.
-  const float sun_floor[3] = {2.50f * day_w, 2.30f * day_w, 1.96f * day_w};
-  const float top_scale = 1.0f + 5.6f * day_w;
-  const float bot_scale = 1.0f + 6.8f * day_w;
-  const float top_floor[3] = {0.52f * day_w, 0.64f * day_w, 0.76f * day_w};
-  const float bot_floor[3] = {0.64f * day_w, 0.59f * day_w, 0.50f * day_w};
+  // Smooth continuous daylight weight across dusk/dawn/night with zero discontinuous threshold cliff.
+  const float sun_elev = std::clamp((tod.sun_dir[1] + 0.04f) / 0.24f, 0.0f, 1.0f);
+  const float day_w = std::clamp(1.0f - tod.switch_on_lights, 0.0f, 1.0f) * sun_elev;
+  const float sun_floor[3] = {1.24f * day_w, 1.12f * day_w, 0.90f * day_w};
+  const float top_floor[3] = {0.14f * day_w, 0.20f * day_w, 0.28f * day_w};
+  const float bot_floor[3] = {0.16f * day_w, 0.15f * day_w, 0.11f * day_w};
+  const float amb_floor[3] = {0.14f * day_w, 0.15f * day_w, 0.16f * day_w};
+  const float sun_scale = 1.0f + 0.30f * day_w;
+  const float hemi_scale = 1.0f + 0.28f * day_w;
+
   for (int k = 0; k < 3; ++k) {
-    tod.sun_color[k] = std::max(tod.sun_color[k] * (1.0f + 1.8f * day_w), sun_floor[k]);
-    tod.hl_top[k] = std::max(tod.hl_top[k] * top_scale, top_floor[k]);
-    tod.hl_bottom[k] = std::max(tod.hl_bottom[k] * bot_scale, bot_floor[k]);
-    tod.car_hl_top[k] = std::max(tod.car_hl_top[k] * (1.0f + 2.4f * day_w), tod.hl_top[k] * 0.80f);
-    tod.car_hl_bottom[k] = std::max(tod.car_hl_bottom[k] * (1.0f + 2.6f * day_w), tod.hl_bottom[k] * 0.78f);
-    tod.ambient_color[k] = std::max(tod.ambient_color[k], 0.64f * (tod.hl_top[k] + tod.hl_bottom[k]));
+    const float warm_sun = (k == 0) ? 1.04f : ((k == 1) ? 1.00f : 0.92f);
+    tod.sun_color[k] = std::max(tod.sun_color[k] * sun_scale * warm_sun, sun_floor[k]);
+    tod.hl_top[k] = std::max(tod.hl_top[k] * hemi_scale, top_floor[k]);
+    tod.hl_bottom[k] = std::max(tod.hl_bottom[k] * hemi_scale, bot_floor[k]);
+    tod.car_hl_top[k] = std::max(tod.car_hl_top[k] * hemi_scale, tod.hl_top[k] * 0.84f);
+    tod.car_hl_bottom[k] = std::max(tod.car_hl_bottom[k] * hemi_scale, tod.hl_bottom[k] * 0.86f);
+    const float amb_cap = 0.30f + 0.14f * day_w;
+    tod.ambient_color[k] = std::clamp(std::max(tod.ambient_color[k], amb_floor[k]), 0.0f, amb_cap);
   }
-  // Keep midday Mediterranean sky dome in luminous Riviera cyan-blue (without clipping to flat white).
-  tod.sky_gain = std::clamp(tod.sky_gain, 1.05f, 1.28f);
-  tod.atmo_top[0] = 0.10f * day_w + tod.atmo_top[0] * (1.0f - day_w);
-  tod.atmo_top[1] = 0.42f * day_w + tod.atmo_top[1] * (1.0f - day_w);
-  tod.atmo_top[2] = 0.70f * day_w + tod.atmo_top[2] * (1.0f - day_w);
-  tod.atmo_bottom[0] = 0.34f * day_w + tod.atmo_bottom[0] * (1.0f - day_w);
-  tod.atmo_bottom[1] = 0.68f * day_w + tod.atmo_bottom[1] * (1.0f - day_w);
-  tod.atmo_bottom[2] = 0.82f * day_w + tod.atmo_bottom[2] * (1.0f - day_w);
-  tod.far_coverage = std::min(tod.far_coverage, 0.42f + 0.58f * (1.0f - day_w));
-  tod.far_back_coverage = std::min(tod.far_back_coverage, 0.36f + 0.64f * (1.0f - day_w));
+
+  // Enrich Mediterranean Riviera azure zenith & luminous horizon smoothly without clipping clouds.
+  const float sky_blend = 0.55f * day_w;
+  const float riviera_top[3] = {0.018f, 0.100f, 0.340f};
+  const float riviera_bot[3] = {0.240f, 0.540f, 0.840f};
+  tod.sky_gain = std::clamp(tod.sky_gain, 1.0f, 1.45f);
   for (int k = 0; k < 3; ++k) {
-    const float sky_tint = (k == 0) ? 0.84f : ((k == 1) ? 0.96f : 1.00f);
-    tod.far_dense[k] = std::max(tod.far_dense[k], 0.72f * sky_tint * day_w);
-    tod.far_thin[k] = std::max(tod.far_thin[k], 0.92f * sky_tint * day_w);
-    tod.far_back_dense[k] = std::max(tod.far_back_dense[k], 0.70f * sky_tint * day_w);
-    tod.far_back_thin[k] = std::max(tod.far_back_thin[k], 0.90f * sky_tint * day_w);
-    tod.close_dense_color[k] = std::max(tod.close_dense_color[k], 0.62f * sky_tint * day_w);
-    tod.close_back_dense_color[k] = std::max(tod.close_back_dense_color[k], 0.60f * sky_tint * day_w);
-    tod.close_thin_color[k] = std::max(tod.close_thin_color[k], 0.84f * sky_tint * day_w);
-    tod.close_back_thin_color[k] = std::max(tod.close_back_thin_color[k], 0.82f * sky_tint * day_w);
+    tod.atmo_top[k] = tod.atmo_top[k] * (1.0f - sky_blend) + riviera_top[k] * sky_blend;
+    tod.atmo_bottom[k] = tod.atmo_bottom[k] * (1.0f - sky_blend) + riviera_bot[k] * sky_blend;
   }
-  tod.shadow_color[0] = std::max(tod.shadow_color[0], 0.76f * day_w);
-  tod.shadow_color[1] = std::max(tod.shadow_color[1], 0.82f * day_w);
-  tod.shadow_color[2] = std::max(tod.shadow_color[2], 0.88f * day_w);
-  tod.shadow_intensity = std::min(tod.shadow_intensity, 0.54f + 0.46f * (1.0f - day_w));
+  tod.far_coverage = std::min(tod.far_coverage, 0.62f + 0.38f * (1.0f - day_w));
+  tod.far_back_coverage = std::min(tod.far_back_coverage, 0.56f + 0.44f * (1.0f - day_w));
+
+  // Preserve crisp sunlit cloud sculpting (bright sunlit rims, readable cool cloud undersides).
+  for (int k = 0; k < 3; ++k) {
+    const float cool = (k == 0) ? 0.86f : ((k == 1) ? 0.94f : 1.00f);
+    const float warm = (k == 0) ? 1.00f : ((k == 1) ? 0.98f : 0.94f);
+    tod.far_dense[k] = std::clamp(std::max(tod.far_dense[k], 0.34f * cool * day_w), 0.0f, 0.72f);
+    tod.far_thin[k] = std::clamp(std::max(tod.far_thin[k], 0.76f * warm * day_w), 0.0f, 1.05f);
+    tod.far_back_dense[k] = std::clamp(std::max(tod.far_back_dense[k], 0.32f * cool * day_w), 0.0f, 0.70f);
+    tod.far_back_thin[k] = std::clamp(std::max(tod.far_back_thin[k], 0.74f * warm * day_w), 0.0f, 1.02f);
+    tod.close_dense_color[k] = std::clamp(std::max(tod.close_dense_color[k], 0.22f * cool * day_w), 0.0f, 0.58f);
+    tod.close_back_dense_color[k] =
+        std::clamp(std::max(tod.close_back_dense_color[k], 0.20f * cool * day_w), 0.0f, 0.56f);
+    tod.close_thin_color[k] = std::clamp(std::max(tod.close_thin_color[k], 0.64f * warm * day_w), 0.0f, 0.96f);
+    tod.close_back_thin_color[k] =
+        std::clamp(std::max(tod.close_back_thin_color[k], 0.62f * warm * day_w), 0.0f, 0.94f);
+  }
+
+  // Keep readable Mediterranean shadows with luminous sky bounce (never crushed black canopies).
+  const float shadow_cap[3] = {0.42f, 0.46f, 0.52f};
+  for (int k = 0; k < 3; ++k) {
+    const float target_sh = std::min(tod.shadow_color[k], shadow_cap[k]);
+    tod.shadow_color[k] = tod.shadow_color[k] * (1.0f - day_w) + target_sh * day_w;
+  }
+  const float min_day_shadow = 0.64f * day_w;
+  if (tod.shadow_intensity > 0.0f) {
+    tod.shadow_intensity = std::clamp(std::max(tod.shadow_intensity, min_day_shadow), 0.0f, 0.78f);
+  }
 }
 
 void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,

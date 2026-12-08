@@ -158,9 +158,7 @@ bool FestivalManager::pick_roaming_branch(uint32_t car_id, int cur_road, int cur
   struct CandOpt {
     BranchOption opt;
     double cos_turn = 0.0;
-    bool paved = false;
-    bool same_type = false;
-    bool shortcut = false;
+    bool paved = false, same_type = false, shortcut = false, deadend = false;
   };
   std::vector<CandOpt> cands;
   for (const auto& [r2, i2] : roads_.at_node(node)) {
@@ -171,7 +169,7 @@ bool FestivalManager::pick_roaming_branch(uint32_t car_id, int cur_road, int cur
       if (d2 > 0 && i2 + 1 >= n2) continue;
       if (d2 < 0 && (i2 == 0 || o.oneway)) continue;
       if (r2 == cur_road && d2 == -cur_dir) continue;
-      // Compute outgoing unit tangent over at least ~1 m if available.
+      if (roads_.branch_is_ai_disabled(r2, i2, d2)) continue;
       int nk = std::clamp(i2 + d2, 0, n2 - 1);
       double ox = o.points[size_t(nk)].x - o.points[size_t(i2)].x;
       double oz = o.points[size_t(nk)].z - o.points[size_t(i2)].z;
@@ -185,26 +183,26 @@ bool FestivalManager::pick_roaming_branch(uint32_t car_id, int cur_road, int cur
       if (ol > 1e-6) ox /= ol, oz /= ol;
       else ox = in_tangent[0], oz = in_tangent[1];
       const double cos_turn = std::clamp(in_tangent[0] * ox + in_tangent[1] * oz, -1.0, 1.0);
-      cands.push_back({{r2, i2, d2}, cos_turn, is_paved(o.type), o.type == cur_type, o.type == "shortcut"});
+      const bool dead = roads_.branch_is_deadend(r2, i2, d2);
+      cands.push_back({{r2, i2, d2}, cos_turn, is_paved(o.type), o.type == cur_type, o.type == "shortcut", dead});
     }
   }
   if (cands.empty()) return false;
-
-  // Avoid abrupt acute turnbacks (>117 deg) whenever a forward/normal branch exists.
-  bool has_non_turnback = false;
+  bool has_non_deadend = false, has_non_turnback = false, has_paved = false;
   for (const auto& c : cands)
+    if (!c.deadend) has_non_deadend = true;
+  for (const auto& c : cands) {
+    if (has_non_deadend && c.deadend) continue;
     if (c.cos_turn > -0.45) has_non_turnback = true;
-
-  // On paved roads, avoid randomly darting onto dirt shortcuts when paved continuations exist.
-  bool has_paved = false;
-  if (cur_paved) {
-    for (const auto& c : cands)
-      if (c.paved && (!has_non_turnback || c.cos_turn > -0.45)) has_paved = true;
   }
+  if (cur_paved)
+    for (const auto& c : cands)
+      if ((!has_non_deadend || !c.deadend) && c.paved && (!has_non_turnback || c.cos_turn > -0.45)) has_paved = true;
 
   std::vector<std::pair<BranchOption, uint64_t>> weighted;
   uint64_t total_w = 0;
   for (const auto& c : cands) {
+    if (has_non_deadend && c.deadend) continue;
     if (has_non_turnback && c.cos_turn <= -0.45) continue;
     if (has_paved && c.shortcut) continue;
     uint64_t w = 1;

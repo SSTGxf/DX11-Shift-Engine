@@ -82,7 +82,8 @@ void seed_powertrain(const CarParams& p, cars::CarPhysics& car) {
   if (p.torque_curve_slots >= double(p.torque_curve.size())) car.curves["torque"].push_back(-1);
 }
 
-void seed_chassis(const CarParams& p, cars::CarPhysics& car) {
+void seed_chassis(const CarParams& p, const std::map<std::string, double>& values,
+                  const std::map<std::string, std::vector<double>>& curves, cars::CarPhysics& car) {
   auto& v = car.values;
   for (int a = 0; a < 2; ++a) {
     const std::string axle = a == 0 ? "Front" : "Rear";
@@ -102,7 +103,17 @@ void seed_chassis(const CarParams& p, cars::CarPhysics& car) {
     v["List_UpgradeCarBodyChassisStiffness." + axle + "LongFrictionScale"] = p.long_scale[a];
     v["List_UpgradeCarBodyChassisStiffness." + axle + "LatFrictionScale"] = p.lat_scale[a];
   }
-  v["List_TireCompound.TireMod_FrictionScale"] = p.tire_mod_friction_scale;
+  const bool has_compound =
+      std::any_of(values.begin(), values.end(),
+                  [](const auto& entry) {
+                    return usable(entry.second) && (entry.first == "List_TireCompound.TorqueFreeLatFrictionScale" ||
+                                                    entry.first.starts_with("LatMultiCurve."));
+                  }) ||
+      std::any_of(curves.begin(), curves.end(), [](const auto& entry) {
+        return entry.first.starts_with("lat") && !entry.second.empty() &&
+               std::all_of(entry.second.begin(), entry.second.end(), usable);
+      });
+  v["List_TireCompound.TireMod_FrictionScale"] = has_compound ? 1.0 : p.tire_mod_friction_scale;
   v["Data_Car.SteerMaxAngle"] = p.max_steer * kDegrees;
   v["Data_Car.BodyAeroLongitudinalDrag"] = p.aero_drag_long / kAero;
   v["Data_Car.BodyAeroLateralDragFront"] = p.aero_drag_lat_front / kAero;
@@ -293,7 +304,7 @@ CarParams build_car_params_from_catalog_tables(const PhysicsRowInput& rows, cons
   car.media_name = rows.car_media_name;
   seed_geometry(rows, p, car);
   seed_powertrain(p, car);
-  seed_chassis(p, car);
+  seed_chassis(p, values, curves, car);
   seed_induction(p, values, car);
   overlay_tables(values, curves, car);
   apply_column_aliases(values, car);
@@ -301,12 +312,14 @@ CarParams build_car_params_from_catalog_tables(const PhysicsRowInput& rows, cons
   geometry_from_physics(car, p);
   std::vector<std::string> notes;
   apply_physics(car, catalog_settings(settings), p, note_out ? &notes : nullptr);
-  if (p.gears.size() >= 7) {
+  const auto shift = values.find("List_UpgradeDrivetrainTransmission.GearShiftTime");
+  const bool db_shift = shift != values.end() && usable(shift->second) && shift->second >= 0;
+  if (p.gears.size() >= 7 && !db_shift && !(rows.gear_shift_time > 0)) {
     p.gear_shift_time = 0.06;
     p.clutch_in_time = 0.04;
     p.clutch_out_time = 0.08;
   }
-  preserve_collision(rows, p);
+  if (!car.curve("MAXData.CollSpheres")) preserve_collision(rows, p);
   sanitize_result(fallback, p);
   if (note_out) *note_out = car.media_name + " catalog tables; fallbacks=" + std::to_string(notes.size());
   return p;

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "drive/controls.h"
 #include "drive/vehicle.h"
 
 namespace carview {
@@ -17,6 +18,9 @@ struct MultiGameControlActions {
   bool cycle_camera = false;
   int direct_camera = -1;
   bool look_back = false;
+  float look_x = 0.0f;
+  float look_y = 0.0f;
+  double input_dt_seconds = 1.0 / 60.0;
   float orbit_yaw_delta = 0.0f;
   float orbit_pitch_delta = 0.0f;
   float zoom_delta = 0.0f;
@@ -63,7 +67,10 @@ class MultiGameInputHost {
   void init();
   void shutdown();
   void handle_event(const SDL_Event& ev, MultiGameControlActions& actions, bool menu_or_overlay_open = false);
-  void sample_continuous(double vehicle_speed_mps, MultiGameControlActions& actions);
+  void sample_continuous(double vehicle_speed_mps, MultiGameControlActions& actions, double dt = -1.0);
+
+  void set_deadzones(drive::ControlDeadzones deadzones);
+  const drive::ControlDeadzones& deadzones() const { return deadzones_; }
 
   void set_steering_mode(int mode);
   int steering_mode() const { return steering_mode_; }
@@ -104,6 +111,8 @@ class MultiGameInputHost {
   int8_t stick_nav_y_ = 0;
   uint8_t last_hat_value_ = 0;
   int steering_mode_ = 1;
+  drive::ControlDeadzones deadzones_{0.15, 0.95, 0.05, 0.90, 0.05, 0.90};
+  uint64_t last_sample_ns_ = 0;
 };
 
 }  // namespace carview

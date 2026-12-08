@@ -22,6 +22,7 @@ namespace carview {
 struct Fh2RetailMenuContext;
 struct Fh2RetailUiBridge;
 class Fh2AsyncSaveQueue;
+class OpenWorldTrafficHost;
 
 struct Fh2LiveShowdownState {
   bool active = false;
@@ -195,6 +196,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   Fh2RetailMenuContext build_retail_menu_ctx(const GameSession& s, double anim_time_sec) const;
 
   // Sim helpers (fh2_director_sim.cpp)
+  bool is_traffic_suppressed(const GameSession& s) const;
   void queue_async_save(const GameSession& s);
   void step_speed_and_roads(GameSession& s);
   void step_boards_and_barns(GameSession& s, const drive::Vec3& p_now);
@@ -210,6 +212,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   // Init helpers (fh2_director_init.cpp)
   void snap_initial_freeroam_spawn(GameSession& s);
   void load_traffic_and_drivatar_pools(GameSession& s);
+  void configure_traffic_host(GameSession& s);
   void trigger_boot_mode(GameSession& s);
 
   shift::games::fh2::Fh2GameModule fh2_mod_;
@@ -232,7 +235,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
 
   shift::games::fh2::Fh2ShowcaseDirector showcase_dir_;
   std::set<int> completed_showcases_;
-  Fh2RoadAiSystem road_ai_;
+  std::unique_ptr<OpenWorldTrafficHost> traffic_host_;
   Fh2SkillChainTracker skill_chain_;
   Fh2HeadToHeadDuel h2h_;
   WaveDRewindSidecarRing rewind_sidecar_;

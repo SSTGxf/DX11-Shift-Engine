@@ -11,6 +11,7 @@ add_library(shift_drive STATIC
   src/oracle_lap.cpp
   src/save.cpp
   src/cameras.cpp
+  src/camera_vfs.cpp
   src/controls.cpp
   src/rumble.cpp
   src/ai_driver.cpp
@@ -33,7 +34,7 @@ elseif(SHIFT_HAVE_ARM64_ASM)
   target_sources(shift_drive PRIVATE src/bvh8_neon.S)
 endif()
 target_include_directories(shift_drive PUBLIC include)
-target_link_libraries(shift_drive PUBLIC shift_cars PRIVATE shift_sqlite3)
+target_link_libraries(shift_drive PUBLIC shift_cars PRIVATE shift_vfs shift_sqlite3)
 if(WIN32)
   target_link_libraries(shift_drive PRIVATE dinput8 dxguid ws2_32)
 endif()

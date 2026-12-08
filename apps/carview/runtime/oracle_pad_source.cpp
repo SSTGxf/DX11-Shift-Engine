@@ -152,6 +152,7 @@ void OraclePadSource::feed_state(const OraclePadShmState& next, std::vector<SDL_
 void OraclePadSource::apply_continuous(double /*vehicle_speed_mps*/, int /*steering_mode*/,
                                        MultiGameControlActions& actions) const {
   if (!enabled_) return;
+  actions.drive_input.input_is_keyboard = false;
   const float raw_lx = norm_stick_i16(cur_.lx);
   const float shaped_steer = apply_symmetric_deadzone(raw_lx, 0.08f);
   if (std::fabs(shaped_steer) > std::fabs(float(actions.drive_input.steer))) {
@@ -169,8 +170,13 @@ void OraclePadSource::apply_continuous(double /*vehicle_speed_mps*/, int /*steer
 
   const float rx = norm_stick_i16(cur_.rx);
   const float ry = norm_stick_i16(cur_.ry);
-  if (std::fabs(rx) > 0.22f) actions.orbit_yaw_delta += rx * 0.04f;
-  if (std::fabs(ry) > 0.22f) actions.orbit_pitch_delta += ry * 0.03f;
+  actions.look_x = static_cast<float>(drive::apply_deadzone_signed(rx, 0.14, 1.0));
+  actions.look_y = static_cast<float>(drive::apply_deadzone_signed(-ry, 0.14, 1.0));
+  const float dt = std::isfinite(actions.input_dt_seconds)
+                       ? static_cast<float>(std::clamp(actions.input_dt_seconds, 0.0, 0.1))
+                       : 0.0f;
+  actions.orbit_yaw_delta -= actions.look_x * 2.7f * dt;
+  actions.orbit_pitch_delta += actions.look_y * 2.1f * dt;
 }
 
 }  // namespace carview

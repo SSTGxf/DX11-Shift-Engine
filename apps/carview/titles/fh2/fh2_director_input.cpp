@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "runtime/game_session.h"
+#include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
@@ -213,11 +214,10 @@ void Fh2SessionDirector::on_interactive_actions(GameSession& s, const MultiGameC
       s.sys.game_shell.open(ShellScreen::kMainMenu);
       return;
     }
-    for (const auto& dr : road_ai_.drivatars()) {
-      if (dr.active && std::hypot(dr.position.x - p0.x, dr.position.z - p0.z) <= 120.0) {
-        (void)start_h2h_live(s, s.sys.assists_cfg.ai_difficulty);
-        break;
-      }
+    if (traffic_host_) {
+      const drive::Vec3 f0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+      const auto cand = traffic_host_->nearest_h2h_candidate(p0, std::atan2(f0.x, f0.z), 120.0, s.sim_elapsed_sec);
+      if (cand.valid) (void)start_h2h_live(s, s.sys.assists_cfg.ai_difficulty);
     }
   }
 }

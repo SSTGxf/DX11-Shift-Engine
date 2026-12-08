@@ -397,7 +397,7 @@
       "max_nesting": 6
     },
     "apps/carview/showroom_lights.cpp": {
-      "max_loc": 1133,
+      "max_loc": 1132,
       "max_func_loc": 685,
       "max_capture_lambda_loc": 131,
       "max_nesting": 6
@@ -927,7 +927,7 @@
       "max_nesting": 7
     },
     "libs/freeroam/src/festival_ai.cpp": {
-      "max_loc": 1479,
+      "max_loc": 1477,
       "max_func_loc": 482,
       "max_capture_lambda_loc": 107
     },
@@ -1130,8 +1130,8 @@
       "max_func_loc": 271
     },
     "libs/traffic/src/population.cpp": {
-      "max_loc": 1351,
-      "max_func_loc": 270,
+      "max_loc": 1350,
+      "max_func_loc": 262,
       "max_capture_lambda_loc": 32
     },
     "libs/traffic/src/scripted.cpp": {
@@ -1236,7 +1236,7 @@
       "duplicate_helpers": 2
     },
     "libs/world/src/world_backend.cpp": {
-      "max_loc": 3833,
+      "max_loc": 3832,
       "max_func_loc": 708,
       "max_capture_lambda_loc": 98,
       "max_nesting": 13,
@@ -1319,7 +1319,7 @@
       "relative_includes": 1
     },
     "tests/fh2_road_gameplay_test.cpp": {
-      "max_func_loc": 298
+      "max_func_loc": 297
     },
     "tests/first_time_career_tests.cpp": {
       "max_func_loc": 134

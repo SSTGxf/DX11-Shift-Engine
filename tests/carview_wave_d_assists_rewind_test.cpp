@@ -141,12 +141,12 @@ int main() {
     check(std::fabs(sim_steer_in.steer - 0.5) < 1e-9,
           "apply_driving_assists leaves Simulation steering 1:1 untouched at 65 m/s");
 
-    // Clutch pedal gating in Manual + Clutch mode.
+    // Manual+Clutch passes shifts through natively without assist gating.
     drive::Input gate_in{};
     gate_in.shift = +1;
     gate_in.clutch = 0.0;
     const AssistTelemetry gate_tel = apply_driving_assists(sim, fast_sim_veh, nullptr, gate_in);
-    check(gate_tel.clutch_gated && gate_in.shift == 0, "Manual+Clutch gates shift when clutch pedal is released");
+    check(!gate_tel.clutch_gated && gate_in.shift == +1, "Manual+Clutch passes shift natively");
 
     drive::Input allow_in{};
     allow_in.shift = +1;

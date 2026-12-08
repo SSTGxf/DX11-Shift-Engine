@@ -11,7 +11,7 @@ namespace {
 bool walk_road_toward_dest(const traffic::Roads* roads, bool has_dest, double dest_x, double dest_z, int& r, double& s,
                            int& d, double dist) {
   if (!roads || r < 0 || size_t(r) >= roads->roads().size()) return false;
-  if (!has_dest) return Fh2RoadAiSystem::walk_along(*roads, r, s, d, dist, 0u);
+  if (!has_dest) return walk_roads_along(*roads, r, s, d, dist, 0u);
 
   double rem = dist;
   for (int hops = 0; hops < 8; ++hops) {
@@ -515,24 +515,8 @@ void build_fh2_checkpoints_and_gps(
       build_fh2_gps_ribbon_mesh(path_samples, col, 4.5, 135.0, time_sec, out_gps_tris);
     }
   }
-  if (dst.has_dest) {
-    const double dest_dist = std::hypot(dst.dest_x - ppos.x, dst.dest_z - ppos.z);
-    if (dest_dist <= 280.0 && dest_dist >= 10.0) {
-      double fx = (dst.dest_x - ppos.x) / dest_dist;
-      double fz = (dst.dest_z - ppos.z) / dest_dist;
-      compute_road_aligned_heading(roads_ptr, dst.dest_x, dst.dest_z, 70.0, fx, fz);
-      CheckpointArchGpuPose hub_arch{};
-      hub_arch.center = {float(dst.dest_x), sample_ground_y(col, dst.dest_x, dst.dest_z, dst.dest_y),
-                         float(dst.dest_z)};
-      hub_arch.heading_rad = float(std::atan2(fx, fz));
-      hub_arch.width_m = 16.0f;
-      hub_arch.accent_rgb = {1.00f, 0.62f, 0.08f};
-      hub_arch.is_finish = true;
-      out_checkpoints.push_back(hub_arch);
-      append_fh2_checkpoint_smoke_flares(out_checkpoints, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
-                                         alpha_sprites, add_sprites);
-    }
-  }
+  // In free-roam, let real world Festival / hub scenery speak for itself; only emit
+  // procedural finish arches for active events or H2H duels (`extra_finish_arch`).
   append_extra_finish_arch(extra_finish_arch, ppos, col, time_sec, out_checkpoints, alpha_sprites, add_sprites);
 }
 

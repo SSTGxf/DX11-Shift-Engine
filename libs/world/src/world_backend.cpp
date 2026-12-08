@@ -640,14 +640,13 @@ uint32_t classify_material_flags(std::string_view effect_name, std::string_view 
       has_tok("LINE_MARK") || has_tok("CROSSWALK")) {
     flags |= kMatDecal;
   }
-  const bool is_foliage = has_tok("TREE") || has_tok("LEAF") || has_tok("LEAVES") || has_tok("FOLI") ||
-                          has_tok("CYPRESS") || has_tok("BUSH") || has_tok("SHRUB") || has_tok("VINE") ||
-                          has_tok("HEDGE") || has_tok("BRANCH") || has_tok("OLIVE") || has_tok("PINE") ||
-                          has_tok("PALM") || has_tok("CANOPY") || has_tok("IVY") ||
-                          (has_tok("GRASS") && !has_tok("TERR"));
-  if (is_foliage) {
-    flags |= (kMatFoliage | kMatCutout);
-  }
+  const bool is_bark = has_tok("BARK") || has_tok("TRUNK") || has_tok("WOOD") || has_tok("LOG") || has_tok("STUMP");
+  const bool is_foliage =
+      !is_bark && (has_tok("TREE") || has_tok("LEAF") || has_tok("LEAVES") || has_tok("FOLI") || has_tok("CYPRESS") ||
+                   has_tok("BUSH") || has_tok("SHRUB") || has_tok("VINE") || has_tok("HEDGE") || has_tok("BRANCH") ||
+                   has_tok("OLIVE") || has_tok("PINE") || has_tok("PALM") || has_tok("CANOPY") || has_tok("IVY") ||
+                   (has_tok("GRASS") && !has_tok("TERR")));
+  if (is_foliage) flags |= (kMatFoliage | kMatCutout);
   if (has_tok("_OPAC") || has_tok("ALPHA") || has_tok("CUTOUT") || has_tok("FENCE") || has_tok("CHAINLINK") ||
       has_tok("GRATE") || has_tok("RAILING") || has_tok("BUNTING") || has_tok("ANIM_FLAG")) {
     flags |= kMatCutout;
@@ -1233,13 +1232,13 @@ void append_rmb_visual_batches(
         mm.normal_map = file_slot_tokens[1];
         mm.layer_b = file_slot_tokens[2];
       }
-      // 4. FH2 foliage effects (H_FOLIAGE*, DIFF_TREEBEND*, TREE_DIFF_*).
+      // 4. FH2 foliage effects (H_FOLIAGE*, DIFF_TREEBEND*, TREE_DIFF_*); keep bark/trunks opaque.
       if (norm_eff.find("FOLIAGE") != std::string::npos || norm_eff.find("TREE") != std::string::npos) {
-        if (mm.blend == Blend::kOpaque) mm.blend = Blend::kCoverage;
+        const bool is_bark = has_any_substr(sub_mlo, {"bark", "trunk", "wood", "log", "stump"});
+        if (!is_bark && mm.blend == Blend::kOpaque) mm.blend = Blend::kCoverage;
         if (norm_eff.find("_NORM") != std::string::npos && mm.normal_map == kNoTexture &&
-            file_slot_tokens[1] != kNoTexture) {
+            file_slot_tokens[1] != kNoTexture)
           mm.normal_map = file_slot_tokens[1];
-        }
       }
       // 5. FH2 day/night emissive effects (H_DIFF_SPEC_DAYNIGHTEMISSIVE*, TEXEMISSIVE*).
       if (norm_eff.find("EMIS") != std::string::npos && mm.is_emissive_map == kEmissiveNone) {

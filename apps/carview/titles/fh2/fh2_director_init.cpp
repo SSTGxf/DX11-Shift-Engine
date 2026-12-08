@@ -7,18 +7,71 @@
 #include <filesystem>
 
 #include "runtime/game_session.h"
+#include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_async_save.h"
 #include "titles/fh2/fh2_parity_hooks.h"
 #include "titles/fh2/fh2_retail_ui.h"
 #include "ui.h"
+#include "wave_d_physics_bridge.h"
 
 namespace carview {
 
 namespace fs = std::filesystem;
 using shift::core::lower_ascii;
 
-Fh2SessionDirector::Fh2SessionDirector() = default;
+namespace {
+
+constexpr std::array<const char*, 14> kFh2AuthenticTrafficMedia = {
+    "FOR_Fiesta_09",     "FOR_Ka_11",     "FIA_PuntoEvoSport_10", "VW_Fox_11", "VW_BoraVR6_03",    "FOR_Transit_11",
+    "PG_BoxTruck_14",    "PG_Bus_14",     "ALF_BreraTi_09",       "AUD_S4_04", "MER_A200Turbo_09", "MER_C32AMG_04",
+    "SUB_LegacyB4GT_05", "TOY_YarisS_08",
+};
+
+constexpr std::array<const char*, 6> kFh2AuthenticDrivatarMedia = {
+    "LAM_Huracan_14", "FER_458Italia_09", "AUD_R8V10Plus_13", "BMW_M4_14", "ALF_4C_14", "REN_MeganeRS250_10",
+};
+
+constexpr std::array<std::array<float, 3>, 8> kEuroTrafficPaints{{
+    {0.88f, 0.90f, 0.92f},
+    {0.64f, 0.67f, 0.71f},
+    {0.18f, 0.21f, 0.25f},
+    {0.12f, 0.24f, 0.46f},
+    {0.70f, 0.14f, 0.14f},
+    {0.24f, 0.36f, 0.28f},
+    {0.76f, 0.68f, 0.52f},
+    {0.36f, 0.40f, 0.44f},
+}};
+
+TrafficModelSlot build_fh2_model_slot(GameSession& s, size_t asset_idx, const std::string& media_name,
+                                      int64_t car_id_override) {
+  TrafficModelSlot slot{};
+  slot.car_id = car_id_override;
+  slot.scene_asset_idx = asset_idx;
+  slot.media_name = media_name;
+  slot.params = build_vehicle_params_from_catalog_detailed(s.catalog.get(), s.vfs, media_name, nullptr, nullptr,
+                                                           s.sys.handling_policy.substep_hz, s.badge);
+  if (slot.params.size.z <= 0.1 || slot.params.size.x <= 0.1) {
+    slot.params = OpenWorldTrafficHost::default_sedan_params();
+  }
+  if (const auto* cc = s.catalog ? s.catalog->find_car_by_media(media_name) : nullptr) {
+    const auto swatches = s.catalog->query_car_oem_paints(cc->id);
+    for (size_t si = 0; si < swatches.size() && si < 8u; ++si) {
+      slot.oem_paints.push_back(swatches[si].rgb);
+    }
+  }
+  if (slot.oem_paints.empty()) {
+    slot.oem_paints.assign(kEuroTrafficPaints.begin(), kEuroTrafficPaints.end());
+  }
+  if (s.sys.gpu_host.car_wheel_geometry(asset_idx, slot.wheel_centres_body, slot.wheel_radius)) {
+    slot.has_wheel_centres = true;
+  }
+  return slot;
+}
+
+}  // namespace
+
+Fh2SessionDirector::Fh2SessionDirector() : traffic_host_(std::make_unique<OpenWorldTrafficHost>()) {}
 
 Fh2SessionDirector::~Fh2SessionDirector() {
   if (async_save_) async_save_->flush_and_stop();
@@ -309,21 +362,30 @@ void Fh2SessionDirector::snap_initial_freeroam_spawn(GameSession& s) {
     s.sys.vehicles[0]->reset(drive::Vec3{rx, ry + 0.18, rz}, rhead);
     s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
   }
-  const drive::Vec3 p0 = s.sys.vehicles[0]->position();
-  const drive::Vec3 fwd0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-  const double h0 = std::atan2(fwd0.x, fwd0.z);
-  const traffic::P3 tp0{float(p0.x), float(p0.y), float(p0.z)};
-  (void)fh2_session_->navigation().spawn_drivatar_ahead(tp0, h0, 16.0);
-  (void)fh2_session_->navigation().spawn_drivatar_ahead(tp0, h0, 34.0);
-  for (int warm = 0; warm < 12; ++warm) {
-    (void)fh2_session_->navigation().step(0.1, double(warm) * 0.1, tp0, {0.0f, 0.0f, 0.0f}, h0, 0.0);
-  }
 }
 
 void Fh2SessionDirector::load_traffic_and_drivatar_pools(GameSession& s) {
   if (s.swappable_cars.empty()) return;
   const std::string player_lo = lower_ascii(s.car_stats.media_name);
-  std::vector<std::string> road_cands, sport_cands, general_cands;
+  std::vector<std::string> euro_traffic_cands, euro_driv_cands, road_cands, sport_cands, general_cands;
+  auto push_if_on_disc = [&](std::vector<std::string>& out, const std::string& media) {
+    const std::string lo = lower_ascii(media);
+    if (lo.empty() || lo == "null" || lo == player_lo) return;
+    if (!s.vfs.exists("media/cars/" + lo + ".zip")) return;
+    for (const auto& ex : out) {
+      if (lower_ascii(ex) == lo) return;
+    }
+    out.push_back(media);
+  };
+  if (fh2_session_ && fh2_session_->navigation().ready() && s.catalog) {
+    for (const auto& tm : fh2_session_->navigation().traffic_config().models) {
+      if (const auto* cc = s.catalog->find_car(tm.id); cc && !cc->media_name.empty()) {
+        push_if_on_disc(euro_traffic_cands, cc->media_name);
+      }
+    }
+  }
+  for (const char* media : kFh2AuthenticTrafficMedia) push_if_on_disc(euro_traffic_cands, media);
+  for (const char* media : kFh2AuthenticDrivatarMedia) push_if_on_disc(euro_driv_cands, media);
   for (const auto& cname : s.swappable_cars) {
     const std::string lo = lower_ascii(cname);
     if (lo.empty() || lo == "null" || lo == player_lo) continue;
@@ -337,12 +399,10 @@ void Fh2SessionDirector::load_traffic_and_drivatar_pools(GameSession& s) {
   }
 
   auto try_from = [&](std::vector<size_t>& dst, std::vector<std::string>& dst_media, const std::vector<size_t>& avoid,
-                      const std::vector<std::string>& src, size_t target_count) {
+                      const std::vector<std::string>& src, size_t target_count, bool sequential) {
     if (src.empty() || dst.size() >= target_count) return;
-    const size_t stride = std::max<size_t>(1, src.size() / std::max<size_t>(1, target_count * 3u));
-    size_t attempts = 0;
-    for (size_t k = 0; k < src.size() && dst.size() < target_count && attempts < 20u; k += stride) {
-      ++attempts;
+    const size_t stride = sequential ? 1u : std::max<size_t>(1, src.size() / std::max<size_t>(1, target_count * 3u));
+    for (size_t k = 0, att = 0; k < src.size() && dst.size() < target_count && att < 24u; k += stride, ++att) {
       LoadedCarStats tstats{};
       size_t tidx = s.player_asset_idx;
       std::string terr;
@@ -357,12 +417,14 @@ void Fh2SessionDirector::load_traffic_and_drivatar_pools(GameSession& s) {
       dst_media.push_back(tstats.media_name.empty() ? src[k] : tstats.media_name);
     }
   };
-  try_from(traffic_asset_indices_, traffic_asset_media_, {}, road_cands, 5u);
-  try_from(traffic_asset_indices_, traffic_asset_media_, {}, general_cands, 5u);
-  try_from(traffic_asset_indices_, traffic_asset_media_, {}, s.swappable_cars, 5u);
-  try_from(drivatar_asset_indices_, drivatar_asset_media_, traffic_asset_indices_, sport_cands, 5u);
-  try_from(drivatar_asset_indices_, drivatar_asset_media_, traffic_asset_indices_, general_cands, 5u);
-  try_from(drivatar_asset_indices_, drivatar_asset_media_, traffic_asset_indices_, s.swappable_cars, 5u);
+  try_from(traffic_asset_indices_, traffic_asset_media_, {}, euro_traffic_cands, 6u, true);
+  try_from(traffic_asset_indices_, traffic_asset_media_, {}, road_cands, 6u, false);
+  try_from(traffic_asset_indices_, traffic_asset_media_, {}, general_cands, 6u, false);
+  try_from(traffic_asset_indices_, traffic_asset_media_, {}, s.swappable_cars, 6u, false);
+  try_from(drivatar_asset_indices_, drivatar_asset_media_, traffic_asset_indices_, euro_driv_cands, 5u, true);
+  try_from(drivatar_asset_indices_, drivatar_asset_media_, traffic_asset_indices_, sport_cands, 5u, false);
+  try_from(drivatar_asset_indices_, drivatar_asset_media_, traffic_asset_indices_, general_cands, 5u, false);
+  try_from(drivatar_asset_indices_, drivatar_asset_media_, traffic_asset_indices_, s.swappable_cars, 5u, false);
 
   if (traffic_asset_indices_.empty()) {
     traffic_asset_indices_ = drivatar_asset_indices_;
@@ -382,6 +444,70 @@ void Fh2SessionDirector::load_traffic_and_drivatar_pools(GameSession& s) {
   }
   std::printf("[%s] traffic-cars: loaded=%zu traffic + %zu drivatar distinct models\n", s.badge.c_str(),
               traffic_asset_indices_.size(), drivatar_asset_indices_.size());
+}
+
+void Fh2SessionDirector::configure_traffic_host(GameSession& s) {
+  if (!traffic_host_) traffic_host_ = std::make_unique<OpenWorldTrafficHost>();
+  traffic_host_->clear_models();
+
+  std::vector<int64_t> traffic_ids;
+  traffic_ids.reserve(traffic_asset_indices_.size());
+  for (size_t i = 0; i < traffic_asset_indices_.size(); ++i) {
+    const std::string& media = (i < traffic_asset_media_.size()) ? traffic_asset_media_[i] : s.car_stats.media_name;
+    const auto* cc = s.catalog ? s.catalog->find_car_by_media(media) : nullptr;
+    const int64_t cid = (cc && cc->id > 0) ? cc->id : (900001 + int64_t(i));
+    traffic_ids.push_back(cid);
+    traffic_host_->register_model(build_fh2_model_slot(s, traffic_asset_indices_[i], media, cid));
+  }
+  for (size_t i = 0; i < drivatar_asset_indices_.size(); ++i) {
+    const std::string& media = (i < drivatar_asset_media_.size()) ? drivatar_asset_media_[i] : s.car_stats.media_name;
+    if (std::find(traffic_asset_indices_.begin(), traffic_asset_indices_.end(), drivatar_asset_indices_[i]) !=
+        traffic_asset_indices_.end()) {
+      continue;
+    }
+    traffic_host_->register_model(build_fh2_model_slot(s, drivatar_asset_indices_[i], media, 0));
+  }
+
+  const bool nav_ready = fh2_session_ && fh2_session_->navigation().ready();
+  const traffic::Roads* roads_ptr = nav_ready ? &fh2_session_->navigation().roads() : nullptr;
+  const traffic::NavMap* nav_ptr = nav_ready ? &fh2_session_->navigation().nav() : nullptr;
+  traffic::TrafficConfig tcfg = nav_ready ? fh2_session_->navigation().traffic_config() : traffic::TrafficConfig{};
+  tcfg.max_loaded_models = std::max(tcfg.max_loaded_models, std::max(4, int(traffic_ids.size())));
+  for (int64_t cid : traffic_ids) {
+    const bool present = std::any_of(tcfg.models.begin(), tcfg.models.end(),
+                                     [cid](const traffic::TrafficModel& m) { return m.id == cid; });
+    if (!present) tcfg.models.push_back({cid, 0, false, false});
+  }
+  for (auto& [did, entry] : tcfg.traffic) {
+    (void)did;
+    if (entry.allowed.empty()) continue;
+    const bool any_ok =
+        std::any_of(traffic_ids.begin(), traffic_ids.end(), [&](int64_t cid) { return entry.allows(cid); });
+    if (!any_ok) entry.allowed.clear();
+  }
+
+  static constexpr std::array<const char*, 6> kEuroNames = {
+      "LUCA ROSSI", "CAMILLE LAURENT", "MATTEO CONTI", "SOPHIE MOREAU", "MARCO BIANCHI", "JULIEN FABRE",
+  };
+  std::vector<freeroam::FestivalRacerSpec> roster;
+  roster.reserve(kEuroNames.size());
+  for (size_t ri = 0; ri < kEuroNames.size(); ++ri) {
+    const std::string media = !drivatar_asset_media_.empty() ? drivatar_asset_media_[ri % drivatar_asset_media_.size()]
+                                                             : s.car_stats.media_name;
+    const auto* cc = s.catalog ? s.catalog->find_car_by_media(media) : nullptr;
+    const int pi = (cc && cc->performance_index > 0) ? cc->performance_index : (720 + int(ri) * 24);
+    const std::string cls = MultiGameShell::class_letter_for_pi(s.game_id, pi);
+    const double mass = (cc && cc->curb_weight > 400.0) ? cc->curb_weight : 1480.0;
+    roster.push_back(freeroam::FestivalRacerSpec{0, media, kEuroNames[ri], cls, pi, mass});
+  }
+
+  traffic_host_->configure(roads_ptr, nav_ptr, tcfg, roster, 2014u);
+  const int player_pi =
+      (s.catalog && s.catalog->find_car_by_media(s.car_stats.media_name))
+          ? std::max(100, int(s.catalog->find_car_by_media(s.car_stats.media_name)->performance_index))
+          : 750;
+  traffic_host_->set_player_pi(player_pi);
+  traffic_host_->set_difficulty_scale(std::clamp(0.75 + 0.005 * double(s.sys.assists_cfg.ai_difficulty), 0.7, 1.5));
 }
 
 void Fh2SessionDirector::trigger_boot_mode(GameSession& s) {
@@ -435,11 +561,7 @@ void Fh2SessionDirector::on_world_and_grid_ready(GameSession& s) {
   fh2_session_ = std::make_unique<shift::games::fh2::Fh2OpenWorldSession>();
   std::string serr;
   if (fh2_session_->init(s.vfs, s.base_state_root, &serr)) {
-    auto nav_ground_cb = [b = s.backend.get()](double x, double z, double /*y_hint*/, double& out_y) -> bool {
-      return b->collision().sample_height(x, z, out_y);
-    };
-    if (auto* pop = fh2_session_->navigation().traffic_population()) pop->set_ground(nav_ground_cb);
-    if (auto* driv = fh2_session_->navigation().drivatars()) driv->set_ground(nav_ground_cb);
+    fh2_session_->set_external_traffic_host(true);
     fh2_session_->navigation().set_hour(s.cfg->hour);
 
     const bool resume_saved_pose = !s.cfg->have_spawn && has_preloaded_save_ && preloaded_save_.opening_completed;
@@ -506,17 +628,17 @@ void Fh2SessionDirector::on_world_and_grid_ready(GameSession& s) {
   }
 
   load_traffic_and_drivatar_pools(s);
+  configure_traffic_host(s);
   if (!s.sys.vehicles.empty()) {
     const drive::Vec3 p0 = s.sys.vehicles[0]->position();
     const drive::Vec3 fwd0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-    const double h0 = std::atan2(fwd0.x, fwd0.z);
-    const traffic::Roads* roads_ptr =
-        (fh2_session_ && fh2_session_->navigation().ready()) ? &fh2_session_->navigation().roads() : nullptr;
-    road_ai_.populate_initial(roads_ptr, s.backend->collision(), p0, h0);
+    const double tod_sec = s.has_tod ? s.tod_clock.tod_sec : (s.cfg->hour * 3600.0);
+    if (traffic_host_) traffic_host_->repopulate(p0, fwd0, *s.sys.ground, tod_sec);
     populate_speed_traps(s);
     sync_ocean_and_post_zone(s, /*log_startup=*/true);
-    std::printf("[FH2] road-ai: traffic=%zu drivatars=%zu speed_traps=%zu\n", road_ai_.traffic().size(),
-                road_ai_.drivatars().size(), speed_traps_.size());
+    std::printf("[FH2] traffic-host: models=%zu traffic=%zu drivatars=%zu speed_traps=%zu\n",
+                traffic_host_ ? traffic_host_->model_count() : 0u, traffic_host_ ? traffic_host_->traffic_count() : 0u,
+                traffic_host_ ? traffic_host_->drivatar_count() : 0u, speed_traps_.size());
   }
   trigger_boot_mode(s);
 }

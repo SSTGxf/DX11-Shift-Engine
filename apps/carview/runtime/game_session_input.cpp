@@ -1,3 +1,4 @@
+#include "drive/rumble.h"
 #include "runtime/game_session.h"
 #include "runtime/oracle_pad_source.h"
 #include "runtime/session_settings_applier.h"
@@ -5,6 +6,7 @@
 #include "screens/engine_settings_menu.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -56,14 +58,21 @@ void handle_interactive_camera_and_swaps(GameSession& s, const MultiGameControlA
     }
     if (std::fabs(actions.zoom_delta) > 1e-4f) s.sys.showroom_cam.zoom(actions.zoom_delta);
   } else if (!ui_blocking_cam) {
-    if (actions.cycle_camera) s.sys.cam_rig.cycle_mode(1);
+    if (actions.cycle_camera) {
+      s.sys.cam_rig.cycle_mode(1);
+      s.sys.drive_cam.set_mode(s.sys.cam_rig.mode());
+    }
     if (actions.direct_camera >= 0 && actions.direct_camera < 6) {
-      s.sys.cam_rig.set_mode(static_cast<DriveCameraMode>(actions.direct_camera));
+      const auto mode = static_cast<DriveCameraMode>(actions.direct_camera);
+      s.sys.cam_rig.set_mode(mode);
+      s.sys.drive_cam.set_mode(mode);
     }
     s.sys.cam_rig.set_look_back(actions.look_back);
+    s.sys.drive_cam.set_look(actions.look_x, actions.look_y, actions.look_back);
     if (std::fabs(actions.orbit_yaw_delta) > 1e-4f || std::fabs(actions.orbit_pitch_delta) > 1e-4f ||
         std::fabs(actions.zoom_delta) > 1e-4f) {
       s.sys.cam_rig.add_orbit(actions.orbit_yaw_delta, actions.orbit_pitch_delta, actions.zoom_delta);
+      s.sys.drive_cam.add_orbit(actions.orbit_yaw_delta, actions.orbit_pitch_delta, actions.zoom_delta);
     }
   }
 
@@ -183,6 +192,7 @@ void GameSession::apply_engine_settings_result(const EngineSettingsStepResult& r
   if ((r.apply_live || r.persist) && settings_menu) {
     std::string notice;
     (void)apply_session_settings_live(settings_menu->page(), make_settings_targets(), r.persist, &notice);
+    sys.drive_cam.set_mode(sys.cam_rig.mode());
     if (!notice.empty()) settings_menu->set_notice(notice);
   }
   if (r.closed) {
@@ -214,6 +224,9 @@ void GameSession::execute_engine_pause_action(EnginePauseAction act, bool& runni
         sys.vehicles[0]->reset({p.x, p.y + 0.65, p.z}, hdg);
         sys.vehicles[0]->settle_on_ground(*sys.ground);
         sys.cam_rig.reset_smoothing(*sys.vehicles[0]);
+        sys.drive_cam.reset();
+        sys.drive_cam_stepped = false;
+        sys.has_vehicle_poses_before = false;
       }
       break;
     case EnginePauseAction::kEngineSettings:
@@ -464,6 +477,117 @@ void GameSession::process_interactive_input(MultiGameControlActions& actions, bo
   }
   if (actions.cycle_ui_screen) sys.ui4_host.cycle_screen();
   handle_interactive_camera_and_swaps(*this, actions, overlay_open);
+}
+
+namespace {
+
+void apply_sdl_gamepad_rumble(GameSessionSystems& sys, uint16_t lo, uint16_t hi, uint16_t lt, uint16_t rt, bool force) {
+  if (!SDL_WasInit(SDL_INIT_GAMEPAD)) return;
+  const uint64_t now_ns = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
+  const bool main_changed = force || (lo != sys.last_rumble_lo || hi != sys.last_rumble_hi);
+  const bool trig_changed = force || (lt != sys.last_rumble_lt || rt != sys.last_rumble_rt);
+  const bool any_active = (lo != 0u || hi != 0u || lt != 0u || rt != 0u);
+  const bool refresh = any_active && (now_ns - sys.last_rumble_ns >= 70'000'000ULL);
+  if (!main_changed && !trig_changed && !refresh) return;
+
+  int count = 0;
+  SDL_JoystickID* ids = SDL_GetGamepads(&count);
+  if (ids) {
+    const uint32_t dur_ms = any_active ? 120u : 0u;
+    for (int i = 0; i < count; ++i) {
+      SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);
+      if (!pad) continue;
+      if (main_changed || (refresh && (lo != 0u || hi != 0u))) SDL_RumbleGamepad(pad, lo, hi, dur_ms);
+#ifndef __EMSCRIPTEN__
+      if (trig_changed || (refresh && (lt != 0u || rt != 0u))) SDL_RumbleGamepadTriggers(pad, lt, rt, dur_ms);
+#endif
+    }
+    SDL_free(ids);
+  }
+  sys.last_rumble_lo = lo;
+  sys.last_rumble_hi = hi;
+  sys.last_rumble_lt = lt;
+  sys.last_rumble_rt = rt;
+  sys.last_rumble_ns = now_ns;
+}
+
+}  // namespace
+
+void GameSession::step_gamepad_rumble(double dt_sec, bool rumble_paused, const drive::Input& in) {
+  if (!sys.input_host.has_gamepad() || !sys.rumble || !sys.rumble->config().loaded || sys.vehicles.empty()) {
+    apply_sdl_gamepad_rumble(sys, 0u, 0u, 0u, 0u, /*force=*/false);
+    return;
+  }
+  const auto& v = *sys.vehicles[0];
+  const auto& vp = v.params();
+  const auto& ws = v.wheels();
+  drive::RumbleInput ri{};
+  const double rev_cut = std::max(vp.idle_rpm + 1.0, v.rev_cut_rpm());
+  ri.engine_norm_rpm = std::clamp((v.rpm() - vp.idle_rpm) / std::max(1.0, rev_cut - vp.idle_rpm), 0.0, 1.0);
+  ri.engine_rpm = v.rpm();
+  ri.rev_cut_rpm = rev_cut;
+  ri.rev_limiter_active = v.rev_limiter_active();
+  ri.transmission_rpm = std::clamp(std::fabs(v.clutch_output_rpm()) / std::max(1.0, rev_cut), 0.0, 1.5);
+  double fl_load = 0.0, fl_slip = 0.0, rl_load = 0.0, rl_slip = 0.0;
+  for (size_t wi = 0; wi < 4u; ++wi) {
+    const double load = std::max(0.0, ws[wi].load);
+    const double slip = std::hypot(ws[wi].slip_ratio, ws[wi].slip_angle);
+    if (wi < 2u) {
+      fl_load += load;
+      fl_slip += load * slip;
+    } else {
+      rl_load += load;
+      rl_slip += load * slip;
+    }
+  }
+  ri.tire_traction_front = fl_load > 1e-3 ? fl_slip / fl_load : 0.0;
+  ri.tire_traction_rear = rl_load > 1e-3 ? rl_slip / rl_load : 0.0;
+  ri.tire_traction = (fl_load + rl_load) > 1e-3 ? (fl_slip + rl_slip) / (fl_load + rl_load) : 0.0;
+  const double abs_speed = std::fabs(v.speed());
+  ri.air_friction = std::clamp((abs_speed * abs_speed) / (80.0 * 80.0), 0.0, 1.0);
+  ri.speed_mps = abs_speed;
+  ri.smooth = true;
+  ri.surface_bumpiness = v.surface_bump_rumble() * (abs_speed / 22.352);
+  ri.car_to_world_force_n = v.body_contact_force();
+  ri.car_mass_kg = std::max(1.0, vp.mass);
+  ri.gear = v.gear();
+  ri.surface_steer_torque_scale = v.surface_steer_torque_scale();
+  ri.on_shift = !rumble_paused && drive::should_trigger_shift_rumble(sys.prev_rumble_gear, v.gear());
+  sys.prev_rumble_gear = v.gear();
+  ri.on_engine_sputter = !rumble_paused && (v.sputter_count() != sys.prev_rumble_sputter);
+  sys.prev_rumble_sputter = v.sputter_count();
+  ri.paused = rumble_paused;
+  ri.enabled = !rumble_paused;
+  ri.scale = rumble_paused ? 0.0 : 1.0;
+
+  const auto ro = sys.rumble->update(dt_sec, ri);
+  uint16_t lt_trig = 0u, rt_trig = 0u;
+  if (!rumble_paused && abs_speed > 0.5) {
+    const bool swapped = v.pedal_swap_active();
+    const double brake_cmd = swapped ? in.throttle : in.brake;
+    const double throttle_cmd = swapped ? in.brake : in.throttle;
+    const double front_lock = std::max({0.0, -ws[0].slip_ratio - 0.7, -ws[1].slip_ratio - 0.7});
+    const double brake_f =
+        std::clamp((brake_cmd > 0.05 ? front_lock * 0.75 : 0.0) + (v.abs_active() ? 0.55 : 0.0), 0.0, 1.0);
+    double driven_slip = ri.tire_traction_rear;
+    if (vp.layout == drive::CarParams::Layout::kFront) {
+      driven_slip = ri.tire_traction_front;
+    } else if (vp.layout == drive::CarParams::Layout::kAll) {
+      const double rs = std::clamp(vp.rear_split, 0.0, 1.0);
+      driven_slip = (1.0 - rs) * ri.tire_traction_front + rs * ri.tire_traction_rear;
+    }
+    const double accel_f = (throttle_cmd > 0.05) ? std::clamp((driven_slip - 0.85) * 0.55, 0.0, 1.0) : 0.0;
+    const uint16_t brake_u16 = uint16_t(brake_f * 65535.0);
+    const uint16_t accel_u16 = uint16_t(accel_f * 65535.0);
+    lt_trig = swapped ? accel_u16 : brake_u16;
+    rt_trig = swapped ? brake_u16 : accel_u16;
+  }
+  apply_sdl_gamepad_rumble(sys, ro.left_u16(), ro.right_u16(), lt_trig, rt_trig, /*force=*/false);
+}
+
+void GameSession::stop_gamepad_rumble() {
+  apply_sdl_gamepad_rumble(sys, 0u, 0u, 0u, 0u, /*force=*/true);
+  if (sys.rumble) sys.rumble->reset();
 }
 
 }  // namespace carview

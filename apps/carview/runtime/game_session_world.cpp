@@ -148,7 +148,9 @@ void GameSession::init_sky_and_tod() {
       title->calibrate_tod_state(tod_state);
       has_tod = true;
     }
-    if (caps.has_realtimesky) (void)sky_assets.load_from_vfs(vfs, "media/realtimesky.zip", nullptr);
+    if (caps.has_realtimesky && !tod_system.sky_assets.loaded()) {
+      (void)sky_assets.load_from_vfs(vfs, "media/realtimesky.zip", nullptr);
+    }
   }
   tod_preset = world::parse_ibl_tod_preset(cfg->tod_preset);
   if (!cfg->tod_preset.empty() && !cfg->hour_explicit) {
@@ -191,9 +193,10 @@ void GameSession::init_sky_and_tod() {
   sky_model = world::create_sky_lighting_model(backend->manifest(), &backend->lighting(), tod_preset,
                                                has_tod ? &tod_system : nullptr);
   sky_sample = sky_model->evaluate(float(tod_clock.hour()));
+  const bool rtsky_loaded = tod_system.sky_assets.loaded() || sky_assets.loaded();
   std::printf("[%s] sky: %s (preset=%s, hour=%.1f, tod=%d, rtsky=%d)\n", badge.c_str(),
               std::string(sky_model->name()).c_str(), std::string(world::ibl_tod_preset_name(tod_preset)).c_str(),
-              tod_clock.hour(), has_tod ? 1 : 0, sky_assets.loaded() ? 1 : 0);
+              tod_clock.hour(), has_tod ? 1 : 0, rtsky_loaded ? 1 : 0);
 
   if (showroom_mode) {
     const auto& sp = backend->manifest().default_spawn;
@@ -381,6 +384,10 @@ bool GameSession::reload_circuit_track(const world::WorldManifest& manifest, std
   }
   skid_sys.clear();
   reset_rewind_all();
+  sys.drive_cam.reset();
+  sys.drive_cam_stepped = false;
+  sys.has_vehicle_poses_before = false;
+  last_tunnel_blend = 0.0f;
   if (win) {
     const std::string wt = "Shift Engine [" + badge + "] — " + track_label;
     SDL_SetWindowTitle(win, wt.c_str());

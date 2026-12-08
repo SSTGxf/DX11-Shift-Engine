@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
-#include "titles/fh2/fh2_road_director.h"
+#include "runtime/open_world_traffic_host.h"
 
 namespace carview {
 
@@ -348,21 +348,31 @@ void Fh2SkillChainTracker::eval_air_and_stunts(double dt_s, const drive::Vehicle
 
 void Fh2SkillChainTracker::eval_near_miss(const SkillChainStepContext& ctx, const drive::Vehicle& player,
                                           const PlayerMotion& m, bool hard_crash) {
-  if (ctx.road_ai == nullptr || m.speed_kmh <= kNearMissMinSpeedKmh || hard_crash) return;
+  if (ctx.road_actors.empty() || m.speed_kmh <= kNearMissMinSpeedKmh || hard_crash) return;
   const double player_hw = 0.5 * player.params().size.x;
   const double player_hl = 0.5 * player.params().size.z;
 
-  auto check_actor = [&](uint64_t key, bool is_driv, size_t idx, const drive::Vec3& apos, const drive::Vec3& ahalf,
-                         double last_hit_s) {
-    if (!can_near_miss(key) || (sim_time_s_ - last_hit_s) < 0.75 || std::fabs(apos.y - m.pos.y) > 2.5) return;
+  for (const auto& actor : ctx.road_actors) {
+    if (!can_near_miss(actor.actor_key) || std::fabs(actor.position.y - m.pos.y) > 2.5) continue;
+    const uint32_t low_id = static_cast<uint32_t>(actor.actor_key & 0xFFFFFFFFULL);
+    bool collided_with_actor = false;
     for (const auto& cev : ctx.collisions) {
-      if (cev.involves_player && cev.is_drivatar == is_driv && cev.actor_index == idx) return;
+      if (!cev.involves_player) continue;
+      if (cev.is_drivatar == actor.is_drivatar && (cev.actor_id == 0u || cev.actor_id == low_id)) {
+        collided_with_actor = true;
+        break;
+      }
     }
-    const drive::Vec3 d = apos - m.pos;
-    const double gap_lat = std::max(0.0, std::fabs(d.x * m.right.x + d.z * m.right.z) - (player_hw + ahalf.x));
-    const double gap_lon = std::max(0.0, std::fabs(d.x * m.fwd.x + d.z * m.fwd.z) - (player_hl + ahalf.z));
+    if (collided_with_actor) {
+      mark_near_miss(actor.actor_key, 0.75);
+      continue;
+    }
+    const drive::Vec3 d = actor.position - m.pos;
+    const double gap_lat =
+        std::max(0.0, std::fabs(d.x * m.right.x + d.z * m.right.z) - (player_hw + actor.half_extents.x));
+    const double gap_lon = std::max(0.0, std::fabs(d.x * m.fwd.x + d.z * m.fwd.z) - (player_hl + actor.half_extents.z));
     const double gap_m = std::hypot(gap_lat, gap_lon);
-    if (gap_m <= 0.01 || gap_m > kNearMissMaxGapM) return;
+    if (gap_m <= 0.01 || gap_m > kNearMissMaxGapM) continue;
     if (m.speed_kmh >= 190.0) {
       award_skill("ULTIMATE NEAR MISS", 1000, 0.45);
     } else if (m.speed_kmh >= 130.0) {
@@ -370,23 +380,8 @@ void Fh2SkillChainTracker::eval_near_miss(const SkillChainStepContext& ctx, cons
     } else {
       award_skill("NEAR MISS", 500, 0.35);
     }
-    mark_near_miss(key, 4.0);
+    mark_near_miss(actor.actor_key, 4.0);
     ++step_near_miss_delta;
-  };
-
-  const auto& traffic = ctx.road_ai->traffic();
-  for (size_t i = 0; i < traffic.size(); ++i) {
-    if (traffic[i].active) {
-      check_actor(uint64_t(traffic[i].id) | (1ULL << 32), false, i, traffic[i].position, traffic[i].half_extents,
-                  traffic[i].last_hit_time_s);
-    }
-  }
-  const auto& drivs = ctx.road_ai->drivatars();
-  for (size_t i = 0; i < drivs.size(); ++i) {
-    if (drivs[i].active) {
-      check_actor(uint64_t(drivs[i].id) | (2ULL << 32), true, i, drivs[i].position, drivs[i].half_extents,
-                  drivs[i].last_hit_time_s);
-    }
   }
 }
 
@@ -402,13 +397,8 @@ void Fh2SkillChainTracker::eval_drafting(double dt_s, const SkillChainStepContex
       const double lat = std::fabs(d.x * m.right.x + d.z * m.right.z);
       if (lon >= 2.5 && lon <= kDraftMaxDistM && lat <= 2.6) drafting_now = true;
     };
-    if (ctx.road_ai != nullptr) {
-      for (const auto& t : ctx.road_ai->traffic()) {
-        if (t.active) test_leader(t.position, std::sin(t.heading), std::cos(t.heading), t.speed);
-      }
-      for (const auto& dr : ctx.road_ai->drivatars()) {
-        if (dr.active) test_leader(dr.position, std::sin(dr.heading), std::cos(dr.heading), dr.speed);
-      }
+    for (const auto& actor : ctx.road_actors) {
+      test_leader(actor.position, std::sin(actor.heading_rad), std::cos(actor.heading_rad), actor.speed_mps);
     }
     for (const drive::Vehicle* opp : ctx.opponents) {
       if (!opp || opp == &player) continue;

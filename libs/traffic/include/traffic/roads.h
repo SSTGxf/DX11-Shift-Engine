@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "traffic/config.h"
@@ -20,18 +21,24 @@ struct P3 {
 
 struct Road {
   uint32_t way = 0;
-  std::string type;          // road_type
-  int density = 0;           // traffic_density id (0: none)
-  bool disabled = false;     // traffic_disabled or ai_disabled
-  bool oneway = false;       // one direction, in node order
-  bool traffic = false;      // a density id, not disabled
+  std::string type;             // road_type
+  std::string density_name;     // traffic_density_name (when present)
+  int density = 0;              // traffic_density id (0: none)
+  bool disabled = false;        // traffic_disabled or ai_disabled
+  bool drivable = true;         // false when road_type == "none" or disabled
+  bool oneway = false;          // one direction, in node order
+  bool traffic = false;         // drivable, density > 0, not disabled
   std::vector<uint32_t> nodes;  // node indices
   std::vector<P3> points;
-  std::vector<double> s;     // arc length (horizontal) at each point
+  std::vector<double> s;       // arc length (horizontal) at each point
   std::vector<double> radius;  // the bend radius at each point (m; large on straights and at the ends)
-  double length = 0;         // horizontal, m
-  double length3 = 0;        // along the 3-D segments, m
+  double length = 0;           // horizontal, m
+  double length3 = 0;          // along the 3-D segments, m
 };
+
+// Maps a named traffic density tag (`traffic_density_name`) to a numeric density id.
+// Returns 0 for non-civilian or unknown names (`none`, `open_world`, `shortcut`).
+int density_id_for_name(std::string_view name);
 
 // Where a point lies relative to a road: the nearest point of the centre
 // line, its arc length, and the signed horizontal offset (positive: right
@@ -46,7 +53,9 @@ struct RoadHit {
 
 // The right of travel along (dx, dz), in the game's frame (+X right when
 // facing +Z).
-inline std::array<double, 2> right_of(double dx, double dz) { return {dz, -dx}; }
+inline std::array<double, 2> right_of(double dx, double dz) {
+  return {dz, -dx};
+}
 
 class Roads {
  public:
@@ -57,12 +66,20 @@ class Roads {
   // Road segments incident on a node (2 on a plain point, 1 at an end, 3+ at a junction).
   int degree(uint32_t node) const { return degree_[node]; }
   size_t node_count() const { return degree_.size(); }
-  bool is_roundabout(uint32_t node) const {
-    return node < roundabout_node_.size() && roundabout_node_[node] != 0;
-  }
-  bool is_uturn(uint32_t node) const {
-    return node < uturn_node_.size() && uturn_node_[node] != 0;
-  }
+  bool is_roundabout(uint32_t node) const { return node < roundabout_node_.size() && roundabout_node_[node] != 0; }
+  bool is_uturn(uint32_t node) const { return node < uturn_node_.size() && uturn_node_[node] != 0; }
+  bool is_give_way(uint32_t node) const { return has_node_flag(node, kNodeGiveWay); }
+  bool is_no_give_way(uint32_t node) const { return has_node_flag(node, kNodeNoGiveWay); }
+  bool is_deadend(uint32_t node) const { return has_node_flag(node, kNodeDeadend); }
+  bool is_ai_disabled(uint32_t node) const { return has_node_flag(node, kNodeAiDisabled); }
+  bool is_oneway_forward(uint32_t node) const { return has_node_flag(node, kNodeOnewayForward); }
+
+  // Returns true if advancing from node index `idx` on `road` in direction `dir`
+  // immediately enters an `ai_disabled` node or disabled road.
+  bool branch_is_ai_disabled(int road, int idx, int dir) const;
+  // Returns true if advancing from node index `idx` on `road` in direction `dir`
+  // encounters a `deadend`-flagged node before reaching another junction.
+  bool branch_is_deadend(int road, int idx, int dir) const;
 
   // The nearest road (traffic roads only when asked) within `max_distance`.
   RoadHit nearest(double x, double z, bool traffic_only, double max_distance = 60) const;
@@ -77,6 +94,16 @@ class Roads {
   std::vector<std::pair<int, int>> segments_within(double x, double z, double radius) const;
 
  private:
+  static constexpr uint8_t kNodeGiveWay = 1u << 0;
+  static constexpr uint8_t kNodeNoGiveWay = 1u << 1;
+  static constexpr uint8_t kNodeDeadend = 1u << 2;
+  static constexpr uint8_t kNodeAiDisabled = 1u << 3;
+  static constexpr uint8_t kNodeOnewayForward = 1u << 4;
+
+  bool has_node_flag(uint32_t node, uint8_t mask) const {
+    return node < node_flags_.size() && (node_flags_[node] & mask) != 0;
+  }
+
   std::vector<Road> roads_;
   std::vector<std::vector<std::pair<int, int>>> at_node_;
   std::vector<int> degree_;
@@ -86,6 +113,7 @@ class Roads {
   std::vector<std::vector<std::pair<int, int>>> grid_;
   std::vector<uint8_t> roundabout_node_;
   std::vector<uint8_t> uturn_node_;
+  std::vector<uint8_t> node_flags_;
 };
 
 }  // namespace traffic

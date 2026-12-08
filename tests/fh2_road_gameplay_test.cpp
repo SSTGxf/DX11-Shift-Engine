@@ -1,5 +1,5 @@
 // Synthetic unit tests for FH2 Free-Roam Road Gameplay Systems:
-//  1. Collidable Fh2RoadAiSystem (3D OBB SAT impulses, stun/spinout & recovery, Drivatars)
+//  1. Shared-core OpenWorldTrafficHost (spawning, stepping, physics promotion & collision, poses, rewind)
 //  2. Physical Fh2HeadToHeadDuel (real drive::Vehicle + race::UnifiedSplineAiBrain, player vs rival win)
 //  3. Full Retail Fh2SkillChainTracker (all FH2 skills, Extra Life perk, collision break, Skill Song 2x, idle bank)
 //  4. Rewind snapshot capture & restore across all 3 systems.
@@ -10,7 +10,11 @@
 #include <vector>
 
 #include "drive/vehicle.h"
+#include "runtime/open_world_traffic_host.h"
 #include "titles/fh2/fh2_road_director.h"
+#include "traffic/config.h"
+#include "traffic/nav.h"
+#include "traffic/roads.h"
 
 namespace {
 
@@ -23,22 +27,6 @@ void check(bool cond, const char* msg) {
   }
 }
 
-class FlatCollisionWorld final : public world::ICollisionWorld {
- public:
-  explicit FlatCollisionWorld(double height = 0.0) : height_(height), ground_(height) {}
-  const drive::Ground* ground() const override { return &ground_; }
-  size_t triangle_count() const override { return 0; }
-  bool sample_height(double /*x*/, double /*z*/, double& out_y, int* out_surface = nullptr) const override {
-    out_y = height_;
-    if (out_surface) *out_surface = 0;
-    return true;
-  }
-
- private:
-  double height_ = 0.0;
-  drive::FlatGround ground_;
-};
-
 drive::CarParams make_test_car(double torque_scale = 420.0) {
   drive::CarParams p{};
   const double r = 0.32;
@@ -46,110 +34,174 @@ drive::CarParams make_test_car(double torque_scale = 420.0) {
                      drive::Vec3{0.79, r, -1.25}};
   p.tyre_radius = {r, r, r, r};
   p.centre_of_mass = {0.0, 0.50, 0.05};
+  p.size = {1.84, 1.44, 4.40};
   p.mass = 1400.0;
   p.torque_scale = torque_scale;
   return p;
 }
 
-void test_road_ai_obb_collision_and_stun() {
+struct SyntheticRoadHarness {
+  traffic::NavMap nav;
+  traffic::Roads roads;
+  traffic::TrafficConfig cfg;
+  std::vector<freeroam::FestivalRacerSpec> roster;
+
+  SyntheticRoadHarness() {
+    nav.keys = {"road_type", "traffic_density"};
+    nav.values = {"asphalt", "3"};
+    nav.tags = {{0u, 0u}, {1u, 1u}};
+    constexpr uint32_t kNodes = 101u;
+    nav.nodes.reserve(kNodes);
+    nav.way_nodes.reserve(kNodes);
+    nav.node_ways.reserve(kNodes);
+    for (uint32_t i = 0; i < kNodes; ++i) {
+      traffic::NavNode nd{};
+      nd.id = i + 1u;
+      nd.x = 0.0f;
+      nd.y = 0.0f;
+      nd.z = -1000.0f + float(i) * 20.0f;
+      nd.way_ref_first = i;
+      nd.way_ref_count = 1u;
+      nav.nodes.push_back(nd);
+      nav.way_nodes.push_back(i);
+      nav.node_ways.push_back({0u, i});
+    }
+    traffic::NavWay w{};
+    w.node_first = 0u;
+    w.node_count = kNodes;
+    w.tag_first = 0u;
+    w.tag_count = 2u;
+    nav.ways.push_back(w);
+    roads.build(nav);
+
+    cfg.models = {{1001, 0, false, false}};
+    traffic::DensityEntry te{};
+    te.id = 3;
+    te.min = 2.5;
+    te.max = 4.5;
+    te.speed_mph = 45.0;
+    te.away_chance = 0.5;
+    cfg.traffic[3] = te;
+    traffic::DensityEntry fe{};
+    fe.id = 3;
+    fe.min = 1.5;
+    fe.max = 3.0;
+    fe.speed_mph = 55.0;
+    fe.away_chance = 0.5;
+    cfg.festival[3] = fe;
+    cfg.min_traffic = 6;
+    cfg.max_traffic = 12;
+    cfg.initial_cars = 4;
+    cfg.initial_max_cars = 6;
+    cfg.initial_min_distance = 35.0;
+    cfg.spawn_in = 220.0;
+    cfg.spawn_out = 280.0;
+    cfg.min_festival = 2;
+    cfg.max_festival = 4;
+    cfg.initial_festival_cars = 2;
+    cfg.high_lod_distance = 45.0;
+
+    roster = {
+        {0, "LAM_Huracan_14", "LUCA ROSSI", "S1", 865, 1422.0},
+        {0, "FER_458Italia_09", "CAMILLE LAURENT", "S1", 850, 1485.0},
+    };
+  }
+
+  void configure_host(carview::OpenWorldTrafficHost& host, const drive::CarParams& car_p) const {
+    carview::TrafficModelSlot tslot{};
+    tslot.car_id = 1001;
+    tslot.scene_asset_idx = 3u;
+    tslot.media_name = "FOR_Fiesta_09";
+    tslot.params = car_p;
+    carview::TrafficModelSlot dslot{};
+    dslot.car_id = 0;
+    dslot.scene_asset_idx = 4u;
+    dslot.media_name = "LAM_Huracan_14";
+    dslot.params = car_p;
+    host.clear_models();
+    host.register_model(tslot);
+    host.register_model(dslot);
+    host.configure(&roads, &nav, cfg, roster, 2014u);
+  }
+};
+
+void test_open_world_traffic_host_spawning_collision_and_outputs() {
   using namespace carview;
 
-  FlatCollisionWorld col(0.0);
-  Fh2RoadAiSystem road_ai;
+  const drive::FlatGround ground(0.0);
+  const drive::CarParams car_p = make_test_car();
+  SyntheticRoadHarness h;
+  OpenWorldTrafficHost host;
+  h.configure_host(host, car_p);
+  check(host.configured(), "OpenWorldTrafficHost configured with synthetic road network");
+  check(host.model_count() == 2u, "OpenWorldTrafficHost registers traffic and drivatar model slots");
 
-  // Populate default fallback road AI (14 traffic + 6 drivatars) first to verify populate_initial.
-  road_ai.populate_initial(nullptr, col, {0.0, 0.0, 0.0}, 0.0);
-  check(road_ai.initialized(), "road_ai initialized after populate_initial");
-  check(road_ai.traffic().size() == Fh2RoadAiSystem::kTrafficTargetCount, "14 initial traffic vehicles");
-  check(road_ai.drivatars().size() == Fh2RoadAiSystem::kDrivatarCount, "6 initial roaming drivatars");
+  constexpr double kNoonSec = 14.0 * 3600.0;
+  host.repopulate({0.0, 0.0, 0.0}, {0.0, 0.0, 1.0}, ground, kNoonSec);
+  drive::Vehicle player(car_p);
+  player.reset({0.0, 0.0, 0.0}, 0.0);
+  player.settle_on_ground(ground);
 
-  // Focused deterministic 3D OBB test setup.
-  road_ai.reset();
-  Fh2TrafficAgent t{};
-  t.id = 1;
-  t.active = true;
-  t.position = {0.55, 0.0, 3.4};  // slight lateral offset so hit induces strong spin torque
-  t.heading = 0.0;
-  t.orientation = {0.0, 0.0, 0.0, 1.0};
-  t.base_speed = 10.0;
-  t.speed = 10.0;
-  t.velocity = {0.0, 0.0, 10.0};
-  road_ai.traffic_mut().push_back(t);
+  double sim_t = 0.0;
+  for (int i = 0; i < 60; ++i) {
+    sim_t += drive::Vehicle::kStep;
+    (void)host.step(drive::Vehicle::kStep, sim_t, player, ground, {}, false, kNoonSec, false);
+  }
+  check(host.traffic_count() > 0u, "OpenWorldTrafficHost spawns open-world traffic cars");
+  check(host.drivatar_count() > 0u, "OpenWorldTrafficHost spawns roaming Drivatars");
 
-  drive::Vehicle player(make_test_car());
-  // 1) Vertical 3D SAT reject: player jumping 3.0 m above traffic car must NOT collide.
-  player.launch({0.55, 3.0, 3.4}, 0.0, 28.0);
-  std::vector<RoadCollisionEvent> air_events;
-  road_ai.resolve_player_and_ai_collisions(player, {}, 1.0, air_events);
-  check(air_events.empty(), "3D OBB rejects mid-air jump above traffic car");
+  std::vector<OpenWorldMapMarker> markers;
+  std::vector<OpenWorldDrivatarTag> tags;
+  std::vector<OpenWorldNearMissActor> actors;
+  std::vector<GpuCarPose> poses;
+  host.collect_minimap_markers(markers);
+  host.collect_drivatar_tags(tags);
+  host.collect_near_miss_actors(actors);
+  host.append_gpu_poses(player.position(), kNoonSec, 1.0f, poses);
+  check(markers.size() == host.traffic_count() + host.drivatar_count(),
+        "minimap markers match active traffic+drivatars");
+  check(tags.size() == host.drivatar_count(), "drivatar HUD tags match active drivatars");
+  check(actors.size() == host.traffic_count() + host.drivatar_count(), "near-miss actors match active road agents");
+  check(!poses.empty(), "append_gpu_poses emits GPU car poses for open-world traffic/drivatars");
 
-  // 2) Ground-level high-speed rear-end/offset impact at 28 m/s vs 10 m/s traffic car (18 m/s closing).
-  player.launch({0.0, 0.0, 0.0}, 0.0, 28.0);
-  const double player_vz_before = player.velocity().z;
-  const double traffic_vz_before = road_ai.traffic()[0].velocity.z;
-  std::vector<RoadCollisionEvent> hit_events;
-  road_ai.resolve_player_and_ai_collisions(player, {}, 5.0, hit_events);
-
-  check(hit_events.size() == 1u, "OBB overlap emits 1 RoadCollisionEvent");
-  if (!hit_events.empty()) {
-    const auto& ev = hit_events[0];
-    check(ev.involves_player, "collision event flags player involvement");
-    check(!ev.is_drivatar, "collision event identifies traffic (not drivatar)");
-    check(ev.actor_index == 0u && ev.actor_id == 1u, "collision event identifies actor index and id");
-    check(ev.impulse_ns > 5000.0, "high-speed OBB impact imparts significant impulse (>5000 N*s)");
-    check(ev.relative_speed_mps > 12.0, "collision event reports closing relative speed (>12 m/s)");
+  // Verify hidden drivatar filtering (used when a Drivatar is promoted into a physical H2H duel).
+  if (!tags.empty()) {
+    const uint32_t hid = tags.front().id;
+    host.set_hidden_drivatar(int(hid));
+    std::vector<OpenWorldDrivatarTag> filtered_tags;
+    host.collect_drivatar_tags(filtered_tags);
+    check(filtered_tags.size() + 1u == tags.size(), "set_hidden_drivatar hides active H2H drivatar from HUD tags");
+    host.set_hidden_drivatar(-1);
   }
 
-  check(player.velocity().z < player_vz_before - 3.0, "player vehicle loses forward speed from collision impulse");
-  const auto& struck = road_ai.traffic()[0];
-  check(struck.velocity.z > traffic_vz_before + 3.0, "struck traffic gains forward momentum from impulse");
-  check(struck.stun_timer_s >= Fh2RoadAiSystem::kStunMinSec && struck.stun_timer_s <= Fh2RoadAiSystem::kStunMaxSec,
-        "struck traffic enters stun timer in [2.5, 4.0] s");
-  check(std::fabs(struck.spin_yaw_rate) > 0.25, "struck traffic receives spinout yaw rate");
-  check(std::fabs(struck.last_hit_time_s - 5.0) < 1e-6, "struck traffic records last_hit_time_s");
-
-  // 3) Step stunned traffic: heading rotates while skidding, spin damps, and recovers cleanly after stun expires.
-  const double heading_at_hit = struck.heading;
-  const double spin_at_hit = std::fabs(struck.spin_yaw_rate);
-  for (int i = 0; i < 120; ++i) {  // 1.0 s
-    road_ai.step(drive::Vehicle::kStep, nullptr, col, {0.0, 0.0, -40.0}, 0.0, 0.0);
+  // Physics body promotion & player collision impulse test: launch player into nearest traffic car.
+  if (host.population() && !host.population()->cars().empty()) {
+    const auto target = host.population()->cars().front();
+    const double fx = std::sin(target.heading);
+    const double fz = std::cos(target.heading);
+    player.launch({target.position.x - fx * 6.0, 0.0, target.position.z - fz * 6.0}, target.heading,
+                  std::max(30.0, target.speed + 22.0));
+    double max_impulse = 0.0;
+    size_t max_bodies = 0u;
+    drive::Input full_gas{};
+    full_gas.throttle = 1.0;
+    for (int i = 0; i < 90; ++i) {
+      sim_t += drive::Vehicle::kStep;
+      player.step(full_gas, ground);
+      const auto res = host.step(drive::Vehicle::kStep, sim_t, player, ground, {}, false, kNoonSec, false);
+      max_bodies = std::max(max_bodies, host.physics_body_count());
+      max_impulse = std::max(max_impulse, res.traffic_player_impulse);
+      if (max_impulse > 500.0) break;
+    }
+    check(max_bodies > 0u, "nearby traffic car promotes into a 4-wheel drive::Vehicle physics body");
+    check(max_impulse > 500.0, "high-speed impact with promoted traffic body imparts player collision impulse");
   }
-  check(std::fabs(road_ai.traffic()[0].heading - heading_at_hit) > 0.15, "stunned traffic rotates during spinout");
-  check(std::fabs(road_ai.traffic()[0].spin_yaw_rate) < spin_at_hit, "stunned traffic spin rate damps over time");
-  check(road_ai.traffic()[0].stun_timer_s > 0.0, "traffic remains stunned at 1.0 s");
 
-  for (int i = 0; i < 420; ++i) {  // +3.5 s (total 4.5 s > kStunMaxSec)
-    road_ai.step(drive::Vehicle::kStep, nullptr, col, {0.0, 0.0, -40.0}, 0.0, 0.0);
-  }
-  check(road_ai.traffic()[0].stun_timer_s == 0.0, "traffic stun expires after 4.5 s");
-  check(road_ai.traffic()[0].spin_yaw_rate == 0.0, "recovered traffic clears spin_yaw_rate");
-  check(road_ai.traffic()[0].speed > 2.0, "recovered traffic smoothly resumes lane speed");
-
-  // 4) Race AI vs Roaming Drivatar collision test.
-  Fh2DrivatarAgent dr{};
-  dr.id = 101;
-  dr.name = "LUCA ROSSI";
-  dr.active = true;
-  dr.position = {40.0, 0.0, 3.0};
-  dr.heading = 0.0;
-  dr.orientation = {0.0, 0.0, 0.0, 1.0};
-  dr.speed = 8.0;
-  dr.base_speed = 25.0;
-  dr.velocity = {0.0, 0.0, 8.0};
-  road_ai.drivatars_mut().push_back(dr);
-
-  drive::Vehicle race_ai_car(make_test_car());
-  race_ai_car.launch({40.2, 0.0, 0.0}, 0.0, 26.0);
-  player.reset({-100.0, 0.0, -100.0}, 0.0);
-  std::array<drive::Vehicle*, 1> ai_list{&race_ai_car};
-  std::vector<RoadCollisionEvent> ai_events;
-  road_ai.resolve_player_and_ai_collisions(player, ai_list, 10.0, ai_events);
-  check(ai_events.size() == 1u, "race AI collides with roaming drivatar");
-  if (!ai_events.empty()) {
-    check(!ai_events[0].involves_player && ai_events[0].is_drivatar && ai_events[0].race_ai_index == 0u,
-          "drivatar collision event reports race AI index and is_drivatar=true");
-  }
-  check(road_ai.drivatars()[0].stun_timer_s >= Fh2RoadAiSystem::kStunMinSec, "struck drivatar enters stun");
+  // Verify suppression cleanly clears all open-world traffic & Drivatars during scripted races.
+  sim_t += drive::Vehicle::kStep;
+  (void)host.step(drive::Vehicle::kStep, sim_t, player, ground, {}, false, kNoonSec, /*suppressed=*/true);
+  check(host.traffic_count() == 0u && host.drivatar_count() == 0u && host.physics_body_count() == 0u,
+        "suppressed=true clears active traffic, drivatars, and physics bodies");
 }
 
 void test_head_to_head_physical_duel() {
@@ -280,20 +332,19 @@ void test_skill_chain_all_skills_and_mechanics() {
   // 3. NEAR MISS (passing traffic within 3.5 m at >65 km/h without collision)
   {
     Fh2SkillChainTracker tr;
-    Fh2RoadAiSystem road_ai;
-    Fh2TrafficAgent t{};
-    t.id = 7;
-    t.active = true;
+    OpenWorldNearMissActor t{};
+    t.actor_key = 7u;
     t.position = {3.1, 0.0, 0.0};  // center dist 3.1 m, surface gap ~1.25 m <= 3.5 m
-    t.heading = 0.0;
-    t.speed = 12.0;
-    road_ai.traffic_mut().push_back(t);
+    t.heading_rad = 0.0;
+    t.speed_mps = 12.0;
+    t.is_drivatar = false;
+    std::array<OpenWorldNearMissActor, 1> road_actors{t};
 
     drive::Vehicle player(car_p);
     make_grounded_pose(player, {0.0, 0.0, 0.0}, 0.0, 24.0, {0.0, 0.0, 24.0}, {});  // 86.4 km/h
     SkillChainStepContext ctx{};
     ctx.player = &player;
-    ctx.road_ai = &road_ai;
+    ctx.road_actors = road_actors;
     ctx.sim_time_s = 1.0;
     ctx.auto_bank_on_idle = false;
     tr.step(drive::Vehicle::kStep, ctx);
@@ -512,31 +563,43 @@ void test_skill_chain_all_skills_and_mechanics() {
 void test_rewind_snapshots_all_three_systems() {
   using namespace carview;
 
-  FlatCollisionWorld col(0.0);
   const drive::FlatGround ground(0.0);
   const drive::CarParams car_p = make_test_car(450.0);
 
-  // 1. RoadAiSystem snapshot
-  Fh2RoadAiSystem road_ai;
-  road_ai.populate_initial(nullptr, col, {0.0, 0.0, 0.0}, 0.0);
-  road_ai.step(0.05, nullptr, col, {0.0, 0.0, 0.0}, 0.0, 15.0);
-  const RoadAiSnapshot road_snap = road_ai.capture_snapshot();
-  const drive::Vec3 saved_t0_pos = road_ai.traffic()[0].position;
-  const drive::Vec3 saved_d0_pos = road_ai.drivatars()[0].position;
-
-  // Mutate heavily
-  for (int i = 0; i < 60; ++i) {
-    road_ai.step(0.05, nullptr, col, {0.0, 0.0, 30.0}, 0.0, 30.0);
+  // 1. OpenWorldTrafficHost rewind snapshot
+  SyntheticRoadHarness h;
+  OpenWorldTrafficHost host;
+  h.configure_host(host, car_p);
+  constexpr double kNoonSec = 14.0 * 3600.0;
+  host.repopulate({0.0, 0.0, 0.0}, {0.0, 0.0, 1.0}, ground, kNoonSec);
+  drive::Vehicle rw_player(car_p);
+  rw_player.reset({0.0, 0.0, 0.0}, 0.0);
+  rw_player.settle_on_ground(ground);
+  double sim_t = 0.0;
+  for (int i = 0; i < 30; ++i) {
+    sim_t += drive::Vehicle::kStep;
+    (void)host.step(drive::Vehicle::kStep, sim_t, rw_player, ground, {}, false, kNoonSec, false);
   }
-  road_ai.traffic_mut()[0].stun_timer_s = 3.2;
-  check(std::hypot(road_ai.traffic()[0].position.x - saved_t0_pos.x, road_ai.traffic()[0].position.z - saved_t0_pos.z) >
-            5.0,
-        "traffic advances significantly before rewind");
-  road_ai.restore_snapshot(road_snap);
-  check(std::fabs(road_ai.traffic()[0].position.z - saved_t0_pos.z) < 1e-9 && road_ai.traffic()[0].stun_timer_s == 0.0,
-        "RoadAiSnapshot restores traffic position and stun state exactly");
-  check(std::fabs(road_ai.drivatars()[0].position.z - saved_d0_pos.z) < 1e-9,
-        "RoadAiSnapshot restores drivatar position exactly");
+  const OpenWorldTrafficHost::RewindSnapshot host_snap = host.capture_rewind();
+  check(host_snap.valid && host.traffic_count() > 0u, "OpenWorldTrafficHost captures valid rewind snapshot");
+  const size_t saved_t_count = host.traffic_count();
+  const size_t saved_d_count = host.drivatar_count();
+  const double saved_t0_z = host.population()->cars().front().position.z;
+
+  // Advance heavily so traffic cars move significantly before rewind.
+  for (int i = 0; i < 180; ++i) {
+    sim_t += drive::Vehicle::kStep;
+    (void)host.step(drive::Vehicle::kStep, sim_t, rw_player, ground, {}, false, kNoonSec, false);
+  }
+  check(
+      !host.population()->cars().empty() && std::fabs(host.population()->cars().front().position.z - saved_t0_z) > 2.0,
+      "traffic advances significantly before rewind");
+  host.restore_rewind(host_snap);
+  check(host.traffic_count() == saved_t_count && host.drivatar_count() == saved_d_count,
+        "OpenWorldTrafficHost::RewindSnapshot restores exact traffic and drivatar counts");
+  check(
+      !host.population()->cars().empty() && std::fabs(host.population()->cars().front().position.z - saved_t0_z) < 1e-9,
+      "OpenWorldTrafficHost::RewindSnapshot restores traffic position exactly");
 
   // 2. Fh2HeadToHeadDuel snapshot
   Fh2HeadToHeadDuel duel;
@@ -583,7 +646,7 @@ void test_rewind_snapshots_all_three_systems() {
 }  // namespace
 
 int main() {
-  test_road_ai_obb_collision_and_stun();
+  test_open_world_traffic_host_spawning_collision_and_outputs();
   test_head_to_head_physical_duel();
   test_skill_chain_all_skills_and_mechanics();
   test_rewind_snapshots_all_three_systems();

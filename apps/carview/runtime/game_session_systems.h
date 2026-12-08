@@ -3,6 +3,7 @@
 #pragma once
 
 #include "audio/vfs_audio_host.h"
+#include "drive/lamps.h"
 #include "drive/motorsport_sim.h"
 #include "drive/surface_types.h"
 #include "drive/vehicle.h"
@@ -11,15 +12,22 @@
 #include "render/scene_host.h"
 #include "render/showroom_camera.h"
 #include "renderer.h"
-#include "runtime/camera_rig.h"
 #include "runtime/control_mapper.h"
+#include "runtime/drive_camera_controller.h"
 #include "runtime/replay_rewind.h"
 #include "screens/photo_mode_session.h"
 #include "screens/shell_host.h"
 
+namespace drive {
+class GamepadRumble;
+}
+
 namespace carview {
 
 struct GameSessionSystems {
+  GameSessionSystems();
+  ~GameSessionSystems();
+
   Renderer renderer;
   SceneHost gpu_host{renderer};
   Ui4GpuBridge ui_bridge;
@@ -30,12 +38,23 @@ struct GameSessionSystems {
   VfsAudioHost audio_host;
   MultiGameInputHost input_host;
   MultiGameCameraRig cam_rig;
+  DriveCameraController drive_cam;
+  bool drive_cam_stepped = false;
   MultiGameShowroomCamera showroom_cam;
   MultiGamePhotoMode photo_mode;
   DrivingAssistsConfig assists_cfg;
   AssistTelemetry last_assist_tel{};
   MultiCarRewindBuffer rewind_buf;
   MultiGameReplayDirector replay_dir;
+  drive::CarLampState player_lamps{};
+  std::unique_ptr<drive::GamepadRumble> rumble;
+  int prev_rumble_gear = 1;
+  uint32_t prev_rumble_sputter = 0u;
+  uint16_t last_rumble_lo = 0u;
+  uint16_t last_rumble_hi = 0u;
+  uint16_t last_rumble_lt = 0u;
+  uint16_t last_rumble_rt = 0u;
+  uint64_t last_rumble_ns = 0u;
 
   race::MlpCircuitData mlp;
   std::unique_ptr<race::MlpRacingLineProvider> mlp_provider;
@@ -54,6 +73,8 @@ struct GameSessionSystems {
   drive::CarParams player_stock_params{};
 
   std::vector<std::unique_ptr<drive::Vehicle>> vehicles;
+  std::vector<drive::Vehicle::Pose> vehicle_poses_before;
+  bool has_vehicle_poses_before = false;
   std::vector<std::array<float, 3>> car_half_extents;
   std::vector<double> car_offroad_front_grip;
   std::vector<double> car_offroad_rear_grip;

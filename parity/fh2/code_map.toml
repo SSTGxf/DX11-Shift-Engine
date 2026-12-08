@@ -135,11 +135,11 @@ notes = "Opening Huracan drive to Nice festival and 3-car starter selection"
 [[contract]]
 id = "fh2.career.road_ai_drivatars_h2h"
 subsystem = "gameplay"
-engine_file = "apps/carview/titles/fh2/fh2_road_collision.cpp"
-engine_symbol = "obb_overlap_3d"
-ctest_target = "fh2_road_gameplay_test"
+engine_file = "apps/carview/runtime/open_world_traffic_host.cpp"
+engine_symbol = "OpenWorldTrafficHost::step"
+ctest_target = "open_world_traffic_host_tests"
 status = "verified"
-notes = "Live Southern Europe traffic, Drivatar roster, 27 speed traps, and Head-to-Head challenges"
+notes = "Unified FH1-grade open-world traffic, Bodies physics promotion, Drivatar FestivalManager roster, 27 speed traps, and Head-to-Head challenges"
 
 # ---- 3. Retail Data, Catalog, Navigation & Save/Profile Parity (6 contracts) ----
 

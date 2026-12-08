@@ -18,9 +18,21 @@ uint64_t hash_mix64(uint64_t x) {
   return x ^ (x >> 31u);
 }
 
-uint64_t pack_id_pos_key(uint64_t id, int64_t qx, int64_t qz) {
-  const uint64_t h = hash_mix64(id) ^ hash_mix64(static_cast<uint64_t>(qx) + 0x9e3779b97f4a7c15ull);
+uint64_t pack_id_pos3_key(uint64_t id, int64_t qx, int64_t qy, int64_t qz) {
+  const uint64_t h = hash_mix64(id) ^ hash_mix64(static_cast<uint64_t>(qx) + 0x9e3779b97f4a7c15ull) ^
+                     hash_mix64(static_cast<uint64_t>(qy) + 0xbf58476d1ce4e5b9ull);
   return hash_mix64(h ^ static_cast<uint64_t>(qz));
+}
+
+uint64_t submesh_group_signature(const fh1::RmbObject& obj) {
+  uint64_t sig = 0x517cc1b727220a95ull;
+  for (const auto& sub : obj.submeshes) {
+    if (sub.material.empty()) continue;
+    int unused_lod = -1;
+    const std::string mat_fam = extract_lod_family(sub.material, unused_lod);
+    sig ^= hash_mix64(static_cast<uint64_t>(std::hash<std::string>{}(mat_fam)));
+  }
+  return sig;
 }
 
 bool aabb_substantially_covers(const std::array<float, 3>& coarse_min, const std::array<float, 3>& coarse_max,
@@ -218,6 +230,7 @@ uint32_t pvs_lod_chain_root(const fh1::PvsObjectTable& pvs_table, uint32_t obj_i
   const uint32_t start_flags = pvs_object_flags(pvs_table.objects[obj_id]);
   if ((start_flags & pvs_flags::kLodMask) == 0u) return obj_id;
   uint32_t cur = obj_id;
+  uint8_t cur_rank = pvs_lod_tier_rank(start_flags);
   for (int hop = 0; hop < 4; ++hop) {
     const auto& obj = pvs_table.objects[cur];
     if (obj.field_2 == 0) break;
@@ -226,8 +239,13 @@ uint32_t pvs_lod_chain_root(const fh1::PvsObjectTable& pvs_table, uint32_t obj_i
     const uint32_t next_id = static_cast<uint32_t>(next);
     if (next_id == cur) break;
     const auto& next_obj = pvs_table.objects[next_id];
-    if (next_obj.member == 0u || (pvs_object_flags(next_obj) & pvs_flags::kLodMask) == 0u) break;
+    const uint32_t next_flags = pvs_object_flags(next_obj);
+    if (next_obj.member == 0u || (next_flags & pvs_flags::kLodMask) == 0u) break;
+    const uint8_t next_rank = pvs_lod_tier_rank(next_flags);
+    // Same-rank siblings are distinct sub-objects (e.g. trunk + canopy), not a coarser LOD tier.
+    if (next_rank == cur_rank) break;
     cur = next_id;
+    cur_rank = next_rank;
   }
   return cur;
 }
@@ -350,8 +368,9 @@ bool PlacedLodDeduplicator::try_add(const fh1::PvsObjectTable& pvs_table, uint32
   if (d2 > prop_rad * prop_rad || !placement_matrix_valid(pl)) return false;
 
   const int64_t qx = static_cast<int64_t>(std::llround(gx * 2.0));
+  const int64_t qy = static_cast<int64_t>(std::llround(gy * 2.0));
   const int64_t qz = static_cast<int64_t>(std::llround(gz * 2.0));
-  const uint64_t mid_key = pack_id_pos_key(mid, qx, qz);
+  const uint64_t mid_key = pack_id_pos3_key(mid, qx, qy, qz);
   if (!seen_mid_pos_.insert(mid_key).second) return false;
 
   uint8_t rank = 3u;
@@ -360,16 +379,19 @@ bool PlacedLodDeduplicator::try_add(const fh1::PvsObjectTable& pvs_table, uint32
     rank = pvs_lod_tier_rank(flags);
     if ((flags & pvs_flags::kLodMask) != 0u) {
       const uint32_t root_oid = pvs_lod_chain_root(pvs_table, oid);
-      const uint64_t root_key = pack_id_pos_key(root_oid, qx, qz);
+      const uint64_t root_key = pack_id_pos3_key(root_oid, qx, qy, qz);
       auto it = lod_root_pos_to_index_.find(root_key);
       if (it != lod_root_pos_to_index_.end()) {
         auto& prev = items[it->second];
         if (rank < prev.lod_rank) {
           prev = PlacedPropWork{mid, oid, rank, qx, qz, d2, pl};
+          return false;
         }
-        return false;
+        // Keep distinct sub-object meshes sharing the same LOD tier & position (e.g. trunk + canopy).
+        if (rank > prev.lod_rank || mid == prev.mid) return false;
+      } else {
+        lod_root_pos_to_index_.emplace(root_key, items.size());
       }
-      lod_root_pos_to_index_.emplace(root_key, items.size());
     }
   }
 
@@ -394,8 +416,8 @@ bool PlacedLodDeduplicator::accept_emitted_rmb(int64_t qx, int64_t qz, const fh1
       continue;
     }
     any_tiered = true;
-    const uint64_t fam_hash = static_cast<uint64_t>(std::hash<std::string>{}(fam));
-    const uint64_t key = pack_id_pos_key(fam_hash, qx, qz);
+    const uint64_t fam_hash = static_cast<uint64_t>(std::hash<std::string>{}(fam)) ^ submesh_group_signature(obj);
+    const uint64_t key = pack_id_pos3_key(fam_hash, qx, 0, qz);
     auto it = emitted_family_pos_lod_.find(key);
     if (it == emitted_family_pos_lod_.end() || lvl < it->second) {
       any_tiered_accepted = true;

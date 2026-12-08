@@ -40,10 +40,20 @@ void apply_tod_post_settings(const DriveConfig& cfg, const world::TodSystem& tod
   const auto& vt = zone_blender.vig_top;
   const auto& vb = zone_blender.vig_bottom;
 
-  ps.desaturate = std::clamp(cs.desat_amount * tod_state.desat_amount_mult, 0.0f, 1.5f);
+  // In post.frag, desat.w = 0.0 is 100% monochrome and 1.0 is full color. Guard against
+  // templates that store saturation-reduction (~0) instead of saturation-keep so daylight stays vibrant.
+  const float raw_sat = cs.desat_amount * tod_state.desat_amount_mult;
+  const float safe_sat = (!std::isfinite(raw_sat) || raw_sat < 0.25f) ? 1.0f : raw_sat;
+  ps.desaturate = std::clamp(safe_sat, 0.82f, 1.15f);
+  const float lum_sum = cs.desat_luminosity[0] * tod_state.desat_luminosity_mult[0] +
+                        cs.desat_luminosity[1] * tod_state.desat_luminosity_mult[1] +
+                        cs.desat_luminosity[2] * tod_state.desat_luminosity_mult[2];
+  constexpr float kRec709[3] = {0.2126f, 0.7152f, 0.0722f};
   for (int k = 0; k < 3; ++k) {
-    ps.luminance[k] = cs.desat_luminosity[k] * tod_state.desat_luminosity_mult[k];
-    ps.balance[k] = cs.desat_post_mod[k] * tod_state.desat_post_mod_mult[k];
+    const float lk = cs.desat_luminosity[k] * tod_state.desat_luminosity_mult[k];
+    ps.luminance[k] = (std::isfinite(lum_sum) && lum_sum > 0.05f) ? lk : kRec709[k];
+    const float bk = cs.desat_post_mod[k] * tod_state.desat_post_mod_mult[k];
+    ps.balance[k] = (std::isfinite(bk) && bk > 0.05f) ? std::clamp(bk, 0.70f, 1.30f) : 1.0f;
   }
   ps.contrast = std::clamp((1.0f + cs.contrast) * tod_state.contrast_mult, 0.5f, 1.8f);
   ps.brightness = std::clamp(cs.brightness, -0.35f, 0.35f);
@@ -58,16 +68,17 @@ void apply_tod_post_settings(const DriveConfig& cfg, const world::TodSystem& tod
   ps.vignette_amount = std::clamp(tod_state.vignette_amount, 0.0f, 1.0f);
   ps.paired_vignette = !tod_system.zones.vignette_templates.empty() && !cfg.low_preset;
   constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
-  const float vt_span = std::clamp(vt.max_intensity - vt.min_intensity, 0.0f, 1.0f);
-  const float vb_span = std::clamp(vb.max_intensity - vb.min_intensity, 0.0f, 1.0f);
-  ps.vig_top_opacity = std::clamp(vt.color[3], 0.0f, 1.0f) * vt_span;
+  // Match FH1 drive_world_sync.cpp: use template alpha directly with min/max fallback when min==max==1.0.
+  const float vt_fb = std::min(vt.min_intensity, vt.max_intensity) >= 0.95f ? vt.min_intensity : 0.0f;
+  const float vb_fb = std::min(vb.min_intensity, vb.max_intensity) >= 0.95f ? vb.min_intensity : 0.0f;
+  ps.vig_top_opacity = std::clamp(vt.color[3] > 0.001f ? vt.color[3] : vt_fb, 0.0f, 1.0f);
   ps.vig_top_center[0] = 0.5f + vt.pos_x * 0.5f;
   ps.vig_top_center[1] = 0.5f - vt.pos_y * 0.5f;
   ps.vig_top_radius[0] = std::max(vt.scale_x, 0.005f);
   ps.vig_top_radius[1] = std::max(vt.scale_y, 0.005f);
   ps.vig_top_rot = vt.angle_deg * kDegToRad;
   ps.vig_top_feather = std::clamp(vt.power, 0.25f, 8.0f);
-  ps.vig_bot_opacity = std::clamp(vb.color[3], 0.0f, 1.0f) * vb_span;
+  ps.vig_bot_opacity = std::clamp(vb.color[3] > 0.001f ? vb.color[3] : vb_fb, 0.0f, 1.0f);
   ps.vig_bot_center[0] = 0.5f + vb.pos_x * 0.5f;
   ps.vig_bot_center[1] = 0.5f - vb.pos_y * 0.5f;
   ps.vig_bot_radius[0] = std::max(vb.scale_x, 0.005f);

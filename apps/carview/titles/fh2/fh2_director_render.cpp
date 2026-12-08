@@ -8,6 +8,7 @@
 #include "audio/multi_title_audio.h"
 #include "minimap_hud.h"
 #include "runtime/game_session.h"
+#include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_async_save.h"
 #include "titles/fh2/fh2_gps_checkpoints.h"
@@ -72,18 +73,9 @@ void publish_fh2_world_props(GameSession& s, const shift::games::fh2::Fh2OpenWor
   }
   s.sys.gpu_host.set_bonus_boards(visible_boards);
 
+  // Real disc .pvsz Festival scenery streams directly; keep procedural placeholder banners cleared.
   if (has_festival_anchor) {
-    const auto banners =
-        shift::games::fh2::build_festival_banners(festival_anchor, festival_anchor_heading, float(s.vfx_time), 8u);
-    std::vector<FestivalBannerGpuPose> gpu_banners;
-    gpu_banners.reserve(banners.size());
-    for (const auto& bn : banners) {
-      double bgy = bn.position[1], hit_y = 0.0;
-      if (s.backend->collision().sample_height(bn.position[0], bn.position[2], hit_y)) bgy = hit_y;
-      gpu_banners.push_back(FestivalBannerGpuPose{
-          {bn.position[0], float(bgy), bn.position[2]}, bn.yaw_rad, bn.sway_rad, bn.height_m, bn.style});
-    }
-    s.sys.gpu_host.set_festival_banners(gpu_banners);
+    s.sys.gpu_host.set_festival_banners({});
   }
 
   if (!showcase_dir.active()) {
@@ -133,6 +125,10 @@ void publish_fh2_world_props(GameSession& s, const shift::games::fh2::Fh2OpenWor
 }  // namespace
 
 void Fh2SessionDirector::on_after_car_swap(GameSession& s, std::string_view media_name) {
+  if (traffic_host_) {
+    const int pi = s.sys.game_shell.active_car_pi();
+    if (pi >= 100) traffic_host_->set_player_pi(pi);
+  }
   if (!fh2_session_) return;
   (void)fh2_session_->car_challenges().select_car_by_media(std::string(media_name));
   fh2_session_->set_active_car_media(s.car_stats.media_name);
@@ -145,8 +141,11 @@ void Fh2SessionDirector::augment_audio_telemetry(const GameSession& s, audio::Li
     tel.rpm = tel.throttle = tel.speed_mps = tel.slip_mag = tel.collision_impulse = 0.0;
     return;
   }
-  compute_fh2_traffic_doppler(road_ai_, s.sys.vehicles[0]->position(), s.sys.vehicles[0]->velocity(),
-                              tel.traffic_passby_01, tel.traffic_doppler_shift);
+  if (traffic_host_) {
+    const auto ds = traffic_host_->compute_doppler_passby(s.sys.vehicles[0]->position(), s.sys.vehicles[0]->velocity());
+    tel.traffic_passby_01 = ds.passby_01;
+    tel.traffic_doppler_shift = ds.doppler_shift;
+  }
 }
 
 PostCalibrationFn Fh2SessionDirector::post_calibration_fn(const GameSession& /*s*/) const {
@@ -212,12 +211,14 @@ void Fh2SessionDirector::augment_ui_view_model(const GameSession& s, shift::ui::
 
 void Fh2SessionDirector::append_minimap_markers(const GameSession& s, std::vector<MinimapCarMarker>& out) const {
   if (s.showroom_mode) return;
-  for (const auto& t : road_ai_.traffic()) {
-    if (t.active) out.push_back(MinimapCarMarker{t.position.x, t.position.z, 0.0, ui::rgba(190, 200, 212, 210), false});
-  }
-  for (const auto& dr : road_ai_.drivatars()) {
-    if (dr.active) {
-      out.push_back(MinimapCarMarker{dr.position.x, dr.position.z, 0.0, ui::rgba(255, 168, 36, 240), false});
+  if (traffic_host_) {
+    std::vector<OpenWorldMapMarker> markers;
+    traffic_host_->collect_minimap_markers(markers);
+    for (const auto& m : markers) {
+      const uint32_t col = m.is_h2h_rival
+                               ? ui::rgba(255, 72, 132, 255)
+                               : (m.is_drivatar ? ui::rgba(255, 168, 36, 240) : ui::rgba(190, 200, 212, 210));
+      out.push_back(MinimapCarMarker{m.world_x, m.world_z, m.heading_rad, col, false});
     }
   }
   if (h2h_.active() && h2h_.rival_vehicle()) {
@@ -235,30 +236,9 @@ void Fh2SessionDirector::append_extra_poses(GameSession& s, bool /*dusk_or_night
     return;
   }
   const drive::Vec3 ppos = s.sys.vehicles[0]->position();
-  for (const auto& t : road_ai_.traffic()) {
-    if (!t.active) continue;
-    const size_t aidx = traffic_asset_indices_.empty()
-                            ? s.player_asset_idx
-                            : traffic_asset_indices_[t.asset_slot % traffic_asset_indices_.size()];
-    append_road_car_pose(s.sys.base_params, ppos, t.position, t.orientation, t.steer_angle, t.wheel_spin, t.braking,
-                         aidx, t.paint, night_lights, poses);
-  }
-  for (const auto& dr : road_ai_.drivatars()) {
-    if (!dr.active) continue;
-    size_t aidx = s.player_asset_idx;
-    std::string_view media;
-    if (!drivatar_asset_indices_.empty()) {
-      const size_t slot = dr.asset_slot % drivatar_asset_indices_.size();
-      aidx = drivatar_asset_indices_[slot];
-      if (slot < drivatar_asset_media_.size()) media = drivatar_asset_media_[slot];
-    } else if (!traffic_asset_indices_.empty()) {
-      const size_t slot = dr.asset_slot % traffic_asset_indices_.size();
-      aidx = traffic_asset_indices_[slot];
-      if (slot < traffic_asset_media_.size()) media = traffic_asset_media_[slot];
-    }
-    const std::array<float, 3> paint = resolve_oem_paint_for_car(s.catalog.get(), media, dr.paint);
-    append_road_car_pose(s.sys.base_params, ppos, dr.position, dr.orientation, dr.steer_angle, dr.wheel_spin,
-                         dr.braking, aidx, paint, night_lights, poses);
+  if (traffic_host_) {
+    const double tod_sec = s.has_tod ? s.tod_clock.tod_sec : (s.cfg->hour * 3600.0);
+    traffic_host_->append_gpu_poses(ppos, tod_sec, s.render_pose_alpha, poses);
   }
   if (h2h_.active() && h2h_.rival_vehicle()) {
     auto hp = make_gpu_car_pose(*h2h_.rival_vehicle(), h2h_rival_paint_, h2h_rival_asset_idx_);
@@ -326,14 +306,12 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
     const drive::Vec3 vp = s.sys.vehicles[0]->position();
     if (std::hypot(vp.x - map_waypoint_pos_[0], vp.z - map_waypoint_pos_[2]) < 35.0) map_waypoint_active_ = false;
   }
-  const bool in_arrival =
-      boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
   const bool active_event_mode =
       (s.total_cars > 1u) || (s.mode_lo == "race") || (s.mode_lo == "championship") || (s.mode_lo == "showcase") ||
       (s.mode_lo == "bucketlist") || showcase_dir_.active() || intro_active_ ||
       (fh2_session_ && (fh2_session_->championship().is_active() || fh2_session_->bucket_list().is_active()));
   const bool suppress_ribbon =
-      s.sys.photo_mode.active() || (!active_event_mode && !map_waypoint_active_ && !h2h_.active() && !in_arrival);
+      s.sys.photo_mode.active() || (!active_event_mode && !map_waypoint_active_ && !h2h_.active());
   CheckpointArchGpuPose h2h_fin_arch{};
   const CheckpointArchGpuPose* h2h_arch_ptr = nullptr;
   if (h2h_.active()) {
@@ -617,11 +595,13 @@ void Fh2SessionDirector::augment_mode_overlay_hud(const GameSession& s, const fl
   ov.has_view_proj = true;
   std::copy(vp, vp + 16, ov.view_proj.begin());
   ov.camera_eye = eye;
-  ov.drivatar_tags.reserve(road_ai_.drivatars().size());
-  for (const auto& dr : road_ai_.drivatars()) {
-    if (!dr.active) continue;
-    ov.drivatar_tags.push_back(DrivatarHudTag{
-        {float(dr.position.x), float(dr.position.y), float(dr.position.z)}, dr.name, dr.car_class, dr.pi});
+  if (traffic_host_) {
+    std::vector<OpenWorldDrivatarTag> tags;
+    traffic_host_->collect_drivatar_tags(tags);
+    ov.drivatar_tags.reserve(tags.size() + 1u);
+    for (const auto& tag : tags) {
+      ov.drivatar_tags.push_back(DrivatarHudTag{tag.position, tag.name, tag.car_class, tag.pi});
+    }
   }
   if (h2h_.active() && h2h_.rival_vehicle()) {
     const drive::Vec3 hp = h2h_.rival_vehicle()->position();

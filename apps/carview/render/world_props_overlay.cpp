@@ -77,21 +77,59 @@ void append_skid_ribbon(std::span<const world::SkidVertex> src, double origin_x,
   }
 }
 
+float smoothstep_f(float edge0, float edge1, float x) {
+  const float t = std::clamp((x - edge0) / std::max(edge1 - edge0, 1e-4f), 0.0f, 1.0f);
+  return t * t * (3.0f - 2.0f * t);
+}
+
+std::array<uint8_t, 4> ocean_vertex_rgba(float vx, float vz, float cx, float cz, const std::array<float, 3>& deep_rgb) {
+  const float dist = std::hypot(vx - cx, vz - cz);
+  // Keep near shoreline clear for real animated coastal water, and dissolve alpha to 0 before the
+  // horizon so kFlagUnlitVertexColor never renders a dark fogless band against the sky dome.
+  const float near_in = smoothstep_f(180.0f, 440.0f, dist);
+  const float far_out = 1.0f - smoothstep_f(900.0f, 2350.0f, dist);
+  const float alpha = 0.55f * near_in * far_out;
+  const float haze_t = smoothstep_f(320.0f, 2100.0f, dist);
+  // Compensate for world_frag.glsl pow(v_colour.rgb, 2.2) so ocean stays luminous azure -> sky haze.
+  const std::array<float, 3> sea_srgb{
+      std::max(deep_rgb[0], 0.26f),
+      std::max(deep_rgb[1], 0.54f),
+      std::max(deep_rgb[2], 0.72f),
+  };
+  constexpr std::array<float, 3> kHorizonHaze{0.66f, 0.78f, 0.88f};
+  return {
+      f_to_u8(sea_srgb[0] + (kHorizonHaze[0] - sea_srgb[0]) * haze_t),
+      f_to_u8(sea_srgb[1] + (kHorizonHaze[1] - sea_srgb[1]) * haze_t),
+      f_to_u8(sea_srgb[2] + (kHorizonHaze[2] - sea_srgb[2]) * haze_t),
+      f_to_u8(alpha),
+  };
+}
+
 void append_ocean_grid(float sea_y, const std::array<float, 3>& deep_rgb, double origin_x, double origin_z,
                        const V3& eye_world, std::vector<WorldVertex>& out) {
-  constexpr int kGrid = 6;
-  constexpr float kHalfSpan = 3600.0f;
+  constexpr int kGrid = 8;
+  constexpr float kHalfSpan = 2600.0f;
   const float cx = float(double(eye_world[0]) - origin_x);
   const float cz = float(double(eye_world[2]) - origin_z);
   const float step = (2.0f * kHalfSpan) / float(kGrid);
-  const std::array<uint8_t, 4> col{f_to_u8(deep_rgb[0]), f_to_u8(deep_rgb[1]), f_to_u8(deep_rgb[2]), 218};
+  const V3 up{0.0f, 1.0f, 0.0f};
   for (int ix = 0; ix < kGrid; ++ix) {
     const float x0 = cx - kHalfSpan + step * float(ix);
     const float x1 = x0 + step;
     for (int iz = 0; iz < kGrid; ++iz) {
       const float z0 = cz - kHalfSpan + step * float(iz);
       const float z1 = z0 + step;
-      push_quad(out, {x0, sea_y, z0}, {x1, sea_y, z0}, {x1, sea_y, z1}, {x0, sea_y, z1}, {0.0f, 1.0f, 0.0f}, col);
+      const auto c00 = ocean_vertex_rgba(x0, z0, cx, cz, deep_rgb);
+      const auto c10 = ocean_vertex_rgba(x1, z0, cx, cz, deep_rgb);
+      const auto c11 = ocean_vertex_rgba(x1, z1, cx, cz, deep_rgb);
+      const auto c01 = ocean_vertex_rgba(x0, z1, cx, cz, deep_rgb);
+      if (c00[3] == 0u && c10[3] == 0u && c11[3] == 0u && c01[3] == 0u) continue;
+      out.push_back(make_wv({x0, sea_y, z0}, up, c00, 0.0f, 0.0f));
+      out.push_back(make_wv({x1, sea_y, z0}, up, c10, 1.0f, 0.0f));
+      out.push_back(make_wv({x1, sea_y, z1}, up, c11, 1.0f, 1.0f));
+      out.push_back(make_wv({x0, sea_y, z0}, up, c00, 0.0f, 0.0f));
+      out.push_back(make_wv({x1, sea_y, z1}, up, c11, 1.0f, 1.0f));
+      out.push_back(make_wv({x0, sea_y, z1}, up, c01, 0.0f, 1.0f));
     }
   }
 }

@@ -23,9 +23,47 @@ namespace carview {
 
 namespace {
 
+void apply_vsync_substep_pll(double dt, bool allow_pll, double& sim_accum) {
+  double step_add = dt;
+  if (allow_pll) {
+    const double mult = step_add / drive::Vehicle::kStep;
+    const int n_steps = int(std::lround(mult));
+    if (n_steps >= 1 && n_steps <= 4 && std::fabs(mult - double(n_steps)) <= 0.10 * double(n_steps)) {
+      step_add = double(n_steps) * drive::Vehicle::kStep;
+      if (sim_accum > 0.0 && sim_accum < drive::Vehicle::kStep) {
+        sim_accum -= std::min(sim_accum, 0.00015);
+      }
+    }
+  }
+  sim_accum += step_add;
+}
+
+void eval_live_drive_camera(GameSession& s, float aspect, float dt_sec, float out_vp[16], std::array<float, 3>& out_eye,
+                            CameraProjParams& out_proj, bool& out_is_cockpit, std::string& out_cam_name) {
+  const drive::Vehicle::Pose render_pose = s.blended_vehicle_pose(0u);
+  CameraFrame cframe{};
+  if (s.sys.drive_cam_stepped) {
+    cframe = s.sys.drive_cam.evaluate(*s.sys.vehicles[0], render_pose);
+  } else {
+    cframe = s.sys.drive_cam.update(*s.sys.vehicles[0], s.sys.ground, double(dt_sec), &render_pose);
+    s.sys.drive_cam_stepped = true;
+  }
+  const std::array<float, 3> eye_f{float(cframe.eye[0]), float(cframe.eye[1]), float(cframe.eye[2])};
+  const std::array<float, 3> tgt_f{float(cframe.target[0]), float(cframe.target[1]), float(cframe.target[2])};
+  const std::array<float, 3> up_f{float(cframe.up[0]), float(cframe.up[1]), float(cframe.up[2])};
+  const float fov_f = std::clamp(float(cframe.fov_deg), 20.0f, 110.0f);
+  const float near_f = std::max(float(cframe.near_clip), 0.05f);
+  constexpr float kFarZ = 4500.0f;
+  out_eye = eye_f;
+  out_is_cockpit = cframe.interior;
+  out_cam_name = drive_camera_mode_name(s.sys.drive_cam.mode());
+  build_vulkan_camera_vp_with_up(eye_f, tgt_f, up_f, fov_f, aspect, near_f, kFarZ, out_vp);
+  out_proj = compute_vulkan_proj_params(fov_f, aspect, near_f, kFarZ);
+}
+
 void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions, double dt, bool sim_paused,
-                          double& sim_accum) {
-  if (!sim_paused && s.has_tod && s.tod_clock.speed_scale > 0.0 && dt > 0.0) {
+                          bool blocking_flow_active, double& sim_accum) {
+  if (!sim_paused && !blocking_flow_active && s.has_tod && s.tod_clock.speed_scale > 0.0 && dt > 0.0) {
     s.tod_clock.advance(dt, s.tod_state.time_speed);
     s.tod_state = s.tod_system.evaluate(s.tod_clock);
     s.title->calibrate_tod_state(s.tod_state);
@@ -33,11 +71,13 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
     s.title->on_tod_hour_changed(s.tod_clock.hour());
   }
   if (s.showroom_mode) {
+    s.render_pose_alpha = 1.0f;
     if (!sim_paused) {
       s.sys.showroom_cam.advance(float(dt));
       s.update_field_fx(float(dt));
     }
   } else if (s.sys.replay_dir.is_active()) {
+    s.render_pose_alpha = 1.0f;
     if (!sim_paused) s.sys.replay_dir.step(dt);
   } else if (!sim_paused) {
     if (s.sys.assists_cfg.rewind_enabled && actions.rewind_trigger && s.sys.rewind_buf.can_rewind()) {
@@ -54,6 +94,9 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
         s.vfx_time = resumed_t;
         s.title->restore_rewind_sidecar_at(s, resumed_t, /*truncate_after=*/true);
         sim_accum = 0.0;
+        s.render_pose_alpha = 1.0f;
+        s.sys.drive_cam.reset();
+        s.sys.drive_cam_stepped = false;
       } else if (actions.rewind_cancel) {
         double restored_t = s.vfx_time;
         s.sys.rewind_buf.cancel_rewind(vcopy, s.sys.consumables, s.sys.pit_ctrls, restored_t, &aux);
@@ -61,18 +104,26 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
         s.vfx_time = restored_t;
         s.title->restore_pre_rewind_sidecar(s);
         sim_accum = 0.0;
+        s.render_pose_alpha = 1.0f;
+        s.sys.drive_cam.reset();
+        s.sys.drive_cam_stepped = false;
       } else {
         (void)s.sys.rewind_buf.step_rewind_flow(dt, &vcopy, &s.sys.consumables, &s.sys.pit_ctrls, &aux);
         s.restore_vehicles_vec(vcopy);
         s.title->restore_rewind_sidecar_at(s, s.sys.rewind_buf.current_scrub_time_s(), /*truncate_after=*/false);
         s.update_field_fx(float(dt));
+        s.render_pose_alpha = 1.0f;
+        if (!s.sys.vehicles.empty()) {
+          s.sys.drive_cam.step_substep(*s.sys.vehicles[0], s.sys.ground, dt);
+          s.sys.drive_cam_stepped = true;
+        }
       }
     } else {
-      sim_accum += dt;
+      apply_vsync_substep_pll(dt, !s.cfg->headless && !s.cfg->bench, sim_accum);
       int steps_this_frame = 0;
       drive::Input effective_in = actions.drive_input;
       if (actions.clutch_hold) effective_in.clutch = std::max(effective_in.clutch, 1.0);
-      if (s.sys.race_flow.controls_locked() || s.title->is_driving_input_blocked(s)) {
+      if (s.sys.race_flow.controls_locked() || blocking_flow_active) {
         effective_in.throttle = 0.0;
         // Keep off-throttle hold below the 0.5 auto-reverse threshold so blocked/grid cars never drop into Reverse.
         effective_in.brake = 0.4;
@@ -86,6 +137,7 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
         sim_accum -= drive::Vehicle::kStep;
         ++steps_this_frame;
       }
+      s.render_pose_alpha = std::clamp(float(sim_accum / drive::Vehicle::kStep), 0.0f, 1.0f);
       if (s.sys.race_flow.state() != RaceFlowState::kIdle) {
         const auto* rp0 = s.sys.racing_line ? s.sys.director.racer(0) : nullptr;
         const uint32_t cur_lap = rp0 ? rp0->lap : 1u;
@@ -180,18 +232,7 @@ void evaluate_interactive_camera(GameSession& s, uint32_t rw, uint32_t rh, float
       out_proj = compute_vulkan_proj_params(sr_fov, aspect, 0.15f, 1200.0f);
     }
   } else {
-    auto cview = s.sys.cam_rig.update_and_evaluate(*s.sys.vehicles[0], dt_sec);
-    if (!cview.is_cockpit) {
-      double cam_gy = 0.0;
-      if (s.backend->collision().sample_height(cview.eye[0], cview.eye[2], cam_gy)) {
-        cview.eye[1] = std::max(cview.eye[1], float(cam_gy) + 1.15f);
-      }
-    }
-    out_eye = cview.eye;
-    out_is_cockpit = cview.is_cockpit;
-    out_cam_name = drive_camera_mode_name(s.sys.cam_rig.mode());
-    build_vulkan_camera_vp(cview.eye, cview.target, cview.fovy_deg, aspect, cview.near_z, cview.far_z, out_vp);
-    out_proj = compute_vulkan_proj_params(cview.fovy_deg, aspect, cview.near_z, cview.far_z);
+    eval_live_drive_camera(s, aspect, dt_sec, out_vp, out_eye, out_proj, out_is_cockpit, out_cam_name);
   }
 }
 
@@ -332,13 +373,15 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
   s.update_cockpit_gauge_overlay(is_cockpit);
   s.update_rearview_mirror(rw, rh, want_mirror);
 
-  const auto poses = s.build_poses_with_fx(is_cockpit);
+  const float frame_dt_f = sim_paused ? 0.0f : float(dt);
+  s.sync_frame_tod_and_tunnel(frame_dt_f, /*snap_zones=*/false);
+  const auto poses = s.build_poses_with_fx(is_cockpit, frame_dt_f);
   sync_multi_game_motion_objects(s.sys.renderer, poses, s.sys.car_half_extents);
   s.sys.gpu_host.set_frame_state(vp, eye, s.sky_sample, poses, s.has_tod ? &s.tod_state : nullptr, elapsed_sec);
   s.push_frame_vfx(eye, elapsed_sec);
   s.sys.renderer.set_camera_projection(cam_proj.near_z, cam_proj.far_z, cam_proj.proj00, cam_proj.proj11);
   s.sys.renderer.set_camera_vp(vp);
-  s.sync_post_and_lut(vp, cam_proj, is_cockpit, sim_paused ? 0.0f : float(dt), elapsed_sec);
+  s.sync_post_and_lut(vp, cam_proj, is_cockpit, frame_dt_f, elapsed_sec);
 
   if (s.sys.photo_mode.active() && actions.photo_capture) {
     s.ui_list.clear();
@@ -384,7 +427,8 @@ void step_headless_parity_sim(GameSession& s, int step, int total_steps, int rew
     (void)s.sys.rewind_buf.step_rewind(drive::Vehicle::kStep, vcopy, s.sys.consumables, s.sys.pit_ctrls);
     s.restore_vehicles_vec(vcopy);
     s.update_field_fx(float(drive::Vehicle::kStep));
-    (void)s.sys.cam_rig.update_and_evaluate(*s.sys.vehicles[0], float(drive::Vehicle::kStep));
+    s.sys.drive_cam.step_substep(*s.sys.vehicles[0], s.sys.ground, drive::Vehicle::kStep);
+    s.sys.drive_cam_stepped = true;
   } else if (s.cfg->replay_demo && step >= replay_start) {
     if (!s.sys.replay_dir.is_active()) (void)s.sys.replay_dir.enter_replay();
     s.sys.replay_dir.step(drive::Vehicle::kStep);
@@ -395,7 +439,6 @@ void step_headless_parity_sim(GameSession& s, int step, int total_steps, int rew
       s.sys.pit_ctrls[0].state = drive::PitState::kPitServicing;
       s.sys.pit_ctrls[0].service_timer_s = 1.8;
     }
-    (void)s.sys.cam_rig.update_and_evaluate(*s.sys.vehicles[0], float(drive::Vehicle::kStep));
   }
   if (!s.sys.vehicles.empty()) {
     const double cur_rpm = s.sys.vehicles[0]->rpm();
@@ -453,18 +496,7 @@ void eval_headless_parity_camera(GameSession& s, int step, const drive::CameraVi
     build_vulkan_camera_vp(out.eye, {gx, gy, gz}, sr_fov, aspect, 0.15f, 1200.0f, out.vp);
     cp = compute_vulkan_proj_params(sr_fov, aspect, 0.15f, 1200.0f);
   } else {
-    auto cview = s.sys.cam_rig.update_and_evaluate(*s.sys.vehicles[0], 0.0f);
-    if (!cview.is_cockpit) {
-      double cam_gy = 0.0;
-      if (s.backend->collision().sample_height(cview.eye[0], cview.eye[2], cam_gy)) {
-        cview.eye[1] = std::max(cview.eye[1], float(cam_gy) + 1.15f);
-      }
-    }
-    out.eye = cview.eye;
-    out.is_cockpit = cview.is_cockpit;
-    out.cam_name = drive_camera_mode_name(s.sys.cam_rig.mode());
-    build_vulkan_camera_vp(cview.eye, cview.target, cview.fovy_deg, aspect, cview.near_z, cview.far_z, out.vp);
-    cp = compute_vulkan_proj_params(cview.fovy_deg, aspect, cview.near_z, cview.far_z);
+    eval_live_drive_camera(s, aspect, 0.0f, out.vp, out.eye, cp, out.is_cockpit, out.cam_name);
   }
   out.near_z = cp.near_z;
   out.far_z = cp.far_z;
@@ -508,13 +540,17 @@ int GameSession::run_interactive_loop() {
     process_interactive_input(actions, running, float(dt), photo_seq, post_race_restart_key, &oracle_pad);
 
     const MultiGameUiScreen scr = sys.ui4_host.active_screen();
+    const bool blocking_flow_active = title->is_driving_input_blocked(*this);
     const bool sim_paused = (scr == MultiGameUiScreen::kPause) || (scr == MultiGameUiScreen::kControls) ||
                             (scr == MultiGameUiScreen::kPreRace) || (scr == MultiGameUiScreen::kPostRace) ||
                             (scr == MultiGameUiScreen::kMapOrSeason && title->pause_sim_on_map_overlay()) ||
                             sys.photo_mode.active() || sys.game_shell.is_open() ||
                             (pause_menu && pause_menu->is_open()) || (settings_menu && settings_menu->is_open());
     const auto sim_t0 = std::chrono::steady_clock::now();
-    step_interactive_sim(*this, actions, dt, sim_paused, sim_accum);
+    step_interactive_sim(*this, actions, dt, sim_paused, blocking_flow_active, sim_accum);
+    const bool rumble_paused = sim_paused || blocking_flow_active || showroom_mode || sys.replay_dir.is_active() ||
+                               sys.rewind_buf.is_rewinding_or_preview();
+    step_gamepad_rumble(dt, rumble_paused, actions.drive_input);
     const auto sim_t1 = std::chrono::steady_clock::now();
     pump_interactive_open_world_stream(*this);
     const auto stream_t1 = std::chrono::steady_clock::now();
@@ -570,6 +606,7 @@ int GameSession::run_interactive_loop() {
   oracle_pad.shutdown();
   title->save_session(*this);
   title->shutdown_title_audio(*this);
+  stop_gamepad_rumble();
   sys.input_host.shutdown();
   sys.gpu_host.shutdown_async_world_stream();
   sys.renderer.wait_idle();
@@ -578,6 +615,7 @@ int GameSession::run_interactive_loop() {
 }
 
 int GameSession::run_headless_loop() {
+  render_pose_alpha = 1.0f;
   const double total_sec = std::clamp(cfg->seconds > 0.0 ? cfg->seconds : 1.5, 0.05, 60.0);
   const int total_steps = std::max(1, int(std::round(total_sec / drive::Vehicle::kStep)));
   const int rewind_start = cfg->rewind_demo ? std::max(12, int(total_steps * 0.65)) : total_steps + 1;
@@ -616,7 +654,8 @@ int GameSession::run_headless_loop() {
     sys.renderer.set_ui(ui_items.items());
     update_cockpit_gauge_overlay(cam.is_cockpit);
     update_rearview_mirror(fb_w, fb_h, !cam.hide_hud && should_show_rearview_mirror(cam.is_cockpit));
-    const auto poses = build_poses_with_fx(cam.is_cockpit);
+    sync_frame_tod_and_tunnel(0.0f, /*snap_zones=*/true);
+    const auto poses = build_poses_with_fx(cam.is_cockpit, 0.0f);
     sync_multi_game_motion_objects(sys.renderer, poses, sys.car_half_extents);
     const float shot_t = float(double(step) * drive::Vehicle::kStep);
     sys.gpu_host.set_frame_state(cam.vp, cam.eye, sky_sample, poses, has_tod ? &tod_state : nullptr, shot_t);

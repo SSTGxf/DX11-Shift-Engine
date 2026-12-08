@@ -573,22 +573,22 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     multiply(c.inst->model, ltm, rfb);
     if (build_beam(rfb, c.inst->car->lamp_points_, c.inst->lamps, hl.beams[beam_count])) ++beam_count;
   }
-  // CAR-07: Enable road beam projection at dusk/night, across the full ToD headlamp window
-  // (before 08:10 / after 18:50, CAR_LAMPS.md §2.4), inside daytime tunnels (tunnel_blend_),
-  // or softly in daylight if user forces fullbeam override.
+  // Gate road spotlight projection by dusk/night/tunnel darkness (never in high sun).
+  const float sun_y = tod_active_ ? tod_state_.sun_dir[1] : 0.5f;
+  const bool high_sun_day = (sun_y > 0.14f) && (night_factor < 0.05f) && (tunnel_blend_ < 0.15f);
+  const float dusk_fade = tod_active_ ? std::clamp((0.20f - sun_y) / 0.14f, 0.0f, 1.0f) : 0.0f;
   float tod_gate = 0.0f;
-  if (tod_active_ && drive::CarLampState::tod_requests_headlamps(double(tod_state_.tod_sec))) {
-    // Taper smoothly across the 08:02..08:10 morning overlap where SwitchOnLights has hit 0.
-    if (tod_state_.tod_sec >= 28920.0f && tod_state_.tod_sec < 29400.0f) {
-      tod_gate = 0.55f * std::clamp((29400.0f - tod_state_.tod_sec) / 480.0f, 0.0f, 1.0f);
-    } else {
-      tod_gate = 0.55f;
-    }
+  if (!high_sun_day && tod_active_ && drive::CarLampState::tod_requests_headlamps(double(tod_state_.tod_sec))) {
+    const float morning_t = (tod_state_.tod_sec >= 28920.0f && tod_state_.tod_sec < 29400.0f)
+                                ? std::clamp((29400.0f - tod_state_.tod_sec) / 480.0f, 0.0f, 1.0f)
+                                : 1.0f;
+    tod_gate = 0.55f * morning_t * std::max(night_factor, dusk_fade);
   }
-  const float beam_gate = std::clamp(
-      std::max({night_factor, tunnel_blend_, tod_gate,
-                lamp_vectors_.dynamic_lights_2[1] > 0.5f ? 0.45f : 0.0f}),
-      0.0f, 1.0f);
+  const float full_gate = (!high_sun_day && lamp_vectors_.dynamic_lights_2[1] > 0.5f)
+                              ? (0.45f * std::max({night_factor, tunnel_blend_, dusk_fade}))
+                              : 0.0f;
+  const float raw_gate = std::max({night_factor, tunnel_blend_, tod_gate, full_gate});
+  const float beam_gate = high_sun_day ? 0.0f : std::clamp(raw_gate, 0.0f, 1.0f);
   hl.count_night[0] = float(beam_count);
   hl.count_night[1] = beam_gate;
   hl.count_night[2] = tod_real_time_;
@@ -1128,6 +1128,5 @@ void Showroom::record_glows_draw(VkCommandBuffer cmd) {
   vkCmdBindVertexBuffers(cmd, 0, 1, &glow_buf_.buf.buffer, &glow_vb_offset_);
   vkCmdDraw(cmd, 6, glow_count_, 0, 0);
 }
-
 
 }  // namespace carview

@@ -156,6 +156,8 @@ struct GameSession {
   bool start_countdown_active = false;
   double start_countdown_timer = 0.0;
   double sim_elapsed_sec = 0.0;
+  float render_pose_alpha = 1.0f;
+  float last_tunnel_blend = 0.0f;
 
   GameSessionSystems sys;
   PerfOverlayState perf_overlay;
@@ -227,7 +229,9 @@ struct GameSession {
 
   // Rendering, Post, VFX, Mirror, HUD (game_session_render.cpp)
   void flush_ui_atlas_patches();
-  std::vector<GpuCarPose> build_poses_with_fx(bool is_cockpit);
+  drive::Vehicle::Pose blended_vehicle_pose(size_t idx) const;
+  void sync_frame_tod_and_tunnel(float dt_sec, bool snap_zones);
+  std::vector<GpuCarPose> build_poses_with_fx(bool is_cockpit, float dt_sec = 1.0f / 60.0f);
   void sync_post_and_lut(const float vp[16], const CameraProjParams& cam_proj, bool is_cockpit, float dt_sec,
                          float sim_time_s);
   void push_frame_vfx(const std::array<float, 3>& cam_eye, float sim_time_s);
@@ -244,6 +248,8 @@ struct GameSession {
   void dispatch_overlay_nav(ShellNavInput nav);
   void process_interactive_input(MultiGameControlActions& actions, bool& running, float dt_sec, uint32_t& photo_seq,
                                  bool& post_race_restart_key, OraclePadSource* oracle_pad = nullptr);
+  void step_gamepad_rumble(double dt_sec, bool rumble_paused, const drive::Input& in);
+  void stop_gamepad_rumble();
   int run_interactive_loop();
   int run_headless_loop();
 };

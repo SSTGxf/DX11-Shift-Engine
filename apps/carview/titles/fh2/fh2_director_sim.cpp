@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "runtime/game_session.h"
+#include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_async_save.h"
 #include "titles/fh2/fh2_gps_checkpoints.h"
@@ -19,25 +20,25 @@ RewindAuxSnapshot Fh2SessionDirector::build_rewind_aux(const GameSession& s) con
 
 void Fh2SessionDirector::record_rewind_sidecar(GameSession& s, double vfx_time) {
   rewind_sidecar_.record(
-      vfx_time, capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director, s.sys.brains, road_ai_, h2h_,
-                                           skill_chain_, showcase_dir_.elapsed_sec()));
+      vfx_time, capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director, s.sys.brains,
+                                           traffic_host_.get(), h2h_, skill_chain_, showcase_dir_.elapsed_sec()));
 }
 
 void Fh2SessionDirector::capture_pre_rewind_sidecar(GameSession& s, double vfx_time) {
   rewind_sidecar_.capture_pre_rewind(capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director,
-                                                                s.sys.brains, road_ai_, h2h_, skill_chain_,
+                                                                s.sys.brains, traffic_host_.get(), h2h_, skill_chain_,
                                                                 showcase_dir_.elapsed_sec()));
 }
 
 void Fh2SessionDirector::restore_rewind_sidecar_at(GameSession& s, double time_s, bool truncate_after) {
   restore_fh2_rewind_sidecar(rewind_sidecar_.find_nearest(time_s), s.sys.racing_line, s.sys.director, s.sys.brains,
-                             road_ai_, h2h_, skill_chain_);
+                             traffic_host_.get(), h2h_, skill_chain_);
   if (truncate_after) rewind_sidecar_.truncate_after(time_s);
 }
 
 void Fh2SessionDirector::restore_pre_rewind_sidecar(GameSession& s) {
-  restore_fh2_rewind_sidecar(rewind_sidecar_.pre_rewind(), s.sys.racing_line, s.sys.director, s.sys.brains, road_ai_,
-                             h2h_, skill_chain_);
+  restore_fh2_rewind_sidecar(rewind_sidecar_.pre_rewind(), s.sys.racing_line, s.sys.director, s.sys.brains,
+                             traffic_host_.get(), h2h_, skill_chain_);
 }
 
 void Fh2SessionDirector::reset_rewind_sidecar(GameSession& /*s*/) {
@@ -47,6 +48,9 @@ void Fh2SessionDirector::reset_rewind_sidecar(GameSession& /*s*/) {
 void Fh2SessionDirector::sync_assists(GameSession& s) {
   if (s.sys.assists_cfg.damage_mode != DamageMode::kSimulation) {
     h2h_rival_sim_damage_ = s.sys.assists_cfg.to_damage_mods_baseline();
+  }
+  if (traffic_host_) {
+    traffic_host_->set_difficulty_scale(std::clamp(0.75 + 0.005 * double(s.sys.assists_cfg.ai_difficulty), 0.7, 1.5));
   }
 }
 
@@ -137,6 +141,15 @@ void Fh2SessionDirector::step_extra_vehicles(GameSession& s, float dt_sec) {
   if (!s.showroom_mode && h2h_.active() && !s.sys.vehicles.empty()) {
     h2h_.step(double(dt_sec), *s.sys.ground, *s.sys.vehicles[0]);
   }
+}
+
+bool Fh2SessionDirector::is_traffic_suppressed(const GameSession& s) const {
+  if (s.showroom_mode) return true;
+  if (boot_flow_.enabled() && boot_flow_.is_blocking_driving()) return true;
+  if (car_meet_active_ || showcase_dir_.active() || showdown_.active) return true;
+  if (fh2_session_ && fh2_session_->championship().is_active()) return true;
+  if (s.total_cars > 1u) return true;
+  return false;
 }
 
 void Fh2SessionDirector::queue_async_save(const GameSession& s) {
@@ -400,6 +413,7 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
     const std::string rival_nm = h2h_.rival_name();
     const int64_t stake = h2h_.stake_cr();
     h2h_.reset();
+    if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
     map_waypoint_active_ = false;
     fh2_session_->navigation().clear_gps();
     if (won) {
@@ -506,10 +520,15 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool /*interactive_play
   if (s.showroom_mode || s.sys.vehicles.empty()) return;
   const bool skill_song_active = fh2_session_ ? fh2_session_->hud_summary().skill_song_active : false;
   const bool step_offroad = (s.player_offroad_intensity > 0.25f);
-  const traffic::Roads* roads_ptr = active_roads_for_surface();
+  const bool traffic_suppressed = is_traffic_suppressed(s);
+  const double tod_sec = s.has_tod ? s.tod_clock.tod_sec : (s.cfg->hour * 3600.0);
   const SkillChainBankEvent pending_skill_bank = step_fh2_road_and_skills(
-      s.sys.vehicles, s.total_cars, road_ai_, h2h_, skill_chain_, roads_ptr, s.backend->collision(), s.vfx_time,
-      s.smash_world_loaded, s.smash_events, car_contacts, fh2_session_.get(), skill_song_active, s.particle_sys);
+      s.sys.vehicles, s.total_cars, traffic_host_.get(), h2h_, skill_chain_, *s.sys.ground, s.sim_elapsed_sec, tod_sec,
+      traffic_suppressed, /*reset_ghost_active=*/false, s.smash_world_loaded, s.smash_events, car_contacts,
+      fh2_session_.get(), skill_song_active, s.particle_sys);
+  if (fh2_session_ && traffic_host_) {
+    fh2_session_->set_external_traffic_counts(traffic_host_->traffic_count(), traffic_host_->drivatar_count());
+  }
 
   if (fh2_session_) {
     const bool freeze_pose = boot_flow_.enabled() && boot_flow_.is_blocking_driving();

@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "drive/rumble.h"
 #include "engine_overlay_ui.h"
 #include "render/render_depth.h"
+#include "render/showroom_vfs_assets.h"
 #include "rhi/rhi.h"
 #include "runtime/asset_audit.h"
 #include "runtime/session_settings_applier.h"
@@ -16,8 +18,79 @@
 
 namespace carview {
 
+namespace {
+
 namespace fs = std::filesystem;
 using shift::core::lower_ascii;
+
+drive::RumbleConfig make_default_rumble_config() {
+  drive::RumbleConfig cfg{};
+  cfg.tire_traction_front.left = {{0.65, 1.15, 2.0}, {0.0, 0.20, 0.55}};
+  cfg.tire_traction_front.right = {{0.65, 1.15, 2.0}, {0.0, 0.30, 0.70}};
+  cfg.tire_traction_rear.left = {{0.65, 1.15, 2.0}, {0.0, 0.30, 0.65}};
+  cfg.tire_traction_rear.right = {{0.65, 1.15, 2.0}, {0.0, 0.25, 0.60}};
+  cfg.surface_bumpiness.left = {{0.08, 0.45, 1.2}, {0.0, 0.22, 0.55}};
+  cfg.surface_bumpiness.right = {{0.08, 0.45, 1.2}, {0.0, 0.28, 0.65}};
+  cfg.car_to_world_collision.left = {{20.0, 70.0, 350.0}, {0.15, 0.55, 1.0}};
+  cfg.car_to_world_collision.right = {{20.0, 70.0, 350.0}, {0.10, 0.45, 0.90}};
+  cfg.car_to_world_collision_time.left = {{20.0, 70.0, 350.0}, {0.08, 0.16, 0.30}};
+  cfg.car_to_world_collision_time.right = {{20.0, 70.0, 350.0}, {0.06, 0.14, 0.25}};
+  cfg.car_to_car_collision = cfg.car_to_world_collision;
+  cfg.car_to_car_collision_time = cfg.car_to_world_collision_time;
+  cfg.on_shift = {0.22, 0.14};
+  cfg.on_backfire = {0.18, 0.12};
+  cfg.loaded = true;
+  return cfg;
+}
+
+bool load_rumble_config_from_vfs(const shift::vfs::VirtualFileSystem& vfs, drive::RumbleConfig& out) {
+  std::vector<uint8_t> bytes;
+  static constexpr const char* kLoosePaths[] = {
+      "media/controllerrumble.xml",
+      "media/ControllerRumble.xml",
+      "media/physics/controllerrumble.xml",
+      "media/physics/ControllerRumble.xml",
+  };
+  for (const char* path : kLoosePaths) {
+    if (vfs.read_file(path, bytes, nullptr) && !bytes.empty()) {
+      const std::string_view xml(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+      if (drive::parse_controller_rumble(xml, out, nullptr)) return true;
+    }
+  }
+  static constexpr const char* kArchives[] = {"media/physics.zip", "media/config.zip", "media/media.zip"};
+  static constexpr const char* kMembers[] = {"controllerrumble.xml", "ControllerRumble.xml"};
+  for (const char* arch : kArchives) {
+    for (const char* member : kMembers) {
+      if (vfs.read_nested_member(arch, member, bytes, nullptr) && !bytes.empty()) {
+        const std::string_view xml(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        if (drive::parse_controller_rumble(xml, out, nullptr)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+void init_drive_camera_and_rumble(GameSession& s) {
+  if (!s.caps.uses_third_party_procedural) {
+    std::string cam_note;
+    if (drive::load_drive_camera_from_vfs(s.vfs, s.sys.drive_cam.rig(), &cam_note)) {
+      std::printf("[%s] drive-cam: %s\n", s.badge.c_str(), cam_note.c_str());
+    }
+  }
+  s.sys.rumble = std::make_unique<drive::GamepadRumble>();
+  drive::RumbleConfig rcfg{};
+  if (!s.caps.uses_third_party_procedural && load_rumble_config_from_vfs(s.vfs, rcfg)) {
+    s.sys.rumble->set_config(rcfg);
+    std::printf("[%s] rumble: loaded ControllerRumble.xml from VFS\n", s.badge.c_str());
+  } else {
+    s.sys.rumble->set_config(make_default_rumble_config());
+  }
+}
+
+}  // namespace
+
+GameSessionSystems::GameSessionSystems() = default;
+GameSessionSystems::~GameSessionSystems() = default;
 
 GameSession::~GameSession() {
   shutdown_runtime();
@@ -185,6 +258,13 @@ bool GameSession::init_gpu_and_ui(int& out_exit_code) {
     out_exit_code = 1;
     return false;
   }
+  if (!caps.uses_third_party_procedural && sys.gpu_host.showroom()) {
+    std::string cl_err;
+    if (!upload_carlights_from_vfs(*sys.gpu_host.showroom(), vfs, cl_err) && !cl_err.empty()) {
+      std::fprintf(stderr, "[%s] carlights warning: %s\n", badge.c_str(), cl_err.c_str());
+    }
+  }
+  init_drive_camera_and_rumble(*this);
   if (showroom_mode) {
     const std::string room_lo = lower_ascii(showroom_room);
     if (room_lo == "uiautoshow" || room_lo == "uiworkshop" || room_lo == "uipaintshop" || room_lo == "uiwhite" ||
@@ -198,7 +278,9 @@ bool GameSession::init_gpu_and_ui(int& out_exit_code) {
   if (has_tod) sys.gpu_host.set_moon_phase(tod_clock.moon_phase());
   title->on_gpu_ready(*this);
   (void)sys.gpu_host.upload_environment_cubemap(vfs, backend->manifest().cubemap_vpath, sky_sample, err);
-  if (sky_assets.loaded()) (void)sys.gpu_host.upload_sky_assets(&sky_assets, err);
+  const world::RealTimeSkyAssets* active_sky =
+      tod_system.sky_assets.loaded() ? &tod_system.sky_assets : (sky_assets.loaded() ? &sky_assets : nullptr);
+  if (active_sky) (void)sys.gpu_host.upload_sky_assets(active_sky, err);
   return true;
 }
 
@@ -215,8 +297,14 @@ void GameSession::init_shell_and_audio() {
                 sys.audio_host.muted() ? 1 : 0, sys.audio_host.using_real_xma_engine() ? 1 : 0,
                 sys.audio_host.now_playing_label().c_str());
   }
-  sys.cam_rig.set_mode(parse_camera_mode_arg(cfg->view));
-  if (!sys.vehicles.empty()) sys.cam_rig.reset_smoothing(*sys.vehicles[0]);
+  const DriveCameraMode init_cam_mode = parse_camera_mode_arg(cfg->view);
+  sys.cam_rig.set_mode(init_cam_mode);
+  sys.drive_cam.set_mode(init_cam_mode);
+  if (!sys.vehicles.empty()) {
+    sys.cam_rig.reset_smoothing(*sys.vehicles[0]);
+    sys.drive_cam.reset();
+    sys.drive_cam_stepped = false;
+  }
 }
 
 bool GameSession::init_all(const DriveConfig& config, const shift::IGameModule& mod, int& out_exit_code) {

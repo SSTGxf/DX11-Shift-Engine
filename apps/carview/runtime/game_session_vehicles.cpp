@@ -5,6 +5,7 @@
 #include <fstream>
 
 #include "cars/livery_compositor.h"
+#include "render/showroom_vfs_assets.h"
 #include "shift/core/string_utils.h"
 #include "wave_d_physics_bridge.h"
 
@@ -26,6 +27,17 @@ static constexpr std::array<std::array<float, 3>, 8> kGridPaints{{
     {0.22f, 0.24f, 0.28f},
     {0.58f, 0.14f, 0.76f},
 }};
+
+void configure_drive_cam_car(DriveCameraController& cam, bool& stepped_flag, const drive::Vehicle& v) {
+  drive::CameraCar car{};
+  const auto& p = v.params();
+  car.box_min = {-p.size.x * 0.5, 0.0, p.body_box_z - p.size.z * 0.5};
+  car.box_max = {p.size.x * 0.5, p.size.y, p.body_box_z + p.size.z * 0.5};
+  car.com = {p.centre_of_mass.x, p.centre_of_mass.y, p.centre_of_mass.z};
+  car.steering_wheel = {-0.34, 0.87, 0.37};
+  cam.set_car(car);
+  stepped_flag = false;
+}
 
 }  // namespace
 
@@ -90,6 +102,9 @@ bool GameSession::upload_initial_car_and_livery(int& out_exit_code) {
         }
       }
     }
+  }
+  if (!caps.uses_third_party_procedural && sys.gpu_host.showroom()) {
+    load_car_lamps_from_vfs(*sys.gpu_host.showroom(), vfs, car_stats.media_name);
   }
   active_car_label = resolve_car_label(car_stats.media_name);
   return true;
@@ -247,17 +262,11 @@ void build_initial_grid_and_surfaces(GameSession& s, const WaveDVehicleBuildDeta
   s.sys.surface_table = s.caps.use_horizon_surface_table ? drive::SurfacePhysicsTable::make_fh2_offroad_defaults()
                                                          : drive::SurfacePhysicsTable::make_fm3_defaults();
   if (s.caps.load_disc_surface_xml) {
-    std::vector<uint8_t> surf_xml;
-    if (s.vfs.read_file("media/physics/surfacetypes.xml", surf_xml, nullptr)) {
-      drive::SurfacePhysicsTable parsed_surf;
-      if (drive::parse_surface_types_xml(
-              std::string_view(reinterpret_cast<const char*>(surf_xml.data()), surf_xml.size()), parsed_surf,
-              nullptr) &&
-          parsed_surf.size() > 0) {
-        s.sys.surface_table = std::move(parsed_surf);
-        std::printf("[%s] surfaces: parsed Media/Physics/surfaceTypes.xml (%zu entries)\n", s.badge.c_str(),
-                    s.sys.surface_table.size());
-      }
+    drive::SurfacePhysicsTable parsed_surf;
+    if (load_surface_table_from_vfs(s.vfs, parsed_surf) && parsed_surf.size() > 0) {
+      s.sys.surface_table = std::move(parsed_surf);
+      std::printf("[%s] surfaces: loaded retail SurfaceTypes.xml (%zu entries)\n", s.badge.c_str(),
+                  s.sys.surface_table.size());
     }
   }
 }
@@ -331,11 +340,18 @@ void GameSession::init_surface_table_and_vehicles() {
       sys.brains.push_back(std::move(brain));
     }
   }
+  if (!sys.vehicles.empty()) {
+    configure_drive_cam_car(sys.drive_cam, sys.drive_cam_stepped, *sys.vehicles[0]);
+  }
+  sys.has_vehicle_poses_before = false;
   tel_page = static_cast<TelemetryPage>(cfg->telemetry_page);
 }
 
 void GameSession::init_pillar4_subsystems() {
   sys.assists_cfg = assists_preset(cfg->assists_preset);
+  if (cfg && cfg->sim_steering) {
+    sys.assists_cfg.steering_mode = SteeringAssistMode::kSimulation;
+  }
   if (!cfg->braking_line_mode.empty()) {
     sys.assists_cfg.suggested_line = parse_braking_line_arg(cfg->braking_line_mode);
   } else {
@@ -377,6 +393,8 @@ void GameSession::rebuild_player_vehicle_preserving_pose() {
   if (!sys.consumables.empty()) drive::init_consumables(sys.consumables[0], sys.base_params, sys.tuning, 55.0);
   if (!sys.brains.empty() && sys.brains[0]) sys.brains[0]->configure_for_vehicle(sys.vehicles[0]->params());
   sys.cam_rig.reset_smoothing(*sys.vehicles[0]);
+  configure_drive_cam_car(sys.drive_cam, sys.drive_cam_stepped, *sys.vehicles[0]);
+  sys.has_vehicle_poses_before = false;
 }
 
 void GameSession::apply_swapped_car_physics(bool apply_shell_upgrades) {
@@ -432,6 +450,9 @@ bool GameSession::hot_swap_player_car(std::string_view media_name, bool apply_sh
   if (!sys.car_paints.empty()) {
     sys.car_paints[0] = resolve_oem_paint_for_car(catalog.get(), car_stats.media_name, mat_profile.default_hero_paint);
   }
+  if (!caps.uses_third_party_procedural && sys.gpu_host.showroom()) {
+    load_car_lamps_from_vfs(*sys.gpu_host.showroom(), vfs, car_stats.media_name);
+  }
   title->on_after_car_swap(*this, car_stats.media_name);
   apply_swapped_car_physics(apply_shell_upgrades);
   if (!sys.vehicles.empty())
@@ -461,6 +482,7 @@ std::vector<drive::Vehicle> GameSession::snapshot_vehicles_vec() const {
 void GameSession::restore_vehicles_vec(const std::vector<drive::Vehicle>& src) {
   const size_t n = std::min(total_cars, std::min(sys.vehicles.size(), src.size()));
   for (size_t i = 0; i < n; ++i) *sys.vehicles[i] = src[i];
+  sys.has_vehicle_poses_before = false;
 }
 
 void GameSession::reset_rewind_all() {

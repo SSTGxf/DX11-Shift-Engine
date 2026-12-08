@@ -1,0 +1,513 @@
+// Unit tests for Pillar 2 Shared Graphics Core:
+// 1. PGEO billboard File-Frame -> Game-Frame Z negation, axis negation, near/far filtering & fade=2
+// 2. PlacedLodDeduplicator sibling sub-object retention (tree trunk + canopy) vs coarser LOD suppression
+// 3. world_backend_render_source material packing (anim_flag, bark/trunk opacity, anchor, road/emissive/far)
+// 4. session_post vignette opacity (min==max==1.0) & desaturate monochrome-washout protection
+// 5. tod_post_sync Fog_Templates.xml multiplier application, tunnel/sun bounds & wind normalization
+// 6. WorldPropsOverlay ocean horizon alpha fade (no fogless dark band) & VFS carlight resolution
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "drive_cli.h"
+#include "fh2_pgeo_billboards.h"
+#include "render/showroom_vfs_assets.h"
+#include "render/tod_post_sync.h"
+#include "render/world_props_overlay.h"
+#include "renderer.h"
+#include "runtime/session_post.h"
+#include "shift/vfs/vfs.h"
+#include "titles/shared/world_backend_render_source.h"
+#include "world/material_profile.h"
+#include "world/sky_lighting.h"
+#include "world/tod.h"
+#include "world/world.h"
+#include "world/world_backend.h"
+#include "world/world_pvs.h"
+#include "world_backend_lod.h"
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool cond, const char* expr, int line) {
+  if (!cond) {
+    std::fprintf(stderr, "FAIL line %d: %s\n", line, expr);
+    ++g_failures;
+  }
+}
+
+#define CHECK(expr) check((expr), #expr, __LINE__)
+
+bool near_f(float a, float b, float eps = 1e-3f) {
+  return std::fabs(a - b) <= eps;
+}
+
+class StubWorldBackend final : public world::IWorldBackend {
+ public:
+  world::WorldKind kind() const override { return world::WorldKind::kOpenWorld; }
+  const world::WorldManifest& manifest() const override { return manifest_; }
+  bool loaded() const override { return true; }
+  const world::ICollisionWorld& collision() const override { return collision_; }
+  const world::WorldBounds& bounds() const override { return bounds_; }
+  const world::CircuitTrackLighting& lighting() const override { return lighting_; }
+  std::span<const world::WorldTriangle> scenery_triangles() const override { return {}; }
+  std::string summary() const override { return "stub"; }
+
+  bool read_world_texture(uint32_t tex_record_id, std::string_view /*member_hint*/, ft360::WorldTexture& out,
+                          std::string* /*error*/) const override {
+    if (tex_record_id == 0u) return false;
+    out = ft360::WorldTexture{};
+    out.width = 4;
+    out.height = 4;
+    out.levels = 1;
+    out.blocks.format = fh1::XdsBlockFormat::kRgba8;
+    fh1::XdsBlockLevel lvl{};
+    lvl.width = 4;
+    lvl.height = 4;
+    lvl.blocks.assign(4u * 4u * 4u, 255u);
+    out.blocks.levels.push_back(std::move(lvl));
+    return true;
+  }
+
+ private:
+  world::WorldManifest manifest_{};
+  world::MeshCollisionWorld collision_{};
+  world::WorldBounds bounds_{};
+  world::CircuitTrackLighting lighting_{};
+};
+
+world::WorldVisualBatch make_quad_batch(const std::array<float, 3>& origin, float size) {
+  world::WorldVisualBatch b{};
+  b.vertices.resize(4);
+  b.vertices[0].pos = {origin[0] - size, origin[1], origin[2] - size};
+  b.vertices[1].pos = {origin[0] + size, origin[1], origin[2] - size};
+  b.vertices[2].pos = {origin[0] + size, origin[1] + size * 2.0f, origin[2] + size};
+  b.vertices[3].pos = {origin[0] - size, origin[1] + size * 2.0f, origin[2] + size};
+  b.indices = {0u, 1u, 2u, 0u, 2u, 3u};
+  b.aabb_min = {origin[0] - size, origin[1], origin[2] - size};
+  b.aabb_max = {origin[0] + size, origin[1] + size * 2.0f, origin[2] + size};
+  return b;
+}
+
+void test_pgeo_billboard_z_negation_and_filters() {
+  fh1::PvsObjectTable pvs{};
+  fh1::PvsTexture tex{};
+  tex.id = 0x12345678u;
+  tex.type = fh1::kPvsTextureBix;
+  pvs.textures.push_back(tex);
+
+  fh1::PgeoTile tile{};
+  tile.box_min = {100.0f, 10.0f, -5100.0f};
+  tile.box_max = {300.0f, 50.0f, -4900.0f};
+  tile.references.push_back({0u, 0u});
+  fh1::PgeoGroup grp{};
+  grp.key = 0u;
+  tile.groups.push_back(grp);
+
+  // Valid billboard at z = -5100 + 100 = -5000 (consistent with props.cpp tile.box_min + bb.base).
+  fh1::PgeoBillboard valid_bb{};
+  valid_bb.group = 0u;
+  valid_bb.base = {25.0f, 2.0f, 100.0f};
+  valid_bb.axis = {0.0f, 0.8f, 0.6f};
+  valid_bb.half_width = 4.0f;
+  valid_bb.height = 10.0f;
+  valid_bb.near = 60.0f;
+  valid_bb.far = 900.0f;
+  valid_bb.tint = {128, 128, 128, 255};
+  tile.billboards.push_back(valid_bb);
+
+  // Invalid billboard with near > far (must be filtered out).
+  fh1::PgeoBillboard bad_range = valid_bb;
+  bad_range.near = 1200.0f;
+  bad_range.far = 200.0f;
+  tile.billboards.push_back(bad_range);
+
+  // Invalid billboard with NaN far (must be filtered out).
+  fh1::PgeoBillboard nan_bb = valid_bb;
+  nan_bb.far = std::numeric_limits<float>::quiet_NaN();
+  tile.billboards.push_back(nan_bb);
+
+  world::PgeoBillboardCollector collector;
+  collector.append_tile(tile, pvs, 125.0, -5000.0, 1500.0);
+  std::vector<world::WorldVisualBatch> batches;
+  collector.flush_into(batches);
+
+  CHECK(collector.emitted_sprites == 1u);
+  CHECK(batches.size() == 1u);
+  if (!batches.empty()) {
+    const auto& b = batches[0];
+    CHECK(b.layers == 4u);
+    CHECK(b.lod_tier == 2u);
+    CHECK(b.vertices.size() == 4u);
+    CHECK(near_f(b.vertices[0].pos[0], 125.0f));
+    CHECK(near_f(b.vertices[0].pos[1], 12.0f));
+    CHECK(near_f(b.vertices[0].pos[2], -5000.0f));
+    CHECK(near_f(b.vertices[0].normal[1], 0.8f));
+    CHECK(near_f(b.vertices[0].normal[2], 0.6f));
+  }
+}
+
+void test_placed_lod_deduplicator_keeps_trunk_and_canopy() {
+  fh1::PvsObjectTable pvs{};
+  pvs.objects.resize(3);
+  // oid 0: tree trunk LOD0 (field_2 = +1 points to sibling canopy at same LOD0 rank).
+  pvs.objects[0].member = 500u;
+  pvs.objects[0].field_2 = 1;
+  pvs.objects[0].field_6 = static_cast<uint16_t>(world::pvs_flags::kLod0);
+  // oid 1: tree canopy LOD0 (field_2 = +1 points to coarser LOD2 at oid 2).
+  pvs.objects[1].member = 501u;
+  pvs.objects[1].field_2 = 1;
+  pvs.objects[1].field_6 = static_cast<uint16_t>(world::pvs_flags::kLod0);
+  // oid 2: canopy LOD2 (coarser tier of oid 1).
+  pvs.objects[2].member = 502u;
+  pvs.objects[2].field_2 = 0;
+  pvs.objects[2].field_6 = static_cast<uint16_t>(world::pvs_flags::kLod2);
+
+  fh1::Placement pl{};
+  pl.linear = {{{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}};
+  pl.offset = {10.0, 0.0, 20.0};
+
+  world::PlacedLodDeduplicator dedup;
+  std::vector<world::PlacedPropWork> items;
+  CHECK(dedup.try_add(pvs, 500u, 0u, 10.0, 0.0, -20.0, 0.0, 0.0, 200.0, pl, items));
+  CHECK(dedup.try_add(pvs, 501u, 1u, 10.0, 0.0, -20.0, 0.0, 0.0, 200.0, pl, items));
+  // Coarser LOD2 at the same chain must be suppressed.
+  CHECK(!dedup.try_add(pvs, 502u, 2u, 10.0, 0.0, -20.0, 0.0, 0.0, 200.0, pl, items));
+  CHECK(items.size() == 2u);
+
+  // accept_emitted_rmb keeps distinct sub-object material groups (bark vs canopy) at the same LOD00.
+  fh1::RenderModel trunk_rmb{};
+  fh1::RmbObject trunk_obj{};
+  trunk_obj.name = "Tree_Cypress_LOD00";
+  trunk_obj.vertex_count = 16;
+  trunk_obj.stride = 16;
+  fh1::RmbSubmesh trunk_sub{};
+  trunk_sub.material = "cypress_bark";
+  trunk_obj.submeshes.push_back(trunk_sub);
+  trunk_rmb.objects.push_back(trunk_obj);
+
+  fh1::RenderModel canopy_rmb{};
+  fh1::RmbObject canopy_obj{};
+  canopy_obj.name = "Tree_Cypress_LOD00";
+  canopy_obj.vertex_count = 16;
+  canopy_obj.stride = 16;
+  fh1::RmbSubmesh canopy_sub{};
+  canopy_sub.material = "cypress_leaves";
+  canopy_obj.submeshes.push_back(canopy_sub);
+  canopy_rmb.objects.push_back(canopy_obj);
+
+  fh1::RenderModel canopy_lod2 = canopy_rmb;
+  canopy_lod2.objects[0].name = "Tree_Cypress_LOD02";
+
+  CHECK(dedup.accept_emitted_rmb(20, -40, trunk_rmb, false, nullptr));
+  CHECK(dedup.accept_emitted_rmb(20, -40, canopy_rmb, false, nullptr));
+  CHECK(!dedup.accept_emitted_rmb(20, -40, canopy_lod2, false, nullptr));
+}
+
+void test_render_source_foliage_flag_and_bark() {
+  StubWorldBackend backend;
+  world::MaterialProfile profile{};
+
+  // 1. Foliage canopy: anim_flag=4 (3D tree sway), NOT anim_flag=1 (cloth flag), cutout_alpha=-1.
+  world::WorldVisualBatch foliage = make_quad_batch({120.0f, 5.0f, -340.0f}, 3.0f);
+  foliage.tex_record_id = 10u;
+  foliage.effect_name = "TREE_DIFF_SPEC";
+  foliage.material_flags = world::kMatTextured | world::kMatCutout | world::kMatFoliage;
+  foliage.blend_mode = 1u;
+
+  // 2. Animated cloth flag: anim_flag=1.
+  world::WorldVisualBatch flag = make_quad_batch({150.0f, 6.0f, -350.0f}, 2.0f);
+  flag.tex_record_id = 11u;
+  flag.effect_name = "ANIM_FLAG_DIFF";
+  flag.material_flags = world::kMatTextured | world::kMatCutout;
+  flag.blend_mode = 1u;
+
+  // 3. Opaque tree bark/trunk: no kMatCutout/kMatFoliage -> blend=0, anim_flag=0.
+  world::WorldVisualBatch bark = make_quad_batch({120.0f, 2.0f, -340.0f}, 1.0f);
+  bark.tex_record_id = 12u;
+  bark.effect_name = "H_DIFF_NORM";
+  bark.material_flags = world::kMatTextured;
+  bark.blend_mode = 0u;
+
+  const std::vector<world::WorldVisualBatch> batches = {foliage, flag, bark};
+  carview::WorldTriangles out{};
+  size_t tris = 0;
+  size_t tex_used = 0;
+  std::string err;
+  CHECK(carview::build_world_triangles_from_batches(backend, batches, profile, nullptr, 100.0, -300.0, out, tris,
+                                                    tex_used, err));
+  CHECK(tris == 6u);
+  CHECK(out.materials.size() == 3u);
+  for (const auto& wt : out.textures) {
+    CHECK(wt && wt->cutout_alpha == int8_t(-1));
+  }
+
+  bool saw_tree_sway = false;
+  bool saw_cloth_flag = false;
+  bool saw_opaque_bark = false;
+  for (const auto& m : out.materials) {
+    if (m.anim_flag == world::kAnimTreeSway) {
+      saw_tree_sway = true;
+      CHECK(m.is_grass == 0u);
+    }
+    if (m.anim_flag == world::kAnimFlagCloth) saw_cloth_flag = true;
+    if (m.blend == 0u && m.anim_flag == 0u && m.is_road == 0u) saw_opaque_bark = true;
+  }
+  CHECK(saw_tree_sway);
+  CHECK(saw_cloth_flag);
+  CHECK(saw_opaque_bark);
+
+  bool any_nonzero_instance = false;
+  for (const auto& inst : out.instance) {
+    if (std::fabs(inst[0]) > 1.0f || std::fabs(inst[1]) > 1.0f || std::fabs(inst[2]) > 1.0f) {
+      any_nonzero_instance = true;
+      break;
+    }
+  }
+  CHECK(any_nonzero_instance);
+}
+
+void test_render_source_road_emissive_and_far_materials() {
+  StubWorldBackend backend;
+  world::MaterialProfile profile{};
+
+  world::WorldVisualBatch bldg = make_quad_batch({200.0f, 0.0f, -400.0f}, 8.0f);
+  bldg.tex_record_id = 13u;
+  bldg.light_map_tex_id = 14u;
+  bldg.layer_c_tex_id = 15u;
+  bldg.effect_name = "H_DIFF_EMIS_LM";
+  bldg.material_flags = world::kMatTextured | world::kMatEmissive;
+  bldg.has_lm_params = true;
+  bldg.lm_scale = 1.5f;
+  bldg.ao_floor = 0.08f;
+
+  world::WorldVisualBatch road = make_quad_batch({100.0f, 0.0f, -300.0f}, 10.0f);
+  road.tex_record_id = 16u;
+  road.splat_tex_id = 17u;
+  road.spec_map_tex_id = 18u;
+  road.effect_name = "H_ROAD_DIFF2_NOISE_MODULATE";
+  road.material_flags = world::kMatTextured | world::kMatRoad;
+  road.is_road = world::kRoadSurface;
+  road.road_spec_scale = 0.78f;
+  road.road_glossiness = 44.0f;
+
+  world::WorldVisualBatch bb = make_quad_batch({300.0f, 15.0f, -500.0f}, 4.0f);
+  bb.tex_record_id = 19u;
+  bb.effect_name = "TREE_BILLBOARD";
+  bb.material_flags = world::kMatTextured | world::kMatCutout | world::kMatFoliage;
+  bb.blend_mode = 1u;
+  bb.layers = 4u;
+  bb.lod_tier = 2u;
+
+  world::WorldVisualBatch hill = make_quad_batch({600.0f, 20.0f, -900.0f}, 100.0f);
+  hill.tex_record_id = 20u;
+  hill.effect_name = "H_BLND1_SPEC";
+  hill.material_flags = world::kMatTextured;
+
+  const std::vector<world::WorldVisualBatch> batches = {bldg, road, bb, hill};
+  carview::WorldTriangles out{};
+  size_t tris = 0;
+  size_t tex_used = 0;
+  std::string err;
+  CHECK(carview::build_world_triangles_from_batches(backend, batches, profile, nullptr, 100.0, -300.0, out, tris,
+                                                    tex_used, err));
+  CHECK(tris == 8u);
+  CHECK(out.materials.size() == 4u);
+
+  bool saw_dual_emis = false;
+  bool saw_road_bits = false;
+  bool saw_bb_fade = false;
+  bool saw_uberlod_far = false;
+  for (const auto& m : out.materials) {
+    if (m.is_emissive_map == world::kEmissiveDualLm) {
+      saw_dual_emis = true;
+      CHECK(near_f(m.decal_noise_c4[0], 1.5f));
+      CHECK(near_f(m.decal_noise_c4[1], 0.08f));
+    }
+    if ((m.is_road & (world::kRoadSurface | world::kRoadNoise | world::kRoadModulate)) ==
+        (world::kRoadSurface | world::kRoadNoise | world::kRoadModulate)) {
+      saw_road_bits = true;
+      CHECK(near_f(m.decal_noise_c4[0], 0.78f));
+      CHECK(near_f(m.decal_noise_c4[1], 44.0f));
+    }
+    if (m.layers == 4u) {
+      CHECK(m.fade == 2u);
+      CHECK(m.anim_flag == 0u);
+      saw_bb_fade = true;
+    }
+    if (m.far == 2u) saw_uberlod_far = true;
+  }
+  CHECK(saw_dual_emis);
+  CHECK(saw_road_bits);
+  CHECK(saw_bb_fade);
+  CHECK(saw_uberlod_far);
+}
+
+void test_session_post_vignette_and_desaturate_guard() {
+  carview::DriveConfig cfg;
+  cfg.post_on = true;
+  cfg.bloom_flag = 1;
+  cfg.low_preset = false;
+  cfg.exposure_given = -1.0;
+
+  world::TodSystem tod_sys{};
+  tod_sys.zones.vignette_templates["top"] = world::VignetteTemplate{};
+
+  world::TodState tod_state{};
+  tod_state.vignette_amount = 1.0f;
+  tod_state.desat_amount_mult = 1.0f;
+
+  world::PostZoneBlender blender{};
+  // Simulate FH2 template where DesatAmount=0.0 (monochrome bug) and min==max==1.0 (vignette=0 bug).
+  blender.color.desat_amount = 0.0f;
+  blender.vig_top.color[0] = 0.0f;
+  blender.vig_top.color[1] = 0.0f;
+  blender.vig_top.color[2] = 0.0f;
+  blender.vig_top.color[3] = 0.0f;
+  blender.vig_top.min_intensity = 1.0f;
+  blender.vig_top.max_intensity = 1.0f;
+  blender.vig_bottom.color[0] = 0.0f;
+  blender.vig_bottom.color[1] = 0.0f;
+  blender.vig_bottom.color[2] = 0.0f;
+  blender.vig_bottom.color[3] = 0.65f;
+  blender.vig_bottom.min_intensity = 1.0f;
+  blender.vig_bottom.max_intensity = 1.0f;
+
+  world::CircuitTrackLighting tl{};
+  world::SkyLightingSample sky{};
+  float vp[16] = {1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  const carview::CameraProjParams cam = carview::compute_vulkan_proj_params(52.0f, 16.0f / 9.0f, 0.25f, 4500.0f);
+
+  const carview::PostSettings ps =
+      carview::build_session_post_settings(cfg, /*has_tod=*/true, tod_sys, tod_state, blender, tl, sky, false, false,
+                                           false, false, vp, cam, 1.0f / 60.0f, 1.0f);
+
+  CHECK(ps.desaturate >= 0.82f && ps.desaturate <= 1.15f);
+  CHECK(ps.vig_top_opacity > 0.9f);
+  CHECK(near_f(ps.vig_bot_opacity, 0.65f));
+  CHECK(ps.auto_exposure);
+
+  // Also test low non-zero desaturation value gets clamped safely >= 0.82.
+  blender.color.desat_amount = 0.40f;
+  const carview::PostSettings ps2 =
+      carview::build_session_post_settings(cfg, /*has_tod=*/true, tod_sys, tod_state, blender, tl, sky, false, false,
+                                           false, false, vp, cam, 1.0f / 60.0f, 1.0f);
+  CHECK(ps2.desaturate >= 0.82f);
+}
+
+void test_tod_post_sync_zone_fog_and_helpers() {
+  world::TodState tod{};
+  tod.fog_color = {0.20f, 0.30f, 0.40f};
+  tod.fog_density = 0.04f;
+  tod.fog_start = 500.0f;
+  tod.fog_sun_scatter_color = {0.50f, 0.40f, 0.30f};
+  tod.fog_sun_scatter_power = 4.0f;
+  tod.fog_height_fade_amount = 0.8f;
+  tod.fog_height_fade_start = 100.0f;
+  tod.fog_height_fade_end = 2000.0f;
+
+  world::PostZoneBlender zb{};
+  zb.fog.color[0] = 0.5f;
+  zb.fog.color[1] = 1.0f;
+  zb.fog.color[2] = 1.25f;
+  zb.fog.density = 1.5f;
+  zb.fog.start_distance = 0.8f;
+  zb.fog.sun_scatter_color[0] = 1.2f;
+  zb.fog.sun_scatter_color[1] = 0.9f;
+  zb.fog.sun_scatter_color[2] = 0.8f;
+  zb.fog.sun_scatter_power = 1.25f;
+  zb.fog.has_sun_scatter_start = true;
+  zb.fog.sun_scatter_start_distance = 350.0f;
+  zb.fog.has_sun_scatter_rampup = true;
+  zb.fog.sun_scatter_rampup_distance = 1800.0f;
+  zb.fog.height_fade_amount = 0.5f;
+  zb.fog.height_fade_start = 1.5f;
+  zb.fog.height_fade_end = 0.75f;
+
+  carview::apply_zone_fog_to_tod(tod, zb);
+
+  CHECK(near_f(tod.fog_color[0], 0.10f));
+  CHECK(near_f(tod.fog_color[1], 0.30f));
+  CHECK(near_f(tod.fog_color[2], 0.50f));
+  CHECK(near_f(tod.fog_density, 0.06f));
+  CHECK(near_f(tod.fog_start, 400.0f));
+  CHECK(near_f(tod.fog_sun_scatter_color[0], 0.60f));
+  CHECK(near_f(tod.fog_sun_scatter_power, 5.0f));
+  CHECK(near_f(tod.fog_sun_scatter_start, 350.0f));
+  CHECK(near_f(tod.fog_sun_scatter_rampup, 1800.0f));
+  CHECK(near_f(tod.fog_height_fade_amount, 0.40f));
+  CHECK(near_f(tod.fog_height_fade_start, 150.0f));
+  CHECK(near_f(tod.fog_height_fade_end, 1500.0f));
+
+  world::TrackPostConfig cfg{};
+  cfg.sun_size_min = 10.0f;
+  cfg.sun_size_max = 18.0f;
+  cfg.wind_dir[0] = 3.0f;
+  cfg.wind_dir[2] = 4.0f;
+  tod.sun_object_size = 30.0f;
+  tod.car_hl_top = {1.0f, 1.0f, 1.0f};
+  carview::apply_tunnel_and_sun_bounds_to_tod(tod, cfg, 1.0f);
+  CHECK(near_f(tod.sun_object_size, 18.0f));
+  CHECK(near_f(tod.car_hl_top[0], 0.65f));
+
+  float wx = 0.0f, wz = 0.0f;
+  carview::normalize_wind_direction_xz(cfg, wx, wz);
+  CHECK(near_f(wx, 0.6f));
+  CHECK(near_f(wz, 0.8f));
+}
+
+void test_ocean_horizon_fade_and_vfs_carlights() {
+  carview::WorldPropsOverlay overlay;
+  overlay.set_ocean_plane(true, -1.0f, {0.04f, 0.24f, 0.42f});
+  std::vector<carview::WorldVertex> verts;
+  overlay.build_overlay(0.0, 0.0, {0.0f, 5.0f, 0.0f}, 0.0f, false, verts);
+  CHECK(!verts.empty());
+  for (const auto& v : verts) {
+    const float dist = std::hypot(v.position[0], v.position[2]);
+    if (dist >= 2350.0f) {
+      CHECK(v.colour[3] == 0u);
+    }
+    if (v.colour[3] > 0u) {
+      // Never raw dark {10, 61, 107} that turns black under pow(c, 2.2).
+      CHECK(v.colour[0] >= 60u);
+      CHECK(v.colour[2] >= 170u);
+    }
+  }
+
+  // Test VFS carlight XDS resolution from an in-memory mount.
+  shift::vfs::VirtualFileSystem vfs;
+  auto mem = std::make_shared<shift::vfs::MemoryMount>();
+  const std::vector<uint8_t> dummy_xds = {'X', 'D', 'S', '1', 0x01, 0x02, 0x03, 0x04};
+  mem->add_file("media/carlights/headlight_beam_dip.xds", dummy_xds);
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+  std::vector<uint8_t> resolved;
+  CHECK(carview::resolve_carlight_xds_from_vfs(vfs, "headlight_beam_dip.xds", resolved));
+  CHECK(resolved == dummy_xds);
+  CHECK(!carview::resolve_carlight_xds_from_vfs(vfs, "nonexistent_cookie.xds", resolved));
+}
+
+}  // namespace
+
+int main() {
+  test_pgeo_billboard_z_negation_and_filters();
+  test_placed_lod_deduplicator_keeps_trunk_and_canopy();
+  test_render_source_foliage_flag_and_bark();
+  test_render_source_road_emissive_and_far_materials();
+  test_session_post_vignette_and_desaturate_guard();
+  test_tod_post_sync_zone_fog_and_helpers();
+  test_ocean_horizon_fade_and_vfs_carlights();
+
+  if (g_failures > 0) {
+    std::fprintf(stderr, "graphics_shared_core_tests: %d failure(s)\n", g_failures);
+    return 1;
+  }
+  std::printf("graphics_shared_core_tests: ALL PASSED\n");
+  return 0;
+}
