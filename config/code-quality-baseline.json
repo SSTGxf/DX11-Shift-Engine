@@ -68,7 +68,7 @@
     },
     "apps/carview/drive_cli.cpp": {
       "max_loc": 1244,
-      "max_func_loc": 887
+      "max_func_loc": 886
     },
     "apps/carview/drive_cli.h": {
       "max_includes": 17
@@ -590,12 +590,6 @@
     "games/fh1/src/fh1_module.cpp": {
       "duplicate_helpers": 2
     },
-    "games/fh2/include/games/fh2/fh2_save.h": {
-      "max_includes": 16
-    },
-    "games/fh2/include/games/fh2/fh2_session.h": {
-      "max_includes": 20
-    },
     "games/fh2/src/fh2_catalog.cpp": {
       "max_loc": 2605,
       "max_func_loc": 449,
@@ -617,11 +611,7 @@
       "duplicate_helpers": 1
     },
     "games/fh2/src/fh2_save.cpp": {
-      "max_func_loc": 196,
-      "duplicate_helpers": 1
-    },
-    "games/fh2/src/fh2_session.cpp": {
-      "max_func_loc": 162
+      "max_func_loc": 185
     },
     "games/fh2/src/fh2_showcases.cpp": {
       "max_loc": 813,

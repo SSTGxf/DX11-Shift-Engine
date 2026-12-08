@@ -16,7 +16,6 @@
 #include "games/fh2/fh2_collectibles.h"
 #include "games/fh2/fh2_progression.h"
 #include "games/fh2/fh2_road_trip.h"
-#include "garage/garage.h"
 #include "profile/profile_importer.h"
 #include "profile/profiles.h"
 
@@ -27,6 +26,13 @@ struct Fh2SaveState {
 
   std::string active_car_media = "LAM_Huracan_15";
   std::array<double, 3> position{6276.0, 120.0, -5944.0};
+  bool arrived_at_festival = false;
+  bool opening_completed = false;
+  uint8_t flow_stage = 0u;
+  int selected_starter_index = -1;
+  std::string active_hub;
+  std::array<float, 3> active_paint_rgb = {-1.0f, -1.0f, -1.0f};
+  float tod_hour = -1.0f;
   double heading_rad = 0.0;
   double total_distance_m = 0.0;
 
@@ -73,8 +79,7 @@ std::string serialize_fh2_save(const Fh2SaveState& state);
 bool parse_fh2_save(std::string_view text, Fh2SaveState& out, std::string* error = nullptr);
 
 // Atomically persists `fh2_save.txt` and `garage.txt` under `<state_root>/games/fh2/saves`.
-bool save_fh2_state(const std::filesystem::path& state_root, const Fh2SaveState& state,
-                    std::string* error = nullptr);
+bool save_fh2_state(const std::filesystem::path& state_root, const Fh2SaveState& state, std::string* error = nullptr);
 // Loads `fh2_save.txt` and `garage.txt` from `<state_root>/games/fh2/saves`.
 // Returns false with empty `error` when no save file exists yet.
 bool load_fh2_state(const std::filesystem::path& state_root, Fh2SaveState& out, std::string* error = nullptr);

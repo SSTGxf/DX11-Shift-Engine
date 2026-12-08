@@ -100,7 +100,21 @@ void bind_fh2_garage_card_slot(SceneScreen& sc, const SceneDraw& sd, int btn, co
     const auto& opt = shell.fh2_starter_options()[idx];
     title_s = opt.display_name;
     desc_s = opt.class_letter + " " + std::to_string(opt.pi) + "  -  " + loc_upper(ctx.loc, "Main", "IDS_Free", "FREE");
-    if (icon_n >= 0) sc.show(icon_n, 0.90f);
+    const std::string opt_lo = lower_ascii(opt.media_name);
+    const size_t n_cars = shell.catalog_car_count();
+    for (size_t ci = 0; ci < n_cars; ++ci) {
+      const ShellCarEntry* cand = shell.catalog_car(ci);
+      if (cand && lower_ascii(cand->media_name) == opt_lo) {
+        out_car = cand;
+        break;
+      }
+    }
+    if (icon_n >= 0) {
+      if (out_car && out_car->has_thumb)
+        sc.hide(icon_n);
+      else
+        sc.show(icon_n, 0.90f);
+    }
   } else if (const ShellCarEntry* car = shell.catalog_car(vis[idx])) {
     out_car = car;
     title_s = car->display_name;

@@ -42,7 +42,7 @@ struct DriveConfig {
   double near_heading = world::kDumpCameraHeading;
   double cruise_kmh = 40;
   double spawn[4] = {0, 0, 0, 0};
-  std::filesystem::path game_root_given;
+  std::filesystem::path game_root_given, state_root_dir;
   bool near_given = false, have_spawn = false, cli_spawn_given = false, fast_travel = false, fast_travel_has_y = false,
        render_ground = false, async_stream = false, flat_world = false, no_props = false, no_far = false,
        no_trees = false;

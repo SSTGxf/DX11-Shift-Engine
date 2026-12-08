@@ -31,12 +31,12 @@ std::filesystem::path user_folder() {
     const auto parent = std::filesystem::path(s).parent_path();
     if (!parent.empty()) return parent;
   }
+#endif
   if (const char* st = std::getenv("SHIFT_STATE_ROOT"); st && *st) {
     const auto p = std::filesystem::path(st);
     const auto parent = p.parent_path();
     return parent.empty() ? p : parent;
   }
-#endif
   std::filesystem::path out;
   if (char* pref = SDL_GetPrefPath("shift-engine", "drive")) {
     out = std::filesystem::path(pref).parent_path().parent_path();  // ".../shift-engine/drive/" -> ".../shift-engine"

@@ -199,9 +199,14 @@ Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
       act.toast_detail = "DRIVE THE HURACAN TO THE HORIZON FESTIVAL";
       break;
     case Fh2FlowStage::kFestivalArrive:
+      act.request_arrived_save = true;
+      arrived_at_festival_ = true;
       act.request_fmv_vpath = Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage::kRoadTripBriefing);
       break;
     case Fh2FlowStage::kStarterCarPicker:
+      starter_picker_step_ = 0;
+      selected_paint_index_ = 0;
+      act.request_car_swap = opening_.starter_options()[static_cast<size_t>(selected_starter_index_)].media_name;
       act.toast_title = "CHOOSE YOUR FIRST HORIZON CAR";
       act.toast_detail = "USE LEFT/RIGHT AND PRESS A TO SELECT";
       break;
@@ -217,7 +222,8 @@ Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
       break;
     case Fh2FlowStage::kFreeroamCareer:
       opening_.mark_completed();
-      act.request_save_profile = true;
+      act.request_save_profile = !booted_from_completed_save_;
+      booted_from_completed_save_ = false;
       act.toast_title = "SOUTHERN EUROPE OPEN";
       act.toast_detail = "EXPLORE, SMASH BONUS BOARDS, AND ENTER CHAMPIONSHIPS";
       break;
@@ -226,8 +232,11 @@ Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
 }
 
 Fh2FlowActions Fh2FlowController::start(bool has_existing_completed_save, bool bypass_boot_flow,
-                                        std::string_view initial_car_media, bool skip_intro_movies) {
+                                        std::string_view initial_car_media, bool skip_intro_movies,
+                                        bool arrived_at_festival) {
   fresh_profile_ = !has_existing_completed_save;
+  arrived_at_festival_ = arrived_at_festival;
+  booted_from_completed_save_ = has_existing_completed_save;
   tone_video_played_ = has_existing_completed_save;
   if (!initial_car_media.empty()) active_car_media_ = std::string(initial_car_media);
   opening_.reset();
@@ -244,7 +253,8 @@ Fh2FlowActions Fh2FlowController::jump_to_stage(Fh2FlowStage stage) {
 }
 
 Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input, bool fmv_finished, bool world_ready,
-                                         double stage_driven_m, bool race_finished, int race_position) {
+                                         double stage_driven_m, bool race_finished, int race_position,
+                                         const std::array<double, 3>* player_pos) {
   stage_elapsed_s_ += std::max(0.0, dt_s);
   stage_driven_m_ = std::max(0.0, stage_driven_m);
   const bool confirm = input.press_a || input.press_start;
@@ -257,7 +267,8 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
 
     case Fh2FlowStage::kTitleScreen:
       if (confirm) {
-        return enter_stage(fresh_profile_ ? Fh2FlowStage::kVideoCalibration : Fh2FlowStage::kLoading);
+        const bool need_calibration = fresh_profile_ && !arrived_at_festival_;
+        return enter_stage(need_calibration ? Fh2FlowStage::kVideoCalibration : Fh2FlowStage::kLoading);
       }
       break;
 
@@ -269,6 +280,7 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
 
     case Fh2FlowStage::kLoading:
       if (world_ready && stage_elapsed_s_ >= min_loading_s_) {
+        if (fresh_profile_ && arrived_at_festival_) return enter_stage(Fh2FlowStage::kFestivalArrive);
         if (fresh_profile_ && !tone_video_played_) {
           tone_video_played_ = true;
           return enter_stage(Fh2FlowStage::kToneVideo);
@@ -299,32 +311,23 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
     }
 
     case Fh2FlowStage::kHuracanArrivalDrive:
-      if (stage_driven_m_ >= arrival_distance_m_) {
+      if (stage_driven_m_ >= arrival_distance_m_ ||
+          (player_pos && std::hypot((*player_pos)[0] - kFestivalDestinationHub[0],
+                                    (*player_pos)[2] - kFestivalDestinationHub[2]) <= kFestivalTriggerRadiusMeters)) {
         return enter_stage(Fh2FlowStage::kFestivalArrive);
       }
       break;
 
     case Fh2FlowStage::kFestivalArrive:
-      if (fmv_finished || skip) return enter_stage(Fh2FlowStage::kStarterCarPicker);
-      break;
-
-    case Fh2FlowStage::kStarterCarPicker: {
-      const int n = static_cast<int>(opening_.starter_options().size());
-      if (n > 0) {
-        if (input.nav_left) selected_starter_index_ = (selected_starter_index_ + n - 1) % n;
-        if (input.nav_right) selected_starter_index_ = (selected_starter_index_ + 1) % n;
-        if (confirm) {
-          (void)opening_.select_starter_car(static_cast<size_t>(selected_starter_index_), false);
-          active_car_media_ = opening_.starter_options()[static_cast<size_t>(selected_starter_index_)].media_name;
-          Fh2FlowActions act = enter_stage(Fh2FlowStage::kRoadTripConvoy);
-          act.request_car_swap = active_car_media_;
-          act.request_save_profile = true;
-          ++save_count_;
-          return act;
-        }
+      if (fmv_finished || input.skip_cutscene ||
+          advance_two_press_skip(dt_s, input.press_start, tone_skip_armed_, tone_skip_arm_timer_s_,
+                                 kToneSkipArmWindowSeconds)) {
+        return enter_stage(Fh2FlowStage::kStarterCarPicker);
       }
       break;
-    }
+
+    case Fh2FlowStage::kStarterCarPicker:
+      return update_starter_picker(input);
 
     case Fh2FlowStage::kRoadTripConvoy:
       if (stage_driven_m_ >= kRoadTripDistanceMeters) {
@@ -351,6 +354,75 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
   noop.new_stage = stage_;
   noop.target_screen = desired_ui_screen();
   return noop;
+}
+
+const std::vector<Fh2StarterPaintOption>& Fh2FlowController::starter_paint_options() {
+  static const std::vector<Fh2StarterPaintOption> options = {
+      {"Classic White", {0.95f, 0.95f, 0.92f}},    {"Rosso Corsa", {0.85f, 0.02f, 0.03f}},
+      {"Riviera Blue", {0.02f, 0.42f, 0.80f}},     {"Giallo Midas", {1.00f, 0.72f, 0.02f}},
+      {"Emerald Metallic", {0.02f, 0.35f, 0.18f}}, {"Gunmetal Silver", {0.34f, 0.37f, 0.40f}},
+      {"Midnight Black", {0.02f, 0.02f, 0.03f}},   {"Sunset Orange", {1.00f, 0.22f, 0.03f}},
+  };
+  return options;
+}
+
+std::array<float, 3> Fh2FlowController::selected_paint_rgb() const {
+  return starter_paint_options()[static_cast<size_t>(selected_paint_index_)].rgb;
+}
+
+const char* Fh2FlowController::selected_paint_name() const {
+  return starter_paint_options()[static_cast<size_t>(selected_paint_index_)].name;
+}
+
+void Fh2FlowController::set_selected_starter_index(int index) {
+  selected_starter_index_ = std::clamp(index, 0, static_cast<int>(opening_.starter_options().size()) - 1);
+}
+
+void Fh2FlowController::set_selected_paint_index(int index) {
+  selected_paint_index_ = std::clamp(index, 0, static_cast<int>(starter_paint_options().size()) - 1);
+}
+
+Fh2FlowActions Fh2FlowController::update_starter_picker(const Fh2FlowInput& input) {
+  Fh2FlowActions act{};
+  act.new_stage = stage_;
+  act.target_screen = desired_ui_screen();
+  const bool confirm = input.press_a || input.press_start;
+  const int direction = static_cast<int>(input.nav_right) - static_cast<int>(input.nav_left);
+  if (starter_picker_step_ == 1 && input.press_b) {
+    starter_picker_step_ = 0;
+    return act;
+  }
+  if (starter_picker_step_ == 0) {
+    const int n = static_cast<int>(opening_.starter_options().size());
+    if (n == 0) return act;
+    if (direction != 0) {
+      selected_starter_index_ = (selected_starter_index_ + n + direction) % n;
+      act.request_car_swap = opening_.starter_options()[static_cast<size_t>(selected_starter_index_)].media_name;
+    }
+    if (confirm && two_step_starter_picker_) {
+      starter_picker_step_ = 1;
+      act.paint_preview_changed = true;
+      act.preview_paint_rgb = selected_paint_rgb();
+      return act;
+    }
+  } else if (direction != 0) {
+    const int n = static_cast<int>(starter_paint_options().size());
+    selected_paint_index_ = (selected_paint_index_ + n + direction) % n;
+    act.paint_preview_changed = true;
+    act.preview_paint_rgb = selected_paint_rgb();
+  }
+  if (!confirm) return act;
+  (void)opening_.select_starter_car(static_cast<size_t>(selected_starter_index_), false);
+  active_car_media_ = opening_.starter_options()[static_cast<size_t>(selected_starter_index_)].media_name;
+  act = enter_stage(Fh2FlowStage::kRoadTripConvoy);
+  act.request_car_swap = active_car_media_;
+  act.request_festival_spawn = true;
+  act.request_starter_commit = true;
+  act.committed_starter_index = selected_starter_index_;
+  act.committed_paint_rgb = selected_paint_rgb();
+  act.request_save_profile = true;
+  ++save_count_;
+  return act;
 }
 
 void Fh2FlowController::record_bonus_board_smash(int xp_bonus) {

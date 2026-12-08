@@ -1073,6 +1073,22 @@ def prepare_oracle_user_dir(seed: str, dst_dir: Path, seeds_root: Path) -> None:
     (dst_dir / "config" / "lavender_shift.toml").write_text(CLEAN_ORACLE_TOML, encoding="utf-8")
 
 
+def prepare_shift_state_dir(seed: str, dst_dir: Path, seeds_root: Path) -> Path:
+    if dst_dir.exists():
+        shutil.rmtree(dst_dir, ignore_errors=True)
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    if seed != "fresh":
+        src = seeds_root / seed / "shift_state"
+        if src.is_dir():
+            for child in src.iterdir():
+                target = dst_dir / child.name
+                if child.is_dir():
+                    shutil.copytree(child, target)
+                else:
+                    shutil.copy2(child, target)
+    return dst_dir
+
+
 def run_self_test() -> int:
     import numpy as np
     from PIL import Image
@@ -1180,6 +1196,14 @@ def run_self_test() -> int:
         assert any("shift_frame_black" in e for e in summary_bad["hard_fails"]), summary_bad["hard_fails"]
         assert any("shift_audio_silent" in e for e in summary_bad["hard_fails"]), summary_bad["hard_fails"]
 
+        # 4. Isolated Shift state-dir seeding.
+        seeds_root = tmp / "seeds"
+        seed_save = seeds_root / "freeroam" / "shift_state" / "games" / "fh2" / "saves" / "default"
+        seed_save.mkdir(parents=True, exist_ok=True)
+        (seed_save / "fh2_save.txt").write_text("car AUD_R8Plus_13\n", encoding="utf-8")
+        dst_state = prepare_shift_state_dir("freeroam", tmp / "_shift_state", seeds_root)
+        assert (dst_state / "games" / "fh2" / "saves" / "default" / "fh2_save.txt").is_file()
+
     print("compare-live-session self-test: all checks passed.")
     return 0
 
@@ -1193,6 +1217,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--disc-dir", type=Path, default=ROOT / ".local" / "truth" / "fh2" / "assets" / "disc")
     parser.add_argument("--update-dir", type=Path, default=ROOT / ".local" / "truth" / "fh2" / "assets" / "update")
     parser.add_argument("--seeds-dir", type=Path, default=ROOT / ".local" / "truth" / "fh2" / "oracles" / "seeds")
+    parser.add_argument("--seed", type=str, default=None, help="Optional seed override (defaults to timeline seed).")
     parser.add_argument("--record-slice", action="store_true", help="Record result into parity/<game>/live_slices.json.")
     parser.add_argument("--self-test", action="store_true", help="Run deterministic unit self-test.")
     parser.add_argument("--no-video", action="store_true", help="Disable continuous MP4 video recording.")
@@ -1211,7 +1236,7 @@ def main(argv: list[str] | None = None) -> int:
     timeline = load_and_validate_timeline(args.timeline)
     game = str(timeline["game"])
     slice_id = str(timeline["slice_id"])
-    seed = str(timeline.get("seed", "fresh"))
+    seed = str(args.seed if args.seed else timeline.get("seed", "fresh"))
     res = timeline.get("resolution", [1280, 720])
     out_dir = args.out_dir or (ROOT / ".local" / "truth" / game / "reports" / "live_sessions" / slice_id)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1282,11 +1307,14 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if args.update_dir.is_dir():
             shift_cmd.extend(["--tu", str(args.update_dir)])
-        if seed == "fresh":
-            shift_cmd.append("--no-save")
-
         shift_env = dict(os.environ)
         shift_env["SHIFT_ORACLE_PAD"] = "Local\\FH2OraclePad"
+        if seed == "fresh":
+            shift_cmd.append("--no-save")
+        else:
+            shift_state = prepare_shift_state_dir(seed, out_dir / "_shift_state", args.seeds_dir)
+            shift_cmd.extend(["--state-root", str(shift_state)])
+            shift_env["SHIFT_STATE_ROOT"] = str(shift_state)
         print(f"=== Running Live Shift ({slice_id}, seed={seed}) ===", flush=True)
         shift_meta = drive_live_process(
             "shift",

@@ -579,7 +579,7 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
     };
     if (auto* pop = fh2_session_->navigation().traffic_population()) pop->set_ground(nav_ground_cb);
     if (auto* driv = fh2_session_->navigation().drivatars()) driv->set_ground(nav_ground_cb);
-    const auto& fest = shift::games::fh2::Fh2Catalog::kFestivalHubAnchor;
+    const auto& fest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
     map_waypoint_active_ = true;
     map_waypoint_pos_ = fest;
     if (fh2_session_->navigation().ready()) {
@@ -599,6 +599,80 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   s.zone_blender.initialized = false;
   s.have_uploaded_tod_lut = false;
   flow_last_pos_ = p0;
+}
+
+void Fh2SessionDirector::repopulate_world_traffic_and_traps(GameSession& s) {
+  if (s.showroom_mode || s.sys.vehicles.empty()) return;
+  const drive::Vec3 p0 = s.sys.vehicles[0]->position();
+  const drive::Vec3 f0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+  const double h0 = std::atan2(f0.x, f0.z);
+  if (fh2_session_) {
+    auto nav_ground_cb = [b = s.backend.get()](double x, double z, double /*y_hint*/, double& out_y) -> bool {
+      return b->collision().sample_height(x, z, out_y);
+    };
+    if (auto* pop = fh2_session_->navigation().traffic_population()) pop->set_ground(nav_ground_cb);
+    if (auto* driv = fh2_session_->navigation().drivatars()) driv->set_ground(nav_ground_cb);
+    const traffic::P3 tp0{float(p0.x), float(p0.y), float(p0.z)};
+    (void)fh2_session_->navigation().spawn_drivatar_ahead(tp0, h0, 18.0);
+    (void)fh2_session_->navigation().spawn_drivatar_ahead(tp0, h0, 36.0);
+  }
+  const traffic::Roads* roads_ptr =
+      (fh2_session_ && fh2_session_->navigation().ready()) ? &fh2_session_->navigation().roads() : nullptr;
+  road_ai_.populate_initial(roads_ptr, s.backend->collision(), p0, h0);
+  populate_speed_traps(s);
+  board_debris_.clear();
+  sync_ocean_and_post_zone(s, /*log_startup=*/false);
+}
+
+void Fh2SessionDirector::teleport_to_festival_point(GameSession& s, const std::array<double, 3>& target_pos,
+                                                    double heading_rad, bool is_autoshow_stage) {
+  if (s.showroom_mode || s.sys.vehicles.empty()) return;
+  const drive::Vec3 cur = s.sys.vehicles[0]->position();
+  const double dist_m = std::hypot(cur.x - target_pos[0], cur.z - target_pos[2]);
+  if (dist_m > 220.0) {
+    auto ow = std::make_unique<world::OpenWorldBackend>();
+    auto manifest = fh2_mod_.default_world_manifest();
+    manifest.default_spawn = {float(target_pos[0]), float(target_pos[1]), float(target_pos[2])};
+    manifest.default_heading_rad = float(heading_rad);
+    std::string rerr;
+    if (ow->open_from_vfs(s.vfs, manifest, target_pos[0], target_pos[2], 500.0, &rerr)) {
+      s.sys.renderer.wait_idle();
+      world::AnimatedWorldSystem::clear_last_ground(nullptr);
+      s.backend = std::move(ow);
+      s.uploaded_world_gen = s.backend->visual_generation();
+      s.sys.ground = s.backend->collision().ground() ? s.backend->collision().ground() : &s.sys.fallback_ground;
+      if (s.anim_world_loaded) {
+        s.anim_world.invalidate_spectator_ground_cache();
+        s.anim_world.invalidate_grass_ground_cache();
+      }
+      if (s.smash_world_loaded) s.smash_world.clear_debris();
+      size_t ntris = 0, ntex = 0;
+      (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, ntris, ntex, rerr);
+      s.current_hub_name = "Nice";
+      s.track_label = s.default_world + " (Nice)";
+    }
+  }
+  double gy = target_pos[1];
+  (void)s.backend->collision().sample_height(target_pos[0], target_pos[2], gy);
+  s.sys.vehicles[0]->reset(drive::Vec3{target_pos[0], gy + 0.18, target_pos[2]}, heading_rad);
+  s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
+  arrival_handoff_active_ = false;
+  arrival_handoff_elapsed_s_ = 0.0;
+  s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
+  if (is_autoshow_stage) {
+    road_ai_ = Fh2RoadAiSystem{};
+    speed_traps_.clear();
+    board_debris_.clear();
+    sync_ocean_and_post_zone(s, /*log_startup=*/false);
+  } else {
+    repopulate_world_traffic_and_traps(s);
+  }
+  skill_chain_.reset_chain();
+  s.skid_sys.clear();
+  s.reset_rewind_all();
+  s.zone_blender.initialized = false;
+  s.have_uploaded_tod_lut = false;
+  flow_last_pos_ = s.sys.vehicles[0]->position();
 }
 
 const shift::games::fh2::Fh2BucketListDef* Fh2SessionDirector::find_nearby_bucket_list(double px, double pz) const {

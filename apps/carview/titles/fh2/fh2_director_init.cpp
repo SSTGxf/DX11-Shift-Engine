@@ -94,6 +94,18 @@ bool Fh2SessionDirector::mount_and_open_catalog(GameSession& s, int& out_exit_co
     return false;
   }
   s.catalog = std::move(sql_cat);
+  has_preloaded_save_ = false;
+  preloaded_save_ = shift::games::fh2::Fh2SaveState{};
+  if (!s.cfg->no_save && !s.base_state_root.empty()) {
+    std::string save_err;
+    has_preloaded_save_ = shift::games::fh2::load_fh2_state(s.base_state_root, preloaded_save_, &save_err);
+    if (has_preloaded_save_) {
+      std::printf("[FH2] preloaded save: car=%s opening_done=%d arrived=%d hub=%s pos=(%.1f,%.1f,%.1f)\n",
+                  preloaded_save_.active_car_media.c_str(), preloaded_save_.opening_completed ? 1 : 0,
+                  preloaded_save_.arrived_at_festival ? 1 : 0, preloaded_save_.active_hub.c_str(),
+                  preloaded_save_.position[0], preloaded_save_.position[1], preloaded_save_.position[2]);
+    }
+  }
   return true;
 }
 
@@ -102,9 +114,12 @@ bool Fh2SessionDirector::open_world_backend(GameSession& s, int& out_exit_code) 
   auto manifest = s.showroom_mode ? fh2_mod_.showroom_manifest(s.showroom_room) : fh2_mod_.default_world_manifest();
   double fx = 0.0, fz = 0.0;
   double stream_radius = s.showroom_mode ? 200.0 : 500.0;
+  const bool resume_completed_save = has_preloaded_save_ && preloaded_save_.opening_completed;
+  const bool resume_arrived_festival =
+      has_preloaded_save_ && preloaded_save_.arrived_at_festival && !preloaded_save_.opening_completed;
   const bool fresh_boot_coastal = !s.showroom_mode && !s.cfg->have_spawn && s.cfg->hub_name.empty() &&
                                   !s.cfg->headless && !s.cfg->no_title && s.cfg->ftue_script_path.empty() &&
-                                  s.mode_lo.empty();
+                                  s.mode_lo.empty() && !resume_completed_save && !resume_arrived_festival;
   if (!s.showroom_mode) {
     if (s.cfg->have_spawn) {
       fx = s.cfg->spawn[0];
@@ -120,6 +135,20 @@ bool Fh2SessionDirector::open_world_backend(GameSession& s, int& out_exit_code) 
         manifest.default_spawn = hpos;
         manifest.default_heading_rad = hhead;
       }
+    } else if (resume_completed_save) {
+      fx = preloaded_save_.position[0];
+      fz = preloaded_save_.position[2];
+      manifest.default_spawn = {float(preloaded_save_.position[0]), float(preloaded_save_.position[1]),
+                                float(preloaded_save_.position[2])};
+      manifest.default_heading_rad = float(preloaded_save_.heading_rad);
+      s.current_hub_name = preloaded_save_.active_hub.empty() ? std::string("Nice") : preloaded_save_.active_hub;
+    } else if (resume_arrived_festival) {
+      const auto& stg = shift::games::fh2::Fh2FlowController::kFestivalAutoshowStage;
+      fx = stg[0];
+      fz = stg[2];
+      manifest.default_spawn = {float(stg[0]), float(stg[1]), float(stg[2])};
+      manifest.default_heading_rad = 0.35f;
+      s.current_hub_name = "Nice";
     } else if (fresh_boot_coastal) {
       const auto sp = shift::games::fh2::Fh2FlowController::coastal_arrival_spawn();
       fx = sp.x;
@@ -155,8 +184,14 @@ std::string Fh2SessionDirector::default_showroom_cam_seq(const GameSession& /*s*
 }
 
 std::string Fh2SessionDirector::override_initial_car_media(const GameSession& s, std::string_view mode_lo) const {
+  if (!s.showroom_mode && mode_lo.empty() && has_preloaded_save_ && preloaded_save_.opening_completed &&
+      !preloaded_save_.active_car_media.empty() &&
+      s.vfs.exists("media/cars/" + lower_ascii(preloaded_save_.active_car_media) + ".zip")) {
+    return preloaded_save_.active_car_media;
+  }
   const bool fresh_boot_arrival = !s.showroom_mode && !s.cfg->headless && !s.cfg->no_title &&
-                                  s.cfg->ftue_script_path.empty() && s.cfg->car.empty() && mode_lo.empty();
+                                  s.cfg->ftue_script_path.empty() && s.cfg->car.empty() && mode_lo.empty() &&
+                                  !(has_preloaded_save_ && preloaded_save_.opening_completed);
   if (mode_lo == "intro" || fresh_boot_arrival) {
     for (const char* cover_cand : {"LAM_Huracan_15", "LAM_Huracan_14"}) {
       if (s.vfs.exists("media/cars/" + lower_ascii(cover_cand) + ".zip")) return cover_cand;
@@ -360,15 +395,13 @@ void Fh2SessionDirector::trigger_boot_mode(GameSession& s) {
     intro_driven_m_ = 0.0;
     intro_last_pos_ = s.sys.vehicles[0]->position();
     intro_has_last_pos_ = true;
-    if (!fh2_session_->catalog().hubs.empty()) {
-      const auto& nice_hub = fh2_session_->catalog().hubs.front();
-      map_waypoint_active_ = true;
-      map_waypoint_pos_ = nice_hub.position;
-      if (fh2_session_->navigation().ready()) {
-        const drive::Vec3 p0 = s.sys.vehicles[0]->position();
-        (void)fh2_session_->navigation().set_gps_destination(
-            nice_hub.position[0], nice_hub.position[2], traffic::GpsDestKind::kFestival, "Nice Festival", p0.x, p0.z);
-      }
+    const auto& fest_dest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
+    map_waypoint_active_ = true;
+    map_waypoint_pos_ = fest_dest;
+    if (fh2_session_->navigation().ready()) {
+      const drive::Vec3 p0 = s.sys.vehicles[0]->position();
+      (void)fh2_session_->navigation().set_gps_destination(fest_dest[0], fest_dest[2], traffic::GpsDestKind::kFestival,
+                                                           "Horizon Festival", p0.x, p0.z);
     }
     std::printf("[FH2] intro-sequence started: car=%s stage=%s\n", s.car_stats.media_name.c_str(),
                 shift::games::fh2::to_string(fh2_session_->opening().stage()));
@@ -409,7 +442,34 @@ void Fh2SessionDirector::on_world_and_grid_ready(GameSession& s) {
     if (auto* driv = fh2_session_->navigation().drivatars()) driv->set_ground(nav_ground_cb);
     fh2_session_->navigation().set_hour(s.cfg->hour);
 
-    snap_initial_freeroam_spawn(s);
+    const bool resume_saved_pose = !s.cfg->have_spawn && has_preloaded_save_ && preloaded_save_.opening_completed;
+    if (resume_saved_pose && !s.sys.vehicles.empty()) {
+      double gy = preloaded_save_.position[1];
+      (void)s.backend->collision().sample_height(preloaded_save_.position[0], preloaded_save_.position[2], gy);
+      s.sys.vehicles[0]->reset(drive::Vec3{preloaded_save_.position[0], gy + 0.18, preloaded_save_.position[2]},
+                               preloaded_save_.heading_rad);
+      s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
+      const auto& rgb = preloaded_save_.active_paint_rgb;
+      if (rgb[0] >= 0.0f && rgb[1] >= 0.0f && rgb[2] >= 0.0f && !s.has_livery_base_paint) {
+        if (!s.sys.car_paints.empty()) s.sys.car_paints[0] = rgb;
+        s.livery_base_paint = rgb;
+        s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb);
+      }
+      if (!s.cfg->hour_explicit && preloaded_save_.tod_hour >= 0.0f) {
+        const double saved_hr = double(preloaded_save_.tod_hour);
+        s.tod_clock.set_hour(saved_hr);
+        if (s.has_tod) {
+          s.tod_state = s.tod_system.evaluate(s.tod_clock);
+          calibrate_tod_state(s.tod_state);
+          s.sky_sample = s.sky_model->evaluate(float(saved_hr));
+          std::string sky_err;
+          (void)s.sys.gpu_host.upload_sky_dome(s.sky_sample, sky_err);
+        }
+        on_tod_hour_changed(saved_hr);
+      }
+    } else {
+      snap_initial_freeroam_spawn(s);
+    }
 
     prev_board_smashed_ = fh2_session_->collectibles().board_smashed_flags();
     prev_barn_states_.clear();
@@ -471,13 +531,26 @@ void Fh2SessionDirector::init_title_audio(GameSession& s, bool start_muted) {
     (void)load_engine_audio_for_car(s, s.car_stats.media_name, s.sys.vehicles[0]->params().redline_rpm, handled);
   }
   const bool has_existing_save =
-      !s.cfg->no_save && (have_retail_mirror_ || (fh2_session_ && fh2_session_->progression().driver_xp() > 0));
+      !s.cfg->no_save && (have_retail_mirror_ || (fh2_session_ && fh2_session_->opening().is_completed()));
+  const bool arrived_at_festival =
+      !s.cfg->no_save && !has_existing_save && fh2_session_ && fh2_session_->has_arrived_at_festival();
   boot_flow_.init(*s.cfg, s.vfs, /*is_fh2=*/true, has_existing_save, s.car_stats.media_name, s.sys.ui4_host,
-                  &s.sys.audio_host);
+                  &s.sys.audio_host, arrived_at_festival);
   set_active_fh2_boot_flow_host(&boot_flow_);
   boot_flow_registered_ = true;
   flow_stage_driven_m_ = 0.0;
   flow_last_pos_ = s.sys.vehicles.empty() ? drive::Vec3{} : s.sys.vehicles[0]->position();
+  if (!has_existing_save && !arrived_at_festival && fh2_session_ && !s.sys.vehicles.empty() &&
+      boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive) {
+    const auto& fest_dest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
+    map_waypoint_active_ = true;
+    map_waypoint_pos_ = fest_dest;
+    if (fh2_session_->navigation().ready()) {
+      const drive::Vec3 p0 = s.sys.vehicles[0]->position();
+      (void)fh2_session_->navigation().set_gps_destination(fest_dest[0], fest_dest[2], traffic::GpsDestKind::kFestival,
+                                                           "Horizon Festival", p0.x, p0.z);
+    }
+  }
 }
 
 bool Fh2SessionDirector::load_engine_audio_for_car(GameSession& s, std::string_view media_name, double redline_rpm,
@@ -490,6 +563,18 @@ bool Fh2SessionDirector::load_engine_audio_for_car(GameSession& s, std::string_v
 
 void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle& v) {
   if (audio_bridge_.fh2_active()) {
+    if (auto* eng = audio_bridge_.engine()) {
+      const bool mute_car_in_menu = boot_flow_.enabled() && boot_flow_.is_blocking_driving();
+      const float eng_g = mute_car_in_menu ? 0.0f : s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kEngine)];
+      const float sfx_g = mute_car_in_menu
+                              ? 0.0f
+                              : 0.25f * (s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kTyres)] +
+                                         s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kWind)] +
+                                         s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kAmbience)] +
+                                         s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kOtherCars)]);
+      eng->set_engine_gain(eng_g);
+      eng->set_sfx_gain(sfx_g);
+    }
     audio_bridge_.push_vehicle(v, s.sys.audio_host.muted(), !s.sys.audio_host.active_vo_subtitle().empty());
   }
 }

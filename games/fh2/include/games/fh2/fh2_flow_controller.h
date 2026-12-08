@@ -8,7 +8,7 @@
 //     -> Loading (2_c_ini_loading)
 //     -> HuracanArrivalDrive (LAM_Huracan_15 coastal highway -> Nice Festival)
 //     -> FestivalArrive (FestivalArrive.wmv)
-//     -> StarterCarPicker (CHE_CamaroSS_69 / BMW_Z4_11 / TOY_SupraRZ_98)
+//     -> StarterCarPicker (CHE_CamaroSS_69 / TOY_SupraRZ_98 / BMW_Z4_11)
 //     -> RoadTripConvoy (Nice -> Castelletto convoy)
 //     -> ChampionshipRace1 (first Horizon Championship event)
 //     -> FreeroamCareer (Pause / Map / Perks / Garage / Bonus Board / Speed Trap)
@@ -71,6 +71,11 @@ enum class Fh2FlowUiScreen : uint8_t {
   kControls = 7,
 };
 
+struct Fh2StarterPaintOption {
+  const char* name;
+  std::array<float, 3> rgb;
+};
+
 struct Fh2FlowActions {
   bool stage_changed = false;
   Fh2FlowStage new_stage = Fh2FlowStage::kFreeroamCareer;
@@ -82,6 +87,13 @@ struct Fh2FlowActions {
   bool request_start_road_trip = false;
   bool request_start_championship = false;
   bool request_save_profile = false;
+  bool request_festival_spawn = false;
+  bool request_arrived_save = false;
+  bool request_starter_commit = false;
+  int committed_starter_index = -1;
+  std::array<float, 3> committed_paint_rgb = {-1.0f, -1.0f, -1.0f};
+  bool paint_preview_changed = false;
+  std::array<float, 3> preview_paint_rgb = {-1.0f, -1.0f, -1.0f};
   std::string toast_title;
   std::string toast_detail;
 };
@@ -97,7 +109,7 @@ struct Fh2FlowSnapshot {
   float loading_progress_01 = 0.0f;
   float arrival_progress_01 = 0.0f;
   float road_trip_progress_01 = 0.0f;
-  int selected_starter_index = 2;  // default highlight: TOY_SupraRZ_98
+  int selected_starter_index = 1;  // default highlight: TOY_SupraRZ_98
   std::string selected_starter_media;
   std::string active_car_media;
   int64_t credits = 25000;
@@ -111,6 +123,9 @@ struct Fh2FlowSnapshot {
 
 class Fh2FlowController {
  public:
+  static constexpr std::array<double, 3> kFestivalDestinationHub = {6169.0, 118.0, -5935.0};
+  static constexpr double kFestivalTriggerRadiusMeters = 350.0;
+  static constexpr std::array<double, 3> kFestivalAutoshowStage = {6176.0, 120.0, -6024.0};
   static constexpr double kMinLoadingSeconds = 1.2;
   static constexpr double kFreshBootLoadingSeconds = 5.3;
   static constexpr double kArrivalDistanceMeters = 280.0;
@@ -125,7 +140,8 @@ class Fh2FlowController {
   // When `skip_intro_movies` is true, starts directly at kTitleScreen (matching retail
   // --skip_intro_movies behavior).
   Fh2FlowActions start(bool has_existing_completed_save, bool bypass_boot_flow = false,
-                       std::string_view initial_car_media = "LAM_Huracan_15", bool skip_intro_movies = false);
+                       std::string_view initial_car_media = "LAM_Huracan_15", bool skip_intro_movies = false,
+                       bool arrived_at_festival = false);
 
   void set_min_loading_seconds(double seconds) { min_loading_s_ = seconds > 0.0 ? seconds : kMinLoadingSeconds; }
   void set_arrival_distance_meters(double meters) {
@@ -136,7 +152,9 @@ class Fh2FlowController {
     return stage_ == Fh2FlowStage::kLoading && fresh_profile_ && !tone_video_played_;
   }
   bool tone_skip_prompt_visible() const {
-    return (stage_ == Fh2FlowStage::kToneVideo || stage_ == Fh2FlowStage::kArrivalIntro) && tone_skip_armed_;
+    return (stage_ == Fh2FlowStage::kToneVideo || stage_ == Fh2FlowStage::kArrivalIntro ||
+            stage_ == Fh2FlowStage::kFestivalArrive) &&
+           tone_skip_armed_;
   }
   bool is_arrival_intro() const { return stage_ == Fh2FlowStage::kArrivalIntro; }
 
@@ -145,7 +163,8 @@ class Fh2FlowController {
 
   // Advances the state machine by `dt_s` with player input and world signals.
   Fh2FlowActions update(double dt_s, const Fh2FlowInput& input, bool fmv_finished, bool world_ready,
-                        double stage_driven_m, bool race_finished = false, int race_position = 1);
+                        double stage_driven_m, bool race_finished = false, int race_position = 1,
+                        const std::array<double, 3>* player_pos = nullptr);
 
   // Career progression hooks (M4 / M5 milestones).
   void record_bonus_board_smash(int xp_bonus = 1000);
@@ -162,6 +181,14 @@ class Fh2FlowController {
 
   const std::vector<Fh2StarterCarOption>& starter_options() const { return opening_.starter_options(); }
   int selected_starter_index() const { return selected_starter_index_; }
+  static const std::vector<Fh2StarterPaintOption>& starter_paint_options();
+  void set_two_step_starter_picker(bool enable) { two_step_starter_picker_ = enable; }
+  int starter_picker_step() const { return starter_picker_step_; }
+  int selected_paint_index() const { return selected_paint_index_; }
+  std::array<float, 3> selected_paint_rgb() const;
+  const char* selected_paint_name() const;
+  void set_selected_starter_index(int index);
+  void set_selected_paint_index(int index);
   std::string objective_title() const;
   std::string objective_detail() const;
   static Fh2CoastalSpawn coastal_arrival_spawn();
@@ -170,10 +197,16 @@ class Fh2FlowController {
 
  private:
   Fh2FlowActions enter_stage(Fh2FlowStage next);
+  Fh2FlowActions update_starter_picker(const Fh2FlowInput& input);
 
   Fh2OpeningSequence opening_;
   Fh2FlowStage stage_ = Fh2FlowStage::kFreeroamCareer;
   bool fresh_profile_ = true;
+  bool arrived_at_festival_ = false;
+  bool booted_from_completed_save_ = false;
+  bool two_step_starter_picker_ = false;
+  int starter_picker_step_ = 0;
+  int selected_paint_index_ = 0;
   bool tone_video_played_ = false;
   double min_loading_s_ = kMinLoadingSeconds;
   double arrival_distance_m_ = kArrivalDistanceMeters;
@@ -182,7 +215,7 @@ class Fh2FlowController {
   double tone_skip_arm_timer_s_ = 0.0;
   double stage_elapsed_s_ = 0.0;
   double stage_driven_m_ = 0.0;
-  int selected_starter_index_ = 2;  // 0=Camaro, 1=Z4, 2=Supra
+  int selected_starter_index_ = 1;  // 0=Camaro, 1=Supra, 2=Z4
   std::string active_car_media_ = "LAM_Huracan_15";
   int64_t credits_ = 25000;
   int xp_ = 0;

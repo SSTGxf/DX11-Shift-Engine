@@ -12,17 +12,12 @@
 #include <string_view>
 #include <vector>
 
-#include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
 #include "games/fh2/fh2_catalog.h"
 #include "games/fh2/fh2_challenges.h"
-#include "games/fh2/fh2_collectibles.h"
 #include "games/fh2/fh2_module.h"
 #include "games/fh2/fh2_navigation.h"
-#include "games/fh2/fh2_progression.h"
-#include "games/fh2/fh2_road_trip.h"
 #include "games/fh2/fh2_save.h"
-#include "garage/garage.h"
 #include "shift/vfs/vfs.h"
 
 namespace shift::games::fh2 {
@@ -47,6 +42,7 @@ struct Fh2StarterCarOption {
   int year = 2000;
   int pi = 550;
   std::string class_letter = "B";
+  int32_t car_id = 0;
 };
 
 class Fh2OpeningSequence {
@@ -180,10 +176,12 @@ class Fh2OpenWorldSession {
   bool init(const shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& state_root,
             std::string* error = nullptr);
 
-  void step(double dt, const drive::Vehicle& vehicle, bool skill_song_active = false);
+  void step(double dt, const drive::Vehicle& vehicle, bool skill_song_active = false,
+            bool freeze_pose_tracking = false);
   void step(double dt, const drive::Vehicle& vehicle, double skill_score_delta, double drift_score_delta,
-            int near_miss_delta = 0, bool off_road = false, bool skill_song_active = false);
-  void step(double dt, const Fh2VehicleInput& input, bool skill_song_active = false);
+            int near_miss_delta = 0, bool off_road = false, bool skill_song_active = false,
+            bool freeze_pose_tracking = false);
+  void step(double dt, const Fh2VehicleInput& input, bool skill_song_active = false, bool freeze_pose_tracking = false);
 
   bool save(std::string* error = nullptr);
   Fh2SaveState export_save_state() const;
@@ -192,7 +190,19 @@ class Fh2OpenWorldSession {
 
   // Opening sequence (FH2-21)
   void start_opening_sequence();
-  bool select_starter_car(size_t idx);
+  bool select_starter_car(size_t idx, bool auto_start_road_trip = true);
+  bool select_starter_car_with_id(size_t index, int32_t db_car_id, bool auto_start_road_trip = true);
+  bool has_loaded_save() const noexcept { return has_loaded_save_; }
+  bool has_arrived_at_festival() const noexcept { return arrived_at_festival_; }
+  void mark_arrived_at_festival() noexcept { arrived_at_festival_ = true; }
+  void set_active_car_media(std::string_view media) { active_car_media_ = media; }
+  void set_active_hub(std::string_view hub_key) { active_hub_ = hub_key; }
+  void set_active_paint_rgb(const std::array<float, 3>& rgb) noexcept { active_paint_rgb_ = rgb; }
+  std::array<float, 3> active_paint_rgb() const noexcept { return active_paint_rgb_; }
+  void set_flow_stage(uint8_t stage) noexcept { flow_stage_ = stage; }
+  uint8_t saved_flow_stage() const noexcept { return flow_stage_; }
+  std::array<double, 3> saved_position() const noexcept { return last_pos_; }
+  double saved_heading_rad() const noexcept { return last_heading_; }
   Fh2OpeningSequence& opening() { return opening_; }
   const Fh2OpeningSequence& opening() const { return opening_; }
   const std::string& active_car_media() const { return active_car_media_; }
@@ -249,8 +259,14 @@ class Fh2OpenWorldSession {
 
  private:
   void apply_save_state(const Fh2SaveState& state);
+  void step_challenges(double dt, const Fh2VehicleInput& input);
 
   bool initialized_ = false;
+  bool has_loaded_save_ = false;
+  bool arrived_at_festival_ = false;
+  uint8_t flow_stage_ = 0u;
+  std::string active_hub_;
+  std::array<float, 3> active_paint_rgb_ = {-1.0f, -1.0f, -1.0f};
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   std::filesystem::path state_root_;
 

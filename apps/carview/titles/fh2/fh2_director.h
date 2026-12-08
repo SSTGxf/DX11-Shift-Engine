@@ -141,6 +141,9 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   TitleHudHooks make_title_hud_hooks(GameSession& s, double anim_time_s) override;
   void render_post_hud_overlays(GameSession& s, double anim_time_s, uint32_t fb_w, uint32_t fb_h,
                                 ui::List& out_ui) override;
+  bool eval_title_camera(const GameSession& s, uint32_t fb_w, uint32_t fb_h, float out_vp[16],
+                         std::array<float, 3>& out_eye, float& out_near_z, float& out_far_z,
+                         std::string& out_cam_name) const override;
 
   void save_session(GameSession& s) override;
   void export_profile(const GameSession& s, const std::filesystem::path& out_dir, double driven_m,
@@ -158,6 +161,11 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void sync_map_waypoint_from_selection(GameSession& s);
   void toggle_map_waypoint_from_selection(GameSession& s);
   void teleport_to_coastal_spawn(GameSession& s);
+  void teleport_to_festival_point(GameSession& s, const std::array<double, 3>& target_pos, double heading_rad,
+                                  bool is_autoshow_stage);
+  void repopulate_world_traffic_and_traps(GameSession& s);
+  void apply_boot_flow_actions(GameSession& s, const shift::games::fh2::Fh2FlowActions& flow_act);
+  void commit_starter_selection(GameSession& s, const shift::games::fh2::Fh2FlowActions& flow_act);
   const shift::games::fh2::Fh2BucketListDef* find_nearby_bucket_list(double px, double pz) const;
   bool find_nearby_festival_or_hub(const GameSession& s, double px, double pz, std::string& out_label) const;
   void trigger_radio_toast(std::string_view label);
@@ -209,6 +217,9 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   std::unique_ptr<shift::games::fh2::Fh2OpenWorldSession> fh2_session_;
   shift::games::fh2::Fh2RetailProfileMirror retail_mirror_{};
   bool have_retail_mirror_ = false;
+  shift::games::fh2::Fh2SaveState preloaded_save_{};
+  bool has_preloaded_save_ = false;
+  int last_starter_preview_paint_idx_ = -1;
   std::shared_ptr<Fh2RetailUiBridge> retail_ui_;
   Fh2LiveAudioAdapter audio_bridge_;
   Fh2BootFlowHost boot_flow_;

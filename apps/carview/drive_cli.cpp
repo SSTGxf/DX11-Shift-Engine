@@ -31,59 +31,60 @@
 namespace carview {
 
 void drive_usage() {
-  std::fprintf(stderr,
-               "usage: carview [options]   (the drive; the default mode)\n"
-               "  where:   --play <dir> (play folder: play.txt, bake/, game) | --bake <dir> --world <colorado dir>\n"
-               "           --car <media> --hour h --spawn x y z heading --near x z --cache file\n"
-               "           --save file | --no-save --import-profile <export folder> (once; then\n"
-               "           --import-profile-again <folder> replaces the career)\n"
-               "  settings: --save-settings (keeps this run's look, sound, traffic and race options in the\n"
-               "           user folder's settings.txt; the window reads it first) --no-settings\n"
-               "  mods:    --mods <dir> (default: the user folder's mods/, the window only) --no-mods\n"
-               "  look:    --size WxH|auto|native --fullscreen | --no-fullscreen --msaa 1|2|4\n"
-               "           --preset retail|low|medium|high|ultra|low-power|performance-120|smooth-60|quality-30\n"
-               "           --no-post --bloom | --no-bloom --exposure x --shadows off|low|high\n"
-               "           --shadow-distance near|default|far|very-far|ultra --vsync on|off|adaptive\n"
-               "           --fps-cap N --view chase|front --hud --no-reverse-z --language code\n"
-               "  world:   --render-ground --flat-world --no-props --no-far --no-trees --async-stream\n"
-               "  traffic: --traffic | --no-traffic --traffic-seed N\n"
-               "  sound:   --sound <dir> | --no-sound --no-radio --tv-speakers\n"
-               "           --playback-system tv|headphones|car|full|hometheater --radio-press s (headless:\n"
-               "           D-pad right every s seconds); in the window , and . (D-pad left and right) change station\n"
-               "  race:    --event <id> (FR22, FR16, ...): the event's race on its route, grid and opponents;\n"
-               "           --difficulty easy|med|hard|pro|hard+ --no-rubberband --rubberband-strength 0..150\n"
-               "           --rubberband-catchup 0..150 --rubberband-slowdown 0..150 --race-auto (the AI drives the\n"
-               "           player's car; the default headless; no grid menu) --race-auto-menus (the AI\n"
-               "           drives, the race screens still show and wait for A) --race-auto-skill N (the\n"
-               "           autopilot drives at AI skill row N, 1-80, not the event's; a capture harness)\n"
-               "           --race-ai-skill N (the opponents too) --race-ai-hold s (the opponents braked on\n"
-               "           the grid s seconds after GO; a capture harness) --race-seed N\n"
-               "           --race-replay <csv> (the player on an oracle path by race time; the M5 gate)\n"
-               "  free roam: --reveal (unfound signs and barns on the map) --distance m (added to the total\n"
-               "           driven) --no-collectibles; M opens the map (+ - zoom, arrows pan), Back on a pad;\n"
-               "           --barn-reveal barnfind_NN plays that barn rumour's map reveal (testing)\n"
-               "  report:  F12 in the window saves carview-pose-N.txt (car, position, heading, hour, camera;\n"
-               "           its spawn line goes back in as --spawn x y z heading); the title shows the position\n"
-               "  debug:   --contacts-log file (hard body contacts; walls with nothing drawn near)\n"
-               "           --debug-title (show live car/speed/RPM/coords telemetry in the window title)\n"
-               "           --record-session <dir> (or SHIFT_RECORD_SESSION=<dir>: zero-hitch playtest telemetry,\n"
-               "           F11 / Cmd+Shift+B (macOS) / Back+RB bug bookmark screenshot + JSON repro, exit summary.json)\n"
-               "           --autoplay script [--autoplay-out dir] (timed keys, PNG captures, autopilot\n"
-               "           driving and a beat log, beats.csv; the format is in autoplay.h)\n"
-               "  scripted and headless: --run name | --script file --speed kmh --seconds N --every S\n"
-               "           --headless --out prefix.png --audio-out file.wav [--audio-mix] --bench --world-reference file.json\n"
-               "           --bench-scenario noon_cruise|midnight_lights|cockpit_mirrors|race_pack|autoshow_studio|ui4_heavy|cold_boot_switch\n"
-               "           --bench-json file.json --bench-csv file.csv --bench-full-fx --bench-audio --bench-warmup sec\n"
-               "           --menu-png file.png --map-png prefix (the pause map and the minimap at the end)\n"
-               "  ray tracing: --rt off|hybrid|pt|photo-pt --rt-bounces 1..4 --rt-spp 1..16 --rt-denoise|--no-rt-denoise\n"
-               "  graphics api: --backend auto|vulkan|metal|dx12 --list-backends\n"
-               "  multi-game: --game fh1|fh2|fm3|fm4|demo_arcade (or <dir>; aliases: --title <id>, --game-dir <dir>) --list-games\n"
-               "           --tu <zip|stfs|dir> --disc2 <dir|iso> --dlc-dir <dir> --tod morning|noon|afternoon|dusk|night\n"
-               "           --sim-steering --showcase <index|name> --mode <...|showcase>\n"
-               "           --showroom [room] --cam-preset <name> --cam-seq <name> --ui-screen hud|pause|map|season|prerace|postrace\n"
-               "           --autovista --autovista-hotspot <name|0..4>\n"
-               "  other modes: carview --bake <dir> --car <media> (showroom), carview --game-root <dir> (disc viewer),\n"
-               "           carview --world ... (world viewer), carview --xds-png ...\n");
+  std::fprintf(
+      stderr,
+      "usage: carview [options]   (the drive; the default mode)\n"
+      "  where:   --play <dir> (play folder: play.txt, bake/, game) | --bake <dir> --world <colorado dir>\n"
+      "           --car <media> --hour h --spawn x y z heading --near x z --cache file\n"
+      "           --state-root <dir> --save file | --no-save --import-profile <export folder> (once; then\n"
+      "           --import-profile-again <folder> replaces the career)\n"
+      "  settings: --save-settings (keeps this run's look, sound, traffic and race options in the\n"
+      "           user folder's settings.txt; the window reads it first) --no-settings\n"
+      "  mods:    --mods <dir> (default: the user folder's mods/, the window only) --no-mods\n"
+      "  look:    --size WxH|auto|native --fullscreen | --no-fullscreen --msaa 1|2|4\n"
+      "           --preset retail|low|medium|high|ultra|low-power|performance-120|smooth-60|quality-30\n"
+      "           --no-post --bloom | --no-bloom --exposure x --shadows off|low|high\n"
+      "           --shadow-distance near|default|far|very-far|ultra --vsync on|off|adaptive\n"
+      "           --fps-cap N --view chase|front --hud --no-reverse-z --language code\n"
+      "  world:   --render-ground --flat-world --no-props --no-far --no-trees --async-stream\n"
+      "  traffic: --traffic | --no-traffic --traffic-seed N\n"
+      "  sound:   --sound <dir> | --no-sound --no-radio --tv-speakers\n"
+      "           --playback-system tv|headphones|car|full|hometheater --radio-press s (headless:\n"
+      "           D-pad right every s seconds); in the window , and . (D-pad left and right) change station\n"
+      "  race:    --event <id> (FR22, FR16, ...): the event's race on its route, grid and opponents;\n"
+      "           --difficulty easy|med|hard|pro|hard+ --no-rubberband --rubberband-strength 0..150\n"
+      "           --rubberband-catchup 0..150 --rubberband-slowdown 0..150 --race-auto (the AI drives the\n"
+      "           player's car; the default headless; no grid menu) --race-auto-menus (the AI\n"
+      "           drives, the race screens still show and wait for A) --race-auto-skill N (the\n"
+      "           autopilot drives at AI skill row N, 1-80, not the event's; a capture harness)\n"
+      "           --race-ai-skill N (the opponents too) --race-ai-hold s (the opponents braked on\n"
+      "           the grid s seconds after GO; a capture harness) --race-seed N\n"
+      "           --race-replay <csv> (the player on an oracle path by race time; the M5 gate)\n"
+      "  free roam: --reveal (unfound signs and barns on the map) --distance m (added to the total\n"
+      "           driven) --no-collectibles; M opens the map (+ - zoom, arrows pan), Back on a pad;\n"
+      "           --barn-reveal barnfind_NN plays that barn rumour's map reveal (testing)\n"
+      "  report:  F12 in the window saves carview-pose-N.txt (car, position, heading, hour, camera;\n"
+      "           its spawn line goes back in as --spawn x y z heading); the title shows the position\n"
+      "  debug:   --contacts-log file (hard body contacts; walls with nothing drawn near)\n"
+      "           --debug-title (show live car/speed/RPM/coords telemetry in the window title)\n"
+      "           --record-session <dir> (or SHIFT_RECORD_SESSION=<dir>: zero-hitch playtest telemetry,\n"
+      "           F11 / Cmd+Shift+B (macOS) / Back+RB bug bookmark screenshot + JSON repro, exit summary.json)\n"
+      "           --autoplay script [--autoplay-out dir] (timed keys, PNG captures, autopilot\n"
+      "           driving and a beat log, beats.csv; the format is in autoplay.h)\n"
+      "  scripted and headless: --run name | --script file --speed kmh --seconds N --every S\n"
+      "           --headless --out prefix.png --audio-out file.wav [--audio-mix] --bench --world-reference file.json\n"
+      "           --bench-scenario noon_cruise|midnight_lights|cockpit_mirrors|race_pack|autoshow_studio|ui4_heavy\n"
+      "           --bench-json file.json --bench-csv file.csv --bench-full-fx --bench-audio --bench-warmup sec\n"
+      "           --menu-png file.png --map-png prefix (the pause map and the minimap at the end)\n"
+      "  ray tracing: --rt off|hybrid|pt|photo-pt --rt-bounces 1..4 --rt-spp 1..16 --rt-denoise|--no-rt-denoise\n"
+      "  graphics api: --backend auto|vulkan|metal|dx12 --list-backends\n"
+      "  multi-game: --game fh1|fh2|fm3|fm4|demo_arcade (--title/--game-dir/--state-root) --list-games\n"
+      "           --tu <zip|stfs|dir> --disc2 <dir|iso> --dlc-dir <dir> --tod morning|noon|afternoon|dusk|night\n"
+      "           --sim-steering --showcase <index|name> --mode <...|showcase>\n"
+      "           --showroom [room] --cam-preset <n> --cam-seq <n> --ui-screen hud|pause|map|season|prerace\n"
+      "           --autovista --autovista-hotspot <name|0..4>\n"
+      "  other modes: carview --bake <dir> --car <media> (showroom), carview --game-root <dir> (disc viewer),\n"
+      "           carview --world ... (world viewer), carview --xds-png ...\n");
 }
 
 void print_rhi_backends() {
@@ -171,8 +172,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       if (a == "--no-settings" || a == "--parity-retail") use_settings = false;
       if (a == "--parity-retail") mods_off = true;
     }
-    // VIS-29: --no-settings holds for the whole run, the settings page and
-    // the pause menu included, not only for the start-up read.
+    // VIS-29: --no-settings holds for the whole run, including the settings page and pause menu.
     carview::set_settings_file_disabled(!use_settings);
     if ((window || std::getenv("SHIFT_SETTINGS")) && use_settings) {
       std::vector<std::string> notes;
@@ -678,6 +678,8 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     } else if (a == "--title-menu") {
       cli_title_screen = true;
       cli_title_menu = true;
+    } else if (a == "--state-root") {
+      state_root_dir = next();
     } else if (a == "--save") {
       save_path = next();
     } else if (a == "--no-save") {
@@ -717,8 +719,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       map_png = next();
     } else if (a == "--career-png") {
       career_png = next();
-    }
-    else if (a == "--size") {
+    } else if (a == "--size") {
       const std::string sz_val = next();
       if (sz_val == "auto") {
         cli_graphics.render_height = 0u;
@@ -814,8 +815,8 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       exit_code = 2;
       return false;
     }
-    const std::filesystem::path state_base =
-        !play_dir.empty() ? play_dir : carview::settings_path().parent_path();
+    auto state_base = !play_dir.empty() ? play_dir : carview::settings_path().parent_path();
+    if (!state_root_dir.empty()) state_base = state_root_dir;
     resolved_state_paths = shift::resolve_game_state_paths(state_base, game_id, /*prefer_legacy_fh1=*/true);
   }
   if (record_session_dir.empty()) {
@@ -962,8 +963,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
 #endif
   }
-  // Apply deterministic defaults & explicit graphics preset identically across
-  // interactive, launcher, and automated parity runs.
+  // Apply identical deterministic defaults and graphics presets across interactive, launcher, and parity runs.
   if (parity_retail && !fh1test_script_path.empty()) hud = !cli_no_hud;
   if (deterministic || parity_retail) {
     carview::apply_deterministic_runtime_defaults(*this, cli_traffic_seed_explicit, cli_race_seed_explicit);

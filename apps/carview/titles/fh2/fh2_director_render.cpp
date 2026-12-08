@@ -132,12 +132,19 @@ void publish_fh2_world_props(GameSession& s, const shift::games::fh2::Fh2OpenWor
 
 }  // namespace
 
-void Fh2SessionDirector::on_after_car_swap(GameSession& /*s*/, std::string_view media_name) {
-  if (fh2_session_) (void)fh2_session_->car_challenges().select_car_by_media(std::string(media_name));
+void Fh2SessionDirector::on_after_car_swap(GameSession& s, std::string_view media_name) {
+  if (!fh2_session_) return;
+  (void)fh2_session_->car_challenges().select_car_by_media(std::string(media_name));
+  fh2_session_->set_active_car_media(s.car_stats.media_name);
+  if (!boot_flow_.enabled() || !boot_flow_.is_blocking_driving()) queue_async_save(s);
 }
 
 void Fh2SessionDirector::augment_audio_telemetry(const GameSession& s, audio::LiveAudioTelemetry& tel) const {
   if (s.showroom_mode || s.sys.vehicles.empty()) return;
+  if (boot_flow_.enabled() && boot_flow_.is_blocking_driving()) {
+    tel.rpm = tel.throttle = tel.speed_mps = tel.slip_mag = tel.collision_impulse = 0.0;
+    return;
+  }
   compute_fh2_traffic_doppler(road_ai_, s.sys.vehicles[0]->position(), s.sys.vehicles[0]->velocity(),
                               tel.traffic_passby_01, tel.traffic_doppler_shift);
 }
@@ -645,7 +652,10 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double /*anim_
       }
       return;
     }
-    boot_flow_.render_hud_objective_banner(fb_w, fb_h, out_ui);
+    const bool show_flow_banner = !boot_flow_.enabled() ||
+                                  boot_flow_.controller().stage() != shift::games::fh2::Fh2FlowStage::kRoadTripConvoy ||
+                                  !(fh2_session_ && fh2_session_->road_trip().state().active);
+    if (show_flow_banner) boot_flow_.render_hud_objective_banner(fb_w, fb_h, out_ui);
     if (in_arrival && arrival_el >= 2.0 && arrival_el <= 5.2) {
       const float w = float(std::max<uint32_t>(1u, fb_w));
       const float h = float(std::max<uint32_t>(1u, fb_h));
@@ -685,6 +695,26 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double /*anim_
       out_ui.text(w * 0.5f, cy, "Press  RT  to accelerate", ts);
     }
   }
+}
+
+bool Fh2SessionDirector::eval_title_camera(const GameSession& s, uint32_t fb_w, uint32_t fb_h, float out_vp[16],
+                                           std::array<float, 3>& out_eye, float& out_near_z, float& out_far_z,
+                                           std::string& out_cam_name) const {
+  if (!boot_flow_.enabled() || !boot_flow_.controller().is_starter_picker_open() || s.sys.vehicles.empty()) {
+    return false;
+  }
+  const drive::Vec3 pos = s.sys.vehicles[0]->position();
+  const drive::Vec3 fwd = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+  const float orbit_ang = std::atan2(float(fwd.x), float(fwd.z)) + 0.62f +
+                          float(boot_flow_.controller().snapshot().stage_elapsed_s) * 0.24f;
+  const std::array<float, 3> target{float(pos.x), float(pos.y) + 0.52f, float(pos.z)};
+  out_eye = {target[0] + std::sin(orbit_ang) * 5.1f, float(pos.y) + 1.38f, target[2] + std::cos(orbit_ang) * 5.1f};
+  const float aspect = fb_h > 0u ? float(fb_w) / float(fb_h) : (16.0f / 9.0f);
+  out_near_z = 0.15f;
+  out_far_z = 2500.0f;
+  build_vulkan_camera_vp(out_eye, target, 42.0f, aspect, out_near_z, out_far_z, out_vp);
+  out_cam_name = "HORIZON SHOWROOM";
+  return true;
 }
 
 void Fh2SessionDirector::save_session(GameSession& s) {

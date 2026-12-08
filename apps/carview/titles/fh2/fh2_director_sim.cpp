@@ -92,7 +92,7 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
   double curv = 0.0;
   const traffic::Roads* roads_ptr = active_roads_for_surface();
   if (roads_ptr && !roads_ptr->roads().empty()) {
-    const auto& fest = shift::games::fh2::Fh2Catalog::kFestivalHubAnchor;
+    const auto& fest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
     std::vector<Fh2GpsPathSample> path;
     double unused_phase = 0.0;
     bool used_roads = false;
@@ -306,10 +306,8 @@ void Fh2SessionDirector::step_championship_stage(GameSession& s, const drive::Ve
     intro_last_pos_ = p_now;
     intro_has_last_pos_ = true;
     bool arrived = (intro_driven_m_ >= 280.0);
-    if (!fh2_session_->catalog().hubs.empty()) {
-      const auto& nh = fh2_session_->catalog().hubs.front();
-      if (std::hypot(p_now.x - nh.position[0], p_now.z - nh.position[2]) <= 65.0) arrived = true;
-    }
+    const auto& fest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
+    if (std::hypot(p_now.x - fest[0], p_now.z - fest[2]) <= 350.0) arrived = true;
     if (arrived && !intro_picker_opened_ && !s.cfg->headless && !s.sys.game_shell.is_open()) {
       intro_picker_opened_ = true;
       populate_shell_starter_options(s);
@@ -514,8 +512,9 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool /*interactive_play
       s.smash_world_loaded, s.smash_events, car_contacts, fh2_session_.get(), skill_song_active, s.particle_sys);
 
   if (fh2_session_) {
+    const bool freeze_pose = boot_flow_.enabled() && boot_flow_.is_blocking_driving();
     fh2_session_->step(double(dt_sec), *s.sys.vehicles[0], skill_chain_.step_skill_delta, skill_chain_.step_drift_delta,
-                       skill_chain_.step_near_miss_delta, step_offroad, skill_song_active);
+                       skill_chain_.step_near_miss_delta, step_offroad, skill_song_active, freeze_pose);
     const drive::Vec3 p_now = s.sys.vehicles[0]->position();
     if (showcase_dir_.active()) {
       showcase_dir_.step(double(dt_sec), {float(p_now.x), float(p_now.y), float(p_now.z)});

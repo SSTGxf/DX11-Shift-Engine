@@ -1421,8 +1421,8 @@ void test_fh2_21_opening_sequence() {
   const auto& starters = session.opening().starter_options();
   CHECK(starters.size() == 3u);
   CHECK(starters[0].media_name == "CHE_CamaroSS_69" && starters[0].year == 1969);
-  CHECK(starters[1].media_name == "BMW_Z4_11" && starters[1].year == 2011);
-  CHECK(starters[2].media_name == "TOY_SupraRZ_98" && starters[2].year == 1998);
+  CHECK(starters[1].media_name == "TOY_SupraRZ_98" && starters[1].year == 1998);
+  CHECK(starters[2].media_name == "BMW_Z4_11" && starters[2].year == 2011);
   CHECK(fh2::Fh2OpeningSequence::video_vpath_for_stage(fh2::Fh2OpeningStage::kRoadTripBriefing) ==
         "Media/ui/Videos/anthem/FestivalArrive.wmv");
 

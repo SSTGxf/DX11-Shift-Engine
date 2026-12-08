@@ -93,17 +93,17 @@ void test_fresh_profile_full_ftue_flow() {
   EXPECT(flow.stage() == Fh2FlowStage::kStarterCarPicker);
   EXPECT(flow.is_starter_picker_open());
   EXPECT(flow.starter_options().size() == 3u);
-  EXPECT(flow.selected_starter_index() == 2);  // default TOY_SupraRZ_98
+  EXPECT(flow.selected_starter_index() == 1);  // default TOY_SupraRZ_98
 
-  // Cycle Left -> BMW_Z4_11 (idx 1), Right -> TOY_SupraRZ_98 (idx 2), confirm A
+  // Cycle Left -> CHE_CamaroSS_69 (idx 0), Right -> TOY_SupraRZ_98 (idx 1), confirm A
   Fh2FlowInput left_in{};
   left_in.nav_left = true;
   (void)flow.update(0.05, left_in, false, true, 0.0);
-  EXPECT(flow.selected_starter_index() == 1);
+  EXPECT(flow.selected_starter_index() == 0);
   Fh2FlowInput right_in{};
   right_in.nav_right = true;
   (void)flow.update(0.05, right_in, false, true, 0.0);
-  EXPECT(flow.selected_starter_index() == 2);
+  EXPECT(flow.selected_starter_index() == 1);
 
   act = flow.update(0.05, skip_in, false, true, 0.0);
   EXPECT(act.stage_changed);

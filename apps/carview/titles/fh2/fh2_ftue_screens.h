@@ -4,9 +4,11 @@
 // FTUE stage banners into carview::ui::List.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "drive_cli.h"
 #include "fmv/vfs_fmv_runner.h"
@@ -18,6 +20,10 @@
 
 union SDL_Event;
 
+namespace shift::catalog {
+class IRacingCatalog;
+}
+
 namespace carview {
 
 class VfsAudioHost;
@@ -27,7 +33,8 @@ class Fh2BootFlowHost {
   ~Fh2BootFlowHost();
 
   void init(const DriveConfig& cfg, const shift::vfs::VirtualFileSystem& vfs, bool is_fh2, bool has_existing_save,
-            std::string_view initial_car_media, MultiGameUi4Host& ui4_host, VfsAudioHost* audio_host = nullptr);
+            std::string_view initial_car_media, MultiGameUi4Host& ui4_host, VfsAudioHost* audio_host = nullptr,
+            bool arrived_at_festival = false);
 
   bool enabled() const { return enabled_; }
   shift::games::fh2::Fh2FlowController& controller() { return flow_; }
@@ -42,7 +49,10 @@ class Fh2BootFlowHost {
   bool is_video_calibration_active() const {
     return enabled_ && flow_.stage() == shift::games::fh2::Fh2FlowStage::kVideoCalibration;
   }
-  bool is_press_start_backdrop_active() const { return is_title_screen_active() || is_video_calibration_active(); }
+  bool is_press_start_backdrop_active() const {
+    return is_title_screen_active() || is_video_calibration_active() ||
+           (enabled_ && flow_.stage() == shift::games::fh2::Fh2FlowStage::kLoading && fmv_.active());
+  }
   bool is_fresh_boot_loading() const { return enabled_ && flow_.is_fresh_boot_loading(); }
   bool is_starter_picker_open() const { return enabled_ && flow_.is_starter_picker_open(); }
 
@@ -52,12 +62,18 @@ class Fh2BootFlowHost {
 
   shift::games::fh2::Fh2FlowActions step(const shift::vfs::VirtualFileSystem& vfs, MultiGameUi4Host& ui4_host,
                                          double dt_s, const shift::games::fh2::Fh2FlowInput& input, bool world_ready,
-                                         double stage_driven_m, bool race_finished, int race_position);
+                                         double stage_driven_m, bool race_finished, int race_position,
+                                         const std::array<double, 3>* player_pos = nullptr);
 
   // Renders active FMV, Starter Car Picker overlay, or Title/Loading hook.
   // Returns true when this host rendered the fullscreen stage (FMV or Starter Picker).
   bool render_fullscreen_stage(Renderer* renderer, Ui4GpuBridge& bridge, const shift::vfs::VirtualFileSystem& vfs,
-                               double dt_s, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+                               double dt_s, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui,
+                               const shift::catalog::IRacingCatalog* catalog = nullptr);
+
+  // Handles mouse hover / click against HitZones emitted by the 3D showroom starter picker.
+  bool handle_starter_pointer(float mx_px, float my_px, bool clicked, const std::vector<ui::HitZone>& hits,
+                              shift::games::fh2::Fh2FlowInput& in_out);
 
   // Renders compact FTUE objective ribbon on HUD during Arrival / Road Trip / Race 1.
   void render_hud_objective_banner(uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) const;
@@ -65,13 +81,14 @@ class Fh2BootFlowHost {
   // Translates SDL key/gamepad events while the boot flow blocks driving.
   // Returns true when the event was consumed by an active FMV/Title/Starter screen.
   bool consume_sdl_event(const SDL_Event& ev, shift::games::fh2::Fh2FlowInput& in_out, bool& running,
-                         MultiGameUiScreen active_screen) const;
+                         MultiGameUiScreen active_screen);
 
  private:
   void apply_stage_actions(const shift::vfs::VirtualFileSystem& vfs, MultiGameUi4Host& ui4_host,
                            const shift::games::fh2::Fh2FlowActions& act);
 
   bool enabled_ = false;
+  int stick_nav_dir_ = 0;
   VfsAudioHost* audio_host_ = nullptr;
   shift::games::fh2::Fh2FlowController flow_;
   VfsFmvRunner fmv_;
