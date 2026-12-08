@@ -21,9 +21,14 @@
 namespace carview {
 
 struct DriveApp;
+enum class EnginePauseAction : uint8_t;
+class EnginePauseMenu;
+class EngineSettingsMenu;
+struct EngineSettingsStepResult;
 struct Fh1UiTextNode;
 struct MultiGameParityFrame;
 class OraclePadSource;
+struct SessionSettingsTargets;
 
 struct GameSession {
   const DriveConfig* cfg = nullptr;
@@ -91,6 +96,10 @@ struct GameSession {
   bool showroom_mode = false;
   bool is_multiclass_mode = false;
   bool controls_return_to_shell = false;
+  bool controls_return_to_pause = false;
+  bool settings_return_to_pause = false;
+  bool live_metric_units = true;
+  AudioConfig live_audio_cfg{};
   bool engine_audio_loaded = false;
 
   LoadedCarStats car_stats{};
@@ -150,8 +159,16 @@ struct GameSession {
 
   GameSessionSystems sys;
   PerfOverlayState perf_overlay;
+  std::unique_ptr<EnginePauseMenu> pause_menu;
+  std::unique_ptr<EngineSettingsMenu> settings_menu;
 
   ~GameSession();
+
+  SessionSettingsTargets make_settings_targets();
+  void open_engine_pause_menu();
+  void open_engine_settings_menu(bool return_to_pause);
+  void apply_engine_settings_result(const EngineSettingsStepResult& r);
+  void execute_engine_pause_action(EnginePauseAction act, bool& running);
 
   // Initialization (game_session_init.cpp)
   bool init_all(const DriveConfig& config, const shift::IGameModule& mod, int& out_exit_code);

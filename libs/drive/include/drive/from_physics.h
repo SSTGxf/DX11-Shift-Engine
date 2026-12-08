@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <span>
 #include <string>
 #include <vector>
@@ -43,8 +44,7 @@ CarParams params_for_baked_car(const cars::bake::CarInfo& car, const std::filesy
 // Configures the fallback game disc root (and optional state root for v4/DLC)
 // used for zero-bake in-memory physics loading when .physics.txt files are
 // absent. Thread-safe.
-void set_disc_physics_root(const std::filesystem::path& game_root,
-                           const std::filesystem::path& state_root = {});
+void set_disc_physics_root(const std::filesystem::path& game_root, const std::filesystem::path& state_root = {});
 
 // Loads a stock car's CarPhysics rows and game-wide PhysicsSettings directly
 // from the configured disc root (cached in memory per car). Thread-safe.
@@ -65,25 +65,25 @@ bool load_disc_physics_settings(cars::PhysicsSettings& out_settings, std::string
 struct CarTune {
   double front_tire_pressure_psi = -1.0;  // 15..55 PSI (default ~30)
   double rear_tire_pressure_psi = -1.0;
-  double final_drive = -1.0;              // ratio (e.g. 2.2..6.1)
+  double final_drive = -1.0;                                    // ratio (e.g. 2.2..6.1)
   std::array<double, 8> gears{-1, -1, -1, -1, -1, -1, -1, -1};  // ratios per gear 1..8
   // Alignment (degrees); sentinel < -90 means stock.
-  double front_camber_deg = -100.0;       // -5.0..+5.0 deg
+  double front_camber_deg = -100.0;  // -5.0..+5.0 deg
   double rear_camber_deg = -100.0;
-  double front_toe_deg = -100.0;          // -5.0..+5.0 deg
+  double front_toe_deg = -100.0;  // -5.0..+5.0 deg
   double rear_toe_deg = -100.0;
-  double front_caster_deg = -100.0;       // 1.0..7.0 deg
+  double front_caster_deg = -100.0;  // 1.0..7.0 deg
   // Anti-roll bars, springs, ride height, damping: normalized [0..1] across DB Min..Max
   // (-1.0 = stock Def*).
   double front_arb = -1.0;
   double rear_arb = -1.0;
   double front_spring = -1.0;
   double rear_spring = -1.0;
-  double front_ride_height = -1.0;        // [0..1] MinRideHeight..MaxRideHeight
+  double front_ride_height = -1.0;  // [0..1] MinRideHeight..MaxRideHeight
   double rear_ride_height = -1.0;
-  double front_rebound = -1.0;            // [0..1] MinDampenReboundRate..MaxDampenReboundRate
+  double front_rebound = -1.0;  // [0..1] MinDampenReboundRate..MaxDampenReboundRate
   double rear_rebound = -1.0;
-  double front_bump = -1.0;               // [0..1] MinDampenBumpRate..MaxDampenBumpRate
+  double front_bump = -1.0;  // [0..1] MinDampenBumpRate..MaxDampenBumpRate
   double rear_bump = -1.0;
   // Aero downforce sliders [0..1] (Drag0..Drag1, Downforce0..Downforce1).
   double front_downforce = -1.0;
@@ -217,6 +217,12 @@ struct PhysicsRowInput {
 // Builds a physically valid, per-car CarParams from catalog/database rows by
 // reusing the exact geometry_from_physics() + apply_physics() conversion math.
 CarParams build_car_params_from_rows(const PhysicsRowInput& rows, std::string* note = nullptr);
+
+// Preserves complete catalog tables and curves; summary rows supply missing values.
+CarParams build_car_params_from_catalog_tables(const PhysicsRowInput& rows, const std::map<std::string, double>& values,
+                                               const std::map<std::string, std::vector<double>>& curves,
+                                               const cars::PhysicsSettings* settings = nullptr,
+                                               std::string* note_out = nullptr);
 
 // Parses retail `<car>_maxdata.xml` collision spheres and optional OBB half-extents
 // directly from VFS bytes (no filesystem path required).

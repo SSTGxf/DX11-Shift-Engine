@@ -10,6 +10,24 @@
 namespace carview {
 namespace {
 
+cars::PhysicsSettings catalog_physics_settings(const shift::vfs::VirtualFileSystem& vfs) {
+  std::vector<uint8_t> bytes;
+  if (!vfs.read_file("media/physics/physicssettings.ini", bytes, nullptr)) {
+    vfs.read_nested_member("media/physics.zip", "physicssettings.ini", bytes, nullptr);
+  }
+  // Cache by content so remounts and VFS address reuse cannot retain another game's settings.
+  thread_local std::string cached_text;
+  thread_local cars::PhysicsSettings cached_settings;
+  const std::string text(bytes.begin(), bytes.end());
+  if (text != cached_text) {
+    cars::PhysicsSettings settings;
+    if (!text.empty()) cars::parse_physics_settings(text, settings, nullptr);
+    cached_settings = std::move(settings);
+    cached_text = text;
+  }
+  return cached_settings;
+}
+
 std::string strip_slod_suffix(std::string_view media_name) {
   std::string out(media_name);
   if (shift::vfs::normalize_vpath(out).ends_with("_slod") && out.size() > 5u) {
@@ -421,7 +439,13 @@ drive::CarParams build_vehicle_params_from_catalog_detailed(
     input.body_half_extents = maxdata_extents;
   }
 
-  drive::CarParams params = drive::build_car_params_from_rows(input, out_note);
+  drive::CarParams params;
+  if (got_rows && rows.loaded_from_db && !rows.values.empty()) {
+    const cars::PhysicsSettings settings = catalog_physics_settings(vfs);
+    params = drive::build_car_params_from_catalog_tables(input, rows.values, rows.curves, &settings, out_note);
+  } else {
+    params = drive::build_car_params_from_rows(input, out_note);
+  }
   if (physics_hz >= 60.0) {
     params.physics_hz = physics_hz;
   }
@@ -546,8 +570,8 @@ void apply_offroad_surface_mods_to_vehicle(drive::Vehicle& vehicle, const drive:
   if (is_fh2 && ground_surf_id == 0u && fh2_roads && !fh2_roads->roads().empty()) {
     const drive::Vec3 vp = vehicle.position();
     const auto rhit = fh2_roads->nearest(vp.x, vp.z, false, 36.0);
-    if (rhit.road < 0 || rhit.distance > 9.0) {
-      const float road_off = (rhit.road < 0) ? 1.0f : std::clamp(float((rhit.distance - 9.0) / 7.0), 0.0f, 1.0f);
+    if (rhit.road < 0 || rhit.distance > 15.0) {
+      const float road_off = (rhit.road < 0) ? 1.0f : std::clamp(float((rhit.distance - 15.0) / 7.0), 0.0f, 1.0f);
       const drive::SurfacePhysicsEntry off_surf = surface_table.lookup_by_name(road_off > 0.60f ? "Vineyard" : "Dirt");
       surf.grip_mult = 1.0 + double(road_off) * (off_surf.grip_mult - 1.0);
       surf.rolling_resistance = 0.015 + double(road_off) * (off_surf.rolling_resistance - 0.015);

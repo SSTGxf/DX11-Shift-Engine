@@ -700,8 +700,8 @@
       "max_func_loc": 137
     },
     "libs/audio/src/live_multi_title_mixer.cpp": {
-      "max_loc": 1498,
-      "max_func_loc": 583,
+      "max_loc": 1496,
+      "max_func_loc": 581,
       "duplicate_helpers": 1
     },
     "libs/audio/src/multi_title_audio.cpp": {

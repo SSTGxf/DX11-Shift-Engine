@@ -14,6 +14,8 @@
 #include "runtime/oracle_pad_source.h"
 #include "runtime/parity_headless.h"
 #include "runtime/perf_overlay_host.h"
+#include "screens/engine_pause_menu.h"
+#include "screens/engine_settings_menu.h"
 #include "ui4_tree_export.h"
 #include "windows_perf_policy.h"
 
@@ -70,11 +72,6 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
       int steps_this_frame = 0;
       drive::Input effective_in = actions.drive_input;
       if (actions.clutch_hold) effective_in.clutch = std::max(effective_in.clutch, 1.0);
-      if (s.caps.always_shape_simulation_steering || s.sys.handling_policy.simulation_steering) {
-        effective_in.steer = drive::shape_simulation_steering(effective_in.steer, s.sys.vehicles[0]->speed(),
-                                                              s.sys.vehicles[0]->angular_velocity().y,
-                                                              s.sys.handling_policy.simulation_steering);
-      }
       if (s.sys.race_flow.controls_locked() || s.title->is_driving_input_blocked(s)) {
         effective_in.throttle = 0.0;
         // Keep off-throttle hold below the 0.5 auto-reverse threshold so blocked/grid cars never drop into Reverse.
@@ -226,7 +223,7 @@ void append_session_perf_overlay(GameSession& s, uint32_t rw, uint32_t rh, float
   pin.scale = 1.0f;
   pin.resident_cells = uint32_t(s.sys.gpu_host.world_chunk_count());
   pin.streaming_active = s.sys.gpu_host.is_async_world_streaming();
-  pin.metric_units = s.cfg->metric_units;
+  pin.metric_units = s.live_metric_units;
   pin.headless = false;
   pin.now_s = double(elapsed_sec);
   (void)append_shared_perf_overlay(s.perf_overlay, pin, s.ui_list);
@@ -298,8 +295,15 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
   const std::string display_track = s.resolve_track_label(s.track_label, s.track_label);
 
   const auto hud_t0 = std::chrono::steady_clock::now();
-  if (s.title->step_and_render_blocking_flow(s, float(dt), rw, rh, s.ui_list)) {
+  const float flow_dt = (sim_paused && !s.title->is_driving_input_blocked(s)) ? 0.0f : float(dt);
+  if (s.title->step_and_render_blocking_flow(s, flow_dt, rw, rh, s.ui_list)) {
     // Fullscreen blocking flow stage rendered directly.
+  } else if (s.settings_menu && s.settings_menu->is_open()) {
+    s.ui_list.clear();
+    s.settings_menu->render(s.ui_list, rw, rh, s.badge);
+  } else if (s.pause_menu && s.pause_menu->is_open()) {
+    s.ui_list.clear();
+    s.pause_menu->render(s.ui_list, rw, rh);
   } else if (s.sys.game_shell.is_open()) {
     s.ensure_shell_visible_artwork();
     s.ui_list.clear();
@@ -507,7 +511,8 @@ int GameSession::run_interactive_loop() {
     const bool sim_paused = (scr == MultiGameUiScreen::kPause) || (scr == MultiGameUiScreen::kControls) ||
                             (scr == MultiGameUiScreen::kPreRace) || (scr == MultiGameUiScreen::kPostRace) ||
                             (scr == MultiGameUiScreen::kMapOrSeason && title->pause_sim_on_map_overlay()) ||
-                            sys.photo_mode.active() || sys.game_shell.is_open();
+                            sys.photo_mode.active() || sys.game_shell.is_open() ||
+                            (pause_menu && pause_menu->is_open()) || (settings_menu && settings_menu->is_open());
     const auto sim_t0 = std::chrono::steady_clock::now();
     step_interactive_sim(*this, actions, dt, sim_paused, sim_accum);
     const auto sim_t1 = std::chrono::steady_clock::now();

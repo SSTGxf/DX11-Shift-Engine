@@ -473,11 +473,13 @@ struct PauseDeferredHit {
 
 void bind_fh2_pause_tabs(SceneScreen& sc, const SceneDraw& sd, const Fh2RetailMenuContext& ctx, int active_tab,
                          int pending_ws, std::vector<PauseDeferredHit>& hits) {
-  const std::array<std::string, 4> tab_labels = {
+  const std::array<std::string, 6> tab_labels = {
       loc_upper(ctx.loc, "PauseMenu", "IDS_Tab_Home", "HOME"),
-      loc_upper(ctx.loc, "PauseMenu", "IDS_Tab_Social", "SOCIAL"),
+      loc_upper(ctx.loc, "PauseMenu", "IDS_Map", "MAP"),
       loc_upper(ctx.loc, "AN_PauseMenu", "IDS_Autoshow", "CARS"),
+      loc_upper(ctx.loc, "PauseMenu", "IDS_Tab_Social", "SOCIAL"),
       loc_upper(ctx.loc, "AN_PauseMenu", "IDS_Progress", "PROGRESS"),
+      loc_upper(ctx.loc, "PauseMenu", "IDS_Tab_Options", "OPTIONS"),
   };
   const int tc = sc.node("ANTH_TabControl_New");
   if (tc < 0) return;
@@ -487,13 +489,9 @@ void bind_fh2_pause_tabs(SceneScreen& sc, const SceneDraw& sd, const Fh2RetailMe
   for (int i = 0; i < 6; ++i) {
     const int tab = child(sd, items, "Tab_" + std::to_string(i + 1));
     if (tab < 0) continue;
-    if (i >= 4) {
-      sc.hide(tab);
-      continue;
-    }
     sc.show(tab, 1.0f);
     const int notif = child(sd, tab, "Notification");
-    if (i == 3 && pending_ws > 0 && notif >= 0)
+    if (i == 4 && pending_ws > 0 && notif >= 0)
       show_subtree_raised(sc, notif, 1.0f);
     else
       sc.hide(notif);
@@ -522,7 +520,7 @@ void bind_fh2_pause_tabs(SceneScreen& sc, const SceneDraw& sd, const Fh2RetailMe
       sc.at(txt).tint = sel ? ui::rgba(14, 16, 20, 255) : ui::rgba(232, 236, 242, 235);
       sc.at(txt).dx = (cur_x + 0.5f * (tab_w - tw)) - (sd.at(txt)[0] + tab_dx);
     }
-    if (div >= 0 && i < 3)
+    if (div >= 0 && i < 5)
       sc.show(div, 0.55f);
     else
       sc.hide(div);
@@ -627,7 +625,7 @@ bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell*
   sc.hide(sc.node("EndOfRaceCountdown"));
   sc.hide(sc.node("ScreenTitle"));
 
-  const int active_tab = std::clamp(ctx.pause_tab, 0, 3);
+  const int active_tab = std::clamp(ctx.pause_tab, 0, 5);
   const int pending_ws = std::max(ctx.pending_wheelspins, shell ? shell->context().fh2_pending_wheelspins : 0);
   std::vector<PauseDeferredHit> hits;
   bind_fh2_pause_tabs(sc, sd, ctx, active_tab, pending_ws, hits);

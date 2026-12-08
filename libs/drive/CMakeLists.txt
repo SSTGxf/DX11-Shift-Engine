@@ -6,6 +6,7 @@ add_library(shift_drive STATIC
   src/mesh_ground.cpp
   src/mesh_smooth_normals.cpp
   src/from_physics.cpp
+  src/catalog_physics_bridge.cpp
   src/profile_ground.cpp
   src/oracle_lap.cpp
   src/save.cpp

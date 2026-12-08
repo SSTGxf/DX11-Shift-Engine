@@ -527,6 +527,21 @@ void VfsAudioHost::prev_station() {
 void VfsAudioHost::toggle_mute() {
   mixer_.set_muted(!mixer_.muted());
 }
+void VfsAudioHost::set_master_volume(float vol) {
+  mixer_.set_master_volume(vol);
+}
+void VfsAudioHost::set_music_volume(float vol) {
+  mixer_.set_music_volume(vol);
+}
+void VfsAudioHost::set_engine_volume(float vol) {
+  mixer_.set_engine_volume(vol);
+}
+void VfsAudioHost::set_sfx_volume(float vol) {
+  mixer_.set_sfx_volume(vol);
+}
+void VfsAudioHost::set_muted(bool muted) {
+  mixer_.set_muted(muted);
+}
 bool VfsAudioHost::muted() const {
   return mixer_.muted();
 }

@@ -57,6 +57,11 @@ class VfsAudioHost {
   void next_track();
   void prev_track();
   void toggle_mute();
+  void set_master_volume(float vol);
+  void set_music_volume(float vol);
+  void set_engine_volume(float vol);
+  void set_sfx_volume(float vol);
+  void set_muted(bool muted);
 
   bool muted() const;
   bool device_active() const;

@@ -855,6 +855,25 @@ else()
 endif()
 add_test(NAME gearbox_parity_tests COMMAND gearbox_parity_tests)
 
+add_executable(steering_handling_parity_tests steering_handling_parity_tests.cpp
+               ../apps/carview/runtime/driving_assists.cpp)
+target_include_directories(steering_handling_parity_tests PRIVATE ../apps/carview)
+target_link_libraries(steering_handling_parity_tests PRIVATE shift_drive shift_cars shift_race shift_catalog shift_core)
+add_test(NAME steering_handling_parity_tests COMMAND steering_handling_parity_tests)
+
+add_executable(pause_settings_menu_tests pause_settings_menu_tests.cpp
+               ../apps/carview/screens/engine_pause_menu.cpp
+               ../apps/carview/screens/engine_settings_menu.cpp
+               ../apps/carview/engine_overlay_ui.cpp
+               ../apps/carview/ui.cpp
+               ../apps/carview/settings_page.cpp
+               ../apps/carview/render/modern_core.cpp
+               ../apps/carview/render/modern_settings.cpp
+               ../apps/carview/rt_logic.cpp)
+target_include_directories(pause_settings_menu_tests PRIVATE ../apps/carview)
+target_link_libraries(pause_settings_menu_tests PRIVATE shift_audio shift_drive shift_race shift_ui shift_core fh1data)
+add_test(NAME pause_settings_menu_tests COMMAND pause_settings_menu_tests)
+
 add_executable(fh1_contracts_tests fh1_contracts_tests.cpp)
 target_link_libraries(fh1_contracts_tests PRIVATE shift_audio shift_drive shift_cutscene shift_world fh1data)
 if(MSVC)

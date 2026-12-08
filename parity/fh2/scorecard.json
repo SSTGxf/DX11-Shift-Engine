@@ -2,7 +2,7 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-07T22:36:05.622156+00:00",
+  "generated_at": "2026-12-08T00:23:12.587411+00:00",
   "verdict": "BROKEN_STABILITY",
   "headline_pct": 40.0,
   "behavioral_pct": 75.69,
@@ -15,29 +15,29 @@
         "passed": true,
         "hard_fails": [],
         "gate_failures": [],
-        "mean_ms_ssim": 0.6492,
-        "mean_ssim": 0.6413,
-        "mean_delta_e00": 13.25,
-        "audio_score_pct": 56.79,
-        "audio_lufs_delta_db": 0.224,
-        "audio_envelope_corr": 0.839,
-        "generated_utc": "2026-12-07T22:05:08.552672+00:00"
+        "mean_ms_ssim": 0.6612,
+        "mean_ssim": 0.6472,
+        "mean_delta_e00": 13.26,
+        "audio_score_pct": 56.87,
+        "audio_lufs_delta_db": 0.183,
+        "audio_envelope_corr": 0.8854,
+        "generated_utc": "2026-12-08T00:05:43.360849+00:00"
       },
       "slice1_huracan_arrival": {
         "title": "Slice 1: Skip ToneVideo & Ferry Intro -> Huracan Coastal Arrival Drive",
         "passed": true,
         "hard_fails": [],
         "gate_failures": [],
-        "mean_ms_ssim": 0.4823,
-        "mean_ssim": 0.503,
-        "mean_delta_e00": 15.37,
-        "audio_score_pct": 65.31,
-        "audio_lufs_delta_db": 0.388,
-        "audio_envelope_corr": 0.6946,
-        "generated_utc": "2026-12-07T22:03:04.297068+00:00"
+        "mean_ms_ssim": 0.4634,
+        "mean_ssim": 0.4718,
+        "mean_delta_e00": 15.82,
+        "audio_score_pct": 66.29,
+        "audio_lufs_delta_db": 0.592,
+        "audio_envelope_corr": 0.6832,
+        "generated_utc": "2026-12-08T00:03:36.492607+00:00"
       }
     },
-    "updated_utc": "2026-12-07T22:05:08.552672+00:00",
+    "updated_utc": "2026-12-08T00:05:43.360849+00:00",
     "slices_total": 2,
     "slices_passed": 2,
     "pass_rate_pct": 100.0
@@ -177,7 +177,7 @@
       "missing": 0,
       "invalid_entries": [],
       "downgraded_entries": [],
-      "ctest_targets_registered": 135,
+      "ctest_targets_registered": 137,
       "ctest_log": "build/Testing/Temporary/LastTest.log",
       "subsystems": {
         "physics": {

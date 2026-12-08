@@ -368,7 +368,7 @@ void GameSession::build_session_frame_hud(double anim_time_s, float dt_sec, cons
   sp.mode_overlay = &mode_ov;
   sp.fb_w = fb_w;
   sp.fb_h = fb_h;
-  sp.metric_units = cfg->metric_units;
+  sp.metric_units = live_metric_units;
   (void)is_cockpit;
   const TitleHudHooks hooks = title->make_title_hud_hooks(*this, anim_time_s);
   build_session_hud(sp, hooks, out_ui, out_title_hud_drawn);

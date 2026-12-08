@@ -141,6 +141,18 @@ class LiveMultiTitleMixer {
   float master_volume() const;
   void set_music_volume(float vol);
   float music_volume() const;
+  void set_engine_volume(float vol) {
+    const bool finite = (vol == vol) && ((vol - vol) == 0.0f);
+    const float v = finite ? (vol < 0.0f ? 0.0f : (vol > 2.0f ? 2.0f : vol)) : 1.0f;
+    engine_volume_.store(v, std::memory_order_relaxed);
+  }
+  float engine_volume() const { return engine_volume_.load(std::memory_order_relaxed); }
+  void set_sfx_volume(float vol) {
+    const bool finite = (vol == vol) && ((vol - vol) == 0.0f);
+    const float v = finite ? (vol < 0.0f ? 0.0f : (vol > 2.0f ? 2.0f : vol)) : 1.0f;
+    sfx_volume_.store(v, std::memory_order_relaxed);
+  }
+  float sfx_volume() const { return sfx_volume_.load(std::memory_order_relaxed); }
   void set_muted(bool muted);
   bool muted() const;
 
@@ -211,6 +223,8 @@ class LiveMultiTitleMixer {
   std::atomic<uint32_t> configured_fev_version_{kFevVersionFh2};
   std::atomic<float> master_volume_{1.0f};
   std::atomic<float> music_volume_{0.42f};
+  std::atomic<float> engine_volume_{1.0f};
+  std::atomic<float> sfx_volume_{1.0f};
   std::atomic<bool> muted_{false};
 
   // Hazard-pinned lock-free music slot table.

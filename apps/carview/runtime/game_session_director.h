@@ -42,6 +42,7 @@ struct SkidVertex;
 
 namespace carview {
 
+struct AudioConfig;
 struct CheckpointArchGpuPose;
 struct DriveApp;
 struct GameSession;
@@ -104,6 +105,7 @@ class ITitleSessionDirector {
     return false;
   }
   virtual void push_vehicle_audio(GameSession&, const drive::Vehicle&) {}
+  virtual void on_audio_settings_changed(GameSession&, const AudioConfig&) {}
   virtual void shutdown_title_audio(GameSession&) {}
   virtual void get_initial_shell_progression(const GameSession&, uint64_t&, uint32_t&, uint64_t&) const {}
   virtual bool is_car_owned_in_garage(int64_t) const { return false; }

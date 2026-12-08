@@ -1,5 +1,8 @@
 #include "runtime/game_session.h"
 #include "runtime/oracle_pad_source.h"
+#include "runtime/session_settings_applier.h"
+#include "screens/engine_pause_menu.h"
+#include "screens/engine_settings_menu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -96,7 +99,10 @@ void GameSession::dispatch_overlay_nav(ShellNavInput nav) {
   } else if (scr == MultiGameUiScreen::kControls) {
     if (nav == ShellNavInput::kBack) {
       sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
-      if (controls_return_to_shell) {
+      if (controls_return_to_pause) {
+        controls_return_to_pause = false;
+        open_engine_pause_menu();
+      } else if (controls_return_to_shell) {
         controls_return_to_shell = false;
         sys.game_shell.open(ShellScreen::kMainMenu);
       }
@@ -129,19 +135,150 @@ void GameSession::dispatch_overlay_nav(ShellNavInput nav) {
   }
 }
 
+SessionSettingsTargets GameSession::make_settings_targets() {
+  SessionSettingsTargets t{};
+  t.renderer = &sys.renderer;
+  t.showroom = sys.gpu_host.showroom();
+  t.win = win;
+  t.assists = &sys.assists_cfg;
+  t.input_host = &sys.input_host;
+  t.cam_rig = &sys.cam_rig;
+  t.rewind_buf = &sys.rewind_buf;
+  t.shell = &sys.game_shell;
+  t.audio_host = &sys.audio_host;
+  t.live_metric_units = &live_metric_units;
+  t.live_audio_cfg = &live_audio_cfg;
+  t.display_hz = double(perf_overlay.display_hz);
+  t.on_assists_changed = [this]() { sync_assists_to_runtime(); };
+  t.on_audio_changed = [this](const AudioConfig& cfg) { title->on_audio_settings_changed(*this, cfg); };
+  return t;
+}
+
+void GameSession::open_engine_pause_menu() {
+  if (!pause_menu) return;
+  EnginePauseMenuConfig pcfg{};
+  pcfg.title_label = "PAUSED";
+  pcfg.subtitle = active_car_label.empty() ? badge : (badge + "  //  " + active_car_label);
+  pcfg.in_race = (sys.race_flow.state() != RaceFlowState::kIdle);
+  pcfg.showroom_mode = showroom_mode;
+  pcfg.has_world_map = caps.allow_open_world_hubs;
+  pcfg.has_festival_hub = !showroom_mode;
+  pcfg.has_vehicle = !sys.vehicles.empty();
+  pcfg.perf_overlay_open = perf_overlay.open;
+  pause_menu->open(pcfg);
+}
+
+void GameSession::open_engine_settings_menu(bool return_to_pause) {
+  if (!settings_menu) return;
+  settings_return_to_pause = return_to_pause;
+  if (pause_menu && pause_menu->is_open()) pause_menu->close();
+  settings_menu->open(perf_overlay.open);
+}
+
+void GameSession::apply_engine_settings_result(const EngineSettingsStepResult& r) {
+  if (r.toggle_perf_overlay) {
+    perf_overlay.toggle(sys.renderer);
+    if (settings_menu) settings_menu->set_perf_overlay_open(perf_overlay.open);
+  }
+  if ((r.apply_live || r.persist) && settings_menu) {
+    std::string notice;
+    (void)apply_session_settings_live(settings_menu->page(), make_settings_targets(), r.persist, &notice);
+    if (!notice.empty()) settings_menu->set_notice(notice);
+  }
+  if (r.closed) {
+    if (settings_menu && settings_menu->is_open()) settings_menu->close();
+    if (settings_return_to_pause) {
+      settings_return_to_pause = false;
+      open_engine_pause_menu();
+    }
+  }
+}
+
+void GameSession::execute_engine_pause_action(EnginePauseAction act, bool& running) {
+  switch (act) {
+    case EnginePauseAction::kNone:
+      break;
+    case EnginePauseAction::kResume:
+      if (pause_menu) pause_menu->close();
+      break;
+    case EnginePauseAction::kRestartOrReset:
+      if (pause_menu) pause_menu->close();
+      if (sys.race_flow.state() != RaceFlowState::kIdle) {
+        ShellStepResult r{};
+        r.restart_race = true;
+        handle_shell_result(r);
+      } else if (!sys.vehicles.empty()) {
+        const drive::Vec3 p = sys.vehicles[0]->position();
+        const drive::Vec3 fwd = drive::rotate(sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+        const double hdg = std::atan2(fwd.x, fwd.z);
+        sys.vehicles[0]->reset({p.x, p.y + 0.65, p.z}, hdg);
+        sys.vehicles[0]->settle_on_ground(*sys.ground);
+        sys.cam_rig.reset_smoothing(*sys.vehicles[0]);
+      }
+      break;
+    case EnginePauseAction::kEngineSettings:
+      open_engine_settings_menu(/*return_to_pause=*/true);
+      break;
+    case EnginePauseAction::kWorldMap:
+      if (pause_menu) pause_menu->close();
+      sys.game_shell.close();
+      sys.ui4_host.set_screen(MultiGameUiScreen::kMapOrSeason);
+      title->on_toggle_map_opened(*this);
+      break;
+    case EnginePauseAction::kFestivalHub:
+      if (pause_menu) pause_menu->close();
+      sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
+      sys.game_shell.open(ShellScreen::kMainMenu);
+      break;
+    case EnginePauseAction::kPhotoMode:
+      if (pause_menu) pause_menu->close();
+      if (!sys.photo_mode.active() && !sys.vehicles.empty()) {
+        const drive::Vec3 p = sys.vehicles[0]->position();
+        const drive::Vec3 fwd = drive::rotate(sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+        sys.photo_mode.set_ground_floor_y(float(p.y));
+        sys.photo_mode.enter({float(p.x), float(p.y), float(p.z)}, float(std::atan2(fwd.x, fwd.z)));
+      }
+      break;
+    case EnginePauseAction::kControls:
+      if (pause_menu) pause_menu->close();
+      controls_return_to_pause = true;
+      controls_return_to_shell = false;
+      sys.ui4_host.set_screen(MultiGameUiScreen::kControls);
+      break;
+    case EnginePauseAction::kExitToDesktop:
+      if (pause_menu) pause_menu->close();
+      running = false;
+      break;
+  }
+}
+
 void dispatch_interactive_sdl_event(GameSession& s, const SDL_Event& ev, MultiGameControlActions& actions,
                                     bool& running, bool& post_race_restart_key, int cur_px_w, int cur_px_h) {
   if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) s.sys.renderer.set_window_focused(true);
   if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) s.sys.renderer.set_window_focused(false);
+  const bool settings_open = s.settings_menu && s.settings_menu->is_open();
+  const bool pause_open = s.pause_menu && s.pause_menu->is_open();
+  if (settings_open && ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+    const bool was_cap = s.settings_menu->capturing_key();
+    const EngineSettingsStepResult sr = s.settings_menu->handle_raw_key(int(ev.key.scancode), int(ev.key.key));
+    if (was_cap || sr.apply_live || sr.persist || sr.closed || sr.toggle_perf_overlay) {
+      s.apply_engine_settings_result(sr);
+      return;
+    }
+  }
   if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && ev.key.scancode == SDL_SCANCODE_F3) {
     s.sys.input_host.handle_event(ev, actions, true);
     return;
   }
-  const bool overlay_open_ev = !s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() != MultiGameUiScreen::kHud;
-  bool consumed = false;
-  s.title->on_sdl_event(s, ev, overlay_open_ev, cur_px_w, cur_px_h, running, consumed);
-  if (consumed) return;
-  if (!s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() == MultiGameUiScreen::kTitle) {
+  const bool overlay_open_ev = !s.sys.game_shell.is_open() && !pause_open && !settings_open &&
+                               s.sys.ui4_host.active_screen() != MultiGameUiScreen::kHud;
+  if (!pause_open && !settings_open) {
+    bool consumed = false;
+    s.title->on_sdl_event(s, ev, overlay_open_ev, cur_px_w, cur_px_h, running, consumed);
+    if (consumed) return;
+  }
+  if (!s.sys.game_shell.is_open() && !pause_open && !settings_open &&
+      s.sys.ui4_host.active_screen() == MultiGameUiScreen::kTitle) {
     const bool dk = (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat &&
                      (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER || ev.key.key == SDLK_SPACE));
     const bool dp = (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
@@ -153,12 +290,14 @@ void dispatch_interactive_sdl_event(GameSession& s, const SDL_Event& ev, MultiGa
       return;
     }
   }
-  if (!s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() == MultiGameUiScreen::kPostRace &&
-      ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && ev.key.scancode == SDL_SCANCODE_R) {
+  if (!s.sys.game_shell.is_open() && !pause_open && !settings_open &&
+      s.sys.ui4_host.active_screen() == MultiGameUiScreen::kPostRace && ev.type == SDL_EVENT_KEY_DOWN &&
+      !ev.key.repeat && ev.key.scancode == SDL_SCANCODE_R) {
     post_race_restart_key = true;
     return;
   }
-  s.sys.input_host.handle_event(ev, actions, s.sys.game_shell.is_open() || overlay_open_ev);
+  s.sys.input_host.handle_event(ev, actions,
+                                s.sys.game_shell.is_open() || overlay_open_ev || pause_open || settings_open);
 }
 
 void poll_interactive_sdl_events(GameSession& s, MultiGameControlActions& actions, bool& running,
@@ -176,6 +315,81 @@ void poll_interactive_sdl_events(GameSession& s, MultiGameControlActions& action
   }
 }
 
+void route_menu_and_pause_input(GameSession& s, MultiGameControlActions& actions, int cur_px_w, int cur_px_h,
+                                bool post_race_restart_key, float dt_sec, bool& running, bool& out_overlay_open) {
+  const bool settings_open = s.settings_menu && s.settings_menu->is_open();
+  const bool pause_open = s.pause_menu && s.pause_menu->is_open();
+  const bool overlay_open = !s.sys.game_shell.is_open() && !pause_open && !settings_open &&
+                            s.sys.ui4_host.active_screen() != MultiGameUiScreen::kHud;
+  out_overlay_open = overlay_open;
+  if (!pause_open && !settings_open) s.title->on_interactive_actions(s, actions, overlay_open, dt_sec);
+
+  if (settings_open) {
+    if (actions.shell_nav != 0) {
+      s.apply_engine_settings_result(s.settings_menu->handle_nav(static_cast<ShellNavInput>(actions.shell_nav)));
+    }
+  } else if (pause_open) {
+    if (actions.shell_nav != 0) {
+      s.execute_engine_pause_action(s.pause_menu->handle_nav(static_cast<ShellNavInput>(actions.shell_nav)), running);
+    }
+  } else if (s.sys.game_shell.is_open()) {
+    if (actions.shell_nav != 0)
+      s.handle_shell_result(s.sys.game_shell.handle_input(static_cast<ShellNavInput>(actions.shell_nav)));
+  } else if (overlay_open) {
+    if (post_race_restart_key)
+      s.dispatch_overlay_nav(ShellNavInput::kSecondary);
+    else if (actions.shell_nav != 0)
+      s.dispatch_overlay_nav(static_cast<ShellNavInput>(actions.shell_nav));
+  }
+
+  if ((s.sys.game_shell.is_open() || overlay_open || pause_open || settings_open) &&
+      (actions.mouse_moved || actions.mouse_clicked) && s.win) {
+    int cur_win_w = int(s.fb_w), cur_win_h = int(s.fb_h);
+    SDL_GetWindowSize(s.win, &cur_win_w, &cur_win_h);
+    const float mx_px = actions.mouse_x * (cur_win_w > 0 ? float(cur_px_w) / float(cur_win_w) : 1.0f);
+    const float my_px = actions.mouse_y * (cur_win_h > 0 ? float(cur_px_h) / float(cur_win_h) : 1.0f);
+    const uint32_t uw = uint32_t(std::max(1, cur_px_w)), uh = uint32_t(std::max(1, cur_px_h));
+    if (settings_open) {
+      s.apply_engine_settings_result(
+          s.settings_menu->handle_pointer(mx_px, my_px, uw, uh, actions.mouse_clicked, s.last_ui_hits));
+    } else if (pause_open) {
+      s.execute_engine_pause_action(
+          s.pause_menu->handle_pointer(mx_px, my_px, uw, uh, actions.mouse_clicked, s.last_ui_hits), running);
+    } else {
+      bool ptr_handled = false;
+      s.title->handle_title_pointer(s, mx_px, my_px, cur_px_w, cur_px_h, actions.mouse_clicked, overlay_open,
+                                    s.last_ui_hits, ptr_handled);
+      if (!ptr_handled && s.sys.game_shell.is_open()) {
+        s.handle_shell_result(s.sys.game_shell.handle_pointer(mx_px, my_px, uw, uh, actions.mouse_clicked));
+      }
+    }
+  }
+
+  if (s.title->is_driving_input_blocked(s)) {
+    actions.toggle_pause = false;
+    actions.toggle_map_season = false;
+  }
+  if (actions.toggle_pause && s.sys.rewind_buf.is_rewinding_or_preview()) {
+    actions.rewind_cancel = true;
+    actions.toggle_pause = false;
+  }
+  if (actions.toggle_pause) {
+    if (s.settings_menu && s.settings_menu->is_open()) {
+      if (!s.settings_menu->capturing_key()) s.apply_engine_settings_result({true, true, true, false});
+    } else if (s.pause_menu && s.pause_menu->is_open()) {
+      s.pause_menu->close();
+    } else if (s.sys.game_shell.is_open()) {
+      s.handle_shell_result(s.sys.game_shell.handle_input(ShellNavInput::kBack));
+    } else if (s.sys.ui4_host.active_screen() == MultiGameUiScreen::kControls) {
+      s.dispatch_overlay_nav(ShellNavInput::kBack);
+    } else if (s.sys.ui4_host.active_screen() != MultiGameUiScreen::kHud) {
+      s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
+    } else if (!s.title->on_toggle_pause_from_hud(s)) {
+      s.open_engine_pause_menu();
+    }
+  }
+}
+
 void GameSession::process_interactive_input(MultiGameControlActions& actions, bool& running, float dt_sec,
                                             uint32_t& /*photo_seq*/, bool& post_race_restart_key,
                                             OraclePadSource* oracle_pad) {
@@ -183,7 +397,10 @@ void GameSession::process_interactive_input(MultiGameControlActions& actions, bo
   int cur_px_w = int(fb_w), cur_px_h = int(fb_h);
   if (win) SDL_GetWindowSizeInPixels(win, &cur_px_w, &cur_px_h);
   poll_interactive_sdl_events(*this, actions, running, post_race_restart_key, cur_px_w, cur_px_h, oracle_pad);
-  if (actions.toggle_perf_overlay) perf_overlay.toggle(sys.renderer);
+  if (actions.toggle_perf_overlay) {
+    perf_overlay.toggle(sys.renderer);
+    if (settings_menu) settings_menu->set_perf_overlay_open(perf_overlay.open);
+  }
 
   sys.input_host.set_steering_mode(int(sys.assists_cfg.steering_mode));
   const double player_speed = sys.vehicles.empty() ? 0.0 : std::fabs(sys.vehicles[0]->speed());
@@ -237,51 +454,8 @@ void GameSession::process_interactive_input(MultiGameControlActions& actions, bo
     }
   }
 
-  const bool overlay_open = !sys.game_shell.is_open() && sys.ui4_host.active_screen() != MultiGameUiScreen::kHud;
-  title->on_interactive_actions(*this, actions, overlay_open, dt_sec);
-
-  if (sys.game_shell.is_open()) {
-    if (actions.shell_nav != 0)
-      handle_shell_result(sys.game_shell.handle_input(static_cast<ShellNavInput>(actions.shell_nav)));
-  } else if (overlay_open) {
-    if (post_race_restart_key)
-      dispatch_overlay_nav(ShellNavInput::kSecondary);
-    else if (actions.shell_nav != 0)
-      dispatch_overlay_nav(static_cast<ShellNavInput>(actions.shell_nav));
-  }
-
-  if ((sys.game_shell.is_open() || overlay_open) && (actions.mouse_moved || actions.mouse_clicked) && win) {
-    int cur_win_w = int(fb_w), cur_win_h = int(fb_h);
-    SDL_GetWindowSize(win, &cur_win_w, &cur_win_h);
-    const float mx_px = actions.mouse_x * (cur_win_w > 0 ? float(cur_px_w) / float(cur_win_w) : 1.0f);
-    const float my_px = actions.mouse_y * (cur_win_h > 0 ? float(cur_px_h) / float(cur_win_h) : 1.0f);
-    bool ptr_handled = false;
-    title->handle_title_pointer(*this, mx_px, my_px, cur_px_w, cur_px_h, actions.mouse_clicked, overlay_open,
-                                last_ui_hits, ptr_handled);
-    if (!ptr_handled && sys.game_shell.is_open()) {
-      handle_shell_result(sys.game_shell.handle_pointer(mx_px, my_px, uint32_t(std::max(1, cur_px_w)),
-                                                        uint32_t(std::max(1, cur_px_h)), actions.mouse_clicked));
-    }
-  }
-
-  if (title->is_driving_input_blocked(*this)) {
-    actions.toggle_pause = false;
-    actions.toggle_map_season = false;
-  }
-  if (actions.toggle_pause && sys.rewind_buf.is_rewinding_or_preview()) {
-    actions.rewind_cancel = true;
-    actions.toggle_pause = false;
-  }
-  if (actions.toggle_pause) {
-    if (sys.game_shell.is_open())
-      handle_shell_result(sys.game_shell.handle_input(ShellNavInput::kBack));
-    else if (sys.ui4_host.active_screen() == MultiGameUiScreen::kControls)
-      dispatch_overlay_nav(ShellNavInput::kBack);
-    else if (sys.ui4_host.active_screen() != MultiGameUiScreen::kHud)
-      sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
-    else if (!title->on_toggle_pause_from_hud(*this))
-      sys.ui4_host.set_screen(MultiGameUiScreen::kPause);
-  }
+  bool overlay_open = false;
+  route_menu_and_pause_input(*this, actions, cur_px_w, cur_px_h, post_race_restart_key, dt_sec, running, overlay_open);
   if (actions.toggle_map_season) {
     if (sys.game_shell.is_open()) sys.game_shell.close();
     const bool opening_map = (sys.ui4_host.active_screen() != MultiGameUiScreen::kMapOrSeason);

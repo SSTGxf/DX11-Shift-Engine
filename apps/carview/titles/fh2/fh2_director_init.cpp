@@ -28,6 +28,10 @@ Fh2SessionDirector::~Fh2SessionDirector() {
   }
 }
 
+void Fh2SessionDirector::on_audio_settings_changed(GameSession& /*s*/, const AudioConfig& cfg) {
+  audio_bridge_.apply_audio_config(cfg);
+}
+
 TitleSessionCaps Fh2SessionDirector::caps() const {
   TitleSessionCaps c{};
   c.badge = "FH2";

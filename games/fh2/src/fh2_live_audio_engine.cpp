@@ -326,6 +326,14 @@ bool Fh2LiveAudioEngine::open(const fs::path& disc_root, const fs::path& cache_d
   engine_.set_title_screen(false);
   engine_.set_radio_held(true);
   engine_.set_bus_level(audio::Bus::kMusic, 0.0f);
+  engine_.set_bus_level(audio::Bus::kEngine, engine_gain_.load(std::memory_order_relaxed));
+  const float sfx_init = sfx_gain_.load(std::memory_order_relaxed);
+  for (audio::Bus b :
+       {audio::Bus::kOtherCars, audio::Bus::kTyres, audio::Bus::kWind, audio::Bus::kAmbience, audio::Bus::kUi,
+        audio::Bus::kVo, audio::Bus::kTransmission, audio::Bus::kSupercharger, audio::Bus::kTurbo,
+        audio::Bus::kEngineDamage, audio::Bus::kBackfire, audio::Bus::kSuspension, audio::Bus::kCollision}) {
+    engine_.set_bus_level(b, sfx_init);
+  }
   engine_.activate_matrix_snapshot("FreeRoam");
 
   auto sfx = std::make_unique<audio::SfxEngine>(kSampleRate);
@@ -551,8 +559,31 @@ void Fh2LiveAudioEngine::set_music_pcm(std::shared_ptr<const std::vector<float>>
   active_music_slot_.store(slot, std::memory_order_release);
 }
 
+void Fh2LiveAudioEngine::set_master_gain(float gain) {
+  const float g = std::isfinite(gain) ? std::clamp(gain, 0.0f, 2.0f) : 1.0f;
+  master_gain_.store(g, std::memory_order_release);
+}
+
+void Fh2LiveAudioEngine::set_engine_gain(float gain) {
+  const float g = std::isfinite(gain) ? std::clamp(gain, 0.0f, 2.0f) : 1.0f;
+  engine_gain_.store(g, std::memory_order_release);
+  engine_.set_bus_level(audio::Bus::kEngine, g);
+}
+
+void Fh2LiveAudioEngine::set_sfx_gain(float gain) {
+  const float g = std::isfinite(gain) ? std::clamp(gain, 0.0f, 2.0f) : 1.0f;
+  sfx_gain_.store(g, std::memory_order_release);
+  for (audio::Bus b :
+       {audio::Bus::kOtherCars, audio::Bus::kTyres, audio::Bus::kWind, audio::Bus::kAmbience, audio::Bus::kUi,
+        audio::Bus::kVo, audio::Bus::kTransmission, audio::Bus::kSupercharger, audio::Bus::kTurbo,
+        audio::Bus::kEngineDamage, audio::Bus::kBackfire, audio::Bus::kSuspension, audio::Bus::kCollision}) {
+    engine_.set_bus_level(b, g);
+  }
+}
+
 void Fh2LiveAudioEngine::set_music_gain(float gain) {
-  music_gain_.store(std::clamp(gain, 0.0f, 1.5f), std::memory_order_release);
+  const float g = std::isfinite(gain) ? std::clamp(gain, 0.0f, 1.5f) : 0.35f;
+  music_gain_.store(g, std::memory_order_release);
 }
 
 void Fh2LiveAudioEngine::set_music_duck_gain(float duck_gain) {
@@ -604,7 +635,8 @@ void Fh2LiveAudioEngine::mix_quad_ambience(float* out_interleaved, size_t frames
   if (quad_amb_stereo_.empty()) return;
   const float speed_mph = last_speed_mph_.load(std::memory_order_relaxed);
   const float speed_atten = std::clamp(1.0f - (speed_mph - 35.0f) / 40.0f, 0.55f, 1.0f);
-  const float g = 0.75f * speed_atten;
+  const float g = 0.75f * speed_atten * sfx_gain_.load(std::memory_order_relaxed);
+  if (g <= 1e-4f) return;
   const size_t qframes = quad_amb_stereo_.size() / 2u;
   for (size_t i = 0; i < frames; ++i) {
     const size_t qi = quad_amb_cursor_ % qframes;
@@ -653,7 +685,8 @@ void Fh2LiveAudioEngine::record_tap_frames(const float* stereo, size_t frames) {
 
 void Fh2LiveAudioEngine::render_stereo_block(float* out_interleaved, size_t frames) {
   if (!out_interleaved || frames == 0u) return;
-  if (!active_.load(std::memory_order_acquire) || muted_.load(std::memory_order_acquire)) {
+  const float mg = master_gain_.load(std::memory_order_acquire);
+  if (!active_.load(std::memory_order_acquire) || muted_.load(std::memory_order_acquire) || mg <= 1e-5f) {
     std::memset(out_interleaved, 0, frames * 2u * sizeof(float));
     record_tap_frames(out_interleaved, frames);
     return;
@@ -662,6 +695,11 @@ void Fh2LiveAudioEngine::render_stereo_block(float* out_interleaved, size_t fram
   mix_quad_ambience(out_interleaved, frames);
   contour_.process_interleaved(out_interleaved, frames);
   mix_radio_music(out_interleaved, frames);
+  if (std::fabs(mg - 1.0f) > 1e-5f) {
+    for (size_t i = 0; i < frames * 2u; ++i) {
+      out_interleaved[i] = std::clamp(out_interleaved[i] * mg, -1.0f, 1.0f);
+    }
+  }
   record_tap_frames(out_interleaved, frames);
 }
 

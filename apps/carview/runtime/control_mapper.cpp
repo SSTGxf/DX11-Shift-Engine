@@ -209,8 +209,10 @@ void MultiGameInputHost::handle_gamepad_button_down(uint8_t button, MultiGameCon
         actions.shell_nav = 4;
         break;
       case SDL_GAMEPAD_BUTTON_SOUTH:
-      case SDL_GAMEPAD_BUTTON_START:
         actions.shell_nav = 5;
+        break;
+      case SDL_GAMEPAD_BUTTON_START:
+        actions.toggle_pause = true;
         break;
       case SDL_GAMEPAD_BUTTON_EAST:
         actions.shell_nav = 6;
@@ -567,8 +569,10 @@ void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameCo
       pad_steer = static_cast<double>(apply_symmetric_deadzone(raw_lx, 0.01f));
       pad_linear_steer = true;
     } else {
-      pad_steer = static_cast<double>(shape_analog_steer_for_mode(raw_lx, vehicle_speed_mps, steering_mode_, 0.08f));
-      pad_linear_steer = (steering_mode_ >= 2);
+      // Pass deadzone-linear stick to Vehicle::shape_input (which owns speed-sensitive lock and DynFindPeak),
+      // and never route a thumbstick into 900-degree steering-wheel mode.
+      pad_steer = static_cast<double>(apply_symmetric_deadzone(raw_lx, 0.08f));
+      pad_linear_steer = false;
     }
     const float rx =
         apply_symmetric_deadzone(normalize_signed_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX)), 0.14f);

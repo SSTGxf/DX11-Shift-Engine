@@ -41,6 +41,11 @@ float norm_stick_i16(int16_t v) {
   return std::clamp(float(v) / 32767.0f, -1.0f, 1.0f);
 }
 
+float apply_symmetric_deadzone(float raw, float deadzone) {
+  const float magnitude = std::clamp((std::fabs(raw) - deadzone) / (1.0f - deadzone), 0.0f, 1.0f);
+  return std::copysign(magnitude, raw);
+}
+
 void push_axis_if_changed(SDL_GamepadAxis axis, int16_t prev_v, int16_t cur_v, std::vector<SDL_Event>& out) {
   if (std::abs(int(cur_v) - int(prev_v)) < 512) return;
   SDL_Event ev{};
@@ -144,11 +149,11 @@ void OraclePadSource::feed_state(const OraclePadShmState& next, std::vector<SDL_
   prev_ly_ = sdl_ly;
 }
 
-void OraclePadSource::apply_continuous(double vehicle_speed_mps, int steering_mode,
+void OraclePadSource::apply_continuous(double /*vehicle_speed_mps*/, int /*steering_mode*/,
                                        MultiGameControlActions& actions) const {
   if (!enabled_) return;
   const float raw_lx = norm_stick_i16(cur_.lx);
-  const float shaped_steer = shape_analog_steer_for_mode(raw_lx, vehicle_speed_mps, steering_mode);
+  const float shaped_steer = apply_symmetric_deadzone(raw_lx, 0.08f);
   if (std::fabs(shaped_steer) > std::fabs(float(actions.drive_input.steer))) {
     actions.drive_input.steer = double(shaped_steer);
   }

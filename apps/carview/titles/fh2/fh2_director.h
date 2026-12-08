@@ -64,6 +64,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool load_engine_audio_for_car(GameSession& s, std::string_view media_name, double redline_rpm,
                                  bool& out_handled) override;
   void push_vehicle_audio(GameSession& s, const drive::Vehicle& v) override;
+  void on_audio_settings_changed(GameSession& s, const AudioConfig& cfg) override;
   void shutdown_title_audio(GameSession& s) override;
 
   void get_initial_shell_progression(const GameSession& s, uint64_t& start_cr, uint32_t& start_lv,

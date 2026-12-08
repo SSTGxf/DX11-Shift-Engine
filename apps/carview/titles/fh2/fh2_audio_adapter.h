@@ -20,6 +20,7 @@ class IRacingCatalog;
 
 namespace carview {
 
+struct AudioConfig;
 class VfsAudioHost;
 
 class Fh2LiveAudioAdapter {
@@ -46,6 +47,7 @@ class Fh2LiveAudioAdapter {
   void push_vehicle(const drive::Vehicle& vehicle, bool muted, bool vo_ducking);
   void sync_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
   void set_music_gain(float gain);
+  void apply_audio_config(const AudioConfig& cfg);
   void step_offline_frames(size_t frames);
 
   bool fh2_active() const { return engine_ && engine_->active(); }

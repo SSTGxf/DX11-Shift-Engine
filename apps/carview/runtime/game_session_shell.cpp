@@ -267,7 +267,7 @@ shift::ui::UiViewModel GameSession::build_ui_view_model(const std::string& caree
   const drive::Vec3 vpos = veh.position();
   const float speed_kmh = float(std::fabs(veh.speed()) * 3.6);
   const float speed_mph = speed_kmh * 0.621371f;
-  const float speed_disp = cfg->metric_units ? speed_kmh : speed_mph;
+  const float speed_disp = live_metric_units ? speed_kmh : speed_mph;
   const float rpm = float(veh.rpm());
   const int gear = veh.gear();
   const auto* prog = sys.racing_line ? sys.director.racer(0) : nullptr;
@@ -284,7 +284,7 @@ shift::ui::UiViewModel GameSession::build_ui_view_model(const std::string& caree
   vm.set_number("speed_mph", speed_mph);
   std::snprintf(buf, sizeof(buf), "%.0f", double(speed_disp));
   vm.set_string("speed_text", buf);
-  vm.set_string("speed_units", cfg->metric_units ? "KM/H" : "MPH");
+  vm.set_string("speed_units", live_metric_units ? "KM/H" : "MPH");
   vm.set_number("rpm", rpm);
   vm.set_number("redline_rpm", float(veh.params().redline_rpm));
   std::snprintf(buf, sizeof(buf), "%.0f", double(rpm));
@@ -460,7 +460,12 @@ void GameSession::handle_shell_result(const ShellStepResult& sres) {
   if (sres.open_controls) {
     sys.game_shell.close();
     controls_return_to_shell = true;
+    controls_return_to_pause = false;
     sys.ui4_host.set_screen(MultiGameUiScreen::kControls);
+  }
+  if (sres.open_engine_settings) {
+    sys.game_shell.close();
+    open_engine_settings_menu(/*return_to_pause=*/false);
   }
   if (sres.save_requested && !cfg->no_save) title->on_shell_credits_mutated(*this, sres);
 }

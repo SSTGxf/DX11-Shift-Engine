@@ -87,6 +87,12 @@ class Fh2LiveAudioEngine {
   // Attaches a pre-decoded stereo radio music PCM buffer for live mixing
   // (hazard-slot handoff, zero RT allocations).
   void set_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
+  void set_master_gain(float gain);
+  float master_gain() const { return master_gain_.load(std::memory_order_relaxed); }
+  void set_engine_gain(float gain);
+  float engine_gain() const { return engine_gain_.load(std::memory_order_relaxed); }
+  void set_sfx_gain(float gain);
+  float sfx_gain() const { return sfx_gain_.load(std::memory_order_relaxed); }
   void set_music_gain(float gain);
   void set_music_duck_gain(float duck_gain);
   void set_fmv_audio(audio::AudioEngine::FmvAudioFn fn, void* ctx);
@@ -139,6 +145,9 @@ class Fh2LiveAudioEngine {
   std::atomic<bool> active_{false};
   std::atomic<bool> muted_{false};
   std::atomic<float> last_speed_mph_{0.0f};
+  std::atomic<float> master_gain_{1.0f};
+  std::atomic<float> engine_gain_{1.0f};
+  std::atomic<float> sfx_gain_{1.0f};
   std::atomic<float> music_gain_{0.35f};
   std::atomic<float> music_duck_gain_{1.0f};
 

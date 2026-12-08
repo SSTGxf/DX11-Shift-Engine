@@ -235,16 +235,6 @@ AssistTelemetry apply_driving_assists(const DrivingAssistsConfig& cfg, const dri
   const double speed = vehicle.speed();
   const double abs_speed = std::fabs(speed);
 
-  if (!io_input.linear_steer && std::fabs(io_input.steer) > 1e-6) {
-    if (cfg.steering_mode == SteeringAssistMode::kNormal) {
-      const double t = std::clamp((abs_speed - 18.0) / 67.0, 0.0, 1.0);
-      io_input.steer *= (1.0 - 0.25 * t * t * (3.0 - 2.0 * t));
-    } else if (cfg.steering_mode == SteeringAssistMode::kAssisted) {
-      const double t = std::clamp((abs_speed - 12.0) / 63.0, 0.0, 1.0);
-      io_input.steer *= (1.0 - 0.42 * t * t * (3.0 - 2.0 * t));
-    }
-  }
-
   io_input.clutch = std::clamp(io_input.clutch, 0.0, 1.0);
   if (cfg.effective_shifting_mode() == ShiftingMode::kManualWithClutch) {
     if (io_input.shift != 0 && io_input.clutch < 0.25) {
@@ -270,6 +260,15 @@ AssistTelemetry apply_driving_assists(const DrivingAssistsConfig& cfg, const dri
     tel.tcs_active = cfg.tcs && vehicle.tcs_active();
     tel.stm_active = cfg.stm && vehicle.stm_active();
   } else {
+    if (!io_input.linear_steer && std::fabs(io_input.steer) > 1e-6) {
+      if (cfg.steering_mode == SteeringAssistMode::kNormal) {
+        const double t = std::clamp((abs_speed - 18.0) / 67.0, 0.0, 1.0);
+        io_input.steer *= (1.0 - 0.25 * t * t * (3.0 - 2.0 * t));
+      } else if (cfg.steering_mode == SteeringAssistMode::kAssisted) {
+        const double t = std::clamp((abs_speed - 12.0) / 63.0, 0.0, 1.0);
+        io_input.steer *= (1.0 - 0.42 * t * t * (3.0 - 2.0 * t));
+      }
+    }
     apply_legacy_wheel_assists(cfg, vehicle, speed, abs_speed, io_input, tel);
   }
 

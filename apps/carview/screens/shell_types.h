@@ -209,6 +209,7 @@ struct ShellStepResult {
   bool restart_race = false;
   bool open_photo_mode = false;
   bool open_controls = false;
+  bool open_engine_settings = false;
 };
 
 struct PostRaceSummary {

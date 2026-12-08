@@ -7,6 +7,9 @@
 #include "render/render_depth.h"
 #include "rhi/rhi.h"
 #include "runtime/asset_audit.h"
+#include "runtime/session_settings_applier.h"
+#include "screens/engine_pause_menu.h"
+#include "screens/engine_settings_menu.h"
 #include "shift/core/string_utils.h"
 #include "ui.h"
 #include "ui4_chrome.h"
@@ -156,6 +159,10 @@ bool GameSession::init_gpu_and_ui(int& out_exit_code) {
   }
   overlay_ui::set_active_game(game_id);
   perf_overlay.init(cfg->cli_perf_overlay, sys.renderer, win);
+  pause_menu = std::make_unique<EnginePauseMenu>();
+  settings_menu = std::make_unique<EngineSettingsMenu>();
+  live_metric_units = cfg->metric_units;
+  live_audio_cfg = cfg->audio_cfg;
 
   ui::set_gpu_atlas_mode(true);
   ui::atlas_reset();
@@ -270,6 +277,9 @@ bool GameSession::init_all(const DriveConfig& config, const shift::IGameModule& 
   update_field_fx(0.0f);
   init_pillar4_subsystems();
   init_shell_and_audio();
+  if (settings_menu) {
+    hydrate_session_settings(settings_menu->page(), cfg->args, make_settings_targets());
+  }
   return true;
 }
 

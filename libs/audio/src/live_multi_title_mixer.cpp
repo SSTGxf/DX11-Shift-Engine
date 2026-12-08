@@ -810,6 +810,8 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
   const bool is_muted = muted_.load(std::memory_order_acquire);
   const float master_vol = master_volume_.load(std::memory_order_relaxed);
   const float music_vol = music_volume_.load(std::memory_order_relaxed);
+  const float eng_vol = engine_volume_.load(std::memory_order_relaxed);
+  const float sfx_vol = sfx_volume_.load(std::memory_order_relaxed);
 
   // 2. Consume VO ducking trigger.
   const uint32_t vo_seq = vo_duck_seq_.load(std::memory_order_acquire);
@@ -1319,24 +1321,20 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
     }
 
     // --- Stereo mixdown + subtle cockpit reverb sheen + master soft limiter ---
-    const float sfx_center =
-        exhaust + intake + whine + pop_sig + turbo_sig + tyre_sig + curb_sig + wind_sig + thud_sig;
-    float dry_l = sfx_center + intake * 0.14f - exhaust * 0.07f + wind_sig * 0.18f + offroad_l + traffic_l;
-    float dry_r = sfx_center - intake * 0.14f + exhaust * 0.07f - wind_sig * 0.18f + offroad_r + traffic_r;
-
+    const float eng_c = (exhaust + intake + whine + pop_sig + turbo_sig) * eng_vol;
+    const float sfx_c = (tyre_sig + curb_sig + wind_sig + thud_sig) * sfx_vol;
+    const float dry_l = eng_c + sfx_c + (intake * 0.14f - exhaust * 0.07f) * eng_vol +
+                        (wind_sig * 0.18f + offroad_l + traffic_l) * sfx_vol;
+    const float dry_r = eng_c + sfx_c + (exhaust * 0.07f - intake * 0.14f) * eng_vol +
+                        (offroad_r + traffic_r - wind_sig * 0.18f) * sfx_vol;
     const float wet = rt_profile_.cockpit_reverb_wet * 0.16f;
     reverb_l_ += (dry_r - reverb_l_) * kReverbAlpha;
     reverb_r_ += (dry_l - reverb_r_) * kReverbAlpha;
-
     const float mix_l = soft_limit((dry_l + reverb_l_ * wet + mus_l) * master_vol);
     const float mix_r = soft_limit((dry_r + reverb_r_ * wet + mus_r) * master_vol);
-
     out_stereo[i * 2u] = mix_l;
     out_stereo[i * 2u + 1u] = mix_r;
-
-    const float abs_l = std::fabs(mix_l);
-    const float abs_r = std::fabs(mix_r);
-    block_peak = std::max(block_peak, std::max(abs_l, abs_r));
+    block_peak = std::max(block_peak, std::max(std::fabs(mix_l), std::fabs(mix_r)));
     sum_sq += static_cast<double>(mix_l) * static_cast<double>(mix_l) +
               static_cast<double>(mix_r) * static_cast<double>(mix_r);
   }

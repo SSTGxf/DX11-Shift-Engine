@@ -70,6 +70,7 @@ enum class Fh2MenuAction {
   kLivery,
   kPhotoMode,
   kControls,
+  kEngineSettings,
   kPreRace,
   kStartRace,
 };
@@ -77,7 +78,7 @@ enum class Fh2MenuAction {
 Fh2MenuAction lookup_fh2_menu_action(int tab, size_t cursor) {
   static constexpr std::array<Fh2MenuAction, 10> kTab0 = {
       Fh2MenuAction::kEvents,   Fh2MenuAction::kModeRoadtrip, Fh2MenuAction::kModeBucketList, Fh2MenuAction::kPerks,
-      Fh2MenuAction::kWorldMap, Fh2MenuAction::kAutoshow,     Fh2MenuAction::kMyGarage,       Fh2MenuAction::kUpgrades,
+      Fh2MenuAction::kWorldMap, Fh2MenuAction::kAutoshow,     Fh2MenuAction::kEngineSettings, Fh2MenuAction::kUpgrades,
       Fh2MenuAction::kLivery,   Fh2MenuAction::kStartRace};
   static constexpr std::array<Fh2MenuAction, 6> kTab1 = {
       Fh2MenuAction::kWorldMap,       Fh2MenuAction::kModeRoadtrip, Fh2MenuAction::kModeChampionship,
@@ -92,9 +93,9 @@ Fh2MenuAction lookup_fh2_menu_action(int tab, size_t cursor) {
       Fh2MenuAction::kPerks,          Fh2MenuAction::kWheelspin,
       Fh2MenuAction::kModeBucketList, Fh2MenuAction::kModeChampionship,
       Fh2MenuAction::kModeShowcase,   Fh2MenuAction::kStartRace};
-  static constexpr std::array<Fh2MenuAction, 5> kTab5 = {Fh2MenuAction::kControls, Fh2MenuAction::kPreRace,
-                                                         Fh2MenuAction::kPhotoMode, Fh2MenuAction::kTuning,
-                                                         Fh2MenuAction::kStartRace};
+  static constexpr std::array<Fh2MenuAction, 5> kTab5 = {Fh2MenuAction::kEngineSettings, Fh2MenuAction::kControls,
+                                                         Fh2MenuAction::kPreRace, Fh2MenuAction::kPhotoMode,
+                                                         Fh2MenuAction::kTuning};
   switch (std::clamp(tab, 0, 5)) {
     case 0:
       return cursor < kTab0.size() ? kTab0[cursor] : Fh2MenuAction::kNone;
@@ -195,6 +196,11 @@ void MultiGameShell::handle_input_main_menu_fh2_confirm(ShellStepResult& res) {
       status_banner_ = "OPENING CONTROLS LAYOUT";
       close();
       break;
+    case Fh2MenuAction::kEngineSettings:
+      res.open_engine_settings = true;
+      status_banner_ = "OPENING ENGINE SETTINGS";
+      close();
+      break;
     case Fh2MenuAction::kPreRace:
       open(ShellScreen::kPreRace);
       break;
@@ -252,7 +258,6 @@ ShellStepResult MultiGameShell::handle_input_main_menu(ShellNavInput nav) {
     main_cursor_ = (main_cursor_ + 1) % kMenuCount;
   } else if (nav == ShellNavInput::kBack) {
     close();
-    res.start_race = true;
   } else if (nav == ShellNavInput::kConfirm) {
     if (is_fh2())
       handle_input_main_menu_fh2_confirm(res);

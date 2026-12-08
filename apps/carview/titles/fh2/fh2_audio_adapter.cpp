@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "audio/vfs_audio_host.h"
+#include "audio_host.h"
 #include "runtime/asset_audit.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
@@ -117,6 +118,22 @@ void Fh2LiveAudioAdapter::sync_music_pcm(std::shared_ptr<const std::vector<float
 
 void Fh2LiveAudioAdapter::set_music_gain(float gain) {
   if (engine_) engine_->set_music_gain(gain);
+}
+
+void Fh2LiveAudioAdapter::apply_audio_config(const AudioConfig& cfg) {
+  if (!engine_) return;
+  const bool eff_mute = cfg.mute || !cfg.sound;
+  engine_->set_muted(eff_mute);
+  engine_->set_master_gain(cfg.master_volume);
+  engine_->set_engine_gain(cfg.bus_mix[static_cast<size_t>(audio::Bus::kEngine)]);
+  const float sfx_gain = 0.25f * (cfg.bus_mix[static_cast<size_t>(audio::Bus::kTyres)] +
+                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kWind)] +
+                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kAmbience)] +
+                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kOtherCars)]);
+  engine_->set_sfx_gain(sfx_gain);
+  const float music_gain =
+      cfg.radio_on ? (0.35f * cfg.radio_volume * cfg.bus_mix[static_cast<size_t>(audio::Bus::kMusic)]) : 0.0f;
+  engine_->set_music_gain(music_gain);
 }
 
 void Fh2LiveAudioAdapter::step_offline_frames(size_t frames) {

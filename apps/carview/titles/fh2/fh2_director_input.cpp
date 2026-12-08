@@ -207,15 +207,18 @@ void Fh2SessionDirector::on_interactive_actions(GameSession& s, const MultiGameC
   }
 }
 
-bool Fh2SessionDirector::on_toggle_pause_from_hud(GameSession& s) {
+bool Fh2SessionDirector::on_toggle_pause_from_hud(GameSession& /*s*/) {
+  // Block Pause during blocking FMV/Title/Starter stages and during the initial 2.6 s
+  // arrival cutscene handoff (matching retail FH2 where START double-taps skip ArrivalIntro
+  // without immediately opening Pause). After 2.6 s, return false so GameSession opens
+  // the shared EnginePauseMenu.
   if (boot_flow_.enabled() &&
       (boot_flow_.is_blocking_driving() ||
        (boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive &&
         boot_flow_.controller().snapshot().stage_elapsed_s < 2.6))) {
     return true;
   }
-  s.sys.game_shell.open(ShellScreen::kMainMenu);
-  return true;
+  return false;
 }
 
 void Fh2SessionDirector::on_toggle_map_opened(GameSession& s) {
