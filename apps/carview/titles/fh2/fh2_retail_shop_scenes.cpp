@@ -2,25 +2,16 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
-#include <functional>
-#include <memory>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
-#include <utility>
 #include <vector>
 
-#include "game_hud.h"
-#include "hud_scene.h"
 #include "scene_screen.h"
-#include "scene_timeline.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_garage_flow.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
-#include "traffic/roads.h"
+#include "ui/car_stat_widgets.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -155,32 +146,9 @@ void draw_fh2_car_stats_card(ui::List& out_ui, const MultiGameShell& shell, cons
 
   ui::TextStyle hst{.size = 15.0f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE};
   out_ui.text(rx0 + 18.0f * s, ry0 + 16.0f * s, upper_utf8(cname), hst);
-  ui::TextStyle pist = hst;
-  pist.size = 13.5f * s;
-  pist.color = ui::rgba(255, 208, 72, 255);
-  out_ui.text(rx0 + 18.0f * s, ry0 + 40.0f * s, ccls + "  " + std::to_string(cpi), pist);
-
-  const std::array<std::string, 5> slbls = {
-      loc_upper(ctx.loc, "Stats", "IDS_Speed", "SPEED"),        loc_upper(ctx.loc, "Stats", "IDS_Handling", "HANDLING"),
-      loc_upper(ctx.loc, "Stats", "IDS_Acceleration", "ACCEL"), loc_upper(ctx.loc, "Stats", "IDS_Launch", "LAUNCH"),
-      loc_upper(ctx.loc, "Stats", "IDS_Braking", "BRAKING"),
-  };
-  for (size_t i = 0; i < 5u; ++i) {
-    const float sy = ry0 + 76.0f * s + float(i) * 42.0f * s;
-    ui::TextStyle lst{.size = 11.5f * s, .color = ui::rgba(196, 208, 224, 240), .font = ui::Font::kB};
-    out_ui.text(rx0 + 18.0f * s, sy, slbls[i], lst);
-    char vbuf[16];
-    std::snprintf(vbuf, sizeof(vbuf), "%.1f", double(stats[i]));
-    ui::TextStyle vst = lst;
-    vst.font = ui::Font::kD;
-    vst.align = ui::Align::kRight;
-    vst.color = ui::rgba(255, 255, 255, 255);
-    out_ui.text(rx0 + rw - 18.0f * s, sy, vbuf, vst);
-    const float bx0 = rx0 + 18.0f * s, bx1 = rx0 + rw - 18.0f * s, by0 = sy + 18.0f * s;
-    out_ui.rect(bx0, by0, bx1, by0 + 8.0f * s, ui::rgba(255, 255, 255, 34), 3.0f * s);
-    out_ui.rect(bx0, by0, bx0 + (bx1 - bx0) * std::clamp(stats[i] / 10.0f, 0.0f, 1.0f), by0 + 8.0f * s,
-                ui::rgba(246, 134, 18, 250), 3.0f * s);
-  }
+  ui_widgets::draw_car_class_badge(out_ui, rx0 + 18.0f * s, ry0 + 40.0f * s, 22.0f * s, ccls, cpi, false);
+  ui_widgets::draw_car_stat_block_5(out_ui, rx0 + 18.0f * s, ry0 + 76.0f * s, rw - 36.0f * s, 42.0f * s, stats, stats,
+                                    false, s);
 }
 
 bool draw_fh2_upgrade_tuning_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
@@ -600,6 +568,174 @@ bool draw_fh2_wheelspin_scene(const MultiGameShell& shell, const Fh2RetailMenuCo
                     {{"A", loc_upper(ctx.loc, "Wheelspin", "IDS_Spin", "SPIN")},
                      {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
   return true;
+}
+
+void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
+                                         float fh, ui::List& out_ui) {
+  const SceneFrame f = SceneScreen::frame(fw, fh);
+  const float s = f.s;
+  draw_fh2_garage_top_bar(ctx, fw, fh, out_ui);
+  draw_fh2_yellow_breadcrumb(out_ui, fw, fh, 52.0f, 76.0f, 412.0f, "UPGRADES / ", "AUTO UPGRADE");
+
+  struct ClsDef {
+    const char* cls;
+    const char* title;
+    int top_pi;
+    const char* tex;
+    const char* d1;
+    const char* d2;
+  };
+  static constexpr std::array<ClsDef, 5> kCls = {{
+      {"D", "D CLASS", 500, "T:UI4/Anthem/Upgrade_Class_Images/Cars_ClassD_193x118",
+       "Standard production class. Affordable passenger", "cars and classic cars."},
+      {"C", "C CLASS", 600, "T:UI4/Anthem/Upgrade_Class_Images/Cars_ClassC_193x118",
+       "Sport compacts and classic muscle upgraded for", "brisk acceleration and sharper grip."},
+      {"B", "B CLASS", 700, "T:UI4/Anthem/Upgrade_Class_Images/Cars_ClassB_193x118",
+       "Balanced performance sports cars with upgraded", "suspension, tires, and mid-range power."},
+      {"A", "A CLASS", 800, "T:UI4/Anthem/Upgrade_Class_Images/Cars_ClassA_193x118",
+       "High-performance coupes and track-bred machines", "built for Horizon championships."},
+      {"S1", "S1 CLASS", 900, "T:UI4/Anthem/Upgrade_Class_Images/Cars_ClassS1_193x118",
+       "Supercar class delivering extreme grip, aero", "downforce, and blistering acceleration."},
+  }};
+  const int cur = std::clamp(gf.auto_class_cursor, 0, 4);
+  out_ui.rect(f.x(52), f.y(172), f.x(374), f.y(224), ui::rgba(36, 44, 54, 224));
+  out_ui.rect(f.x(52), f.y(224), f.x(374), f.y(494), ui::rgba(46, 54, 64, 178));
+  out_ui.text(f.x(70), f.y(186), kCls[size_t(cur)].title,
+              ui::TextStyle{.size = 24.0f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE});
+  ui::TextStyle dst{.size = 15.5f * s, .color = ui::rgba(232, 236, 242, 240), .font = ui::Font::kB};
+  dst.keep_case = true;
+  out_ui.text(f.x(70), f.y(246), kCls[size_t(cur)].d1, dst);
+  out_ui.text(f.x(70), f.y(270), kCls[size_t(cur)].d2, dst);
+
+  out_ui.rect(f.x(52), f.y(500), f.x(234), f.y(626), ui::rgba(210, 214, 218, 128));
+  const float cw = 194.0f * s, gap = 4.0f * s;
+  for (int i = 0; i < 5; ++i) {
+    const bool sel = (i == cur);
+    const float cx0 = f.x(238) + float(i) * (cw + gap), cx1 = cx0 + cw;
+    const float cy0 = sel ? f.y(494) : f.y(500), cy1 = sel ? f.y(630) : f.y(626);
+    if (sel) out_ui.shadow(cx0, cy0, cx1, cy1, ui::rgba(0, 0, 0, 155), 0.0f, 12.0f * s);
+    out_ui.rect(cx0, cy0, cx1, cy1, ui::rgba(26, 32, 40, 240));
+    std::array<float, 4> uv{};
+    if (carview::ui_texture(kCls[size_t(i)].tex, uv)) {
+      out_ui.image(cx0, cy0, cx1 - 54.0f * s, cy1, uv, ui::rgba(255, 255, 255, 255));
+    }
+    ui_widgets::draw_car_class_badge(out_ui, cx1 - 54.0f * s, cy0, 92.0f * s, kCls[size_t(i)].cls,
+                                     kCls[size_t(i)].top_pi, true);
+    if (sel) out_ui.rect(cx0, cy1 - 6.0f * s, cx1, cy1, ui::rgba(242, 82, 29, 255));
+  }
+  draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Search"}, {"B", "Back"}});
+}
+
+void draw_fh2_auto_upgrade_buy_modal_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
+                                           float fh, ui::List& out_ui) {
+  const SceneFrame f = SceneScreen::frame(fw, fh);
+  const float s = f.s;
+  out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(6, 10, 16, 168));
+  draw_fh2_garage_top_bar(ctx, fw, fh, out_ui);
+
+  const auto& p = gf.auto_preview;
+  const float mx0 = f.x(420), mx1 = f.x(858), cx = 0.5f * (mx0 + mx1);
+  constexpr uint32_t kWhite = ui::rgba(255, 255, 255, 255);
+  constexpr uint32_t kLime = ui::rgba(176, 220, 44, 255);
+  out_ui.text(mx0, f.y(142), "BUY AND INSTALL",
+              ui::TextStyle{.size = 29.0f * s, .color = kWhite, .font = ui::Font::kE});
+  out_ui.rect(mx0, f.y(188), mx1, f.y(236), ui::rgba(32, 38, 46, 240));
+  out_ui.rect(mx0, f.y(236), mx1, f.y(426), ui::rgba(40, 46, 54, 218));
+  out_ui.text(mx0 + 22.0f * s, f.y(202), "PREVIOUS",
+              ui::TextStyle{.size = 21.0f * s, .color = kWhite, .font = ui::Font::kE});
+  out_ui.text(mx1 - 22.0f * s, f.y(202), "NEW",
+              ui::TextStyle{.size = 21.0f * s, .color = kWhite, .align = ui::Align::kRight, .font = ui::Font::kE});
+
+  auto put_row = [&](float yc, const std::string& lv, const std::string& mid, const std::string& rv) {
+    out_ui.text(mx0 + 22.0f * s, f.y(yc), lv, ui::TextStyle{.size = 21.0f * s, .color = kWhite, .font = ui::Font::kE});
+    ui::TextStyle ms{
+        .size = 16.5f * s, .color = ui::rgba(220, 226, 234, 240), .align = ui::Align::kCenter, .font = ui::Font::kB};
+    ms.keep_case = true;
+    out_ui.text(cx, f.y(yc + 4.0f), mid, ms);
+    out_ui.text(mx1 - 22.0f * s, f.y(yc), rv,
+                ui::TextStyle{.size = 21.0f * s, .color = kLime, .align = ui::Align::kRight, .font = ui::Font::kE});
+  };
+  char b1[32], b2[32];
+  put_row(260.0f, format_credits(p.prev_weight_kg) + " kg", "Weight", format_credits(p.new_weight_kg) + " kg");
+  put_row(300.0f, std::to_string(p.prev_power_kw) + " KW", "Peak Power", std::to_string(p.new_power_kw) + " KW");
+  std::snprintf(b1, sizeof(b1), "%.3f", double(p.prev_lat_g));
+  std::snprintf(b2, sizeof(b2), "%.3f", double(p.new_lat_g));
+  put_row(340.0f, b1, "Lateral G's", b2);
+
+  ui_widgets::draw_car_class_badge(out_ui, mx0 + 22.0f * s, f.y(380), 25.0f * s, p.prev_class, p.prev_pi, false);
+  ui::TextStyle cs{
+      .size = 16.5f * s, .color = ui::rgba(220, 226, 234, 240), .align = ui::Align::kCenter, .font = ui::Font::kB};
+  cs.keep_case = true;
+  out_ui.text(cx, f.y(384), "Class", cs);
+  ui_widgets::draw_car_class_badge(out_ui, mx1 - 22.0f * s - 70.0f * s, f.y(380), 25.0f * s, p.new_class, p.new_pi,
+                                   false);
+
+  out_ui.rect(mx0, f.y(430), mx1, f.y(520), ui::rgba(36, 42, 50, 232));
+  ui::TextStyle qst{.size = 16.5f * s, .color = ui::rgba(232, 236, 242, 245), .font = ui::Font::kB};
+  qst.keep_case = true;
+  const std::string cost_s = format_credits(p.cost_cr) + " Cr";
+  out_ui.text(mx0 + 22.0f * s, f.y(450), "Are you sure you want to buy and install all", qst);
+  out_ui.text(mx0 + 22.0f * s, f.y(476), "parts found for " + cost_s + "?", qst);
+
+  out_ui.rect(mx0 - 6.0f * s, f.y(522), mx1 + 6.0f * s, f.y(558), ui::rgba(242, 82, 29, 255));
+  out_ui.text(mx0 + 10.0f * s, f.y(530), "BUY",
+              ui::TextStyle{.size = 20.0f * s, .color = kWhite, .font = ui::Font::kE});
+  out_ui.text(mx1 - 10.0f * s, f.y(530), cost_s,
+              ui::TextStyle{.size = 20.0f * s, .color = kWhite, .align = ui::Align::kRight, .font = ui::Font::kE});
+  draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Yes"}, {"B", "No"}});
+}
+
+void draw_fh2_custom_upgrade_cats_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
+                                        float fh, ui::List& out_ui) {
+  const SceneFrame f = SceneScreen::frame(fw, fh);
+  const float s = f.s;
+  draw_fh2_garage_top_bar(ctx, fw, fh, out_ui);
+  draw_fh2_yellow_breadcrumb(out_ui, fw, fh, 42.0f, 76.0f, 444.0f, "UPGRADES / ", "CUSTOM UPGRADE");
+
+  struct CatDef {
+    const char *name, *tex, *d1, *d2;
+  };
+  static constexpr std::array<CatDef, 6> kCats = {{
+      {"Aero and Appearance", "T:UI4/Upgrades/Aero_Appearance/aero_appearance_LG_Icon",
+       "Weight and aerodynamic upgrades improve", "acceleration, speed, and cornering downforce."},
+      {"Tires and Rims", "T:UI4/Upgrades/Tires_Rims/tires_rims_LG_Icon", "Upgrade tire compound, width, and rims",
+       "for sharper lateral grip and braking."},
+      {"Engine", "T:UI4/Upgrades/Engine_Power/engine_power_LG_Icon", "Increase peak horsepower and torque",
+       "with intake, camshafts, and exhaust."},
+      {"Platform and Handling", "T:UI4/Upgrades/Platform_Handling/platform_handling_LG_Icon",
+       "Upgraded brakes, springs, ARBs, and weight", "reduction sharpen chassis response."},
+      {"Drivetrain", "T:UI4/Upgrades/Drivetrain/drivetrain_LG_Icon", "Race clutch, transmission, and diff",
+       "deliver power cleanly to the road."},
+      {"Conversion", "T:UI4/Upgrades/Conversion/conversion_LG_Icon", "Engine swaps, drivetrain conversions,",
+       "and aspiration transform your build."},
+  }};
+  const int cur = std::clamp(gf.custom_cat_cursor, 0, 5);
+  out_ui.rect(f.x(42), f.y(148), f.x(360), f.y(206), ui::rgba(36, 44, 54, 224));
+  out_ui.rect(f.x(42), f.y(206), f.x(360), f.y(472), ui::rgba(46, 54, 64, 178));
+  ui::TextStyle hst{.size = 25.0f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE};
+  hst.keep_case = true;
+  out_ui.text(f.x(60), f.y(164), kCats[size_t(cur)].name, hst);
+  ui::TextStyle dst{.size = 15.0f * s, .color = ui::rgba(232, 236, 242, 240), .font = ui::Font::kB};
+  dst.keep_case = true;
+  out_ui.text(f.x(60), f.y(226), kCats[size_t(cur)].d1, dst);
+  out_ui.text(f.x(60), f.y(250), kCats[size_t(cur)].d2, dst);
+
+  out_ui.rect(f.x(42), f.y(478), f.x(178), f.y(622), ui::rgba(210, 214, 218, 128));
+  const float cw = 148.0f * s, gap = 3.0f * s;
+  for (int i = 0; i < 6; ++i) {
+    const bool sel = (i == cur);
+    const float cx0 = f.x(182) + float(i) * (cw + gap), cx1 = cx0 + cw;
+    const float cy0 = sel ? f.y(470) : f.y(478), cy1 = sel ? f.y(628) : f.y(622);
+    if (sel) out_ui.shadow(cx0, cy0, cx1, cy1, ui::rgba(0, 0, 0, 145), 0.0f, 12.0f * s);
+    out_ui.rect(cx0, cy0, cx1, cy1, ui::rgba(250, 251, 253, 255));
+    std::array<float, 4> uv{};
+    if (carview::ui_texture(kCats[size_t(i)].tex, uv)) {
+      out_ui.image(cx0 + 18.0f * s, cy0 + 18.0f * s, cx1 - 18.0f * s, cy1 - 18.0f * s, uv,
+                   ui::rgba(255, 255, 255, 255));
+    }
+    if (sel) out_ui.rect(cx0, cy1 - 6.0f * s, cx1, cy1, ui::rgba(242, 82, 29, 255));
+  }
+  draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Select"}, {"B", "Back"}, {"X", "Toggle View"}, {"START", "Setup Manager"}});
 }
 
 }  // namespace fh2ui

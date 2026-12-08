@@ -1,4 +1,5 @@
 add_library(shift_catalog STATIC
+  src/pi_bands.cpp
   src/racing_catalog.cpp
   src/racing_catalog_visual.cpp
   src/string_table_resolver.cpp)

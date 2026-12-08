@@ -665,8 +665,8 @@ bool Fh2SessionDirector::is_near_citadel_circuit_trigger(double px, double pz) c
     return false;
   }
   // TrackRoute411 start_location_00 anchor (-4170.19, -1742.39) is 2.2 m from the
-  // Sisteron freeroam spawn (-4168, -1742) and >15 m from the Slice 2 Hub stop zone.
-  return std::hypot(px - (-4170.19), pz - (-1742.39)) <= 10.0;
+  // Sisteron freeroam spawn (-4168, -1742) and >15 m from the Slice 2/5 Hub stop zone.
+  return std::hypot(px - (-4170.19), pz - (-1742.39)) <= 4.5;
 }
 
 void Fh2SessionDirector::apply_tod_hour(GameSession& s, double hour, bool reset_exposure) {

@@ -203,13 +203,15 @@ class OraclePadBridge:
     def __init__(self, tagname: str = "Local\\FH2OraclePad") -> None:
         self.tagname = tagname
         self.shm = mmap.mmap(-1, 64, tagname=tagname)
+        self._lock = threading.Lock()
         self.seq = 0
         self.reset()
 
     def write(self, buttons: int = 0, lt: int = 0, rt: int = 0, lx: int = 0, ly: int = 0, rx: int = 0, ry: int = 0) -> None:
-        self.seq += 1
-        self.shm.seek(0)
-        self.shm.write(struct.pack("<IHBBhhhh", self.seq, buttons & 0xFFFF, lt & 0xFF, rt & 0xFF, lx, ly, rx, ry))
+        with self._lock:
+            self.seq += 1
+            self.shm.seek(0)
+            self.shm.write(struct.pack("<IHBBhhhh", self.seq, buttons & 0xFFFF, lt & 0xFF, rt & 0xFF, lx, ly, rx, ry))
 
     def reset(self) -> None:
         self.write()
@@ -511,6 +513,8 @@ def drive_live_process(
     proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdout=log_fp, stderr=subprocess.STDOUT)
     wasapi_proc: subprocess.Popen[Any] | None = None
     video: LiveVideoRecorder | None = None
+    pad_stop = threading.Event()
+    pad_thread: threading.Thread | None = None
     video_path = out_dir / f"{label}.mp4"
     meta: dict[str, Any] = {
         "label": label,
@@ -584,9 +588,34 @@ def drive_live_process(
                 stderr=subprocess.DEVNULL,
             )
 
-        # 3. Drive synchronized XInput schedule & capture checkpoints.
+        # 3. Drive synchronized XInput schedule (dedicated 200 Hz thread so 4K
+        #    PrintWindow captures never stall tap durations) & capture checkpoints.
         t0 = time.perf_counter()
-        ev_idx = 0
+
+        def _pump_pad() -> None:
+            ev_idx = 0
+            while ev_idx < len(schedule) and not pad_stop.is_set():
+                now_p = time.perf_counter() - t0
+                while ev_idx < len(schedule) and schedule[ev_idx][0] <= now_p:
+                    st = schedule[ev_idx][1]
+                    pad.write(
+                        buttons=st["buttons"],
+                        lt=st["lt"],
+                        rt=st["rt"],
+                        lx=st["lx"],
+                        ly=st["ly"],
+                        rx=st["rx"],
+                        ry=st["ry"],
+                    )
+                    ev_idx += 1
+                if ev_idx >= len(schedule):
+                    break
+                wait_s = min(0.005, max(0.001, schedule[ev_idx][0] - (time.perf_counter() - t0)))
+                pad_stop.wait(wait_s)
+
+        pad_thread = threading.Thread(target=_pump_pad, name=f"xpad-{label}", daemon=True)
+        pad_thread.start()
+
         cp_idx = 0
         next_video_s = 0.0
         while True:
@@ -596,19 +625,6 @@ def drive_live_process(
                 meta["exit_code"] = proc.returncode
                 meta["error"] = f"{label} exited at t={now:.2f}s before duration={duration_s:.1f}s (rc={proc.returncode})"
                 break
-
-            while ev_idx < len(schedule) and schedule[ev_idx][0] <= now:
-                st = schedule[ev_idx][1]
-                pad.write(
-                    buttons=st["buttons"],
-                    lt=st["lt"],
-                    rt=st["rt"],
-                    lx=st["lx"],
-                    ly=st["ly"],
-                    rx=st["rx"],
-                    ry=st["ry"],
-                )
-                ev_idx += 1
 
             while cp_idx < len(checkpoints) and float(checkpoints[cp_idx]["t_s"]) <= now:
                 cp = checkpoints[cp_idx]
@@ -637,6 +653,8 @@ def drive_live_process(
                 next_video_s = (frame_index + 1) / video_fps
             time.sleep(0.015)
 
+        pad_stop.set()
+        pad_thread.join(timeout=1.0)
         pad.reset()
         if wasapi_proc is not None:
             try:
@@ -644,6 +662,9 @@ def drive_live_process(
             except subprocess.TimeoutExpired:
                 _terminate_proc(wasapi_proc)
     finally:
+        pad_stop.set()
+        if pad_thread is not None:
+            pad_thread.join(timeout=1.0)
         pad.reset()
         _terminate_proc(proc)
         if wasapi_proc is not None:

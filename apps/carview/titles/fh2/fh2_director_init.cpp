@@ -649,6 +649,7 @@ void Fh2SessionDirector::on_world_and_grid_ready(GameSession& s) {
 }
 
 void Fh2SessionDirector::init_title_audio(GameSession& s, bool start_muted) {
+  if (fh2_session_) hydrate_fh2_garage_to_shell(s, *fh2_session_);
   const drive::Vehicle* pv0 = s.sys.vehicles.empty() ? nullptr : s.sys.vehicles[0].get();
   configure_vfs_audio_adapter(audio_bridge_, s.sys.audio_host, s.cfg->game_root_given, s.cfg->sound_dir,
                               s.cfg->audio_tap_path, s.game_id, s.badge, s.car_stats.media_name,
@@ -683,6 +684,8 @@ void Fh2SessionDirector::init_title_audio(GameSession& s, bool start_muted) {
 bool Fh2SessionDirector::load_engine_audio_for_car(GameSession& s, std::string_view media_name, double redline_rpm,
                                                    bool& out_handled) {
   out_handled = true;
+  if (fh2_session_) restore_fh2_car_paint_and_selection(s, *fh2_session_, media_name);
+  derive_fh2_audio_upgrades(s, fh2_session_.get(), media_name, retail_mirror_.active_car_upgrades);
   const double idle_r = s.sys.vehicles.empty() ? 850.0 : s.sys.vehicles[0]->params().idle_rpm;
   return load_vfs_car_engine_audio(audio_bridge_, s.sys.audio_host, s.catalog.get(), media_name, idle_r, redline_rpm,
                                    retail_mirror_.active_car_upgrades);
@@ -693,10 +696,12 @@ void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle
     if (auto* eng = audio_bridge_.engine()) {
       const bool mute_car_in_menu = boot_flow_.enabled() && boot_flow_.is_blocking_driving();
       const bool in_map_ui =
-          !mute_car_in_menu && ((s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason) ||
-                                freeroam_ui_.ft_confirm_open || (freeroam_ui_.ft_loading_timer_s > 0.0));
+          !mute_car_in_menu &&
+          ((s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason) || freeroam_ui_.ft_confirm_open ||
+           (freeroam_ui_.ft_loading_timer_s > 0.0) || garage_flow_.is_loading());
       const bool in_pause_menu =
-          !mute_car_in_menu && !in_map_ui && (s.sys.game_shell.is_open() || freeroam_ui_.hub_garage_menu_open);
+          !mute_car_in_menu && !in_map_ui &&
+          (s.sys.game_shell.is_open() || freeroam_ui_.hub_garage_menu_open || garage_flow_.is_active());
       const int menu_mode = in_map_ui ? 2 : (in_pause_menu ? 1 : 0);
       int race_mode = 0;
       int stinger_stage = 0;

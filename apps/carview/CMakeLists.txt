@@ -343,6 +343,7 @@ set(carview_sources
   ui_widgets.cpp
   display_hdr_win.cpp
   titles/shared/forzatech_ui_codecs.cpp
+  ui/car_stat_widgets.cpp
   ui/map_cursor.cpp
   ui/ui4_atlas.cpp
   ui/ui4_scene_emitter.cpp
@@ -428,6 +429,7 @@ set(carview_sources
   titles/fh2/fh2_async_save.cpp
   titles/fh2/fh2_freeroam_activities.cpp
   titles/fh2/fh2_freeroam_menus.cpp
+  titles/fh2/fh2_garage_flow.cpp
   titles/fh2/fh2_director_sim.cpp
   titles/fh2/fh2_director_input.cpp
   titles/fh2/fh2_director_render.cpp)

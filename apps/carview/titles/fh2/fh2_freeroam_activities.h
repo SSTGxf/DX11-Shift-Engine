@@ -28,6 +28,19 @@ namespace carview {
 
 struct GameSession;
 struct ShellStepResult;
+struct Fh2AutoUpgradePreview;
+
+void hydrate_fh2_garage_to_shell(GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess);
+
+void derive_fh2_audio_upgrades(const GameSession& s, const shift::games::fh2::Fh2OpenWorldSession* sess,
+                               std::string_view media_name, shift::games::fh2::Fh2ActiveCarUpgrades& out);
+
+void restore_fh2_car_paint_and_selection(GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess,
+                                         std::string_view media_name);
+
+bool compute_fh2_auto_upgrade_plan(int cur_pi, int base_weight_kg, int base_power_kw, float base_lat_g,
+                                   int target_class_id, Fh2AutoUpgradePreview& out_preview,
+                                   CarFittedUpgrades& out_fitted);
 
 std::string localize_fh2_speed_camera_name(const GameSession& s, std::string_view raw_id, int scoreboard_id,
                                            bool is_zone, std::string_view fallback);

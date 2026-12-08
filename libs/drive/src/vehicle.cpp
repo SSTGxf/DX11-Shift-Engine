@@ -841,7 +841,7 @@ void Vehicle::settle_on_ground(const Ground& ground) {
   // exact static equilibrium on the tarmac, while pinning XZ to the grid slot.
   const double slot_x = base_pos.x;
   const double slot_z = base_pos.z;
-  const Input hold{0.0, 0.0, 1.0, true};
+  const Input hold{0.0, 0.0, 0.4, true};
   for (int i = 0; i < 36; ++i) {
     step(hold, ground);
     const Vec3 com_off = rotate(rot_, com_local_);
@@ -861,9 +861,9 @@ void Vehicle::settle_on_ground(const Ground& ground) {
   rest_time_ = 0;
   gear_ = target_gear_ = gear_before_ = 1;
   state_ = GearState::kOpen;
-  state_time_ = 0;
+  state_time_ = reverse_hold_time_ = manual_hold_timer_ = upshift_cooldown_ = 0;
   clutch_ = 0;
-  locked_ = rev_matching_ = false;
+  locked_ = rev_matching_ = pedal_swap_ = false;
   engine_omega_ = p_.idle_rpm / kRpm + 0.1;
   prev_rpm_ = engine_omega_ * kRpm;
   spool_ = engine_throttle_ = driver_throttle_ = applied_throttle_ = 0;
@@ -1731,7 +1731,7 @@ void Vehicle::update_gearbox(double dt) {
       // Automatic reverse selection and pedal swap (SPEC-CAR-PHYSICS):
       // requires all four conditions simultaneously.
       const bool want_rev = gear_ >= 1 && raw_.brake > 0.5 && raw_.throttle == 0.0 && v < p_.reverse_select_speed &&
-                            (std::fabs(v) < p_.reverse_auto_enter_speed || pedal_swap_);
+                            std::fabs(v) < p_.reverse_auto_enter_speed;
       if (want_rev) {
         reverse_hold_time_ += dt;
         if (reverse_hold_time_ >= p_.shift_reverse_pause) {

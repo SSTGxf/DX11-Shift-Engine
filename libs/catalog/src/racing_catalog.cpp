@@ -12,6 +12,7 @@
 
 #include <sqlite3.h>
 
+#include "shift/catalog/pi_bands.h"
 #include "shift/core/string_utils.h"
 
 namespace shift::catalog {
@@ -55,12 +56,10 @@ bool col_has_value(sqlite3_stmt* st, int idx) {
 
 constexpr double kPi = 3.14159265358979323846;
 
-int32_t normalize_performance_index(double raw) {
-  if (!std::isfinite(raw) || raw <= 0.0) return 0;
-  if (raw <= 1.5) {
-    return std::clamp(static_cast<int32_t>(std::lround(raw * 999.0)), 100, 999);
-  }
-  return static_cast<int32_t>(std::lround(raw));
+int32_t db_raw_pi_to_shown(sqlite3* db, double raw) {
+  std::vector<PiClassBand> pb;
+  (void)load_pi_class_bands(db, pb);
+  return raw_pi_to_shown_pi(raw, pb);
 }
 
 double normalize_curb_weight_kg(double raw) {
@@ -191,8 +190,7 @@ std::vector<double> synthesize_gear_ratios(int32_t num_gears) {
 std::vector<std::string> list_schema_tables(sqlite3* db, std::string_view schema) {
   std::vector<std::string> out;
   sqlite3_stmt* st = nullptr;
-  const std::string sql =
-      "SELECT name FROM " + quote_id(schema) + ".sqlite_master WHERE type='table' ORDER BY name";
+  const std::string sql = "SELECT name FROM " + quote_id(schema) + ".sqlite_master WHERE type='table' ORDER BY name";
   if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return out;
   while (sqlite3_step(st) == SQLITE_ROW) {
     const unsigned char* t = sqlite3_column_text(st, 0);
@@ -277,6 +275,7 @@ struct ForzaSqliteCatalog::SqliteState {
   sqlite3* db = nullptr;
   std::unordered_map<std::string, std::string> table_exact;  // lower -> exact name
   std::unordered_map<std::string, std::vector<std::string>> cols_by_table_lower;
+  std::vector<PiClassBand> pi_bands;
   ~SqliteState() { close(); }
   void close() {
     if (db) {
@@ -285,16 +284,19 @@ struct ForzaSqliteCatalog::SqliteState {
     }
     table_exact.clear();
     cols_by_table_lower.clear();
+    pi_bands.clear();
   }
   void index_schema() {
     table_exact.clear();
     cols_by_table_lower.clear();
+    pi_bands.clear();
     if (!db) return;
     for (const auto& t : list_schema_tables(db, "main")) {
       const std::string low = shift::core::lower_ascii(t);
       table_exact[low] = t;
       cols_by_table_lower[low] = list_table_columns(db, "main", t);
     }
+    (void)load_pi_class_bands(db, pi_bands);
   }
 };
 
@@ -355,8 +357,7 @@ bool ForzaSqliteCatalog::apply_merge_sqlite(std::span<const uint8_t> merge_bytes
     return false;
   }
   char* errmsg = nullptr;
-  if (sqlite3_exec(state_->db, "ATTACH DATABASE ':memory:' AS patch_overlay", nullptr, nullptr, &errmsg) !=
-      SQLITE_OK) {
+  if (sqlite3_exec(state_->db, "ATTACH DATABASE ':memory:' AS patch_overlay", nullptr, nullptr, &errmsg) != SQLITE_OK) {
     if (error) *error = errmsg ? errmsg : "ATTACH failed";
     sqlite3_free(errmsg);
     return false;
@@ -561,8 +562,7 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
               info.is_rotary = col_i64(st, c_rot, 0) != 0;
             } else if (c_disp >= 0) {
               const std::string low = shift::core::lower_ascii(col_text(st, c_disp));
-              info.is_rotary =
-                  (low.find("rotary") != std::string::npos || low.find("wankel") != std::string::npos);
+              info.is_rotary = (low.find("rotary") != std::string::npos || low.find("wankel") != std::string::npos);
             }
             cylinders_by_id[id] = info;
           }
@@ -626,9 +626,8 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
             std::array<float, 3> rgb{};
             if (!decode_packed_rgb(st, c_rgb, rgb)) continue;
             const int64_t ordinal = col_i64(st, c_ord);
-            const int64_t seq = (c_seq >= 0 && col_has_value(st, c_seq))
-                                    ? col_i64(st, c_seq)
-                                    : std::numeric_limits<int64_t>::max();
+            const int64_t seq =
+                (c_seq >= 0 && col_has_value(st, c_seq)) ? col_i64(st, c_seq) : std::numeric_limits<int64_t>::max();
             auto existing = hero_paint_by_car.find(ordinal);
             if (existing == hero_paint_by_car.end() || seq < existing->second.sequence) {
               HeroPaintInfo info;
@@ -690,7 +689,7 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
           c.media_name = col_text(st, c_media);
           c.class_id = static_cast<int32_t>(col_i64(st, c_cls));
           c.base_cost = static_cast<int32_t>(col_i64(st, c_cost));
-          c.performance_index = col_has_value(st, c_pi) ? normalize_performance_index(col_f64(st, c_pi)) : 0;
+          c.performance_index = col_has_value(st, c_pi) ? raw_pi_to_shown_pi(col_f64(st, c_pi), state_->pi_bands) : 0;
           c.drive_type_id = static_cast<int32_t>(col_i64(st, c_drive));
           c.region_id = static_cast<int32_t>(col_i64(st, c_region));
           c.country_id = static_cast<int32_t>(col_i64(st, c_country));
@@ -907,9 +906,8 @@ CatalogCarPhysics ForzaSqliteCatalog::query_car_physics(int64_t car_id) const {
   const int c_top_spd = sel.pick({"SimTopSpeed"});
   const int c_pi = sel.pick({"PerformanceIndex"});
 
-  const std::string sql =
-      "SELECT " + sel.select_list() + " FROM " + quote_id(table_it->second) + " WHERE " + quote_id(id_col) +
-      " = ? LIMIT 1";
+  const std::string sql = "SELECT " + sel.select_list() + " FROM " + quote_id(table_it->second) + " WHERE " +
+                          quote_id(id_col) + " = ? LIMIT 1";
   sqlite3_stmt* st = nullptr;
   if (sqlite3_prepare_v2(state_->db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return out;
   sqlite3_bind_int64(st, 1, car_id);
@@ -1038,7 +1036,7 @@ CatalogCarPhysics ForzaSqliteCatalog::query_car_physics(int64_t car_id) const {
   }
 
   const double lat_g = col_has_value(st, c_lat_g) ? col_f64(st, c_lat_g) : 0.0;
-  const int32_t pi = col_has_value(st, c_pi) ? normalize_performance_index(col_f64(st, c_pi)) : 0;
+  const int32_t pi = col_has_value(st, c_pi) ? raw_pi_to_shown_pi(col_f64(st, c_pi), state_->pi_bands) : 0;
   if (std::isfinite(lat_g) && lat_g > 0.40 && lat_g < 3.0) {
     out.tyre_grip_scale = std::clamp(0.94 + (lat_g - 0.75) * 0.40, 0.94, 1.28);
   } else if (pi > 0) {
@@ -1124,10 +1122,10 @@ CatalogCarPhysics ForzaSqliteCatalog::query_car_physics(int64_t car_id) const {
               }
             }
             const bool ng_includes_rev = col_has_value(tr_st, t_g0) && col_f64(tr_st, t_g0) < 0.0;
-            const int max_gears = col_has_value(tr_st, t_ng)
-                                      ? std::clamp(static_cast<int>(col_i64(tr_st, t_ng)) - (ng_includes_rev ? 1 : 0),
-                                                   4, 8)
-                                      : 8;
+            const int max_gears =
+                col_has_value(tr_st, t_ng)
+                    ? std::clamp(static_cast<int>(col_i64(tr_st, t_ng)) - (ng_includes_rev ? 1 : 0), 4, 8)
+                    : 8;
             std::vector<double> ratios;
             for (int i = 0; i < max_gears && i < 8; ++i) {
               if (!col_has_value(tr_st, t_g[i])) continue;
@@ -1904,7 +1902,7 @@ bool load_physics_rows_core(const SchemaView& sv, const ForzaSqliteCatalog& cata
   if (out.stock_pi <= 0) {
     bool has_pi = false;
     const double raw_pi = getv("Data_Car", {"PerformanceIndex"}, 0.0, &has_pi);
-    if (has_pi) out.stock_pi = normalize_performance_index(raw_pi);
+    if (has_pi) out.stock_pi = db_raw_pi_to_shown(sv.db, raw_pi);
   }
 
   // Optional AutoSteerOverrides row.

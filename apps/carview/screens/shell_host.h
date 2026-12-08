@@ -119,6 +119,8 @@ class MultiGameShell {
   bool install_conversion_swap(UpgradeCategory swap_cat, int option_level);
   CarFittedUpgrades fitted_upgrades() const;
   CarFittedUpgrades fitted_upgrades_for_car(size_t car_idx) const;
+  bool set_active_car_by_media(std::string_view media_name);
+  void apply_car_saved_state(std::string_view media_name, const CarFittedUpgrades& fitted, int saved_pi, bool owned);
 
   bool dirty_physics_rebuild() const { return dirty_physics_rebuild_; }
   void clear_dirty_physics_rebuild() { dirty_physics_rebuild_ = false; }

@@ -401,6 +401,9 @@ void GameSession::handle_shell_result(const ShellStepResult& sres) {
     if (!sys.car_offroad_rear_grip.empty()) sys.car_offroad_rear_grip[0] = pdet.offroad_rear_grip;
     if (!sys.car_offroad_power.empty()) sys.car_offroad_power[0] = pdet.offroad_power;
     rebuild_player_vehicle_preserving_pose();
+    if (!sys.vehicles.empty()) {
+      (void)load_engine_audio_for_car(car_stats.media_name, sys.vehicles[0]->params().redline_rpm);
+    }
   }
   if (sres.assists_changed) {
     sys.assists_cfg = sys.game_shell.assists();

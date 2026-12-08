@@ -253,6 +253,46 @@ bool MultiGameShell::install_conversion_swap(UpgradeCategory swap_cat, int optio
   return true;
 }
 
+bool MultiGameShell::set_active_car_by_media(std::string_view media_name) {
+  if (media_name.empty()) return false;
+  const std::string target_lo = lower_ascii(media_name);
+  for (size_t i = 0; i < cars_.size(); ++i) {
+    if (lower_ascii(cars_[i].media_name) == target_lo) {
+      active_car_idx_ = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+void MultiGameShell::apply_car_saved_state(std::string_view media_name, const CarFittedUpgrades& fitted, int saved_pi,
+                                           bool owned) {
+  if (media_name.empty()) return;
+  const std::string target_lo = lower_ascii(media_name);
+  for (size_t i = 0; i < cars_.size(); ++i) {
+    if (lower_ascii(cars_[i].media_name) != target_lo) continue;
+    if (owned) cars_[i].owned = true;
+    if (i < car_upgrades_.size()) {
+      car_upgrades_[i] = fitted;
+    }
+    recompute_car_performance(i);
+    if (saved_pi >= 100) {
+      const int clamped_pi = std::clamp(saved_pi, 100, 999);
+      if (clamped_pi != cars_[i].current_pi) {
+        const float delta_norm = std::clamp(float(clamped_pi - cars_[i].base_pi) / 300.0f, -0.5f, 1.5f);
+        const auto& base_st = (i < base_car_stats_.size()) ? base_car_stats_[i] : cars_[i].stats_0_10;
+        for (size_t s = 0; s < 5u; ++s) {
+          cars_[i].stats_0_10[s] = std::clamp(base_st[s] + delta_norm * 2.2f, 1.0f, 10.0f);
+        }
+        cars_[i].current_pi = clamped_pi;
+        cars_[i].class_letter = class_letter_for_pi(game_id_, clamped_pi);
+      }
+    }
+    if (i == active_car_idx_) apply_upgrades_to_tuning(i);
+    return;
+  }
+}
+
 std::vector<size_t> MultiGameShell::visible_garage_indices() const {
   const std::string filter = garage_make_filter();
   const bool filter_active = (!filter.empty() && filter != "ALL");

@@ -791,7 +791,7 @@
       "max_nesting": 7
     },
     "libs/catalog/src/racing_catalog.cpp": {
-      "max_loc": 4040,
+      "max_loc": 4038,
       "max_func_loc": 1540,
       "max_capture_lambda_loc": 163,
       "max_nesting": 7

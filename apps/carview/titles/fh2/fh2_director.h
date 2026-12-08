@@ -2,7 +2,6 @@
 // road AI, skill chains, showcases, retail UI4/profile bridge, and live FTUE boot flow.
 #pragma once
 
-#include <array>
 #include <memory>
 #include <set>
 #include <string>
@@ -17,6 +16,7 @@
 #include "titles/fh2/fh2_audio_adapter.h"
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_ftue_screens.h"
+#include "titles/fh2/fh2_garage_flow.h"
 #include "titles/fh2/fh2_world_fx.h"
 
 namespace carview {
@@ -222,11 +222,21 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool enter_car_meet_live(GameSession& s, std::string_view hub_key);
   bool start_car_meet_showdown_live(GameSession& s);
 
-  // Interactive race flow & freeroam menu UI hooks (fh2_director_input.cpp / fh2_director_render.cpp)
+  // Interactive race flow, freeroam menu & Slice 5 garage flow UI hooks
   bool handle_race_flow_sdl_event(GameSession& s, const SDL_Event& ev);
   bool step_and_render_race_flow(GameSession& s, float dt_sec, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
   bool handle_freeroam_ui_sdl_event(GameSession& s, const SDL_Event& ev);
   bool step_and_render_freeroam_ui(GameSession& s, float dt_sec, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+  bool handle_garage_flow_sdl_event(GameSession& s, const SDL_Event& ev);
+  bool step_and_render_garage_flow(GameSession& s, float dt_sec, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+  bool eval_garage_camera(const GameSession& s, uint32_t fb_w, uint32_t fb_h, float out_vp[16],
+                          std::array<float, 3>& out_eye, float& out_near_z, float& out_far_z,
+                          std::string& out_cam_name) const;
+  bool enter_garage_workshop_bay(GameSession& s, bool is_paint_shop);
+  void exit_garage_workshop_bay(GameSession& s);
+  bool preview_auto_upgrade_class(const GameSession& s, int target_class_id, Fh2AutoUpgradePreview& out) const;
+  bool apply_auto_upgrade_class(GameSession& s, int target_class_id);
+  void apply_garage_paint_color(GameSession& s, const std::array<float, 3>& rgb, int finish_tab, bool save);
   void update_world_map_cursor(GameSession& s, float dt_sec);
   void draw_world_map_cursor_and_modals(const GameSession& s, float fw, float fh, ui::List& out_ui) const;
 
@@ -316,6 +326,11 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   int champ_last_completed_stage_ = 0;
   Fh2RaceUiFlowState race_ui_flow_{};
   Fh2FreeroamUiFlowState freeroam_ui_{};
+  Fh2GarageFlowState garage_flow_{};
+  std::array<double, 3> pre_workshop_pos_{0.0, 0.0, 0.0};
+  double pre_workshop_heading_ = 0.0;
+  double pre_workshop_tod_hour_ = 12.0;
+  bool pre_workshop_had_tod_ = false;
   bool has_race_start_line_ = false;
   std::array<double, 2> race_start_line_pos_{0.0, 0.0};
   std::array<double, 2> race_start_line_dir_{1.0, 0.0};

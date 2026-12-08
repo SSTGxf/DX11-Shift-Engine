@@ -70,10 +70,6 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
 bool draw_fh2_retail_buy_car_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
                                    ui::List& out_ui);
 
-// Retail Hub GARAGE 4-tile menu (PAINT SHOP / UPGRADES / MY CARS / BARN FINDS).
-bool draw_fh2_hub_garage_menu(const Fh2RetailMenuContext& ctx, std::string_view hub_name, int cursor, float fw,
-                              float fh, ui::List& out_ui);
-
 // World Map interactive cursor ring, enlarged snapped pink Hub pin, tooltip card,
 // context-sensitive footer, and dimmed FAST TRAVEL confirmation modal.
 void draw_fh2_map_cursor_and_ft_modal(const Fh2RetailMenuContext& ctx, const Fh2FreeroamUiFlowState& flow,

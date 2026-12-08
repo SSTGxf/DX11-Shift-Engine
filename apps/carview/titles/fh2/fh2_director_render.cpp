@@ -681,6 +681,7 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double /*anim_
 bool Fh2SessionDirector::eval_title_camera(const GameSession& s, uint32_t fb_w, uint32_t fb_h, float out_vp[16],
                                            std::array<float, 3>& out_eye, float& out_near_z, float& out_far_z,
                                            std::string& out_cam_name) const {
+  if (eval_garage_camera(s, fb_w, fb_h, out_vp, out_eye, out_near_z, out_far_z, out_cam_name)) return true;
   if (s.sys.vehicles.empty()) return false;
   const drive::Vec3 pos = s.sys.vehicles[0]->position();
   const drive::Vec3 fwd = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});

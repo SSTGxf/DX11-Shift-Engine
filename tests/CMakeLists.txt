@@ -978,6 +978,15 @@ if(SHIFT_BUILD_CARVIEW)
   endif()
   add_test(NAME fh2_slice4_freeroam_tests COMMAND fh2_slice4_freeroam_tests)
 
+  add_executable(fh2_slice5_garage_tests fh2_slice5_garage_tests.cpp)
+  target_link_libraries(fh2_slice5_garage_tests PRIVATE shift_game_fh2 shift_catalog shift_garage shift_vfs shift_core shift_sqlite3)
+  if(MSVC)
+    target_compile_options(fh2_slice5_garage_tests PRIVATE /W4)
+  else()
+    target_compile_options(fh2_slice5_garage_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME fh2_slice5_garage_tests COMMAND fh2_slice5_garage_tests)
+
   add_executable(fh2_ftue_runner_tests fh2_ftue_runner_tests.cpp
     ../apps/carview/autopilot_pad.cpp
     ../apps/carview/ftue_script_parser.cpp)

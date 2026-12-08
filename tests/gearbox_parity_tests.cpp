@@ -188,6 +188,43 @@ void test_kickdown_part_throttle_no_hunt() {
     CHECK(v.gear() <= low || v.rpm() >= p.upshift_fraction * p.redline_rpm);
   }
 }
+
+void test_settle_on_ground_zero_reverse_pause_braking() {
+  const drive::FlatGround flat;
+  drive::PhysicsRowInput rows{};
+  rows.num_gears = 7;
+  rows.gear_ratios = {3.91, 2.44, 1.81, 1.46, 1.18, 0.96, 0.82, 0};
+  rows.final_drive = 3.45;
+  rows.mass_kg = 1670;
+  rows.peak_torque_nm = 540;
+  rows.peak_power_kw = 404;
+  rows.redline_rpm = 8500;
+  rows.cylinders = 10;
+  cars::PhysicsSettings fh2_ini;
+  CHECK(cars::parse_physics_settings("ShiftReversePause 0.0\nMaxForwardVelShiftReverseMPH 15.0\n", fh2_ini, nullptr));
+  const auto bridged = drive::build_car_params_from_catalog_tables(rows, {}, {}, &fh2_ini, nullptr);
+  CHECK(bridged.shift_reverse_pause >= 0.25);
+  CHECK(std::fabs(bridged.reverse_auto_enter_speed - 1.5) < 1e-9);
+
+  // Even if shift_reverse_pause is explicitly 0.0, settle_on_ground must never leave pedal_swap_ armed
+  // or allow auto-reverse while braking forward above reverse_auto_enter_speed (1.5 m/s).
+  auto zero_pause = bridged;
+  zero_pause.shift_reverse_pause = 0.0;
+  drive::Vehicle v(zero_pause);
+  v.settle_on_ground(flat);
+  CHECK(v.gear() == 1);
+  CHECK(!v.pedal_swap_active());
+
+  for (int i = 0; i < 480 && v.speed() < 15.0; ++i) v.step({0, 0.85, 0, false}, flat);
+  CHECK(v.speed() > 10.0);
+  int steps = 0;
+  while (v.speed() > 1.8 && steps++ < 600) {
+    v.step({0, 0, 0.86, false}, flat);
+    CHECK(v.gear() >= 1);
+    CHECK(!v.pedal_swap_active());
+  }
+  CHECK(v.speed() <= 1.8);
+}
 }  // namespace
 
 int main() {
@@ -199,6 +236,7 @@ int main() {
   test_upshift_throttle_recovery();
   test_second_gear_limiter_escape();
   test_kickdown_part_throttle_no_hunt();
+  test_settle_on_ground_zero_reverse_pause_braking();
   std::printf("gearbox_parity_tests: %d failure(s)\n", failures);
   return failures ? 1 : 0;
 }

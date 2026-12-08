@@ -585,9 +585,12 @@ void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in
       }
     }
     float ex = 0.0f, ey = 0.0f;
-    if (world_to_mm(in.player_x, in.player_z, ex, ey)) {
+    if (world_to_mm(-4170.19, -1742.39, ex, ey)) {
       draw_blue_circuit_badge(out_ui, ex, ey, 23.0f * sc_val);
     }
+  }
+  const bool near_citadel = !in.in_race && std::hypot(in.player_x - (-4170.19), in.player_z - (-1742.39)) <= 4.5;
+  if (near_citadel) {
     const float lx = 70.0f * sc_val;
     const float ly = 148.0f * sc_val;
     const float ic = 72.0f * sc_val;
@@ -615,7 +618,7 @@ void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in
     out_ui.text(97.0f * sc_val, 314.0f * sc_val, "Enter Race", st_act);
   } else if (!in.in_race) {
     for (const auto& h : kSouthernEuropeHubs) {
-      if (std::hypot(in.player_x - h.wx, in.player_z - h.wz) < 165.0) {
+      if (std::hypot(in.player_x - h.wx, in.player_z - h.wz) < 65.0) {
         const float lx = 68.0f * sc_val;
         draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", lx - 2.0f * sc_val, 146.0f * sc_val, lx + 62.0f * sc_val,
                      224.0f * sc_val);

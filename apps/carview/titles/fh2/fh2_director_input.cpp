@@ -155,6 +155,10 @@ void Fh2SessionDirector::on_sdl_event(GameSession& s, const SDL_Event& ev, bool 
       return;
     }
   }
+  if (garage_flow_.is_active() && !s.sys.game_shell.is_open() && handle_garage_flow_sdl_event(s, ev)) {
+    out_consumed = true;
+    return;
+  }
   if (handle_freeroam_ui_sdl_event(s, ev)) {
     out_consumed = true;
     return;
@@ -263,9 +267,7 @@ void Fh2SessionDirector::on_interactive_actions(GameSession& s, const MultiGameC
     std::string hub_lbl;
     if (find_nearby_festival_or_hub(s, p0.x, p0.z, hub_lbl)) {
       s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
-      freeroam_ui_.hub_garage_menu_open = true;
-      freeroam_ui_.hub_garage_cursor = 0;
-      freeroam_ui_.hub_garage_hub_name = hub_lbl.empty() ? active_hub_name(s) : hub_lbl;
+      fh2ui::open_fh2_hub_landing_menu(garage_flow_, hub_lbl.empty() ? active_hub_name(s) : hub_lbl);
       return;
     }
     if (traffic_host_) {
@@ -687,6 +689,7 @@ bool Fh2SessionDirector::step_and_render_blocking_flow(GameSession& s, float dt_
   if (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone) {
     if (step_and_render_race_flow(s, dt_sec, fb_w, fb_h, out_ui)) return true;
   }
+  if (garage_flow_.is_active() && step_and_render_garage_flow(s, dt_sec, fb_w, fb_h, out_ui)) return true;
   if (step_and_render_freeroam_ui(s, dt_sec, fb_w, fb_h, out_ui)) return true;
   if (boot_flow_.enabled() && !s.sys.vehicles.empty()) {
     const drive::Vec3 p_now = s.sys.vehicles[0]->position();
@@ -717,19 +720,21 @@ namespace fh2ui {
 
 void prefetch_fh2_buy_car_thumbnails(GameSession& s) {
   const auto& sh = s.sys.game_shell;
-  if (sh.active_screen() != ShellScreen::kGarage || !sh.garage_buy_mode()) return;
+  if (sh.active_screen() != ShellScreen::kGarage) return;
   std::vector<size_t> vis = sh.visible_garage_indices();
   if (vis.empty()) return;
-  std::stable_sort(vis.begin(), vis.end(), [&](size_t a, size_t b) {
-    const auto* ca = sh.catalog_car(a);
-    const auto* cb = sh.catalog_car(b);
-    const int pa = ca ? ca->current_pi : 999, pb = cb ? cb->current_pi : 999;
-    if (pa != pb) return pa < pb;
-    return (ca ? ca->make_name : "") < (cb ? cb->make_name : "");
-  });
+  if (sh.garage_buy_mode()) {
+    std::stable_sort(vis.begin(), vis.end(), [&](size_t a, size_t b) {
+      const auto* ca = sh.catalog_car(a);
+      const auto* cb = sh.catalog_car(b);
+      const int pa = ca ? ca->current_pi : 999, pb = cb ? cb->current_pi : 999;
+      if (pa != pb) return pa < pb;
+      return (ca ? ca->make_name : "") < (cb ? cb->make_name : "");
+    });
+  }
   const size_t cur = std::min(sh.garage_cursor(), vis.size() - 1u);
   const size_t lo = (cur > 2u) ? (cur - 2u) : 0u;
-  const size_t hi = std::min(vis.size(), cur + 5u);
+  const size_t hi = std::min(vis.size(), cur + 6u);
   for (size_t i = lo; i < hi; ++i) (void)s.ensure_shell_car_artwork(vis[i]);
 }
 

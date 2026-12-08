@@ -77,6 +77,7 @@ void Fh2SessionDirector::on_tod_hour_changed(double hour) {
 }
 
 bool Fh2SessionDirector::is_driving_input_blocked(const GameSession& /*s*/) const {
+  if (garage_flow_.is_active()) return true;
   if (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone && race_ui_flow_.phase != Fh2RaceFlowPhase::kRacing) {
     return true;
   }
@@ -158,7 +159,7 @@ void Fh2SessionDirector::step_extra_vehicles(GameSession& s, float dt_sec) {
 }
 
 bool Fh2SessionDirector::is_traffic_suppressed(const GameSession& s) const {
-  if (s.showroom_mode) return true;
+  if (s.showroom_mode || garage_flow_.is_in_workshop_bay()) return true;
   if (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone) return true;
   if (boot_flow_.enabled() && boot_flow_.is_blocking_driving()) return true;
   if (car_meet_active_ || showcase_dir_.active() || showdown_.active) return true;
