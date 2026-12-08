@@ -9,6 +9,7 @@
 #include "runtime/game_session.h"
 #include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_freeroam_activities.h"
 #include "titles/fh2/fh2_gps_checkpoints.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 
@@ -26,7 +27,7 @@ void Fh2SessionDirector::populate_speed_traps(GameSession& s) {
   for (const auto& t : fh2_session_->catalog().speed_activities.traps) {
     Fh2SpeedTrapInstance inst{};
     inst.id = t.id;
-    inst.name = t.display_name.empty() ? "SPEED TRAP" : t.display_name;
+    inst.name = localize_fh2_speed_camera_name(s, t.id, t.scoreboard_id, false, t.display_name);
     inst.road_center = t.gate.center;
     const double gdx = t.gate.right[0] - t.gate.left[0];
     const double gdz = t.gate.right[2] - t.gate.left[2];
@@ -203,9 +204,11 @@ void Fh2SessionDirector::setup_fnf_finish_waypoint(GameSession& s) {
 bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view target_name, uint32_t /*target_laps*/,
                                              bool& out_success) {
   out_success = false;
-  std::array<float, 3> hpos{};
-  float hhead = 0.0f;
-  if (!world::try_hub_spawn_for_name(target_name, hpos, &hhead)) return true;
+  std::array<double, 3> hpos_d{};
+  double hhead_d = 0.0;
+  if (!try_fh2_retail_hub_spawn(target_name, hpos_d, hhead_d)) return true;
+  const std::array<float, 3> hpos{float(hpos_d[0]), float(hpos_d[1]), float(hpos_d[2])};
+  const float hhead = float(hhead_d);
 
   auto ow = std::make_unique<world::OpenWorldBackend>();
   auto manifest = fh2_mod_.default_world_manifest();
@@ -218,7 +221,7 @@ bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view ta
     return true;
   }
 
-  s.sys.renderer.wait_idle();
+  drain_fh2_async_world_for_teleport(s);
   world::AnimatedWorldSystem::clear_last_ground(nullptr);
   s.backend = std::move(ow);
   s.uploaded_world_gen = s.backend->visual_generation();
@@ -238,15 +241,10 @@ bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view ta
   s.track_label = s.default_world + " (" + s.current_hub_name + ")";
 
   const auto sp = s.backend->manifest().default_spawn;
-  double gy = double(sp[1]);
-  if (s.backend->collision().sample_height(double(sp[0]), double(sp[2]), gy)) {
-    s.sys.vehicles[0]->reset(drive::Vec3{double(sp[0]), gy + 0.18, double(sp[2])}, double(hhead));
-  } else {
-    gy = double(hpos[1]);
-    (void)s.backend->collision().sample_height(double(hpos[0]), double(hpos[2]), gy);
-    s.sys.vehicles[0]->reset(drive::Vec3{double(hpos[0]), gy + 0.18, double(hpos[2])}, double(hhead));
-  }
+  const double gy = sample_fh2_safe_road_ground_y(s.backend->collision(), double(sp[0]), double(sp[2]), double(sp[1]));
+  s.sys.vehicles[0]->reset(drive::Vec3{double(sp[0]), gy + 0.18, double(sp[2])}, double(hhead));
   s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
+  finalize_fh2_teleport_camera_and_state(s, fh2_session_.get(), audio_bridge_, target_name, /*play_audio_cue=*/false);
   if (!s.showroom_mode && !s.sys.vehicles.empty()) {
     repopulate_world_traffic_and_traps(s);
     sync_ocean_and_post_zone(s, /*log_startup=*/true);
@@ -287,7 +285,12 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   }
 
   double tx = wx, ty = 0.0, tz = wz, thead = 0.0;
-  if (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty()) {
+  std::array<double, 3> hub_sp{};
+  if (is_hub && try_fh2_retail_hub_spawn(label, hub_sp, thead)) {
+    tx = hub_sp[0];
+    ty = hub_sp[1];
+    tz = hub_sp[2];
+  } else if (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty()) {
     const auto& roads = fh2_session_->navigation().roads();
     const auto hit = roads.nearest(wx, wz, /*drivable_only=*/false, /*max_dist=*/2500.0);
     if (hit.road >= 0) {
@@ -322,7 +325,7 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
     return false;
   }
 
-  s.sys.renderer.wait_idle();
+  drain_fh2_async_world_for_teleport(s);
   world::AnimatedWorldSystem::clear_last_ground(nullptr);
   s.backend = std::move(ow);
   s.uploaded_world_gen = s.backend->visual_generation();
@@ -339,10 +342,11 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   size_t ntris = 0, ntex = 0;
   (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, ntris, ntex, rerr);
 
-  double gy = ty;
-  (void)s.backend->collision().sample_height(tx, tz, gy);
+  const double gy = sample_fh2_safe_road_ground_y(s.backend->collision(), tx, tz, ty);
   s.sys.vehicles[0]->reset(drive::Vec3{tx, gy + 0.18, tz}, thead);
   s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
+  finalize_fh2_teleport_camera_and_state(s, fh2_session_.get(), audio_bridge_, is_hub ? label : std::string_view{},
+                                         /*play_audio_cue=*/true);
   repopulate_world_traffic_and_traps(s);
   skill_chain_.reset_chain();
   car_meet_active_ = false;

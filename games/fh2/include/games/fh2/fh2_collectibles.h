@@ -66,7 +66,7 @@ class Fh2CollectiblesSystem {
   // One open-world simulation step for Bonus Boards, Barn Finds, Speed Traps/Zones, and Road Discovery.
   Fh2CollectiblesStepResult step(double dt, double time_s, double prev_x, double prev_z,
                                  const std::array<double, 3>& pos, double speed_mps, double distance_delta_m,
-                                 bool off_road = false);
+                                 bool off_road = false, double heading_rad = 0.0, bool has_heading = false);
 
   // Bonus Boards API
   bool smash_board(int board_id, int* xp_out = nullptr);

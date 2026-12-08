@@ -81,6 +81,13 @@ void GameSession::populate_shell_catalog_and_events() {
   std::vector<ShellCarEntry> shell_cars;
   const std::string active_media_lo = lower_ascii(car_stats.media_name);
   if (catalog) {
+    bool has_title_garage = false;
+    for (const auto& c : catalog->cars()) {
+      if (title->is_car_owned_in_garage(int64_t(c.id))) {
+        has_title_garage = true;
+        break;
+      }
+    }
     shell_cars.reserve(std::min<size_t>(catalog->cars().size(), kMaxShellCars));
     for (const auto& c : catalog->cars()) {
       if (c.media_name.empty()) continue;
@@ -104,7 +111,8 @@ void GameSession::populate_shell_catalog_and_events() {
       e.current_pi = e.base_pi;
       e.class_letter = MultiGameShell::class_letter_for_pi(game_id, e.current_pi);
       e.price_cr = c.base_cost > 0 ? uint64_t(c.base_cost) : uint64_t(std::max(12000, e.base_pi * 120));
-      e.owned = is_active || title->is_car_owned_in_garage(int64_t(c.id)) || shell_cars.size() < 4;
+      e.owned =
+          is_active || title->is_car_owned_in_garage(int64_t(c.id)) || (!has_title_garage && shell_cars.size() < 4);
       if (c.has_ratings) {
         for (size_t ri = 0; ri < 5u; ++ri) e.stats_0_10[ri] = std::clamp(c.ratings_0_10[ri], 0.5f, 10.0f);
       } else {
@@ -467,7 +475,9 @@ void GameSession::handle_shell_result(const ShellStepResult& sres) {
     sys.game_shell.close();
     open_engine_settings_menu(/*return_to_pause=*/false);
   }
-  if (sres.save_requested && !cfg->no_save) title->on_shell_credits_mutated(*this, sres);
+  const bool mutated_state = sres.save_requested || sres.swap_car || sres.apply_tuning || sres.dirty_physics_rebuild ||
+                             sres.apply_custom_livery || sres.apply_livery;
+  if (mutated_state && !cfg->no_save) title->on_shell_credits_mutated(*this, sres);
 }
 
 }  // namespace carview

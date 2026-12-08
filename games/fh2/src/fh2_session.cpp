@@ -321,8 +321,8 @@ void Fh2OpenWorldSession::step(double dt, const Fh2VehicleInput& in, bool skill_
     }
   }
   // 3. Collectibles (Bonus Boards, Barn Finds, Speed Traps/Zones, Road Discovery).
-  const auto col_res =
-      collectibles_.step(dt, session_time_s_, prev_x, prev_z, in.position, in.speed_mps, dist_delta, in.off_road);
+  const auto col_res = collectibles_.step(dt, session_time_s_, prev_x, prev_z, in.position, in.speed_mps, dist_delta,
+                                          in.off_road, in.heading_rad, /*has_heading=*/true);
   last_speed_events_ = col_res.speed_events;
   last_road_events_ = col_res.road_events;
   if (col_res.xp_awarded > 0) {

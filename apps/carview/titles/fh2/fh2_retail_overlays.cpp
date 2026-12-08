@@ -16,9 +16,11 @@
 
 #include "game_hud.h"
 #include "hud_scene.h"
+#include "runtime/game_session.h"
 #include "scene_screen.h"
 #include "scene_timeline.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_ftue_screens.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
@@ -613,63 +615,64 @@ void bind_fh2_pause_grid_tiles(SceneScreen& sc, const SceneDraw& sd, int gm1, in
 
 bool draw_fh2_pause_scene(const Fh2RetailMenuContext& ctx, const MultiGameShell* shell, float fw, float fh,
                           ui::List& out_ui) {
-  SceneScreen sc("Anth_925_PAUSE_MENU_FIRSTPASS");
-  if (!sc.ok()) return false;
-  const SceneDraw& sd = sc.scene();
-  const SceneFrame f = SceneScreen::frame(fw, fh);
-  sc.bindings().fit_text = false;
+  return draw_fh2_retail_pause_4tab(ctx, shell, fw, fh, out_ui);
+}
 
-  sc.show(sc.node("BG_Fade"), 0.55f);
-  sc.hide(sc.node("Multiplayer_Timer"));
-  sc.hide(sc.node("PopupTimeGroup"));
-  sc.hide(sc.node("EndOfRaceCountdown"));
-  sc.hide(sc.node("ScreenTitle"));
-
-  const int active_tab = std::clamp(ctx.pause_tab, 0, 5);
-  const int pending_ws = std::max(ctx.pending_wheelspins, shell ? shell->context().fh2_pending_wheelspins : 0);
-  std::vector<PauseDeferredHit> hits;
-  bind_fh2_pause_tabs(sc, sd, ctx, active_tab, pending_ws, hits);
-
-  const std::vector<PauseTileSpec> tiles = build_fh2_pause_tab_tiles(active_tab, ctx, shell);
-  const int gm = child(sd, sc.node("Grid_Menu"), "Group");
-  sc.hide(child(sd, gm, "Grid_Menu_02"));
-  sc.hide(child(sd, gm, "Grid_Menu_03"));
-  sc.hide(child(sd, gm, "Grid_Menu_04"));
-  const int gm1 = child_path(sd, gm, "Grid_Menu_01/Group");
-  const int sel_tile = std::clamp(ctx.pause_tile, 0, int(std::max<size_t>(1, tiles.size())) - 1);
-  std::array<float, 4> ws_badge_rect{};
-  bool has_ws_badge = false;
-  bind_fh2_pause_grid_tiles(sc, sd, gm1, active_tab, sel_tile, tiles, hits, ws_badge_rect, has_ws_badge);
-
-  bind_fh2_pause_home_tiles(sc, gm1, active_tab, sel_tile, ctx);
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
-  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
-
-  const int drawn = sc.draw(out_ui, f);
-  draw_fh2_pause_home_overlays(out_ui, sd, f, gm1, sc.node("ANTH_TabControl_New"), active_tab, sel_tile, pending_ws,
-                               ctx);
-  for (const auto& h : hits) {
-    (void)emit_node_hit(out_ui, sd, f, h.node, h.group, h.index, h.dx, h.dy, h.stretch_x);
+void handle_fh2_pause_4tab_nav(GameSession& s, int nav_input) {
+  const auto nav = static_cast<ShellNavInput>(nav_input);
+  auto& sh = s.sys.game_shell;
+  const int tab = std::clamp(sh.fh2_pause_tab(), 0, 3);
+  int cur = int(sh.main_cursor());
+  if (nav == ShellNavInput::kTabNext) {
+    sh.set_fh2_pause_tab(std::min(3, tab + 1));
+    sh.set_main_cursor(0);
+    return;
   }
-  if (has_ws_badge && pending_ws > 0) {
-    const float bx1 = f.x(ws_badge_rect[2] - 10.0f);
-    const float by0 = f.y(ws_badge_rect[1] + 10.0f);
-    const std::string badge = std::to_string(pending_ws);
-    ui::TextStyle bst{};
-    bst.font = ui::Font::kE;
-    bst.size = 12.0f * f.s;
-    bst.align = ui::Align::kCenter;
-    bst.color = ui::rgba(20, 14, 6, 255);
-    const float bw = std::max(24.0f * f.s, ui::List::measure(badge, bst) + 14.0f * f.s);
-    const float bh = 22.0f * f.s;
-    out_ui.rect(bx1 - bw, by0, bx1, by0 + bh, ui::rgba(255, 206, 36, 255), 11.0f * f.s);
-    out_ui.text(bx1 - 0.5f * bw, by0 + 4.5f * f.s, badge, bst);
+  if (nav == ShellNavInput::kTabPrev) {
+    sh.set_fh2_pause_tab(std::max(0, tab - 1));
+    sh.set_main_cursor(0);
+    return;
   }
-
-  draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", loc_table(ctx.loc, "HelpButtons", "IDS_Select", "Select")},
-                     {"B", loc_table(ctx.loc, "PauseMenu", "IDS_Resume", "Resume")}});
-  return drawn > 0;
+  if (nav == ShellNavInput::kLeft || nav == ShellNavInput::kRight || nav == ShellNavInput::kUp ||
+      nav == ShellNavInput::kDown) {
+    const int d =
+        (nav == ShellNavInput::kLeft) ? 0 : (nav == ShellNavInput::kRight ? 1 : (nav == ShellNavInput::kUp ? 2 : 3));
+    static constexpr int kHome[7][4] = {{0, 1, 0, 3}, {0, 2, 1, 4}, {1, 2, 2, 5}, {3, 4, 0, 3},
+                                        {3, 5, 1, 4}, {4, 6, 2, 5}, {5, 6, 2, 6}};
+    static constexpr int k5Col[5][4] = {{0, 2, 0, 1}, {1, 2, 0, 1}, {0, 3, 2, 2}, {2, 3, 3, 4}, {2, 4, 3, 4}};
+    static constexpr int kCars[5][4] = {{0, 1, 0, 0}, {0, 3, 1, 2}, {0, 4, 1, 2}, {1, 3, 3, 4}, {2, 4, 3, 4}};
+    const int next = (tab == 0) ? kHome[std::clamp(cur, 0, 6)][d]
+                                : (tab == 2 ? kCars[std::clamp(cur, 0, 4)][d] : k5Col[std::clamp(cur, 0, 4)][d]);
+    sh.set_main_cursor(size_t(next));
+    return;
+  }
+  if (nav != ShellNavInput::kConfirm) return;
+  s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
+  if ((tab == 0 && cur == 0)) {
+    s.sys.ui4_host.set_screen(MultiGameUiScreen::kMapOrSeason);
+    s.title->on_toggle_map_opened(s);
+  } else if ((tab == 0 && cur == 2) || (tab == 2 && cur == 0)) {
+    sh.set_garage_buy_mode(true);
+    sh.set_garage_cursor(0);
+    sh.open(ShellScreen::kGarage);
+  } else if (tab == 2 && cur == 1) {
+    sh.set_garage_buy_mode(false);
+    sh.set_garage_cursor(0);
+    sh.open(ShellScreen::kGarage);
+  } else if ((tab == 3 && cur == 2) || (tab == 2 && cur == 3)) {
+    sh.set_perk_cursor(12);  // Center (2,2) CHAMELEON matching retail FH2
+    sh.open(ShellScreen::kPerks);
+  } else if (tab == 0 && cur == 5) {
+    ShellStepResult r{};
+    r.open_photo_mode = true;
+    s.handle_shell_result(r);
+  } else if (tab == 0 && (cur == 3 || cur == 6)) {
+    s.open_engine_settings_menu(/*return_to_pause=*/false);
+  } else if (tab == 3 && (cur == 0 || cur == 1)) {
+    sh.open(ShellScreen::kEventPicker);
+  } else {
+    s.sys.ui4_host.set_screen(MultiGameUiScreen::kPause);
+  }
 }
 
 }  // namespace fh2ui

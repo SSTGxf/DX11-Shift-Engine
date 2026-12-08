@@ -26,6 +26,48 @@
 
 namespace shift::games::fh2 {
 
+enum class Fh2FreeroamStinger : uint8_t {
+  kNone = 0,
+  kBoardSmash = 1,
+  kSpeedTrapFlash = 2,
+  kSpeedTrapPb = 3,
+  kPerkUnlock = 4,
+  kFastTravel = 5,
+};
+
+struct Fh2RaceStingerRtState {
+  uint32_t seen_seq = 0u;
+  double t = 10.0;
+  double phase = 0.0;
+  double hi_phase = 0.0;
+  bool is_go = false;
+  uint32_t sub_rng = 0x9E3779B9u;
+  double sub_lp1 = 0.0;
+  double sub_lp2 = 0.0;
+  double sub_hp = 0.0;
+  double sub_prev = 0.0;
+};
+
+struct Fh2FreeroamStingerRtState {
+  uint32_t seen_seq = 0u;
+  uint8_t active_kind = 0u;
+  double t = 10.0;
+  double phase1 = 0.0;
+  double phase2 = 0.0;
+  uint32_t rng = 0x51A7BEEFu;
+  double lp = 0.0;
+};
+
+struct Fh2MenuAudioRtState {
+  double lpf_l = 0.0;
+  double lpf_r = 0.0;
+  uint32_t rng = 0x4D454E55u;
+  double sub_lp1 = 0.0;
+  double sub_lp2 = 0.0;
+  double sub_hp = 0.0;
+  double sub_prev = 0.0;
+};
+
 // Stateful real-time implementation of the Xbox 360 HomeTheater mastering
 // contour (38 Hz 1st-order HPF + 68 Hz +3.2 dB Q=1.2 peak + 500 Hz -1.7 dB
 // Q=1.0 scoop). Zero allocations; runs sample-by-sample in RT audio blocks.
@@ -92,6 +134,8 @@ class Fh2LiveAudioEngine {
   void set_music_gain(float gain);
   void set_music_duck_gain(float duck_gain);
   void set_race_audio_state(int mode, int countdown_stage);
+  void set_menu_audio_mode(int mode);
+  void trigger_freeroam_stinger(Fh2FreeroamStinger kind);
   void set_fmv_audio(audio::AudioEngine::FmvAudioFn fn, void* ctx);
 
   // Pre-allocates a lock-free PCM tap buffer before playback begins so
@@ -170,16 +214,12 @@ class Fh2LiveAudioEngine {
   std::atomic<bool> stinger_is_go_{false};
   std::atomic<float> rt_load_norm_{0.0f};
   int last_countdown_stage_ = 0;
-  uint32_t rt_stinger_seen_ = 0u;
-  double rt_stinger_t_ = 10.0;
-  double rt_stinger_phase_ = 0.0;
-  double rt_stinger_hi_phase_ = 0.0;
-  bool rt_stinger_go_ = false;
-  uint32_t rt_sub_rng_ = 0x9E3779B9u;
-  double rt_sub_lp1_ = 0.0;
-  double rt_sub_lp2_ = 0.0;
-  double rt_sub_hp_ = 0.0;
-  double rt_sub_prev_ = 0.0;
+  Fh2RaceStingerRtState rt_race_st_{};
+  std::atomic<uint32_t> freeroam_stinger_seq_{0u};
+  std::atomic<uint8_t> freeroam_stinger_kind_{0u};
+  Fh2FreeroamStingerRtState rt_freeroam_st_{};
+  std::atomic<int> menu_audio_mode_{0};
+  Fh2MenuAudioRtState rt_menu_st_{};
 };
 
 bool write_fh2_pcm16_stereo_wav(const std::filesystem::path& path, int rate, const float* stereo, size_t frames);

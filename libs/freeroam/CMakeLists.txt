@@ -1,4 +1,5 @@
 add_library(shift_freeroam STATIC
+  src/board_smash.cpp
   src/club.cpp
   src/collectibles.cpp
   src/fast_travel.cpp

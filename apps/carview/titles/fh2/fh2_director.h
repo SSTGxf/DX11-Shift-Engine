@@ -15,6 +15,7 @@
 #include "runtime/game_session_director.h"
 #include "titles/fh2/fh2_async_save.h"
 #include "titles/fh2/fh2_audio_adapter.h"
+#include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_ftue_screens.h"
 #include "titles/fh2/fh2_world_fx.h"
 
@@ -221,9 +222,13 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool enter_car_meet_live(GameSession& s, std::string_view hub_key);
   bool start_car_meet_showdown_live(GameSession& s);
 
-  // Interactive race flow UI hooks (fh2_director_input.cpp / fh2_director_render.cpp)
+  // Interactive race flow & freeroam menu UI hooks (fh2_director_input.cpp / fh2_director_render.cpp)
   bool handle_race_flow_sdl_event(GameSession& s, const SDL_Event& ev);
   bool step_and_render_race_flow(GameSession& s, float dt_sec, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+  bool handle_freeroam_ui_sdl_event(GameSession& s, const SDL_Event& ev);
+  bool step_and_render_freeroam_ui(GameSession& s, float dt_sec, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+  void update_world_map_cursor(GameSession& s, float dt_sec);
+  void draw_world_map_cursor_and_modals(const GameSession& s, float fw, float fh, ui::List& out_ui) const;
 
   // Shell & retail menu helpers (fh2_director_shell.cpp)
   void sync_map_selection_to_hub(GameSession& s, std::string_view hub_name);
@@ -310,6 +315,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool champ_next_stage_ready_ = false;
   int champ_last_completed_stage_ = 0;
   Fh2RaceUiFlowState race_ui_flow_{};
+  Fh2FreeroamUiFlowState freeroam_ui_{};
   bool has_race_start_line_ = false;
   std::array<double, 2> race_start_line_pos_{0.0, 0.0};
   std::array<double, 2> race_start_line_dir_{1.0, 0.0};

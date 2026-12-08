@@ -136,6 +136,10 @@ void Fh2LiveAudioAdapter::apply_audio_config(const AudioConfig& cfg) {
   engine_->set_music_gain(music_gain);
 }
 
+void Fh2LiveAudioAdapter::trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger kind) {
+  if (engine_) engine_->trigger_freeroam_stinger(kind);
+}
+
 void Fh2LiveAudioAdapter::step_offline_frames(size_t frames) {
   if (!engine_ || !engine_->active() || frames == 0u) return;
   if (offline_scratch_.size() < frames * 2u) offline_scratch_.resize(frames * 2u, 0.0f);

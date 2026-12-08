@@ -613,6 +613,32 @@ void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in
     st_act.color = ui::rgba(248, 250, 252, 252);
     st_act.keep_case = true;
     out_ui.text(97.0f * sc_val, 314.0f * sc_val, "Enter Race", st_act);
+  } else if (!in.in_race) {
+    for (const auto& h : kSouthernEuropeHubs) {
+      if (std::hypot(in.player_x - h.wx, in.player_z - h.wz) < 165.0) {
+        const float lx = 68.0f * sc_val;
+        draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", lx - 2.0f * sc_val, 146.0f * sc_val, lx + 62.0f * sc_val,
+                     224.0f * sc_val);
+        ui::TextStyle st_hub{};
+        st_hub.font = ui::Font::kD;
+        st_hub.size = 21.0f * sc_val;
+        st_hub.color = ui::rgba(250, 236, 46, 255);
+        out_ui.text(lx, 234.0f * sc_val, h.name, st_hub);
+        ui::TextStyle st_ev{};
+        st_ev.font = ui::Font::kE;
+        st_ev.size = 36.5f * sc_val;
+        st_ev.color = ui::rgba(252, 253, 255, 255);
+        out_ui.text(lx, 266.0f * sc_val, "HUB", st_ev);
+        ui4::button_glyph(out_ui, 80.0f * sc_val, 325.0f * sc_val, 10.5f * sc_val, "X");
+        ui::TextStyle st_act{};
+        st_act.font = ui::Font::kD;
+        st_act.size = 21.0f * sc_val;
+        st_act.color = ui::rgba(248, 250, 252, 252);
+        st_act.keep_case = true;
+        out_ui.text(96.0f * sc_val, 314.0f * sc_val, "Enter Now", st_act);
+        break;
+      }
+    }
   }
   draw_player_chevron(out_ui, cx, cy, 17.0f * sc_val);
 }

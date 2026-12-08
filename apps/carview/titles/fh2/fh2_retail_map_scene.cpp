@@ -16,9 +16,12 @@
 
 #include "game_hud.h"
 #include "hud_scene.h"
+#include "runtime/game_session.h"
 #include "scene_screen.h"
 #include "scene_timeline.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_director.h"
+#include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
 #include "ui4_chrome.h"
@@ -148,12 +151,7 @@ bool draw_fh2_map_scene_chrome(const Fh2RetailMenuContext& ctx, const SceneFrame
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
   sc.hide(sc.node("Tip"));
-  const int drawn = sc.draw(out_ui, f);
-  draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", loc_table(ctx.loc, "HelpButtons", "IDS_SetDestination", "Set Route")},
-                     {"B", loc_table(ctx.loc, "Map", "IDS_ExitMap", "Exit Map")},
-                     {"LB", loc_table(ctx.loc, "Map", "IDS_Filter", "Filter")}});
-  return drawn > 0;
+  return sc.draw(out_ui, f) > 0;
 }
 
 bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Host& ui4_host,
@@ -266,5 +264,168 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
   return drew_bg || drew_chrome;
 }
 
+void draw_fh2_map_cursor_and_ft_modal(const Fh2RetailMenuContext& ctx, const Fh2FreeroamUiFlowState& flow,
+                                      const std::array<float, 4>& vis_uv, bool route_active, float fw, float fh,
+                                      ui::List& out_ui) {
+  const SceneFrame f = SceneScreen::frame(fw, fh);
+  const float s = f.s;
+  const float du = std::max(1e-4f, vis_uv[2] - vis_uv[0]);
+  const float dv = std::max(1e-4f, vis_uv[3] - vis_uv[1]);
+  const float cu = flow.map_snapped ? flow.map_snapped_u : flow.map_cursor.u();
+  const float cv = flow.map_snapped ? flow.map_snapped_v : flow.map_cursor.v();
+  const float sx = ((cu - vis_uv[0]) / du) * fw;
+  const float sy = ((cv - vis_uv[1]) / dv) * fh;
+
+  if (flow.map_snapped && flow.map_snapped_is_hub) {
+    // Enlarged pink Horizon Hub pin anchored cleanly at its bottom tip.
+    const float pw = 29.0f * s, ph = 36.0f * s;
+    std::array<float, 4> huv{};
+    if (carview::ui_texture("T:UI4/Anthem/HudEventIcons/Hub", huv)) {
+      out_ui.image(sx - pw, sy - ph * 1.95f, sx + pw, sy + ph * 0.05f, huv, ui::rgba(255, 255, 255, 255));
+    } else {
+      out_ui.circle(sx, sy - 24.0f * s, 22.0f * s, ui::rgba(244, 48, 98, 255));
+    }
+    // Retail dark tooltip card directly above the snapped Hub pin.
+    const float tw = 178.0f * s, th = 86.0f * s;
+    const float tx0 = std::clamp(sx - 0.45f * tw, 24.0f * s, fw - tw - 24.0f * s);
+    const float ty0 = std::max(74.0f * s, sy - ph * 2.05f - th - 8.0f * s);
+    out_ui.rect(tx0, ty0, tx0 + tw, ty0 + 30.0f * s, ui::rgba(32, 38, 46, 245));
+    out_ui.rect(tx0, ty0 + 30.0f * s, tx0 + tw, ty0 + th, ui::rgba(14, 18, 24, 220));
+    out_ui.text(tx0 + 10.0f * s, ty0 + 7.0f * s, flow.map_snapped_title,
+                ui::TextStyle{.size = 16.5f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE});
+    ui::TextStyle s1{.size = 14.5f * s, .color = ui::rgba(242, 246, 252, 245), .font = ui::Font::kB};
+    s1.keep_case = true;
+    out_ui.text(tx0 + 10.0f * s, ty0 + 36.0f * s, flow.map_snapped_sub1, s1);
+    ui::TextStyle s2{.size = 13.5f * s, .color = ui::rgba(196, 204, 214, 235), .font = ui::Font::kB};
+    s2.keep_case = true;
+    out_ui.text(tx0 + 10.0f * s, ty0 + 58.0f * s, flow.map_snapped_sub2, s2);
+  } else {
+    out_ui.arc(sx, sy, 14.5f * s, 4.5f * s, 0.0f, 6.28318f, ui::rgba(10, 14, 20, 185));
+    out_ui.arc(sx, sy, 14.5f * s, 2.6f * s, 0.0f, 6.28318f, ui::rgba(255, 255, 255, 250));
+  }
+
+  if (flow.ft_confirm_open) {
+    out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(4, 6, 10, 174));
+    out_ui.text(f.x(456), f.y(264), "FAST TRAVEL",
+                ui::TextStyle{.size = 33.0f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE});
+    out_ui.rect(f.x(454), f.y(306), f.x(826), f.y(382), ui::rgba(36, 44, 54, 245));
+    ui::TextStyle mst{.size = 16.5f * s, .color = ui::rgba(232, 236, 242, 246), .font = ui::Font::kB};
+    mst.keep_case = true;
+    const std::string cost_line =
+        (flow.ft_confirm_cost_cr <= 0) ? "free?" : (format_credits(flow.ft_confirm_cost_cr) + " credits?");
+    out_ui.text(f.x(468), f.y(322), "Are you sure you want to fast travel here for", mst);
+    out_ui.text(f.x(468), f.y(348), cost_line, mst);
+    draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Ok"}, {"B", "Cancel"}});
+    return;
+  }
+
+  std::vector<std::pair<std::string, std::string>> prompts;
+  prompts.push_back({"A", route_active ? "Clear Route" : "Set Route"});
+  prompts.push_back({"B", "Exit Map"});
+  if (flow.map_snapped_is_hub || ctx.fast_travel_free) {
+    const std::string ft_lbl = (ctx.fast_travel_cost_cr <= 0)
+                                   ? "Fast Travel (Free)"
+                                   : ("Fast Travel (" + format_credits(ctx.fast_travel_cost_cr) + " Cr)");
+    prompts.push_back({"X", ft_lbl});
+  }
+  prompts.push_back({"LB", "Filter"});
+  draw_fh2_help_bar(out_ui, fw, fh, prompts);
+}
+
 }  // namespace fh2ui
+
+void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
+  auto& ms = s.sys.ui4_host.fh2_map_state();
+  auto& fu = freeroam_ui_;
+  if (!fu.map_cursor.initialized()) {
+    float pu = 0.4210f, pv = 0.3812f;
+    if (!s.sys.vehicles.empty()) {
+      const drive::Vec3 p0 = s.sys.vehicles[0]->position();
+      (void)fh2_map_world_to_uv(p0.x, p0.z, pu, pv);
+    }
+    fu.map_cursor.reset(pu, pv);
+    ms.pan_u = 0.0f;
+    ms.pan_v = 0.0f;
+  }
+  MapCursorParams params{};
+  params.pan_speed_u_per_s = 0.3882f;
+  params.pan_speed_v_per_s = 0.5580f;
+  params.min_u = 0.025f;
+  params.max_u = 0.968f;
+  params.min_v = 0.080f;
+  params.max_v = 0.920f;
+  params.snap_radius_px = 54.0f;
+  params.follow_margin_x = 0.18f;
+  params.follow_margin_y = 0.18f;
+  if (!fu.ft_confirm_open) {
+    fu.map_cursor.step(map_stick_x_, map_stick_y_, dt_sec, params);
+  }
+  const float eff_zoom = std::clamp((ms.zoom <= 1.01f) ? 1.51f : ms.zoom, 1.0f, 2.6f);
+  const float base_hu = 0.5f / eff_zoom;
+  const float base_hv = base_hu * 0.9375f;
+  const auto vis_uv = fu.map_cursor.update_viewport(1.0f, base_hu, base_hv, params);
+  const float cam_u = 0.5f * (vis_uv[0] + vis_uv[2]);
+  const float cam_v = 0.5f * (vis_uv[1] + vis_uv[3]);
+  ms.pan_u = std::clamp(cam_u - 0.4210f, -0.35f, 0.35f);
+  ms.pan_v = std::clamp(cam_v - 0.3812f, -0.35f, 0.35f);
+
+  const auto mf = fh2_default_map_framing(ms.zoom, ms.pan_u, ms.pan_v);
+  const std::array<float, 4> exact_vis = {mf[0] - mf[2], mf[1] - mf[3], mf[0] + mf[2], mf[1] + mf[3]};
+  struct HubPin {
+    const char* name;
+    const char* sub1;
+    const char* sub2;
+    double wx;
+    double wz;
+  };
+  static constexpr std::array<HubPin, 6> kHubs = {{
+      {"SISTERON", "Destination Progress", "4/8 Events", -4150.0, -1727.4},
+      {"SAINT-MARTIN", "Destination Progress", "4/8 Events", 1965.0, -3075.0},
+      {"NICE", "Destination Progress", "4/8 Events", -344.9, -5813.2},
+      {"HORIZON FESTIVAL", "Horizon Festival", "6/6 Events", 6169.0, -5935.0},
+      {"SAN GIOVANNI", "Destination Progress", "4/8 Events", 5221.8, -3423.0},
+      {"MONTELLINO", "Destination Progress", "4/8 Events", 8887.9, -2859.8},
+  }};
+  std::vector<MapCursorPoi> pois;
+  pois.reserve(kHubs.size());
+  for (int i = 0; i < int(kHubs.size()); ++i) {
+    float hu = 0.5f, hv = 0.5f;
+    if (fh2_map_world_to_uv(kHubs[size_t(i)].wx, kHubs[size_t(i)].wz, hu, hv)) {
+      pois.push_back({hu, hv, i, true});
+    }
+  }
+  const float fw = float(std::max<uint32_t>(1u, s.fb_w));
+  const float fh = float(std::max<uint32_t>(1u, s.fb_h));
+  const auto snap = fu.map_cursor.snap_to_poi(pois, exact_vis, fw, fh, params);
+  fu.map_snapped = snap.snapped;
+  fu.map_snapped_is_hub = snap.snapped && snap.poi_id >= 0 && snap.poi_id < int(kHubs.size());
+  if (fu.map_snapped_is_hub) {
+    const auto& hp = kHubs[size_t(snap.poi_id)];
+    fu.map_snapped_hub_idx = snap.poi_id;
+    fu.map_snapped_u = snap.snap_u;
+    fu.map_snapped_v = snap.snap_v;
+    fu.map_snapped_wx = hp.wx;
+    fu.map_snapped_wz = hp.wz;
+    fu.map_snapped_title = hp.name;
+    fu.map_snapped_sub1 = hp.sub1;
+    fu.map_snapped_sub2 = hp.sub2;
+    ms.selected_hub_idx = snap.poi_id;
+  } else {
+    fu.map_snapped_hub_idx = -1;
+    fu.map_snapped_u = fu.map_cursor.u();
+    fu.map_snapped_v = fu.map_cursor.v();
+    (void)fh2_map_uv_to_world(fu.map_snapped_u, fu.map_snapped_v, fu.map_snapped_wx, fu.map_snapped_wz);
+  }
+}
+
+void Fh2SessionDirector::draw_world_map_cursor_and_modals(const GameSession& s, float fw, float fh,
+                                                          ui::List& out_ui) const {
+  const auto& ms = s.sys.ui4_host.fh2_map_state();
+  const auto mf =
+      fh2_default_map_framing(ms.zoom, std::clamp(ms.pan_u, -0.35f, 0.35f), std::clamp(ms.pan_v, -0.35f, 0.35f));
+  const std::array<float, 4> vis_uv = {mf[0] - mf[2], mf[1] - mf[3], mf[0] + mf[2], mf[1] + mf[3]};
+  const Fh2RetailMenuContext mctx = build_retail_menu_ctx(s, s.vfx_time);
+  fh2ui::draw_fh2_map_cursor_and_ft_modal(mctx, freeroam_ui_, vis_uv, map_waypoint_active_, fw, fh, out_ui);
+}
+
 }  // namespace carview

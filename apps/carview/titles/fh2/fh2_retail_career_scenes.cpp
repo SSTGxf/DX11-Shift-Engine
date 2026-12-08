@@ -19,6 +19,7 @@
 #include "scene_screen.h"
 #include "scene_timeline.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
 #include "ui4_chrome.h"
@@ -140,6 +141,9 @@ void bind_fh2_garage_card_slot(SceneScreen& sc, const SceneDraw& sd, int btn, co
 
 bool draw_fh2_garage_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
                            ui::List& out_ui) {
+  if (shell.active_screen() != ShellScreen::kStarterCar) {
+    if (draw_fh2_retail_buy_car_scene(shell, ctx, fw, fh, out_ui)) return true;
+  }
   SceneScreen sc("Anth_Garage");
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
@@ -310,116 +314,237 @@ void draw_fh2_skill_wheelspin_card(ui::List& out_ui, const Fh2RetailMenuContext&
               ui::TextStyle{.size = 11.5f * s, .color = ui::rgba(255, 244, 210, 245), .font = ui::Font::kB});
 }
 
-bool draw_fh2_skill_tree_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
-                               ui::List& out_ui) {
-  SceneScreen sc("Anth_Skill_Tree");
-  if (!sc.ok()) return false;
-  const SceneDraw& sd = sc.scene();
+namespace {
+
+constexpr uint32_t kPerkYellow = ui::rgba(246, 237, 38, 255);
+constexpr uint32_t kPerkOrange = ui::rgba(242, 82, 29, 255);
+constexpr uint32_t kPerkInk = ui::rgba(20, 22, 26, 255);
+constexpr uint32_t kPerkWhite = ui::rgba(255, 255, 255, 255);
+constexpr uint32_t kPerkCardWhite = ui::rgba(250, 251, 253, 255);
+
+static constexpr std::array<const char*, 25> kPerkIconKeys = {
+    "T:UI4/Anthem/SkillTree/Icons_Large/Skill_Legend",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Challenger",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Et_Tu_Brute",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Discount_Parts",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Fast_Travel_Anywhere",
+    "T:UI4/Anthem/SkillTree/Icons_Large/XP_Everywhere",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Bribe_Ride",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Bounty_Hunter",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Eagle_Eyes",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Bargain_Hunter",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Hard_Core",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Ghost_King",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Chameleon",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Profit_Share",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Drift_Star",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Hot_Lapper",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Skill_Shortcut",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Immune_System",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Show_Off",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Most_Wanted",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Clubbed_Up",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Its_a_Lottery",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Life_In_The_Fast_Lane",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Its_Not_Easy_Being_Clean",
+    "T:UI4/Anthem/SkillTree/Icons_Large/Risk_Taker",
+};
+
+bool draw_perk_img(ui::List& l, std::string_view key, float x0, float y0, float x1, float y1, uint32_t tint) {
+  std::array<float, 4> uv{};
+  if (!carview::ui_texture(std::string(key), uv)) return false;
+  l.image(x0, y0, x1, y1, uv, tint);
+  return true;
+}
+
+void draw_perk_top_bar(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
+  SceneScreen sc("Anth_925_PAUSE_MENU_FIRSTPASS");
+  if (!sc.ok()) return;
+  const int pb = sc.node("PlayerBar");
+  if (pb < 0) return;
+  sc.bindings().fit_text = false;
+  bind_anthem_player_bar(sc, pb, ctx);
+  sc.draw(out_ui, SceneScreen::frame(fw, fh), pb);
+}
+
+void draw_perk_unlock_confirm_modal(ui::List& l, const Fh2FreeroamUiFlowState& flow, const SceneFrame& f, float fw,
+                                    float fh) {
+  const float s = f.s;
+  l.rect(0.0f, 0.0f, fw, fh, ui::rgba(4, 6, 10, 178));
+  l.text(f.x(456), f.y(214), "UNLOCK PERK?",
+         ui::TextStyle{.size = 33.0f * s, .color = kPerkWhite, .font = ui::Font::kE});
+  l.rect(f.x(454), f.y(258), f.x(826), f.y(332), ui::rgba(36, 44, 54, 245));
+  ui::TextStyle msg_st{.size = 16.5f * s, .color = ui::rgba(232, 236, 242, 246), .font = ui::Font::kB};
+  msg_st.keep_case = true;
+  const int cost = std::max(1, flow.perk_confirm_cost);
+  const std::string line1 = "This perk will cost you " + std::to_string(cost) +
+                            (cost == 1 ? " Skill Point. Are you" : " Skill Points. Are you");
+  l.text(f.x(468), f.y(274), line1, msg_st);
+  l.text(f.x(468), f.y(298), "sure you want to unlock this perk?", msg_st);
+
+  const bool yes_sel = (flow.perk_confirm_cursor == 0);
+  l.rect(yes_sel ? f.x(448) : f.x(454), f.y(332), yes_sel ? f.x(832) : f.x(826), f.y(370),
+         yes_sel ? kPerkOrange : kPerkCardWhite);
+  l.text(f.x(464), f.y(341), "YES, UNLOCK PERK",
+         ui::TextStyle{.size = 19.5f * s, .color = yes_sel ? kPerkWhite : kPerkInk, .font = ui::Font::kE});
+  l.rect(!yes_sel ? f.x(448) : f.x(454), f.y(370), !yes_sel ? f.x(832) : f.x(826), f.y(408),
+         !yes_sel ? kPerkOrange : kPerkCardWhite);
+  l.text(f.x(464), f.y(379), "NO",
+         ui::TextStyle{.size = 19.5f * s, .color = !yes_sel ? kPerkWhite : kPerkInk, .font = ui::Font::kE});
+  draw_fh2_help_bar(l, fw, fh, {{"A", "Ok"}});
+}
+
+void draw_perk_right_panels(ui::List& l, const ShellFh2PerkEntry& cur, size_t sel, bool unlocked, bool adj,
+                            int sp_avail, int unlocked_cnt, const SceneFrame& f) {
+  const float s = f.s;
+  l.rect(f.x(638), f.y(154), f.x(1128), f.y(214), ui::rgba(28, 34, 42, 245));
+  l.text(f.x(660), f.y(172), upper_utf8(cur.title),
+         ui::TextStyle{.size = 24.0f * s, .color = kPerkWhite, .font = ui::Font::kE});
+  l.rect(f.x(638), f.y(214), f.x(1128), f.y(462), ui::rgba(14, 18, 24, 212));
+  (void)draw_perk_img(l, kPerkIconKeys[sel % 25u], f.x(670), f.y(254), f.x(804), f.y(388), kPerkWhite);
+  l.text(f.x(852), f.y(242), "DESCRIPTION",
+         ui::TextStyle{.size = 14.5f * s, .color = ui::rgba(182, 190, 202, 240), .font = ui::Font::kE});
+  const std::string desc = format_fh2_perk_desc(cur.title, cur.desc);
+  ui::TextStyle dst{.size = 18.0f * s, .color = kPerkWhite, .font = ui::Font::kB};
+  dst.keep_case = true;
+  std::string line, word;
+  float dy = f.y(268);
+  auto flush_line = [&]() {
+    if (!line.empty()) {
+      l.text(f.x(852), dy, line, dst);
+      dy += 23.0f * s;
+      line.clear();
+    }
+  };
+  for (size_t i = 0; i <= desc.size(); ++i) {
+    if (i == desc.size() || desc[i] == ' ') {
+      const std::string cand = line.empty() ? word : (line + " " + word);
+      if (!line.empty() && ui::List::measure(cand, dst) > 252.0f * s) {
+        flush_line();
+        line = word;
+      } else {
+        line = cand;
+      }
+      word.clear();
+    } else {
+      word.push_back(desc[i]);
+    }
+  }
+  flush_line();
+  if (unlocked) {
+    l.text(f.x(852), f.y(388), "UNLOCKED", ui::TextStyle{.size = 22.0f * s, .color = kPerkWhite, .font = ui::Font::kE});
+  } else {
+    l.text(f.x(852), f.y(366), adj ? "COST" : "LOCKED",
+           ui::TextStyle{.size = 14.5f * s, .color = ui::rgba(182, 190, 202, 240), .font = ui::Font::kE});
+    (void)draw_perk_img(l, "T:UI4/Anthem/SkillTree/Skill_Icon", f.x(852), f.y(392), f.x(886), f.y(426), kPerkWhite);
+    l.text(f.x(896), f.y(386), std::to_string(std::max(1, cur.cost_sp)),
+           ui::TextStyle{.size = 42.0f * s, .color = kPerkYellow, .font = ui::Font::kE});
+  }
+  l.rect(f.x(638), f.y(468), f.x(1128), f.y(524), ui::rgba(28, 34, 42, 245));
+  l.text(f.x(660), f.y(484), "PROGRESS", ui::TextStyle{.size = 24.0f * s, .color = kPerkWhite, .font = ui::Font::kE});
+  l.rect(f.x(638), f.y(524), f.x(1128), f.y(638), ui::rgba(14, 18, 24, 212));
+  l.rect(f.x(882), f.y(534), f.x(884), f.y(628), ui::rgba(255, 255, 255, 36));
+  l.text(f.x(660), f.y(542), "AVAILABLE SKILL POINTS",
+         ui::TextStyle{.size = 14.5f * s, .color = ui::rgba(198, 204, 214, 240), .font = ui::Font::kE});
+  (void)draw_perk_img(l, "T:UI4/Anthem/SkillTree/Skill_Icon", f.x(662), f.y(574), f.x(696), f.y(608), kPerkWhite);
+  l.text(f.x(706), f.y(564), std::to_string(std::max(0, sp_avail)),
+         ui::TextStyle{.size = 46.0f * s, .color = kPerkYellow, .font = ui::Font::kE});
+  l.text(f.x(906), f.y(542), "PERKS",
+         ui::TextStyle{.size = 14.5f * s, .color = ui::rgba(198, 204, 214, 240), .font = ui::Font::kE});
+  const std::string pnum = std::to_string(unlocked_cnt);
+  const ui::TextStyle pbig{.size = 46.0f * s, .color = kPerkYellow, .font = ui::Font::kE};
+  l.text(f.x(906), f.y(564), pnum, pbig);
+  l.text(f.x(906) + ui::List::measure(pnum, pbig) + 6.0f * s, f.y(564), "/ 25",
+         ui::TextStyle{.size = 46.0f * s, .color = ui::rgba(148, 152, 160, 240), .font = ui::Font::kE});
+}
+
+}  // namespace
+
+bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx,
+                                const Fh2FreeroamUiFlowState* flow, float fw, float fh, ui::List& out_ui) {
   const SceneFrame f = SceneScreen::frame(fw, fh);
   const float s = f.s;
-  sc.bindings().fit_text = false;
-
-  if (const int tt = child_path(sd, sc.node("TitleTape"), "Group"); tt >= 0) {
-    const int tt_prev = child(sd, tt, "TitleTapeText_Previous");
-    const int tt_main = child(sd, tt, "TitleTapeText");
-    sc.hide(tt_prev);
-    sc.text(tt_main, loc_upper(ctx.loc, "Perks", "IDS_Perks", "PERKS"));
-    if (tt_prev >= 0 && tt_main >= 0) {
-      sc.at(tt_main).dx = sd.at(tt_prev)[0] - sd.at(tt_main)[0];
-    }
-  }
+  out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(8, 12, 18, 148));
+  draw_perk_top_bar(ctx, fw, fh, out_ui);
+  out_ui.rect(f.x(150), f.y(86), f.x(278), f.y(148), kPerkYellow);
+  out_ui.text(f.x(168), f.y(104), "PERKS", ui::TextStyle{.size = 33.0f * s, .color = kPerkInk, .font = ui::Font::kE});
 
   const auto& perks = shell.fh2_perks();
-  auto perk_at = [&](size_t i) -> ShellFh2PerkEntry {
-    if (i < perks.size()) return perks[i];
-    ShellFh2PerkEntry fb{};
-    fb.id = int(i);
-    fb.row = int(i / 5u);
-    fb.col = int(i % 5u);
-    fb.cost_sp = 1;
-    fb.title = loc_upper(ctx.loc, "Perks", "IDS_SkillPerk", "SKILL PERK") + " #" + std::to_string(i + 1u);
-    fb.desc = loc_table(ctx.loc, "Perks", "IDS_PerkDescFallback", "Unlock this Horizon Festival perk.");
-    return fb;
-  };
-
   const size_t sel = std::min<size_t>(24u, shell.perk_cursor());
-  const auto& sctx = shell.context();
-  const uint32_t mask = sctx.fh2_perks_mask;
-  auto is_unlocked = [&](size_t i) -> bool { return i < 25u && ((mask & (1u << uint32_t(i))) != 0u); };
-  auto is_adjacent = [&](size_t i) -> bool {
-    if (i >= 25u || is_unlocked(i)) return false;
+  const uint32_t mask = shell.context().fh2_perks_mask;
+  const int sp_avail = std::max(0, shell.context().fh2_skill_points);
+  auto is_un = [&](size_t i) { return i < 25u && ((mask & (1u << uint32_t(i))) != 0u); };
+  auto is_adj = [&](size_t i) {
+    if (i >= 25u || is_un(i)) return false;
     const size_t r = i / 5u, c = i % 5u;
-    return (r > 0u && is_unlocked((r - 1u) * 5u + c)) || (r + 1u < 5u && is_unlocked((r + 1u) * 5u + c)) ||
-           (c > 0u && is_unlocked(r * 5u + (c - 1u))) || (c + 1u < 5u && is_unlocked(r * 5u + (c + 1u)));
+    return (r > 0u && is_un((r - 1u) * 5u + c)) || (r + 1u < 5u && is_un((r + 1u) * 5u + c)) ||
+           (c > 0u && is_un(r * 5u + c - 1u)) || (c + 1u < 5u && is_un(r * 5u + c + 1u));
   };
-
-  std::array<int, 25> item_nodes{};
-  item_nodes.fill(-1);
-  const int tree = sc.node("SkillTree");
-  if (tree >= 0) {
-    sc.show(tree, 1.0f);
-    const int items = child(sd, tree, "Group");
-    for (size_t i = 0; i < 25u; ++i) {
-      const int item = child(sd, items, "SkillTree_Item_" + std::to_string(i + 1));
-      if (item < 0) continue;
-      item_nodes[i] = item;
-      sc.show(item, 1.0f);
-      const bool unlocked = is_unlocked(i);
-      const bool adj = is_adjacent(i);
-      const bool focused = (i == sel);
-      const int spin = child_path(sd, item, "Button/Group/SpinGroup");
-      // 3 distinct tile states: unlocked (gold), adjacent-unlockable (bright white), locked-distant (dark).
-      sc.show(child(sd, spin, "Icon"), unlocked ? 1.0f : (adj ? 0.92f : (focused ? 0.65f : 0.32f)));
-      if (unlocked) {
-        sc.show(child(sd, spin, "Background_Yellow"), 1.0f);
-        sc.hide(child(sd, spin, "Background_White"));
-        sc.hide(child(sd, spin, "Background_Locked"));
-      } else if (adj) {
-        sc.hide(child(sd, spin, "Background_Yellow"));
-        sc.show(child(sd, spin, "Background_White"), focused ? 1.0f : 0.88f);
-        sc.hide(child(sd, spin, "Background_Locked"));
-      } else {
-        sc.hide(child(sd, spin, "Background_Yellow"));
-        sc.hide(child(sd, spin, "Background_White"));
-        sc.show(child(sd, spin, "Background_Locked"), focused ? 0.95f : 0.78f);
-      }
-      if (focused) {
-        sc.show(child_path(sd, item, "Button/Group/Background_Flash"), 0.72f);
-        sc.show(child(sd, item, "Outline"), 1.0f);
-      } else {
-        sc.hide(child_path(sd, item, "Button/Group/Background_Flash"));
-        sc.hide(child(sd, item, "Outline"));
-      }
-    }
-    sc.hide(child(sd, tree, "DescBacker"));
-  }
-
-  const ShellFh2PerkEntry cur_perk = perk_at(sel);
-  const int sp_avail = std::max(0, sctx.fh2_skill_points);
-  const int ws_pending = std::max(ctx.pending_wheelspins, sctx.fh2_pending_wheelspins);
-  const std::string last_ws =
-      !ctx.last_wheelspin_label.empty() ? ctx.last_wheelspin_label : sctx.fh2_last_wheelspin_label;
-  bind_fh2_skill_tree_panels(sc, sd, ctx, cur_perk, is_unlocked(sel), is_adjacent(sel), sp_avail);
-
-  out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(8, 12, 20, 130));
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
-  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
-  const int drawn = sc.draw(out_ui, f);
-
-  // Emit HitZones on all 25 perk nodes from real Anark bounds!
+  int unlocked_cnt = 0;
   for (size_t i = 0; i < 25u; ++i) {
-    if (item_nodes[i] >= 0) {
-      (void)emit_node_hit(out_ui, sd, f, item_nodes[i], ui::kHitRow, int(i));
+    if (is_un(i)) ++unlocked_cnt;
+  }
+
+  out_ui.rect(f.x(150), f.y(154), f.x(634), f.y(638), ui::rgba(148, 150, 154, 232));
+  const float cell = 86.0f * s, gap = 7.5f * s;
+  for (int pass = 0; pass < 2; ++pass) {
+    for (size_t i = 0; i < 25u; ++i) {
+      const bool focused = (i == sel);
+      if ((pass == 0 && focused) || (pass == 1 && !focused)) continue;
+      const size_t r = i / 5u, c = i % 5u;
+      const float lift = focused ? 5.0f * s : 0.0f;
+      const float cx0 = f.x(162.0f) + float(c) * (cell + gap) - lift;
+      const float cy0 = f.y(166.0f) + float(r) * (cell + gap) - lift;
+      const float cx1 = cx0 + cell + 2.0f * lift, cy1 = cy0 + cell + 2.0f * lift;
+      const bool un = is_un(i), adj = is_adj(i);
+      const uint32_t bg = un ? kPerkYellow : (adj ? kPerkCardWhite : ui::rgba(180, 182, 186, 224));
+      const uint32_t ic_tint = (un || adj) ? ui::rgba(26, 28, 32, 255) : ui::rgba(128, 130, 136, 170);
+      if (focused) out_ui.shadow(cx0, cy0, cx1, cy1, ui::rgba(0, 0, 0, 155), 0.0f, 12.0f * s);
+      out_ui.rect(cx0, cy0, cx1, cy1, bg, 6.0f * s);
+      (void)draw_perk_img(out_ui, kPerkIconKeys[i], cx0 + 10.0f * s, cy0 + 10.0f * s, cx1 - 10.0f * s, cy1 - 10.0f * s,
+                          ic_tint);
+      if (focused) {
+        if (flow && flow->perk_flash_timer_s > 0.0) {
+          const uint8_t fa = uint8_t(std::clamp(flow->perk_flash_timer_s / 0.45, 0.0, 1.0) * 215.0);
+          out_ui.rect(cx0, cy0, cx1, cy1, ui::rgba(255, 255, 255, fa), 6.0f * s);
+        }
+        out_ui.frame(cx0, cy0, cx1, cy1, kPerkOrange, 4.0f * s, 6.0f * s);
+      }
+      out_ui.add_hit(cx0, cy0, cx1, cy1, ui::kHitRow, int(i));
     }
   }
 
-  draw_fh2_skill_wheelspin_card(out_ui, ctx, f, ws_pending, last_ws);
+  ShellFh2PerkEntry cur{};
+  if (sel < perks.size()) {
+    cur = perks[sel];
+  } else {
+    cur.id = int(sel);
+    cur.cost_sp = 1;
+    cur.title = (sel == 12u) ? "CHAMELEON" : ((sel == 7u) ? "BOUNTY HUNTER" : ("PERK #" + std::to_string(sel + 1u)));
+    cur.desc = (sel == 7u) ? "Festival Cars with Head to Head bounties can be seen on the mini-map"
+                           : "Win 25% more Credits when you earn a new Wristband";
+  }
+  const bool cur_un = is_un(sel), cur_adj = is_adj(sel);
+  draw_perk_right_panels(out_ui, cur, sel, cur_un, cur_adj, sp_avail, unlocked_cnt, f);
 
-  draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", loc_upper(ctx.loc, "Perks", "IDS_UnlockPerk", "UNLOCK PERK")},
-                     {"Y", loc_upper(ctx.loc, "Wheelspin", "IDS_Wheelspin", "WHEELSPIN")},
-                     {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
-  return drawn > 0;
+  if (flow && flow->perk_confirm_open) {
+    draw_perk_unlock_confirm_modal(out_ui, *flow, f, fw, fh);
+  } else {
+    std::vector<std::pair<std::string, std::string>> prompts;
+    if (!cur_un && cur_adj && sp_avail >= std::max(1, cur.cost_sp)) prompts.push_back({"A", "Unlock Perk"});
+    prompts.push_back({"B", "Back"});
+    draw_fh2_help_bar(out_ui, fw, fh, prompts);
+  }
+  if (flow && flow->saving_toast_timer_s > 0.0) {
+    draw_fh2_saving_spinner_toast(ctx.anim_time, float(std::min(1.0, flow->saving_toast_timer_s / 0.35)), fw, fh,
+                                  out_ui);
+  }
+  return true;
+}
+
+bool draw_fh2_skill_tree_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
+                               ui::List& out_ui) {
+  return draw_fh2_retail_perks_grid(shell, ctx, nullptr, fw, fh, out_ui);
 }
 
 void bind_fh2_event_hub_slot(SceneScreen& sc, const SceneDraw& sd, int btn, size_t slot, size_t ridx,

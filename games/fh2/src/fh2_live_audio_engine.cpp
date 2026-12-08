@@ -1,5 +1,7 @@
 #include "games/fh2/fh2_live_audio_engine.h"
 
+#include "fh2_audio_stingers.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -577,6 +579,16 @@ void Fh2LiveAudioEngine::set_race_audio_state(int mode, int countdown_stage) {
   last_countdown_stage_ = std::max(0, countdown_stage);
 }
 
+void Fh2LiveAudioEngine::set_menu_audio_mode(int mode) {
+  menu_audio_mode_.store(std::clamp(mode, 0, 2), std::memory_order_release);
+}
+
+void Fh2LiveAudioEngine::trigger_freeroam_stinger(Fh2FreeroamStinger kind) {
+  if (kind == Fh2FreeroamStinger::kNone) return;
+  freeroam_stinger_kind_.store(static_cast<uint8_t>(kind), std::memory_order_release);
+  freeroam_stinger_seq_.fetch_add(1u, std::memory_order_acq_rel);
+}
+
 void Fh2LiveAudioEngine::set_fmv_audio(audio::AudioEngine::FmvAudioFn fn, void* ctx) {
   engine_.set_fmv_audio(fn, ctx);
 }
@@ -662,47 +674,13 @@ void Fh2LiveAudioEngine::mix_radio_music(float* out_interleaved, size_t frames) 
 }
 
 void Fh2LiveAudioEngine::mix_race_pack_and_stinger(float* out_interleaved, size_t frames) {
-  const int mode = race_audio_mode_.load(std::memory_order_acquire);
-  const uint32_t seq = stinger_seq_.load(std::memory_order_acquire);
-  if (seq != rt_stinger_seen_) {
-    rt_stinger_seen_ = seq;
-    rt_stinger_t_ = 0.0;
-    rt_stinger_phase_ = rt_stinger_hi_phase_ = 0.0;
-    rt_stinger_go_ = stinger_is_go_.load(std::memory_order_acquire);
-  }
-  if (mode <= 0 && rt_stinger_t_ >= 1.0) return;
-  constexpr double kDt = 1.0 / double(kSampleRate);
-  const double a_lp = 1.0 - std::exp(-2.0 * kPi * 42.0 * kDt);
-  const double a_hp = std::exp(-2.0 * kPi * 22.0 * kDt);
-  const double load = double(rt_load_norm_.load(std::memory_order_relaxed));
-  const double g_sub = (mode == 1) ? 0.40 : ((mode >= 2) ? (0.44 + 0.46 * load) : 0.0);
-  for (size_t i = 0; i < frames; ++i) {
-    double add = 0.0;
-    if (g_sub > 1e-4) {
-      rt_sub_rng_ ^= rt_sub_rng_ << 13;
-      rt_sub_rng_ ^= rt_sub_rng_ >> 17;
-      rt_sub_rng_ ^= rt_sub_rng_ << 5;
-      const double n = double(rt_sub_rng_ & 0xFFFFu) / 32768.0 - 1.0;
-      rt_sub_lp1_ += a_lp * (n - rt_sub_lp1_);
-      rt_sub_lp2_ += a_lp * (rt_sub_lp1_ - rt_sub_lp2_);
-      rt_sub_hp_ = a_hp * (rt_sub_hp_ + rt_sub_lp2_ - rt_sub_prev_);
-      rt_sub_prev_ = rt_sub_lp2_;
-      add += rt_sub_hp_ * g_sub;
-    }
-    if (rt_stinger_t_ < 1.0) {
-      const double f_sub = (rt_stinger_go_ ? 40.0 : 35.0) - 8.0 * std::min(rt_stinger_t_, 0.5);
-      const double f_hi = rt_stinger_go_ ? 880.0 : 440.0;
-      rt_stinger_phase_ += 2.0 * kPi * f_sub * kDt;
-      rt_stinger_hi_phase_ += 2.0 * kPi * f_hi * kDt;
-      const double env_s = (rt_stinger_go_ ? 0.085 : 0.065) * std::exp(-rt_stinger_t_ * (rt_stinger_go_ ? 2.6 : 3.8));
-      const double env_m = (rt_stinger_go_ ? 0.045 : 0.032) * std::exp(-rt_stinger_t_ * (rt_stinger_go_ ? 3.2 : 5.0));
-      add += env_s * std::sin(rt_stinger_phase_) +
-             env_m * (std::sin(rt_stinger_phase_ * 2.0) + 0.55 * std::sin(rt_stinger_hi_phase_));
-      rt_stinger_t_ += kDt;
-    }
-    out_interleaved[i * 2u] = std::clamp(out_interleaved[i * 2u] + float(add), -1.0f, 1.0f);
-    out_interleaved[i * 2u + 1u] = std::clamp(out_interleaved[i * 2u + 1u] + float(add), -1.0f, 1.0f);
-  }
+  mix_fh2_race_pack_and_stinger(out_interleaved, frames, kSampleRate, race_audio_mode_.load(std::memory_order_acquire),
+                                double(rt_load_norm_.load(std::memory_order_relaxed)),
+                                stinger_seq_.load(std::memory_order_acquire),
+                                stinger_is_go_.load(std::memory_order_acquire), rt_race_st_);
+  mix_fh2_freeroam_stinger(out_interleaved, frames, kSampleRate, freeroam_stinger_seq_.load(std::memory_order_acquire),
+                           freeroam_stinger_kind_.load(std::memory_order_acquire),
+                           sfx_gain_.load(std::memory_order_relaxed), rt_freeroam_st_);
 }
 
 void Fh2LiveAudioEngine::record_tap_frames(const float* stereo, size_t frames) {
@@ -726,6 +704,8 @@ void Fh2LiveAudioEngine::render_stereo_block(float* out_interleaved, size_t fram
   mix_quad_ambience(out_interleaved, frames);
   contour_.process_interleaved(out_interleaved, frames);
   mix_radio_music(out_interleaved, frames);
+  apply_fh2_menu_audio_filter(out_interleaved, frames, kSampleRate, menu_audio_mode_.load(std::memory_order_acquire),
+                              rt_menu_st_);
   mix_race_pack_and_stinger(out_interleaved, frames);
   if (std::fabs(mg - 1.0f) > 1e-5f) {
     for (size_t i = 0; i < frames * 2u; ++i) {

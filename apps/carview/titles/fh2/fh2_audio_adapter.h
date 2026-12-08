@@ -48,6 +48,7 @@ class Fh2LiveAudioAdapter {
   void sync_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
   void set_music_gain(float gain);
   void apply_audio_config(const AudioConfig& cfg);
+  void trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger kind);
   void step_offline_frames(size_t frames);
 
   bool fh2_active() const { return engine_ && engine_->active(); }

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <map>
 
+#include "freeroam/board_smash.h"
+
 namespace shift::games::fh2 {
 namespace {
 
@@ -15,7 +17,9 @@ std::string lower_ascii(std::string_view s) {
   return out;
 }
 
-double dist_xz(double ax, double az, double bx, double bz) { return std::hypot(bx - ax, bz - az); }
+double dist_xz(double ax, double az, double bx, double bz) {
+  return std::hypot(bx - ax, bz - az);
+}
 
 bool ends_with_ci(std::string_view s, std::string_view suffix) {
   if (s.size() < suffix.size()) return false;
@@ -66,19 +70,33 @@ void Fh2CollectiblesSystem::init(const Fh2Catalog& catalog, const traffic::NavMa
 
 Fh2CollectiblesStepResult Fh2CollectiblesSystem::step(double dt, double time_s, double prev_x, double prev_z,
                                                       const std::array<double, 3>& pos, double speed_mps,
-                                                      double distance_delta_m, bool off_road) {
+                                                      double distance_delta_m, bool off_road, double heading_rad,
+                                                      bool has_heading) {
   Fh2CollectiblesStepResult res{};
   const double moved = std::max(0.0, distance_delta_m);
   total_distance_m_ += moved;
 
-  // 1. Bonus Boards proximity smash detection.
-  if (std::fabs(speed_mps) > 0.25) {
+  // 1. Bonus Boards swept-OBB physical smash detection (shared FH1-derived freeroam::test_board_obb_hit).
+  if (std::fabs(speed_mps) > freeroam::kDefaultBoardBreakSpeedMps) {
+    double fx = 0.0;
+    double fz = 1.0;
+    if (has_heading) {
+      fx = std::sin(heading_rad);
+      fz = std::cos(heading_rad);
+    } else if (const double ml = std::hypot(pos[0] - prev_x, pos[2] - prev_z); ml > 1e-4) {
+      fx = (pos[0] - prev_x) / ml;
+      fz = (pos[2] - prev_z) / ml;
+    }
+    const freeroam::SweptCarFootprint fp{pos[0], pos[1], pos[2], fx, fz, 0.95, 2.25, speed_mps, moved};
     for (size_t i = 0; i < boards_.size(); ++i) {
       if (board_smashed_[i]) continue;
-      if (dist_xz(pos[0], pos[2], boards_[i].position[0], boards_[i].position[2]) <= kBoardSmashRadiusM) {
+      const auto& b = boards_[i];
+      const freeroam::BoardHitBox box =
+          freeroam::make_board_hitbox_from_yaw(b.position[0], b.position[1], b.position[2], b.yaw_rad);
+      if (freeroam::test_board_obb_hit(fp, box, freeroam::kDefaultBoardBreakSpeedMps)) {
         int xp = 0;
-        if (smash_board(boards_[i].id, &xp)) {
-          res.boards_smashed.push_back(boards_[i].id);
+        if (smash_board(b.id, &xp)) {
+          res.boards_smashed.push_back(b.id);
           res.xp_awarded += xp;
         }
       }
@@ -390,11 +408,32 @@ bool Fh2CarMeetManager::enter_car_meet(std::string_view hub_key, const shift::vf
   active_hub_key_ = low;
   showdown_ = {};
   entries_ = {
-      {"Luca Rossi", 2001, "LAM_Huracan_15", "2014 Lamborghini Huracan LP 610-4", 880, "Twin-Turbo Street S1", "", {},
+      {"Luca Rossi",
+       2001,
+       "LAM_Huracan_15",
+       "2014 Lamborghini Huracan LP 610-4",
+       880,
+       "Twin-Turbo Street S1",
+       "",
+       {},
        false},
-      {"Camille Laurent", 2002, "FER_458Italia_09", "2009 Ferrari 458 Italia", 860, "Riviera Grip Build", "", {},
+      {"Camille Laurent",
+       2002,
+       "FER_458Italia_09",
+       "2009 Ferrari 458 Italia",
+       860,
+       "Riviera Grip Build",
+       "",
+       {},
        false},
-      {"Matteo Conti", 2003, "AUD_R8V10Plus_13", "2013 Audi R8 Coupe V10 plus", 845, "AWD Autobahn Spec", "", {},
+      {"Matteo Conti",
+       2003,
+       "AUD_R8V10Plus_13",
+       "2013 Audi R8 Coupe V10 plus",
+       845,
+       "AWD Autobahn Spec",
+       "",
+       {},
        false},
       {"Sophie Moreau", 2004, "BMW_M4_14", "2014 BMW M4 Coupe", 790, "Track Day Clubsport", "", {}, false},
   };

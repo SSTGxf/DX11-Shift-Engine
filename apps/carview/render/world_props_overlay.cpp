@@ -155,19 +155,6 @@ void append_checkpoints(const std::vector<CheckpointArchGpuPose>& cps, double or
   }
 }
 
-void append_bonus_boards(const std::vector<BonusBoardPose>& boards, double origin_x, double origin_z,
-                         std::vector<WorldVertex>& out) {
-  for (const auto& b : boards) {
-    const float cx = float(double(b.position[0]) - origin_x);
-    const float cy = b.position[1];
-    const float cz = float(double(b.position[2]) - origin_z);
-    const std::array<uint8_t, 4> board_col =
-        b.is_fast_travel ? std::array<uint8_t, 4>{250, 196, 36, 245} : std::array<uint8_t, 4>{224, 52, 180, 245};
-    push_box(out, {cx, cy + 1.05f, cz}, b.yaw_rad, {0.95f, 0.65f, 0.12f}, board_col);
-    push_box(out, {cx, cy + 0.35f, cz}, b.yaw_rad, {0.10f, 0.35f, 0.10f}, {90, 90, 96, 240});
-  }
-}
-
 void append_festival_banners(const std::vector<FestivalBannerGpuPose>& banners, double origin_x, double origin_z,
                              float real_time_sec, std::vector<WorldVertex>& out) {
   for (const auto& bn : banners) {
@@ -181,22 +168,6 @@ void append_festival_banners(const std::vector<FestivalBannerGpuPose>& banners, 
     push_box(out, {cx, cy + h * 0.5f, cz}, bn.yaw_rad, {0.09f, h * 0.5f, 0.09f}, {225, 225, 230, 240});
     push_box(out, {cx + flutter * 0.35f, cy + h * 0.72f, cz}, bn.yaw_rad + flutter * 0.25f, {0.90f, h * 0.26f, 0.06f},
              col);
-  }
-}
-
-void append_speed_traps(const std::vector<SpeedTrapGpuPose>& traps, double origin_x, double origin_z,
-                        std::vector<WorldVertex>& out) {
-  for (const auto& tr : traps) {
-    const float cx = float(double(tr.position[0]) - origin_x);
-    const float cy = tr.position[1];
-    const float cz = float(double(tr.position[2]) - origin_z);
-    const float hw = 5.5f;
-    const float cyaw = std::cos(tr.yaw_rad), syaw = std::sin(tr.yaw_rad);
-    const std::array<uint8_t, 4> accent =
-        tr.triggered ? std::array<uint8_t, 4>{42, 240, 145, 235} : std::array<uint8_t, 4>{255, 76, 52, 235};
-    push_box(out, {cx - cyaw * hw, cy + 2.4f, cz + syaw * hw}, tr.yaw_rad, {0.22f, 2.4f, 0.22f}, accent);
-    push_box(out, {cx + cyaw * hw, cy + 2.4f, cz - syaw * hw}, tr.yaw_rad, {0.22f, 2.4f, 0.22f}, accent);
-    push_box(out, {cx, cy + 4.7f, cz}, tr.yaw_rad, {hw + 0.2f, 0.32f, 0.22f}, {32, 34, 40, 240});
   }
 }
 
@@ -273,9 +244,9 @@ void WorldPropsOverlay::build_overlay(double origin_x, double origin_z, const st
   if (!racing_line_.empty()) append_skid_ribbon(racing_line_, origin_x, origin_z, 0.045f, out_verts);
   if (!gps_ribbon_.empty()) append_skid_ribbon(gps_ribbon_, origin_x, origin_z, 0.065f, out_verts);
   if (!checkpoints_.empty()) append_checkpoints(checkpoints_, origin_x, origin_z, out_verts);
-  if (!boards_.empty()) append_bonus_boards(boards_, origin_x, origin_z, out_verts);
+  // Real disc .pvsz Bonus Boards and Speed Camera poles stream natively in the world;
+  // omit procedural placeholder boxes/gantries so disc props render unobstructed.
   if (!banners_.empty()) append_festival_banners(banners_, origin_x, origin_z, real_time_sec, out_verts);
-  if (!speed_traps_.empty()) append_speed_traps(speed_traps_, origin_x, origin_z, out_verts);
   if (showcase_rival_.active && !has_pgeo_showcase) {
     append_fallback_showcase_rival(showcase_rival_, origin_x, origin_z, out_verts);
   }

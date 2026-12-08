@@ -320,8 +320,8 @@ void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverl
     ov.speed_trap_kmh = speed_trap_banner_kmh_;
     ov.speed_trap_pb = speed_trap_banner_pb_;
     ov.speed_trap_alpha = std::clamp(std::min(speed_trap_banner_timer_ / 0.45f, 1.0f), 0.0f, 1.0f);
-    const double disp_spd = s.cfg->metric_units ? speed_trap_banner_kmh_ : (speed_trap_banner_kmh_ * 0.621371);
-    const char* unit_lbl = s.cfg->metric_units ? "KM/H" : "MPH";
+    const double disp_spd = s.live_metric_units ? speed_trap_banner_kmh_ : (speed_trap_banner_kmh_ * 0.621371);
+    const char* unit_lbl = s.live_metric_units ? "KM/H" : "MPH";
     const char* kind_lbl = speed_trap_banner_is_zone_ ? "SPEED ZONE" : "SPEED TRAP";
     char stbuf[160];
     std::snprintf(stbuf, sizeof(stbuf),
@@ -336,10 +336,10 @@ void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverl
       ov.speed_trap_kmh = hs_sz.active_speed_zone_avg_kmh;
       ov.speed_trap_alpha = 1.0f;
       const double disp_avg =
-          s.cfg->metric_units ? hs_sz.active_speed_zone_avg_kmh : (hs_sz.active_speed_zone_avg_kmh * 0.621371);
+          s.live_metric_units ? hs_sz.active_speed_zone_avg_kmh : (hs_sz.active_speed_zone_avg_kmh * 0.621371);
       char szbuf[160];
       std::snprintf(szbuf, sizeof(szbuf), "SPEED ZONE ACTIVE  //  AVG %.1f %s", disp_avg,
-                    s.cfg->metric_units ? "KM/H" : "MPH");
+                    s.live_metric_units ? "KM/H" : "MPH");
       ov.speed_trap_title = szbuf;
       ov.speed_trap_detail = hs_sz.active_speed_zone_name.empty()
                                  ? std::string("STAY ON ROAD THROUGH EXIT GATE")
@@ -615,6 +615,16 @@ TitleHudHooks Fh2SessionDirector::make_title_hud_hooks(GameSession& s, double an
 
 void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double /*anim_time_s*/, uint32_t fb_w, uint32_t fb_h,
                                                   ui::List& out_ui) {
+  if (!s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason) {
+    draw_world_map_cursor_and_modals(s, float(std::max<uint32_t>(1u, fb_w)), float(std::max<uint32_t>(1u, fb_h)),
+                                     out_ui);
+    return;
+  }
+  if (freeroam_ui_.saving_toast_timer_s > 0.0 && !s.sys.game_shell.is_open()) {
+    fh2ui::draw_fh2_saving_spinner_toast(s.vfx_time, float(std::min(1.0, freeroam_ui_.saving_toast_timer_s / 0.35)),
+                                         float(std::max<uint32_t>(1u, fb_w)), float(std::max<uint32_t>(1u, fb_h)),
+                                         out_ui);
+  }
   if (s.sys.ui4_host.active_screen() == MultiGameUiScreen::kHud) {
     const bool in_arrival = boot_flow_.enabled() &&
                             boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
@@ -680,13 +690,18 @@ bool Fh2SessionDirector::eval_title_camera(const GameSession& s, uint32_t fb_w, 
   out_far_z = 2500.0f;
   const auto ph = race_ui_flow_.phase;
   const bool in_race_cam = (ph != Fh2RaceFlowPhase::kNone && ph != Fh2RaceFlowPhase::kRacing);
-  if (!in_race_cam && (!boot_flow_.enabled() || !boot_flow_.controller().is_starter_picker_open())) return false;
+  const bool in_ft_rollout = (freeroam_ui_.ft_rollout_timer_s > 0.0);
+  if (!in_race_cam && !in_ft_rollout && (!boot_flow_.enabled() || !boot_flow_.controller().is_starter_picker_open()))
+    return false;
   struct GridCam {
     float ang, rad, eye_h, tgt_h, fov, lead_f, side_o;
   };
   const float t = float(race_ui_flow_.phase_elapsed_s);
   GridCam gc{hdg - 2.28f + t * 0.04f, 3.05f, 0.88f, 0.72f, 44.0f, -0.35f, 0.15f};
-  if (!in_race_cam) {
+  if (in_ft_rollout) {
+    const float rt = float(2.4 - freeroam_ui_.ft_rollout_timer_s);
+    gc = {hdg + 0.54f - rt * 0.04f, 3.20f, 0.68f, 0.72f, 44.0f, 0.25f, 0.15f};
+  } else if (!in_race_cam) {
     gc = {hdg + 0.62f + float(boot_flow_.controller().snapshot().stage_elapsed_s) * 0.24f,
           5.1f,
           1.38f,

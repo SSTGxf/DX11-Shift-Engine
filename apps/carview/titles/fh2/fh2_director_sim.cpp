@@ -9,6 +9,7 @@
 #include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_async_save.h"
+#include "titles/fh2/fh2_freeroam_activities.h"
 #include "titles/fh2/fh2_gps_checkpoints.h"
 
 namespace carview {
@@ -34,12 +35,14 @@ void Fh2SessionDirector::capture_pre_rewind_sidecar(GameSession& s, double vfx_t
 void Fh2SessionDirector::restore_rewind_sidecar_at(GameSession& s, double time_s, bool truncate_after) {
   restore_fh2_rewind_sidecar(rewind_sidecar_.find_nearest(time_s), s.sys.racing_line, s.sys.director, s.sys.brains,
                              traffic_host_.get(), h2h_, skill_chain_);
+  cancel_fh2_speed_zone_on_rewind(fh2_session_.get());
   if (truncate_after) rewind_sidecar_.truncate_after(time_s);
 }
 
 void Fh2SessionDirector::restore_pre_rewind_sidecar(GameSession& s) {
   restore_fh2_rewind_sidecar(rewind_sidecar_.pre_rewind(), s.sys.racing_line, s.sys.director, s.sys.brains,
                              traffic_host_.get(), h2h_, skill_chain_);
+  cancel_fh2_speed_zone_on_rewind(fh2_session_.get());
 }
 
 void Fh2SessionDirector::reset_rewind_sidecar(GameSession& /*s*/) {
@@ -67,7 +70,10 @@ void Fh2SessionDirector::get_extra_contact_rival(drive::Vehicle*& out_veh, std::
 }
 
 void Fh2SessionDirector::on_tod_hour_changed(double hour) {
-  if (fh2_session_) fh2_session_->navigation().set_hour(hour);
+  if (fh2_session_) {
+    fh2_session_->navigation().set_hour(hour);
+    fh2_session_->set_tod_hour(float(hour));
+  }
 }
 
 bool Fh2SessionDirector::is_driving_input_blocked(const GameSession& /*s*/) const {
@@ -260,31 +266,23 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
     bool speed_changed = false;
     for (const auto& sev : fh2_session_->last_speed_events()) {
       if (sev.kind == freeroam::SpeedActivityEvent::kTrapTriggered) {
-        const double kmh = sev.speed_mph * 1.609344;
         speed_trap_flash_timer_ = 0.45f;
         speed_trap_banner_timer_ = 4.0f;
-        speed_trap_banner_kmh_ = kmh;
+        speed_trap_banner_kmh_ = sev.speed_mph * 1.609344;
         speed_trap_banner_pb_ = sev.is_new_pb;
         speed_trap_banner_is_zone_ = false;
-        speed_trap_banner_name_ = sev.label.empty() ? "SPEED TRAP" : sev.label;
-        for (auto& trap : speed_traps_) {
-          if (trap.id == sev.id) {
-            trap.triggered = true;
-            trap.best_kmh = std::max(trap.best_kmh, kmh);
-            s.particle_sys.trigger_speed_camera_flash(trap.gantry_pos);
-            break;
-          }
-        }
+        speed_trap_banner_name_ = localize_fh2_speed_camera_name(s, sev.id, 0, false, sev.label);
+        trigger_fh2_speed_activity_audio_and_flash(s, sev, speed_traps_, audio_bridge_);
         skill_chain_.award_skill("SPEED TRAP", 1500, 0.50);
         speed_changed = true;
       } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCompleted) {
-        const double kmh = sev.speed_mph * 1.609344;
         speed_trap_flash_timer_ = 0.45f;
         speed_trap_banner_timer_ = 4.5f;
-        speed_trap_banner_kmh_ = kmh;
+        speed_trap_banner_kmh_ = sev.speed_mph * 1.609344;
         speed_trap_banner_pb_ = sev.is_new_pb;
         speed_trap_banner_is_zone_ = true;
-        speed_trap_banner_name_ = sev.label.empty() ? "SPEED ZONE" : sev.label;
+        speed_trap_banner_name_ = localize_fh2_speed_camera_name(s, sev.id, 0, true, sev.label);
+        trigger_fh2_speed_activity_audio_and_flash(s, sev, speed_traps_, audio_bridge_);
         skill_chain_.award_skill("SPEED ZONE", 2000, 0.60);
         speed_changed = true;
       } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCancelled) {
@@ -325,31 +323,18 @@ void Fh2SessionDirector::step_boards_and_barns(GameSession& s, const drive::Vec3
   if (prev_board_smashed_.size() != now_smashed.size()) {
     prev_board_smashed_ = now_smashed;
   } else {
-    const drive::Vec3 pvel = s.sys.vehicles[0]->velocity();
-    const std::array<float, 3> pvel_f{float(pvel.x), float(pvel.y), float(pvel.z)};
+    bool any_smashed = false;
     for (size_t bi = 0; bi < now_smashed.size() && bi < boards.size(); ++bi) {
       if (now_smashed[bi] == 0 || prev_board_smashed_[bi] != 0) continue;
-      double gy = boards[bi].position[1], hit_y = 0.0;
-      if (s.backend->collision().sample_height(boards[bi].position[0], boards[bi].position[2], hit_y)) gy = hit_y;
-      const std::array<float, 3> bpos{float(boards[bi].position[0]), float(gy + 0.9), float(boards[bi].position[2])};
-      carview::spawn_board_splinter_burst(board_debris_, debris_rng_state_, bpos, pvel_f, float(gy));
-      s.particle_sys.spawn_burst("sparkscollision", bpos, {0.0f, 1.0f, 0.0f}, pvel_f, 18, 1.25f, float(gy));
-      s.particle_sys.spawn_burst("dust1", bpos, {0.0f, 1.0f, 0.0f}, pvel_f, 14, 1.10f, float(gy));
       prev_board_smashed_[bi] = now_smashed[bi];
-      board_toast_timer_ = 4.0f;
-      if (boards[bi].kind == shift::games::fh2::Fh2BonusBoardKind::kFastTravel) {
-        board_toast_title_ = "FAST TRAVEL DISCOUNT  -  BONUS BOARD SMASHED";
-      } else {
-        const int xp_val = (boards[bi].xp_value > 0) ? boards[bi].xp_value : 1000;
-        board_toast_title_ = "+" + format_comma_int(xp_val) + " XP  -  BONUS BOARD SMASHED";
+      if (handle_fh2_bonus_board_smash(s, *fh2_session_, bi, board_debris_, debris_rng_state_, skill_chain_,
+                                       audio_bridge_, board_toast_timer_, board_toast_title_, board_toast_detail_)) {
+        any_smashed = true;
       }
-      char bdet[96];
-      std::snprintf(bdet, sizeof(bdet), "BOARDS SMASHED: %d / %d", fh2_session_->collectibles().boards_smashed(),
-                    fh2_session_->collectibles().total_boards());
-      board_toast_detail_ = bdet;
-      skill_chain_.set_perk_max_mult_bonus(fh2_session_->progression().perks().skill_chain_multiplier_bonus());
-      skill_chain_.award_skill("BONUS BOARD", 1000, 0.50);
+    }
+    if (any_smashed) {
       sync_shell_and_map_state(s);
+      queue_async_save(s);
     }
   }
 

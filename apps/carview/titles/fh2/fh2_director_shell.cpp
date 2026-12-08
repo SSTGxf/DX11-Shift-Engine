@@ -8,6 +8,7 @@
 
 #include "runtime/game_session.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_freeroam_activities.h"
 #include "titles/fh2/fh2_parity_hooks.h"
 #include "titles/fh2/fh2_retail_ui.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
@@ -133,11 +134,7 @@ void Fh2SessionDirector::get_initial_shell_progression(const GameSession& /*s*/,
 }
 
 bool Fh2SessionDirector::is_car_owned_in_garage(int64_t car_id) const {
-  if (!fh2_session_) return false;
-  for (const auto& gc : fh2_session_->garage().cars) {
-    if (gc.car_id == car_id) return true;
-  }
-  return false;
+  return fh2_is_car_owned_in_garage(fh2_session_.get(), nullptr, car_id);
 }
 
 std::vector<ShellEventEntry> Fh2SessionDirector::build_initial_shell_events(const GameSession& /*s*/) const {
@@ -480,6 +477,7 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
   mctx.hubs_unlocked = std::max(1, s.sys.game_shell.context().fh2_championships_done + 1);
   mctx.championships_won = s.sys.game_shell.context().fh2_championships_done;
   mctx.skill_points_avail = s.sys.game_shell.context().fh2_skill_points;
+  fh2ui::set_fh2_live_perks_mask(s.sys.game_shell.context().fh2_perks_mask);
   const size_t tip_cnt = s.sys.ui4_host.loading_tip_count();
   mctx.loading_tip_index = (tip_cnt > 0u) ? int(size_t(std::max(0.0, anim_time_sec / 6.0)) % tip_cnt) : 0;
   mctx.loading_bg_index = int(size_t(std::max(0.0, anim_time_sec / 8.0)) % 8u);
@@ -514,7 +512,12 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
 
 bool Fh2SessionDirector::render_title_shell_screen(GameSession& s, double anim_time_s, uint32_t fb_w, uint32_t fb_h,
                                                    ui::List& out_ui) {
+  fh2ui::prefetch_fh2_buy_car_thumbnails(s);
   const Fh2RetailMenuContext mctx = build_retail_menu_ctx(s, anim_time_s);
+  if (s.sys.game_shell.active_screen() == ShellScreen::kPerks) {
+    return fh2ui::draw_fh2_retail_perks_grid(s.sys.game_shell, mctx, &freeroam_ui_, float(std::max<uint32_t>(1u, fb_w)),
+                                             float(std::max<uint32_t>(1u, fb_h)), out_ui);
+  }
   return draw_fh2_retail_shell_screen(s.sys.game_shell, mctx, fb_w, fb_h, out_ui);
 }
 
@@ -676,9 +679,9 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
 void Fh2SessionDirector::on_shell_credits_mutated(GameSession& s, const ShellStepResult& sres) {
   if (!fh2_session_) return;
   if (!sres.spin_fh2_wheelspin && sres.unlock_fh2_perk_id < 0 && s.sys.game_shell.credits() < last_shell_credits_) {
-    const uint64_t spent_delta = last_shell_credits_ - s.sys.game_shell.credits();
-    (void)fh2_session_->progression().spend_credits(int64_t(spent_delta));
+    (void)fh2_session_->progression().spend_credits(int64_t(last_shell_credits_ - s.sys.game_shell.credits()));
   }
+  sync_fh2_shell_persistence(s, *fh2_session_, sres, audio_bridge_);
   last_shell_credits_ = s.sys.game_shell.credits();
   if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
 }
@@ -696,6 +699,7 @@ void Fh2SessionDirector::try_handle_restart_race(GameSession& s, bool& out_handl
 
 void Fh2SessionDirector::save_session(GameSession& s) {
   if (async_save_) async_save_->flush_and_stop();
+  if (fh2_session_) sync_fh2_exit_state(s, *fh2_session_);
   if (!s.cfg->no_save && fh2_session_) (void)fh2_session_->save(nullptr);
 }
 

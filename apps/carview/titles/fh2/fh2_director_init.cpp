@@ -10,6 +10,7 @@
 #include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_async_save.h"
+#include "titles/fh2/fh2_freeroam_activities.h"
 #include "titles/fh2/fh2_parity_hooks.h"
 #include "titles/fh2/fh2_retail_ui.h"
 #include "ui.h"
@@ -307,24 +308,7 @@ void Fh2SessionDirector::on_base_vehicle_params_ready(GameSession& s) {
     std::fprintf(stderr, "[FH2] retail profile import warning: %s\n", imp_err.c_str());
   }
   if (!has_preloaded_save_ || !s.catalog) return;
-  const auto* gcar = preloaded_save_.garage.find(preloaded_save_.garage.selected);
-  const auto* stock_cc = gcar ? s.catalog->find_car(gcar->car_id) : nullptr;
-  if (!stock_cc && !s.car_stats.media_name.empty()) stock_cc = s.catalog->find_car_by_media(s.car_stats.media_name);
-  if (!gcar || !stock_cc || gcar->class_id <= stock_cc->class_id) return;
-  const int steps = std::clamp(gcar->class_id - stock_cc->class_id, 1, 3);
-  shift::games::fh2::Fh2ActiveCarUpgrades u{};
-  u.valid = true;
-  u.curb_weight_kg = std::max(900.0, s.sys.base_params.mass * (1.0 - 0.11 * double(steps)));
-  u.sim_peak_torque_nm = s.sys.base_params.torque_scale * (1.0 + 0.48 * double(steps));
-  u.sim_redline_rpm = std::min(10000.0, s.sys.base_params.redline_rpm + 500.0 * double(steps));
-  u.intake_level = u.exhaust_level = u.camshaft_level = std::min(3, 1 + steps);
-  u.clutch_level = u.transmission_level = 3;
-  u.tire_compound_level = 1;
-  apply_fh2_profile_upgrades(u, s.sys.base_params);
-  retail_mirror_.active_car_upgrades = u;
-  std::printf("[FH2] garage class upgrade applied: car_id=%lld class=%d->%d mass=%.1fkg tq=%.1fNm\n",
-              static_cast<long long>(gcar->car_id), stock_cc->class_id, gcar->class_id, s.sys.base_params.mass,
-              s.sys.base_params.torque_scale);
+  apply_fh2_saved_car_upgrades_and_tune(s, preloaded_save_, retail_mirror_);
 }
 
 void Fh2SessionDirector::snap_initial_freeroam_spawn(GameSession& s) {
@@ -614,6 +598,7 @@ void Fh2SessionDirector::on_world_and_grid_ready(GameSession& s) {
     }
 
     prev_board_smashed_ = fh2_session_->collectibles().board_smashed_flags();
+    hide_fh2_smashed_bonus_boards(s, *fh2_session_);
     prev_barn_states_.clear();
     for (const auto& bs : fh2_session_->collectibles().barn_states()) prev_barn_states_.push_back(bs.state);
     if (!s.car_stats.media_name.empty()) {
@@ -707,9 +692,15 @@ void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle
   if (audio_bridge_.fh2_active()) {
     if (auto* eng = audio_bridge_.engine()) {
       const bool mute_car_in_menu = boot_flow_.enabled() && boot_flow_.is_blocking_driving();
+      const bool in_map_ui =
+          !mute_car_in_menu && ((s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason) ||
+                                freeroam_ui_.ft_confirm_open || (freeroam_ui_.ft_loading_timer_s > 0.0));
+      const bool in_pause_menu =
+          !mute_car_in_menu && !in_map_ui && (s.sys.game_shell.is_open() || freeroam_ui_.hub_garage_menu_open);
+      const int menu_mode = in_map_ui ? 2 : (in_pause_menu ? 1 : 0);
       int race_mode = 0;
       int stinger_stage = 0;
-      if (!mute_car_in_menu) {
+      if (!mute_car_in_menu && menu_mode == 0) {
         if (race_ui_flow_.phase == Fh2RaceFlowPhase::kCountdown) {
           race_mode = 2;
           stinger_stage =
@@ -722,8 +713,10 @@ void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle
           race_mode = 1;
         }
       }
-      const float race_eng_mult = (race_mode >= 2) ? 1.85f : 1.0f;
-      const float race_sfx_mult = (race_mode >= 2) ? 1.45f : 1.0f;
+      const float race_eng_mult =
+          (menu_mode == 2) ? 0.0f : ((menu_mode == 1) ? 0.15f : ((race_mode >= 2) ? 1.85f : 1.0f));
+      const float race_sfx_mult =
+          (menu_mode == 2) ? 0.0f : ((menu_mode == 1) ? 0.25f : ((race_mode >= 2) ? 1.45f : 1.0f));
       const float eng_g = mute_car_in_menu
                               ? 0.0f
                               : (s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kEngine)] * race_eng_mult);
@@ -734,6 +727,7 @@ void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle
                                      s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kWind)] +
                                      s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kAmbience)] +
                                      s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kOtherCars)]);
+      eng->set_menu_audio_mode(menu_mode);
       eng->set_race_audio_state(race_mode, stinger_stage);
       eng->set_engine_gain(eng_g);
       eng->set_sfx_gain(sfx_g);

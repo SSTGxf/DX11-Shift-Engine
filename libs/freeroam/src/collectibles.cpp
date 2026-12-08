@@ -10,6 +10,7 @@
 #include "audio/radio_dj.h"
 #include "audio/xml.h"
 #include "fh1data/archive.h"
+#include "freeroam/board_smash.h"
 
 namespace freeroam {
 
@@ -182,7 +183,9 @@ bool load_collectibles(const std::filesystem::path& game_root, Collectibles& out
   if (!f) return fail(error, "cannot read " + objs_path.string());
   std::stringstream objs;
   objs << f.rdbuf();
-  auto text = [](const std::vector<uint8_t>& d) { return std::string_view(reinterpret_cast<const char*>(d.data()), d.size()); };
+  auto text = [](const std::vector<uint8_t>& d) {
+    return std::string_view(reinterpret_cast<const char*>(d.data()), d.size());
+  };
   return parse_collectibles(text(flyers.data), text(barns.data), objs.str(), out, error);
 }
 
@@ -261,64 +264,23 @@ std::vector<Event> FreeRoam::step(const CarState& car, const BarnContext& ctx) {
   bool changed = false;
   progress_.total_distance += std::max(0.0, car.moved);
 
-  // Signs: 2D XZ OBB-vs-OBB overlap between the car's swept footprint and each
-  // sign's oriented billboard bounds (interim break rule: contact above 1 m/s).
+  // Signs: 2D XZ swept OBB-vs-OBB overlap via shared freeroam::test_board_obb_hit.
   if (std::fabs(car.speed) > kSignBreakSpeed) {
-    const double fl = std::hypot(car.forward_x, car.forward_z);
-    const double fx = fl > 1e-6 ? car.forward_x / fl : 0.0;
-    const double fz = fl > 1e-6 ? car.forward_z / fl : 1.0;
-    // Right axis in game frame (+Y up, +Z forward): right = (fz, -fx).
-    const double rx = fz, rz = -fx;
-    // Extend the car footprint backward along its travel direction by `car.moved`
-    // so fast vehicles cannot tunnel through thin billboard signs between steps.
-    const double sweep = std::clamp(car.moved, 0.0, 6.0);
-    const double travel_sign = car.speed >= 0.0 ? 1.0 : -1.0;
-    const double car_cx = car.x - fx * (0.5 * sweep * travel_sign);
-    const double car_cz = car.z - fz * (0.5 * sweep * travel_sign);
-    const double car_hl = std::max(0.5, car.half_length) + 0.5 * sweep;
-    const double car_hw = std::max(0.4, car.half_width);
-    const double max_r = car_hl + car_hw + kSignBoardHalfWidth + 1.0;
-    const double max_r2 = max_r * max_r;
-
+    const SweptCarFootprint fp{car.x,          car.y,           car.z,     car.forward_x, car.forward_z,
+                               car.half_width, car.half_length, car.speed, car.moved};
     for (size_t i = 0; i < data_.signs.size(); ++i) {
       if (sign_found_[i]) continue;
       if (!ctx.collect_signs && sign_visual_broken_[i]) continue;
       const Placement& p = data_.signs[i].at;
-      const double dx = p.x - car_cx, dz = p.z - car_cz;
-      if (dx * dx + dz * dz > max_r2 || std::fabs(p.y - car.y) > kSignHeightTolerance) continue;
-
-      // Sign horizontal board axes (local X = board width, local Z = board thickness).
-      double sx_x = p.x_axis[0], sx_z = p.x_axis[2];
-      const double sxl = std::hypot(sx_x, sx_z);
-      if (sxl > 1e-4) {
-        sx_x /= sxl;
-        sx_z /= sxl;
-      } else {
-        sx_x = 1.0;
-        sx_z = 0.0;
-      }
-      double sz_x = p.z_axis[0], sz_z = p.z_axis[2];
-      const double dot_xz = sz_x * sx_x + sz_z * sx_z;
-      sz_x -= dot_xz * sx_x;
-      sz_z -= dot_xz * sx_z;
-      const double szl = std::hypot(sz_x, sz_z);
-      if (szl > 1e-4) {
-        sz_x /= szl;
-        sz_z /= szl;
-      } else {
-        sz_x = -sx_z;
-        sz_z = sx_x;
-      }
-
-      auto separated = [&](double ax, double az) {
-        const double dist = std::fabs(dx * ax + dz * az);
-        const double r_car = car_hl * std::fabs(fx * ax + fz * az) + car_hw * std::fabs(rx * ax + rz * az);
-        const double r_sign =
-            kSignBoardHalfWidth * std::fabs(sx_x * ax + sx_z * az) +
-            kSignBoardHalfDepth * std::fabs(sz_x * ax + sz_z * az);
-        return dist > r_car + r_sign;
-      };
-      if (separated(fx, fz) || separated(rx, rz) || separated(sx_x, sx_z) || separated(sz_x, sz_z)) continue;
+      const BoardHitBox box{p.x,
+                            p.y,
+                            p.z,
+                            {p.x_axis[0], p.x_axis[2]},
+                            {p.z_axis[0], p.z_axis[2]},
+                            kSignBoardHalfWidth,
+                            kSignBoardHalfDepth,
+                            kSignHeightTolerance};
+      if (!test_board_obb_hit(fp, box, kSignBreakSpeed)) continue;
 
       if (ctx.collect_signs) {
         sign_found_[i] = 1;

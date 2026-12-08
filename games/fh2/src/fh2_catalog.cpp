@@ -198,7 +198,7 @@ bool deserialize_db(sqlite3* db, std::span<const uint8_t> bytes, std::string* er
 
 // Lightweight clean-room XML tag & attribute scanner for FH2 gamemodes XML files.
 struct XmlTag {
-  std::string name;  // lowercased
+  std::string name;                                    // lowercased
   std::unordered_map<std::string, std::string> attrs;  // lowercased key -> value
 
   std::string attr(std::initializer_list<std::string_view> names, std::string_view fallback = {}) const {
@@ -627,10 +627,10 @@ std::string normalize_speed_zone_base_id(std::string_view low) {
   }
 
   static constexpr std::array<std::string_view, 34> kSuffixes = {
-      "_pole_a", "_pole_b", "_polea",   "_poleb",  "_pole_1", "_pole_2", "_pole1",  "_pole2",  "_start_a",
-      "_start_b", "_end_a", "_end_b",   "_entry_a", "_entry_b", "_exit_a", "_exit_b", "_gate1_a", "_gate1_b",
-      "_gate2_a", "_gate2_b", "_left1", "_right1", "_left2",  "_right2", "_left",   "_right",  "_start1",
-      "_start2", "_end1",   "_end2",    "_start",  "_end",    "_entry",  "_exit",
+      "_pole_a",  "_pole_b",  "_polea", "_poleb",   "_pole_1",  "_pole_2", "_pole1",  "_pole2",   "_start_a",
+      "_start_b", "_end_a",   "_end_b", "_entry_a", "_entry_b", "_exit_a", "_exit_b", "_gate1_a", "_gate1_b",
+      "_gate2_a", "_gate2_b", "_left1", "_right1",  "_left2",   "_right2", "_left",   "_right",   "_start1",
+      "_start2",  "_end1",    "_end2",  "_start",   "_end",     "_entry",  "_exit",
   };
   static constexpr std::array<std::string_view, 16> kShortSuffixes = {
       "_gate_1", "_gate_2", "_gate1", "_gate2", "_a1", "_b1", "_a2", "_b2",
@@ -732,8 +732,8 @@ void extract_speed_activities_from_gameobjs(const std::vector<Fh2GameObjPlacemen
       double best_d = -1.0;
       for (size_t i = 0; i < poles.size(); ++i) {
         for (size_t j = i + 1u; j < poles.size(); ++j) {
-          const double d = std::hypot(poles[j].position[0] - poles[i].position[0],
-                                      poles[j].position[2] - poles[i].position[2]);
+          const double d =
+              std::hypot(poles[j].position[0] - poles[i].position[0], poles[j].position[2] - poles[i].position[2]);
           if (d > best_d) {
             best_d = d;
             best_i = i;
@@ -749,12 +749,12 @@ void extract_speed_activities_from_gameobjs(const std::vector<Fh2GameObjPlacemen
             0.5 * (poles[best_i].position[1] + poles[best_j].position[1]),
             0.5 * (poles[best_i].position[2] + poles[best_j].position[2]),
         };
-        trap.gate = make_gate_from_center_dir(mid, std::sin(poles[best_i].yaw_rad), std::cos(poles[best_i].yaw_rad),
-                                              8.0);
+        trap.gate =
+            make_gate_from_center_dir(mid, std::sin(poles[best_i].yaw_rad), std::cos(poles[best_i].yaw_rad), 8.0);
       }
     } else {
-      trap.gate = make_gate_from_center_dir(poles[0].position, std::sin(poles[0].yaw_rad), std::cos(poles[0].yaw_rad),
-                                            8.0);
+      trap.gate =
+          make_gate_from_center_dir(poles[0].position, std::sin(poles[0].yaw_rad), std::cos(poles[0].yaw_rad), 8.0);
     }
 
     out.traps.push_back(std::move(trap));
@@ -798,10 +798,10 @@ void extract_speed_activities_from_gameobjs(const std::vector<Fh2GameObjPlacemen
 
     std::vector<Fh2GameObjPlacement> cluster1, cluster2;
     for (const auto& m : markers) {
-      const double da = std::hypot(m.position[0] - markers[far_a].position[0],
-                                   m.position[2] - markers[far_a].position[2]);
-      const double db = std::hypot(m.position[0] - markers[far_b].position[0],
-                                   m.position[2] - markers[far_b].position[2]);
+      const double da =
+          std::hypot(m.position[0] - markers[far_a].position[0], m.position[2] - markers[far_a].position[2]);
+      const double db =
+          std::hypot(m.position[0] - markers[far_b].position[0], m.position[2] - markers[far_b].position[2]);
       if (da <= db) {
         cluster1.push_back(m);
       } else {
@@ -845,8 +845,8 @@ void extract_speed_activities_from_gameobjs(const std::vector<Fh2GameObjPlacemen
         0.5 * (zone.gate1.center[1] + zone.gate2.center[1]),
         0.5 * (zone.gate1.center[2] + zone.gate2.center[2]),
     };
-    zone.corridor_distance_m = std::hypot(zone.gate2.center[0] - zone.gate1.center[0],
-                                          zone.gate2.center[2] - zone.gate1.center[2]);
+    zone.corridor_distance_m =
+        std::hypot(zone.gate2.center[0] - zone.gate1.center[0], zone.gate2.center[2] - zone.gate1.center[2]);
     out.zones.push_back(std::move(zone));
     ++zones_added;
   }
@@ -959,9 +959,9 @@ void parse_bucket_xml(std::string_view xml, std::vector<Fh2BucketListDef>& out, 
         const double yaw = (std::hypot(fx, fz) > 1e-6) ? std::atan2(fx, fz) : 0.0;
         const bool is_end = (low.find("end") != std::string::npos || low.find("dest") != std::string::npos ||
                              low.find("finish") != std::string::npos);
-        const bool is_primary_start = (!is_end && (low.find("start1") != std::string::npos ||
-                                                   low.find("start_1") != std::string::npos ||
-                                                   low.find("start") != std::string::npos));
+        const bool is_primary_start =
+            (!is_end && (low.find("start1") != std::string::npos || low.find("start_1") != std::string::npos ||
+                         low.find("start") != std::string::npos));
         Fh2BucketListDef& def = ensure_bucket_entry(out, slot);
         if (is_end) {
           if (!has_end_map[slot] || low.find("end1") != std::string::npos) {
@@ -1099,8 +1099,8 @@ void parse_barnfinds_xml(std::string_view xml, const std::map<std::string, Fh2Ga
 
       parsed_retail_activity = true;
       const std::string raw_name = act.attr("name");
-      const std::string key = sanitize_key(raw_name.empty() ? ("barnfind_" + std::to_string(barns.size() + 1))
-                                                            : raw_name);
+      const std::string key =
+          sanitize_key(raw_name.empty() ? ("barnfind_" + std::to_string(barns.size() + 1)) : raw_name);
       const std::string trig_obj = lower_ascii(trigger ? trigger->attr("object") : std::string{});
       const std::string closed_obj = lower_ascii(doors ? doors->attr("closed_id") : std::string{});
       const int64_t car_id = unlock_car ? static_cast<int64_t>(std::llround(unlock_car->number("id", 0.0))) : 0;
@@ -1371,7 +1371,8 @@ void apply_showcase_canonical_metadata(Fh2ShowcaseSpec& spec) {
     if (spec.pgeo_stem.empty()) spec.pgeo_stem = "ANIM_Showcase_Event_Balloon_Race";
   } else {
     if (spec.slug.empty()) spec.slug = "showcase_" + std::to_string(spec.event_id);
-    if (spec.title.empty()) spec.title = spec.ref_name.empty() ? ("Showcase #" + std::to_string(spec.event_id)) : spec.ref_name;
+    if (spec.title.empty())
+      spec.title = spec.ref_name.empty() ? ("Showcase #" + std::to_string(spec.event_id)) : spec.ref_name;
     if (spec.rival_vehicle.empty()) spec.rival_vehicle = spec.pgeo_stem.empty() ? spec.title : spec.pgeo_stem;
     if (spec.hub.empty()) spec.hub = "Nice";
   }
@@ -1492,8 +1493,7 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat) {
   std::unordered_map<std::string, std::string> tables;
   {
     StmtGuard sg;
-    if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table'", -1, &sg.st, nullptr) ==
-        SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table'", -1, &sg.st, nullptr) == SQLITE_OK) {
       while (sqlite3_step(sg.st) == SQLITE_ROW) {
         const unsigned char* t = sqlite3_column_text(sg.st, 0);
         if (t) {
@@ -1623,8 +1623,7 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat) {
         if (ch.name.empty()) ch.name = "Championship " + std::to_string(ch.id);
         ch.hub_id = col_i64(sg.st, c_hub, ((seq - 1) % 6) + 1);
         ch.car_bucket_id = col_i64(sg.st, c_bucket, 0);
-        ch.is_finale = (col_i64(sg.st, c_finale, 0) != 0) ||
-                       (lower_ascii(ch.name).find("finale") != std::string::npos);
+        ch.is_finale = (col_i64(sg.st, c_finale, 0) != 0) || (lower_ascii(ch.name).find("finale") != std::string::npos);
         ch.championship_bonus_credits = col_i64(sg.st, c_cr, ch.is_finale ? 250000 : 45000);
         ch.championship_bonus_xp = static_cast<int>(col_i64(sg.st, c_xp, ch.is_finale ? 25000 : 8000));
         cat.championships.push_back(std::move(ch));
@@ -1687,12 +1686,10 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat) {
   }
   if (const std::string tbl = find_table("Perks"); !tbl.empty()) {
     ColSelector sel(list_table_columns(db, tbl));
-    const int c_id = sel.pick({"Id", "PerkId"});
-    const int c_row = sel.pick({"Row", "GridRow", "Y"});
-    const int c_col = sel.pick({"Col", "Column", "GridCol", "X"});
+    const int c_id = sel.pick({"Id", "PerkId"}), c_slot = sel.pick({"SlotId", "Slot", "GridSlot"});
+    const int c_row = sel.pick({"Row", "GridRow", "Y"}), c_col = sel.pick({"Col", "Column", "GridCol", "X"});
     const int c_name = sel.pick({"Name", "DisplayName", "PerkName", "Title"});
-    const int c_desc = sel.pick({"Description", "Desc"});
-    const int c_cost = sel.pick({"Cost", "SkillPointCost", "PointsCost"});
+    const int c_desc = sel.pick({"Description", "Desc"}), c_cost = sel.pick({"Cost", "SkillPointCost", "PointsCost"});
     const std::string sql = sel.build_select(tbl);
     StmtGuard sg;
     if (!sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
@@ -1700,15 +1697,16 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat) {
       while (sqlite3_step(sg.st) == SQLITE_ROW && idx < 25) {
         Fh2PerkDef p;
         const int db_id = static_cast<int>(col_i64(sg.st, c_id, idx));
-        p.id = idx;
-        p.row = (c_row >= 0) ? std::clamp(static_cast<int>(col_i64(sg.st, c_row, idx / 5)), 0, 4) : (idx / 5);
-        p.col = (c_col >= 0) ? std::clamp(static_cast<int>(col_i64(sg.st, c_col, idx % 5)), 0, 4) : (idx % 5);
+        const int slot = (c_slot >= 0) ? std::clamp(static_cast<int>(col_i64(sg.st, c_slot, idx)), 0, 24) : idx;
+        p.id = slot;
+        p.row = (c_row >= 0) ? std::clamp(static_cast<int>(col_i64(sg.st, c_row, slot / 5)), 0, 4) : (slot / 5);
+        p.col = (c_col >= 0) ? std::clamp(static_cast<int>(col_i64(sg.st, c_col, slot % 5)), 0, 4) : (slot % 5);
         p.name = col_text(sg.st, c_name);
-        if (p.name.empty()) p.name = "Perk " + std::to_string(idx + 1);
+        if (p.name.empty()) p.name = "Perk " + std::to_string(slot + 1);
         p.key = sanitize_key(p.name);
         p.description = col_text(sg.st, c_desc);
         p.skill_point_cost = std::max(1, static_cast<int>(col_i64(sg.st, c_cost, 1)));
-        p.unlocked_by_default = default_unlocked_perks.count(db_id) > 0 || default_unlocked_perks.count(idx) > 0;
+        p.unlocked_by_default = default_unlocked_perks.count(db_id) > 0 || default_unlocked_perks.count(slot) > 0;
         const std::string low = lower_ascii(p.name + " " + p.description);
         if (low.find("fast travel") != std::string::npos) {
           p.effect = Fh2PerkEffect::kFastTravelAnywhere;
@@ -1735,6 +1733,8 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat) {
         cat.perks.push_back(std::move(p));
         ++idx;
       }
+      std::sort(cat.perks.begin(), cat.perks.end(),
+                [](const Fh2PerkDef& a, const Fh2PerkDef& b) { return a.id < b.id; });
     }
   }
 
@@ -1958,8 +1958,8 @@ bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::st
   }
 
   shift::vfs::StreamingZipArchive gm_zip;
-  const bool has_gm_zip = gm_zip.open(vfs, "media/gamemodes.zip", nullptr) ||
-                          gm_zip.open(vfs, "gamemodes.zip", nullptr);
+  const bool has_gm_zip =
+      gm_zip.open(vfs, "media/gamemodes.zip", nullptr) || gm_zip.open(vfs, "gamemodes.zip", nullptr);
   if (has_gm_zip) stats.used_gamemodes_zip = true;
   const shift::vfs::StreamingZipArchive* gm_ptr = has_gm_zip ? &gm_zip : nullptr;
 
@@ -2025,8 +2025,8 @@ bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::st
 
   // 5. Load media/carchallenges.zip (or loose media/carchallenges/).
   shift::vfs::StreamingZipArchive cc_zip;
-  const bool has_cc_zip = cc_zip.open(vfs, "media/carchallenges.zip", nullptr) ||
-                          cc_zip.open(vfs, "carchallenges.zip", nullptr);
+  const bool has_cc_zip =
+      cc_zip.open(vfs, "media/carchallenges.zip", nullptr) || cc_zip.open(vfs, "carchallenges.zip", nullptr);
   if (has_cc_zip) {
     stats.used_carchallenges_zip = true;
     int64_t next_car_id = 1;
@@ -2235,7 +2235,8 @@ void Fh2Catalog::populate_canonical_fallbacks() {
   for (auto& ch : championships) {
     if (ch.is_finale) has_finale = true;
     const auto* hub = find_hub_by_id(ch.hub_id);
-    const std::array<double, 3> anchor = hub ? hub->position : (hubs.empty() ? kFestivalHubAnchor : hubs.front().position);
+    const std::array<double, 3> anchor =
+        hub ? hub->position : (hubs.empty() ? kFestivalHubAnchor : hubs.front().position);
     while (ch.stages.size() < 4 && !ch.is_finale) {
       const int idx = static_cast<int>(ch.stages.size());
       Fh2RaceStageDef stg;
@@ -2294,42 +2295,42 @@ void Fh2Catalog::populate_canonical_fallbacks() {
         {"skill_master", "Skill Master", "Increases max skill chain multiplier by +1x.", 5,
          Fh2PerkEffect::kSkillMultiplierCap, 1.0, false},
         {"high_roller", "High Roller", "10% bonus credits from races.", 4, Fh2PerkEffect::kCreditsBonus, 0.10, false},
-        {"dealership_vip", "Dealership VIP", "10% discount on all Autoshow cars.", 4,
-         Fh2PerkEffect::kAutoshowDiscount, 10.0, false},
+        {"dealership_vip", "Dealership VIP", "10% discount on all Autoshow cars.", 4, Fh2PerkEffect::kAutoshowDiscount,
+         10.0, false},
 
         {"crowd_pleaser", "Crowd Pleaser", "5% bonus XP from events.", 2, Fh2PerkEffect::kXpBonus, 0.05, false},
-        {"skill_surge", "Skill Surge", "Builds skill chain multiplier faster.", 2,
-         Fh2PerkEffect::kSkillChainSpeed, 0.25, false},
-        {"car_meet_regular", "Car Meet Regular", "Unlocks Car Meet Showdown bonuses.", 2,
-         Fh2PerkEffect::kCarMeetBonus, 1.0, false},
+        {"skill_surge", "Skill Surge", "Builds skill chain multiplier faster.", 2, Fh2PerkEffect::kSkillChainSpeed,
+         0.25, false},
+        {"car_meet_regular", "Car Meet Regular", "Unlocks Car Meet Showdown bonuses.", 2, Fh2PerkEffect::kCarMeetBonus,
+         1.0, false},
         {"mechanic_friend", "Mechanic's Friend", "10% discount on performance upgrades.", 3,
          Fh2PerkEffect::kUpgradeDiscount, 10.0, false},
         {"podium_bonus", "Podium Bonus", "5% extra event credits.", 3, Fh2PerkEffect::kCreditsBonus, 0.05, false},
 
         {"drift_legend", "Drift Legend", "Boosts drift skill XP.", 2, Fh2PerkEffect::kXpBonus, 0.05, false},
         {"chain_starter", "Chain Starter", "Faster chain start.", 1, Fh2PerkEffect::kSkillChainSpeed, 0.15, false},
-        {"horizon_welcome", "Horizon Welcome", "Festival starter perk at center of grid.", 1,
-         Fh2PerkEffect::kNone, 0.0, true},
-        {"h2h_hustler", "Head-to-Head Hustler", "5% extra credits from challenges.", 1,
-         Fh2PerkEffect::kCreditsBonus, 0.05, false},
-        {"bargain_hunter", "Bargain Hunter", "5% additional Autoshow discount.", 3,
-         Fh2PerkEffect::kAutoshowDiscount, 5.0, false},
+        {"horizon_welcome", "Horizon Welcome", "Festival starter perk at center of grid.", 1, Fh2PerkEffect::kNone, 0.0,
+         true},
+        {"h2h_hustler", "Head-to-Head Hustler", "5% extra credits from challenges.", 1, Fh2PerkEffect::kCreditsBonus,
+         0.05, false},
+        {"bargain_hunter", "Bargain Hunter", "5% additional Autoshow discount.", 3, Fh2PerkEffect::kAutoshowDiscount,
+         5.0, false},
 
         {"clean_racer", "Clean Racer", "5% extra XP for clean racing.", 2, Fh2PerkEffect::kXpBonus, 0.05, false},
         {"wrecking_ball", "Wrecking Ball", "Extra skill chain pace.", 2, Fh2PerkEffect::kSkillChainSpeed, 0.15, false},
-        {"tuner_discount", "Tuner Discount", "5% additional upgrade discount.", 2,
-         Fh2PerkEffect::kUpgradeDiscount, 5.0, false},
+        {"tuner_discount", "Tuner Discount", "5% additional upgrade discount.", 2, Fh2PerkEffect::kUpgradeDiscount, 5.0,
+         false},
         {"showman", "Showman", "Extra XP from stunts.", 2, Fh2PerkEffect::kXpBonus, 0.05, false},
-        {"sponsor_favorite", "Sponsor Favorite", "5% extra credit payouts.", 3,
-         Fh2PerkEffect::kCreditsBonus, 0.05, false},
+        {"sponsor_favorite", "Sponsor Favorite", "5% extra credit payouts.", 3, Fh2PerkEffect::kCreditsBonus, 0.05,
+         false},
 
         {"endurance_driver", "Endurance Driver", "5% bonus XP.", 3, Fh2PerkEffect::kXpBonus, 0.05, false},
         {"air_time", "Air Time", "Extra skill pace on jumps.", 3, Fh2PerkEffect::kSkillChainSpeed, 0.15, false},
-        {"multiplier_pro", "Multiplier Pro", "+1x extra skill multiplier cap.", 5,
-         Fh2PerkEffect::kSkillMultiplierCap, 1.0, false},
+        {"multiplier_pro", "Multiplier Pro", "+1x extra skill multiplier cap.", 5, Fh2PerkEffect::kSkillMultiplierCap,
+         1.0, false},
         {"collector_bonus", "Collector Bonus", "5% extra credits.", 4, Fh2PerkEffect::kCreditsBonus, 0.05, false},
-        {"festival_icon", "Festival Icon", "10% bonus XP across Horizon Europe.", 5,
-         Fh2PerkEffect::kXpBonus, 0.10, false},
+        {"festival_icon", "Festival Icon", "10% bonus XP across Horizon Europe.", 5, Fh2PerkEffect::kXpBonus, 0.10,
+         false},
     }};
     for (int i = static_cast<int>(perks.size()); i < 25; ++i) {
       const auto& tpl = kGrid[static_cast<size_t>(i)];
@@ -2359,12 +2360,9 @@ void Fh2Catalog::populate_canonical_fallbacks() {
   // 5. Wristbands (7 tiers).
   if (wristbands.empty()) {
     wristbands = {
-        {0, "Yellow Wristband", 1, 0, 0},
-        {1, "Green Wristband", 5, 60000, 1},
-        {2, "Blue Wristband", 12, 165000, 2},
-        {3, "Pink Wristband", 20, 285000, 3},
-        {4, "Purple Wristband", 30, 435000, 4},
-        {5, "Orange Wristband", 45, 660000, 5},
+        {0, "Yellow Wristband", 1, 0, 0},       {1, "Green Wristband", 5, 60000, 1},
+        {2, "Blue Wristband", 12, 165000, 2},   {3, "Pink Wristband", 20, 285000, 3},
+        {4, "Purple Wristband", 30, 435000, 4}, {5, "Orange Wristband", 45, 660000, 5},
         {6, "Gold Wristband", 60, 885000, 6},
     };
   }
