@@ -1,21 +1,37 @@
 #include "games/fh2/fh2_road_trip.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
+
+#include "shift/core/string_utils.h"
 
 namespace shift::games::fh2 {
 namespace {
 
-std::string lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
+using shift::core::lower_ascii;
+
+double dist_xz(double ax, double az, double bx, double bz) {
+  return std::hypot(bx - ax, bz - az);
 }
 
-double dist_xz(double ax, double az, double bx, double bz) { return std::hypot(bx - ax, bz - az); }
+bool read_owt_by_route_id(const shift::vfs::VirtualFileSystem& vfs, int route_id, std::vector<uint8_t>& out_bytes) {
+  if (route_id <= 0) return false;
+  char retail_name[64];
+  char legacy_name[64];
+  std::snprintf(retail_name, sizeof(retail_name), "Route%d.owt", route_id);
+  std::snprintf(legacy_name, sizeof(legacy_name), "route_%03d.owt", route_id);
+  for (const char* cand : {retail_name, legacy_name}) {
+    if (vfs.read_file(std::string("media/aiopenworld/anthem/ribbon_00/") + cand, out_bytes)) return true;
+  }
+  shift::vfs::StreamingZipArchive zip;
+  if (!zip.open(vfs, "media/aiopenworld.zip", nullptr)) return false;
+  std::string member;
+  for (const char* cand : {retail_name, legacy_name}) {
+    if (zip.find_by_basename(cand, member) && zip.read_member(member, out_bytes)) return true;
+  }
+  return false;
+}
 
 }  // namespace
 
@@ -56,6 +72,41 @@ int championship_points_for_place(int place_1_based) {
   return (place_1_based == 9) ? 2 : 1;
 }
 
+Fh2ChampionshipDef make_sisteron_citadel_championship_def(const Fh2Catalog& catalog) {
+  Fh2ChampionshipDef def{};
+  def.id = 2;
+  def.hub_id = 2;
+  def.name = "Sisteron Supercars Championship";
+  def.championship_bonus_credits = 45000;
+  def.championship_bonus_xp = 8000;
+  for (const auto& c : catalog.championships) {
+    if (c.hub_id == 2 || lower_ascii(c.name).find("sisteron") != std::string::npos) {
+      def = c;
+      break;
+    }
+  }
+  if (def.name.empty()) def.name = "Sisteron Supercars Championship";
+  static constexpr std::array<const char*, 4> kStageNames = {"Citadel Circuit", "Sisteron Valley Circuit",
+                                                             "Sisteron Hilltop Circuit", "Sisteron Mountain Sprint"};
+  static constexpr std::array<const char*, 4> kStageTypes = {"Circuit", "Circuit", "Circuit", "Sprint"};
+  static constexpr std::array<int, 4> kStageRoutes = {411, 412, 413, 2412};
+  static constexpr std::array<int, 4> kStageLaps = {3, 3, 3, 1};
+  def.stages.resize(4u);
+  for (size_t i = 0; i < 4u; ++i) {
+    auto& stg = def.stages[i];
+    stg.id = def.id * 10 + static_cast<int64_t>(i + 1u);
+    stg.championship_id = def.id;
+    stg.stage_index = static_cast<int>(i);
+    stg.name = kStageNames[i];
+    stg.race_type = kStageTypes[i];
+    stg.laps = kStageLaps[i];
+    stg.route_id = kStageRoutes[i];
+    if (stg.base_credits <= 0) stg.base_credits = 15000;
+    if (stg.base_xp <= 0) stg.base_xp = 2500;
+  }
+  return def;
+}
+
 bool check_car_bucket_eligibility(const Fh2CarBucketDef& bucket, const Fh2CarEligibilityInput& car,
                                   std::string* reason) {
   if (!shift::data::car_passes(bucket.restrictions, car.props)) {
@@ -77,8 +128,8 @@ bool check_car_bucket_eligibility(const Fh2CarBucketDef& bucket, const Fh2CarEli
 }
 
 bool Fh2ChampionshipSession::start(const Fh2ChampionshipDef& def, const Fh2CarBucketDef* bucket,
-                                   const Fh2CarEligibilityInput& player_car,
-                                   const shift::vfs::VirtualFileSystem* vfs, std::string* error) {
+                                   const Fh2CarEligibilityInput& player_car, const shift::vfs::VirtualFileSystem* vfs,
+                                   std::string* error) {
   if (def.stages.empty()) {
     if (error) *error = "Championship has no stages";
     return false;
@@ -96,8 +147,7 @@ bool Fh2ChampionshipSession::start(const Fh2ChampionshipDef& def, const Fh2CarBu
   active_waypoints_.clear();
 
   static constexpr std::array<const char*, 7> kDrivatarNames = {
-      "Luca Rossi", "Camille Laurent", "Matteo Conti", "Sophie Moreau",
-      "Marco Bianchi", "Julien Fabre", "Elena Ricci",
+      "Luca Rossi", "Camille Laurent", "Matteo Conti", "Sophie Moreau", "Marco Bianchi", "Julien Fabre", "Elena Ricci",
   };
   standings_.clear();
   standings_.push_back(Fh2ChampionshipStanding{"Player", true, 0, 0, 0});
@@ -136,20 +186,7 @@ bool Fh2ChampionshipSession::load_stage_route(const shift::vfs::VirtualFileSyste
     if (!stg->owt_vpath.empty() && vfs->read_file(stg->owt_vpath, owt_bytes)) {
       found = true;
     } else if (stg->route_id > 0) {
-      char name_buf[64];
-      std::snprintf(name_buf, sizeof(name_buf), "route_%03d.owt", stg->route_id);
-      const std::string loose = std::string("media/aiopenworld/anthem/ribbon_00/") + name_buf;
-      if (vfs->read_file(loose, owt_bytes)) {
-        found = true;
-      } else {
-        shift::vfs::StreamingZipArchive zip;
-        if (zip.open(*vfs, "media/aiopenworld.zip", nullptr)) {
-          std::string member;
-          if (zip.find_by_basename(name_buf, member) && zip.read_member(member, owt_bytes)) {
-            found = true;
-          }
-        }
-      }
+      found = read_owt_by_route_id(*vfs, stg->route_id, owt_bytes);
     }
     if (found && !owt_bytes.empty()) {
       race::AiLineFile parsed;
@@ -158,7 +195,8 @@ bool Fh2ChampionshipSession::load_stage_route(const shift::vfs::VirtualFileSyste
         has_owt_ = true;
         active_waypoints_.reserve(active_owt_.points.size());
         for (const auto& pt : active_owt_.points) {
-          active_waypoints_.push_back({static_cast<double>(pt.x), static_cast<double>(pt.y), static_cast<double>(pt.z)});
+          active_waypoints_.push_back(
+              {static_cast<double>(pt.x), static_cast<double>(pt.y), static_cast<double>(pt.z)});
         }
         return true;
       }
@@ -188,8 +226,8 @@ Fh2StagePayout Fh2ChampionshipSession::complete_current_stage(int player_place, 
 
   // Stage payout scales cleanly with finishing position and perk multipliers.
   const double place_scale = std::max(0.25, 1.0 - 0.10 * static_cast<double>(clamped_place - 1));
-  payout.credits = static_cast<int64_t>(std::llround(static_cast<double>(stg->base_credits) * place_scale *
-                                                     std::max(1.0, credits_mult)));
+  payout.credits = static_cast<int64_t>(
+      std::llround(static_cast<double>(stg->base_credits) * place_scale * std::max(1.0, credits_mult)));
   payout.xp = static_cast<int>(std::llround(static_cast<double>(stg->base_xp) * place_scale * std::max(1.0, xp_mult)));
 
   // Build available places for the 7 AI drivers.
@@ -361,14 +399,12 @@ bool Fh2RoadTripDirector::start_road_trip(int hub_index, const traffic::P3& play
 }
 
 bool Fh2RoadTripDirector::update_convoy(const traffic::P3& player_pos, Fh2NavigationSystem* nav) {
-  if (!state_.active || state_.active_hub_index < 0 ||
-      state_.active_hub_index >= static_cast<int>(hubs_.size())) {
+  if (!state_.active || state_.active_hub_index < 0 || state_.active_hub_index >= static_cast<int>(hubs_.size())) {
     return false;
   }
   const auto& dest = hubs_[static_cast<size_t>(state_.active_hub_index)];
   const double direct_dist = dist_xz(player_pos.x, player_pos.z, dest.position[0], dest.position[2]);
-  if (nav && nav->ready() && nav->gps_navigator().active() &&
-      nav->gps_navigator().guidance().dist_to_dest_m > 0.0) {
+  if (nav && nav->ready() && nav->gps_navigator().active() && nav->gps_navigator().guidance().dist_to_dest_m > 0.0) {
     state_.distance_remaining_m = std::min(direct_dist, nav->gps_navigator().guidance().dist_to_dest_m);
   } else {
     state_.distance_remaining_m = direct_dist;

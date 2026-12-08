@@ -269,6 +269,7 @@ void GameSession::push_frame_vfx(const std::array<float, 3>& cam_eye, float sim_
 
   racing_line_verts.clear();
   if (!showroom_mode && !sys.photo_mode.active() && sys.racing_line &&
+      sys.director.phase() != race::RacePhase::kCountdown &&
       sys.assists_cfg.suggested_line != SuggestedLineMode::kOff && !sys.vehicles.empty()) {
     const drive::Vec3 p = sys.vehicles[0]->position();
     const auto sampler = [&](double x, double z, double& out_y) -> bool {
@@ -298,6 +299,10 @@ void GameSession::push_frame_vfx(const std::array<float, 3>& cam_eye, float sim_
       sv.normal = {0.0f, 1.0f, 0.0f};
       sv.uv = {(idx & 1u) ? 1.0f : -1.0f, (node_i < node_arc_s.size()) ? node_arc_s[node_i] : 0.0f};
       for (int c = 0; c < 4; ++c) sv.rgba[c] = uint8_t(std::clamp(rv.rgba[c] * 255.0f, 0.0f, 255.0f));
+      if (rv.rgba[1] > rv.rgba[0] + 0.25f) {
+        sv.rgba[1] = uint8_t(float(sv.rgba[1]) * 0.82f);
+        sv.rgba[3] = uint8_t(float(sv.rgba[3]) * 0.35f);
+      }
       racing_line_verts.push_back(sv);
     }
   }

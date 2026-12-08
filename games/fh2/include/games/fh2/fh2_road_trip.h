@@ -34,6 +34,10 @@ inline constexpr std::array<int, 8> kFh2ChampionshipPoints{20, 16, 14, 12, 10, 8
 
 int championship_points_for_place(int place_1_based);
 
+// Builds the canonical Sisteron Citadel Circuit 4-stage championship definition
+// anchored to retail Route411 (3-lap asphalt circuit) + Sisteron companion stages.
+Fh2ChampionshipDef make_sisteron_citadel_championship_def(const Fh2Catalog& catalog);
+
 struct Fh2CarEligibilityInput {
   shift::data::CarProperties props{};
   int pi = 500;

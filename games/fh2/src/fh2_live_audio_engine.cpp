@@ -159,39 +159,26 @@ void Fh2MasterContourFilter::configure(int sample_rate) {
   reset();
 }
 
-void Fh2MasterContourFilter::reset() {
-  std::memset(hpx_, 0, sizeof(hpx_));
-  std::memset(hpy_, 0, sizeof(hpy_));
-  std::memset(s1x1_, 0, sizeof(s1x1_));
-  std::memset(s1x2_, 0, sizeof(s1x2_));
-  std::memset(s1y1_, 0, sizeof(s1y1_));
-  std::memset(s1y2_, 0, sizeof(s1y2_));
-  std::memset(s2x1_, 0, sizeof(s2x1_));
-  std::memset(s2x2_, 0, sizeof(s2x2_));
-  std::memset(s2y1_, 0, sizeof(s2y1_));
-  std::memset(s2y2_, 0, sizeof(s2y2_));
-}
-
 void Fh2MasterContourFilter::process_interleaved(float* stereo, size_t frames) {
   if (!stereo || frames == 0u) return;
   for (size_t i = 0; i < frames; ++i) {
     for (int ch = 0; ch < 2; ++ch) {
       const double x = double(stereo[i * 2u + size_t(ch)]);
-      const double hp = hp_a_ * (hpy_[ch] + x - hpx_[ch]);
-      hpx_[ch] = x;
-      hpy_[ch] = hp;
-      const double y1 =
-          eq1_[0] * hp + eq1_[1] * s1x1_[ch] + eq1_[2] * s1x2_[ch] - eq1_[3] * s1y1_[ch] - eq1_[4] * s1y2_[ch];
-      s1x2_[ch] = s1x1_[ch];
-      s1x1_[ch] = hp;
-      s1y2_[ch] = s1y1_[ch];
-      s1y1_[ch] = y1;
-      const double y2 =
-          eq2_[0] * y1 + eq2_[1] * s2x1_[ch] + eq2_[2] * s2x2_[ch] - eq2_[3] * s2y1_[ch] - eq2_[4] * s2y2_[ch];
-      s2x2_[ch] = s2x1_[ch];
-      s2x1_[ch] = y1;
-      s2y2_[ch] = s2y1_[ch];
-      s2y1_[ch] = y2;
+      const double hp = hp_a_ * (st_.hpy[ch] + x - st_.hpx[ch]);
+      st_.hpx[ch] = x;
+      st_.hpy[ch] = hp;
+      const double y1 = eq1_[0] * hp + eq1_[1] * st_.s1x1[ch] + eq1_[2] * st_.s1x2[ch] - eq1_[3] * st_.s1y1[ch] -
+                        eq1_[4] * st_.s1y2[ch];
+      st_.s1x2[ch] = st_.s1x1[ch];
+      st_.s1x1[ch] = hp;
+      st_.s1y2[ch] = st_.s1y1[ch];
+      st_.s1y1[ch] = y1;
+      const double y2 = eq2_[0] * y1 + eq2_[1] * st_.s2x1[ch] + eq2_[2] * st_.s2x2[ch] - eq2_[3] * st_.s2y1[ch] -
+                        eq2_[4] * st_.s2y2[ch];
+      st_.s2x2[ch] = st_.s2x1[ch];
+      st_.s2x1[ch] = y1;
+      st_.s2y2[ch] = st_.s2y1[ch];
+      st_.s2y1[ch] = y2;
       stereo[i * 2u + size_t(ch)] = static_cast<float>(std::clamp(y2, -1.0, 1.0));
     }
   }
@@ -202,32 +189,20 @@ bool write_fh2_pcm16_stereo_wav(const fs::path& path, int rate, const float* ste
   if (!path.parent_path().empty()) fs::create_directories(path.parent_path(), ec);
   std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
   if (!ofs) return false;
-  const uint32_t num_frames = static_cast<uint32_t>(frames);
-  const uint32_t data_bytes = num_frames * 4u;
-  const uint32_t riff_size = 36u + data_bytes;
-  const uint16_t pcm_fmt = 1u, channels = 2u, block_align = 4u, bits = 16u;
-  const uint32_t fmt_size = 16u, byte_rate = static_cast<uint32_t>(rate) * 4u;
-  const uint32_t sr_u32 = static_cast<uint32_t>(rate);
-  ofs.write("RIFF", 4);
-  ofs.write(reinterpret_cast<const char*>(&riff_size), 4);
-  ofs.write("WAVEfmt ", 8);
-  ofs.write(reinterpret_cast<const char*>(&fmt_size), 4);
-  ofs.write(reinterpret_cast<const char*>(&pcm_fmt), 2);
-  ofs.write(reinterpret_cast<const char*>(&channels), 2);
-  ofs.write(reinterpret_cast<const char*>(&sr_u32), 4);
-  ofs.write(reinterpret_cast<const char*>(&byte_rate), 4);
-  ofs.write(reinterpret_cast<const char*>(&block_align), 2);
-  ofs.write(reinterpret_cast<const char*>(&bits), 2);
-  ofs.write("data", 4);
-  ofs.write(reinterpret_cast<const char*>(&data_bytes), 4);
+  const uint32_t db = static_cast<uint32_t>(frames) * 4u, sr = static_cast<uint32_t>(rate);
+  const uint32_t h32[2] = {36u + db, 16u};
+  const uint16_t h16[4] = {1u, 2u, 4u, 16u};
+  const uint32_t br = sr * 4u;
+  ofs.write("RIFF", 4).write(reinterpret_cast<const char*>(&h32[0]), 4).write("WAVEfmt ", 8);
+  ofs.write(reinterpret_cast<const char*>(&h32[1]), 4).write(reinterpret_cast<const char*>(&h16[0]), 4);
+  ofs.write(reinterpret_cast<const char*>(&sr), 4).write(reinterpret_cast<const char*>(&br), 4);
+  ofs.write(reinterpret_cast<const char*>(&h16[2]), 4).write("data", 4).write(reinterpret_cast<const char*>(&db), 4);
   std::vector<int16_t> s16(frames * 2u);
   for (size_t i = 0; i < s16.size(); ++i) {
     const float v = std::isfinite(stereo[i]) ? std::clamp(stereo[i], -1.0f, 1.0f) : 0.0f;
     s16[i] = static_cast<int16_t>(std::lrint(v * 32767.0f));
   }
-  if (!s16.empty()) {
-    ofs.write(reinterpret_cast<const char*>(s16.data()), static_cast<std::streamsize>(s16.size() * sizeof(int16_t)));
-  }
+  if (!s16.empty()) ofs.write(reinterpret_cast<const char*>(s16.data()), std::streamsize(s16.size() * 2u));
   return ofs.good();
 }
 
@@ -479,6 +454,9 @@ void Fh2LiveAudioEngine::push_vehicle(const drive::Vehicle& vehicle) {
   }
   const auto vst = build_vehicle_state(vehicle, u);
   last_speed_mph_.store(vst.speed_mph, std::memory_order_relaxed);
+  const float rpm_n =
+      std::clamp(float((u.rpm - vst.idle_rpm) / std::max(500.0f, vst.redline_rpm - vst.idle_rpm)), 0.0f, 1.0f);
+  rt_load_norm_.store(std::clamp(0.45f * rpm_n + 0.55f * float(u.throttle), 0.0f, 1.0f), std::memory_order_relaxed);
   engine_.set_engine_input(u);
   engine_.set_vehicle_state(vst);
   engine_.set_dynamics_speed(vst.speed_mph, vst.top_speed_mph);
@@ -590,6 +568,15 @@ void Fh2LiveAudioEngine::set_music_duck_gain(float duck_gain) {
   music_duck_gain_.store(std::clamp(duck_gain, 0.0f, 1.0f), std::memory_order_release);
 }
 
+void Fh2LiveAudioEngine::set_race_audio_state(int mode, int countdown_stage) {
+  race_audio_mode_.store(std::clamp(mode, 0, 3), std::memory_order_release);
+  if (countdown_stage > last_countdown_stage_ && countdown_stage >= 1 && countdown_stage <= 3) {
+    stinger_is_go_.store(countdown_stage == 3, std::memory_order_release);
+    stinger_seq_.fetch_add(1u, std::memory_order_acq_rel);
+  }
+  last_countdown_stage_ = std::max(0, countdown_stage);
+}
+
 void Fh2LiveAudioEngine::set_fmv_audio(audio::AudioEngine::FmvAudioFn fn, void* ctx) {
   engine_.set_fmv_audio(fn, ctx);
 }
@@ -674,6 +661,50 @@ void Fh2LiveAudioEngine::mix_radio_music(float* out_interleaved, size_t frames) 
   }
 }
 
+void Fh2LiveAudioEngine::mix_race_pack_and_stinger(float* out_interleaved, size_t frames) {
+  const int mode = race_audio_mode_.load(std::memory_order_acquire);
+  const uint32_t seq = stinger_seq_.load(std::memory_order_acquire);
+  if (seq != rt_stinger_seen_) {
+    rt_stinger_seen_ = seq;
+    rt_stinger_t_ = 0.0;
+    rt_stinger_phase_ = rt_stinger_hi_phase_ = 0.0;
+    rt_stinger_go_ = stinger_is_go_.load(std::memory_order_acquire);
+  }
+  if (mode <= 0 && rt_stinger_t_ >= 1.0) return;
+  constexpr double kDt = 1.0 / double(kSampleRate);
+  const double a_lp = 1.0 - std::exp(-2.0 * kPi * 42.0 * kDt);
+  const double a_hp = std::exp(-2.0 * kPi * 22.0 * kDt);
+  const double load = double(rt_load_norm_.load(std::memory_order_relaxed));
+  const double g_sub = (mode == 1) ? 0.40 : ((mode >= 2) ? (0.44 + 0.46 * load) : 0.0);
+  for (size_t i = 0; i < frames; ++i) {
+    double add = 0.0;
+    if (g_sub > 1e-4) {
+      rt_sub_rng_ ^= rt_sub_rng_ << 13;
+      rt_sub_rng_ ^= rt_sub_rng_ >> 17;
+      rt_sub_rng_ ^= rt_sub_rng_ << 5;
+      const double n = double(rt_sub_rng_ & 0xFFFFu) / 32768.0 - 1.0;
+      rt_sub_lp1_ += a_lp * (n - rt_sub_lp1_);
+      rt_sub_lp2_ += a_lp * (rt_sub_lp1_ - rt_sub_lp2_);
+      rt_sub_hp_ = a_hp * (rt_sub_hp_ + rt_sub_lp2_ - rt_sub_prev_);
+      rt_sub_prev_ = rt_sub_lp2_;
+      add += rt_sub_hp_ * g_sub;
+    }
+    if (rt_stinger_t_ < 1.0) {
+      const double f_sub = (rt_stinger_go_ ? 40.0 : 35.0) - 8.0 * std::min(rt_stinger_t_, 0.5);
+      const double f_hi = rt_stinger_go_ ? 880.0 : 440.0;
+      rt_stinger_phase_ += 2.0 * kPi * f_sub * kDt;
+      rt_stinger_hi_phase_ += 2.0 * kPi * f_hi * kDt;
+      const double env_s = (rt_stinger_go_ ? 0.085 : 0.065) * std::exp(-rt_stinger_t_ * (rt_stinger_go_ ? 2.6 : 3.8));
+      const double env_m = (rt_stinger_go_ ? 0.045 : 0.032) * std::exp(-rt_stinger_t_ * (rt_stinger_go_ ? 3.2 : 5.0));
+      add += env_s * std::sin(rt_stinger_phase_) +
+             env_m * (std::sin(rt_stinger_phase_ * 2.0) + 0.55 * std::sin(rt_stinger_hi_phase_));
+      rt_stinger_t_ += kDt;
+    }
+    out_interleaved[i * 2u] = std::clamp(out_interleaved[i * 2u] + float(add), -1.0f, 1.0f);
+    out_interleaved[i * 2u + 1u] = std::clamp(out_interleaved[i * 2u + 1u] + float(add), -1.0f, 1.0f);
+  }
+}
+
 void Fh2LiveAudioEngine::record_tap_frames(const float* stereo, size_t frames) {
   if (!tap_enabled_.load(std::memory_order_acquire) || tap_capacity_frames_ == 0u) return;
   const size_t cur = tap_write_frames_.load(std::memory_order_relaxed);
@@ -695,6 +726,7 @@ void Fh2LiveAudioEngine::render_stereo_block(float* out_interleaved, size_t fram
   mix_quad_ambience(out_interleaved, frames);
   contour_.process_interleaved(out_interleaved, frames);
   mix_radio_music(out_interleaved, frames);
+  mix_race_pack_and_stinger(out_interleaved, frames);
   if (std::fabs(mg - 1.0f) > 1e-5f) {
     for (size_t i = 0; i < frames * 2u; ++i) {
       out_interleaved[i] = std::clamp(out_interleaved[i] * mg, -1.0f, 1.0f);

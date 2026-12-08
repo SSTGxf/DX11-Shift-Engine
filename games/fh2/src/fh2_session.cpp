@@ -218,6 +218,7 @@ void Fh2OpenWorldSession::apply_save_state(const Fh2SaveState& s) {
   flow_stage_ = s.flow_stage;
   active_hub_ = s.active_hub;
   active_paint_rgb_ = s.active_paint_rgb;
+  tod_hour_ = s.tod_hour;
   if (s.selected_starter_index >= 0) {
     (void)opening_.select_starter_car(static_cast<size_t>(s.selected_starter_index), false);
   }
@@ -462,6 +463,7 @@ Fh2SaveState Fh2OpenWorldSession::export_save_state() const {
   s.selected_starter_index = opening_.selected_starter_index();
   s.active_hub = active_hub_;
   s.active_paint_rgb = active_paint_rgb_;
+  s.tod_hour = tod_hour_;
   s.position = last_pos_;
   s.heading_rad = last_heading_;
   s.total_distance_m = collectibles_.total_distance_m();

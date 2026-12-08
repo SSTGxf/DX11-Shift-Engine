@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "slice_id": "slice3_championship_race",
+  "title": "Slice 3: Sisteron Citadel Circuit Championship Race 1 Entry -> Grid -> Countdown -> Live 8-Car Race",
+  "game": "fh2",
+  "seed": "freeroam",
+  "skip_intro_movies": true,
+  "resolution": [1280, 720],
+  "duration_s": 54.0,
+  "audio_capture_s": 51.0,
+  "gates": {
+    "min_mean_ms_ssim": 0.32,
+    "max_mean_delta_e00": 22.0,
+    "max_lufs_delta_db": 8.0,
+    "min_audio_envelope_corr": 0.35,
+    "max_audio_octave_delta_db": 10.0,
+    "require_non_silent_audio": true,
+    "require_non_black_frames": true
+  },
+  "events": [
+    { "t_s": 4.2,  "action": "tap",     "buttons": ["A"], "hold_s": 0.25, "note": "Press A on Title Screen -> Saved-Profile Loading" },
+    { "t_s": 12.6, "action": "tap",     "buttons": ["X"], "hold_s": 0.30, "note": "Press X at Sisteron Citadel Circuit -> Championship Event Menu" },
+    { "t_s": 15.6, "action": "tap",     "buttons": ["A"], "hold_s": 0.25, "note": "Press A on ENTER RACE -> Save, Load & Daytime Grid Intro" },
+    { "t_s": 35.8, "action": "tap",     "buttons": ["A"], "hold_s": 0.25, "note": "Press A on START RACE -> GET / READY / GO! Countdown" },
+    { "t_s": 40.5, "action": "set",     "buttons": [],    "rt": 220, "lx": 0,     "note": "Launch off 8-car grid on GO!" },
+    { "t_s": 42.2, "action": "set",     "buttons": [],    "rt": 220, "lx": 9200,  "note": "Gentle right alignment toward center of Start/Finish arch" },
+    { "t_s": 44.2, "action": "set",     "buttons": [],    "rt": 210, "lx": 0,     "note": "Drive straight under Horizon gantry arch chasing AI pack" },
+    { "t_s": 45.6, "action": "set",     "buttons": [],    "rt": 185, "lx": 13500, "note": "Steer right around sweeping Turn 1 toward Sisteron tunnel" },
+    { "t_s": 49.2, "action": "set",     "buttons": [],    "rt": 200, "lx": 0,     "note": "Straighten down Sisteron rock tunnel" },
+    { "t_s": 52.5, "action": "release", "buttons": [],                            "note": "Release throttle and coast" }
+  ],
+  "checkpoints": [
+    { "id": "cp01_freeroam_race_prompt",    "t_s": 12.0, "label": "Sisteron Freeroam Spawn (Citadel Circuit X Prompt)",  "expect_non_black": true },
+    { "id": "cp02_championship_event_menu", "t_s": 14.8, "label": "Championship Event Entry Menu (Enter Race, 3 Laps)",  "expect_non_black": true },
+    { "id": "cp03_grid_intro_banner",       "t_s": 24.2, "label": "Daytime Grid Intro Banner (Sisteron Citadel Circuit)", "expect_non_black": true },
+    { "id": "cp04_prerace_menu",            "t_s": 34.6, "label": "Pre-Race Grid Menu (Start Race / Grid / Difficulty)", "expect_non_black": true },
+    { "id": "cp05_countdown_get",           "t_s": 37.6, "label": "Pre-Race Countdown Cinematic (GET)",                   "expect_non_black": true },
+    { "id": "cp06_race_go_grid",            "t_s": 40.6, "label": "GO! Launch on 8-Car Starting Grid + Race HUD",        "expect_non_black": true },
+    { "id": "cp07_live_race_chase",         "t_s": 45.2, "label": "Live Daytime Race Past Horizon Gantry Arch",          "expect_non_black": true },
+    { "id": "cp08_live_race_tunnel",        "t_s": 51.8, "label": "Live Race Through Turn 1 Into Sisteron Tunnel",       "expect_non_black": true }
+  ]
+}

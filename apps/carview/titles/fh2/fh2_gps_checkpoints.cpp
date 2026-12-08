@@ -146,7 +146,7 @@ bool eval_racing_line_at_s(const std::vector<race::AiLinePoint>& pts, const std:
 }
 
 bool build_event_line_checkpoints(const drive::Vec3& ppos, double pfx, double pfz, const world::ICollisionWorld& col,
-                                  const race::IRacingLineProvider& racing_line,
+                                  const race::IRacingLineProvider& racing_line, std::string_view mode_lo,
                                   const std::array<float, 3>& event_accent, bool suppress_ribbon, float time_sec,
                                   std::vector<CheckpointArchGpuPose>& out_checkpoints,
                                   std::vector<world::SkidVertex>& out_gps_tris,
@@ -189,6 +189,13 @@ bool build_event_line_checkpoints(const drive::Vec3& ppos, double pfx, double pf
                              : kFirstAnchorM;
   const double rem_to_finish = closed ? (total_len - s_player) : std::max(0.0, total_len - s_player);
   const bool show_finish = rem_to_finish >= 20.0 && rem_to_finish <= 680.0;
+
+  // Closed asphalt circuits (e.g. Sisteron Citadel Circuit) use real disc Horizon barriers,
+  // start/finish gantries, and the 3D green/yellow/red driving line rather than procedural
+  // smoke-flare arches or an overlapping cyan GPS ribbon.
+  if (closed && mode_lo != "showcase" && mode_lo != "bucketlist") {
+    return true;
+  }
 
   for (int k = 0; k < 3; ++k) {
     const double sc = first_s + double(k) * kCpStepM;
@@ -490,7 +497,7 @@ void build_fh2_checkpoints_and_gps(
                                                            : std::array<float, 3>{1.00f, 0.38f, 0.06f});
 
   if (active_event_mode && racing_line &&
-      build_event_line_checkpoints(ppos, pfx, pfz, col, *racing_line, event_accent, suppress_ribbon, time_sec,
+      build_event_line_checkpoints(ppos, pfx, pfz, col, *racing_line, mode_lo, event_accent, suppress_ribbon, time_sec,
                                    out_checkpoints, out_gps_tris, alpha_sprites, add_sprites)) {
     return;
   }

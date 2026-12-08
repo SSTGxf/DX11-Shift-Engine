@@ -428,7 +428,9 @@ void raster_minimap_routes_and_feather(std::vector<uint8_t>& buf, uint32_t sz, c
   if (in.minimap_line && in.minimap_line->lap_length_m() > 10.0) {
     const auto& pts = in.minimap_line->ai_line().points;
     const size_t stride = std::max<size_t>(1u, pts.size() / 240u);
-    const ProfileColor rcol = in.in_race ? ProfileColor{58, 212, 255, 250} : ProfileColor{214, 222, 234, 225};
+    const ProfileColor rcol = in.in_race ? ProfileColor{44, 152, 62, 252} : ProfileColor{214, 222, 234, 225};
+    const float w0 = in.in_race ? 9.2f : 7.0f;
+    const float w1 = in.in_race ? 6.0f : 4.2f;
     for (int pass = 0; pass < 2; ++pass) {
       for (size_t i = stride; i < pts.size(); i += stride) {
         float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
@@ -438,7 +440,7 @@ void raster_minimap_routes_and_feather(std::vector<uint8_t>& buf, uint32_t sz, c
             (ay < -8.0f && by < -8.0f) || (ay > float(sz) + 8.0f && by > float(sz) + 8.0f)) {
           continue;
         }
-        raster_minimap_capsule(buf, sz, ax, ay, bx, by, pass == 0 ? 7.0f : 4.2f, pass == 0 ? 18u : rcol.r,
+        raster_minimap_capsule(buf, sz, ax, ay, bx, by, pass == 0 ? w0 : w1, pass == 0 ? 18u : rcol.r,
                                pass == 0 ? 24u : rcol.g, pass == 0 ? 34u : rcol.b, pass == 0 ? 220u : rcol.a);
       }
     }
@@ -584,7 +586,20 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
     }
   }
 
-  draw_fh2_hud_minimap_overlays(l, in, cx, cy, rad, range_m, fw, fh, sc_val);
+  if (!in.in_race) {
+    draw_fh2_hud_minimap_overlays(l, in, cx, cy, rad, range_m, fw, fh, sc_val);
+  } else {
+    const float cr = 17.0f * sc_val;
+    for (int i = 0; i < 6; ++i) {
+      const float t = float(i) / 5.0f;
+      const float y_tip = cy - cr * (0.78f - 0.14f * t);
+      const float y_base = cy + cr * (0.56f - 0.18f * t);
+      const float w = cr * (1.05f * (1.0f - 0.68f * t));
+      const uint32_t col = (i == 0) ? ui::rgba(14, 24, 38, 165) : ui::rgba(255, 255, 255, 255);
+      l.line(cx, y_tip, cx - w, y_base, std::max(2.0f, cr * 0.22f), col);
+      l.line(cx, y_tip, cx + w, y_base, std::max(2.0f, cr * 0.22f), col);
+    }
+  }
 }
 
 }  // namespace fh2ui

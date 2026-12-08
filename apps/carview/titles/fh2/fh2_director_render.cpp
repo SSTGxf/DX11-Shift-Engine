@@ -19,6 +19,11 @@
 
 namespace carview {
 
+namespace fh2ui {
+bool draw_fh2_countdown_words(double elapsed_s, bool is_go, double go_remaining_s, float fw, float fh,
+                              ui::List& out_ui);
+}  // namespace fh2ui
+
 namespace {
 
 using shift::core::upper_ascii;
@@ -154,37 +159,6 @@ PostCalibrationFn Fh2SessionDirector::post_calibration_fn(const GameSession& /*s
 
 void Fh2SessionDirector::calibrate_tod_state(world::TodState& tod_state) const {
   apply_fh2_retail_tod_lighting(tod_state);
-}
-
-std::string Fh2SessionDirector::build_career_status(const GameSession& s) const {
-  if (!fh2_session_) return {};
-  const auto hs = fh2_session_->hud_summary();
-  char buf[192];
-  std::string display_hub = upper_ascii(!s.current_hub_name.empty() ? s.current_hub_name : hs.active_hub_name);
-  std::snprintf(buf, sizeof(buf), "FH2 %s - CR %lld - LVL %d - BOARDS %d/%d - BARNS %d/%d",
-                hs.road_trip_active
-                    ? (std::string("ROAD TRIP: ") + display_hub).c_str()
-                    : (hs.bucket_list_active ? hs.active_bucket_list_name.c_str() : display_hub.c_str()),
-                static_cast<long long>(hs.credits), hs.driver_level, hs.bonus_boards_smashed, hs.bonus_boards_total,
-                hs.barns_collected, hs.barns_total);
-  return buf;
-}
-
-std::string Fh2SessionDirector::active_hub_name(const GameSession& s) const {
-  if (!s.current_hub_name.empty()) return s.current_hub_name;
-  if (fh2_session_) {
-    const auto hs = fh2_session_->hud_summary();
-    if (!hs.active_hub_name.empty()) return hs.active_hub_name;
-  }
-  return "Nice";
-}
-
-void Fh2SessionDirector::get_ui_progression(const GameSession& /*s*/, int64_t& credits, int64_t& xp, int& level) const {
-  if (!fh2_session_) return;
-  const auto hs = fh2_session_->hud_summary();
-  credits = hs.credits;
-  xp = hs.driver_xp;
-  level = hs.driver_level;
 }
 
 void Fh2SessionDirector::augment_ui_view_model(const GameSession& s, shift::ui::UiViewModel& vm,
@@ -372,7 +346,7 @@ void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverl
                                  : (upper_ascii(hs_sz.active_speed_zone_name) + "  -  STAY ON ROAD");
     }
   }
-  if (board_toast_timer_ > 0.0f && !board_toast_title_.empty()) {
+  if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && board_toast_timer_ > 0.0f && !board_toast_title_.empty()) {
     ov.show_board_toast = true;
     ov.board_toast_alpha = std::clamp(std::min(board_toast_timer_ / 0.45f, 1.0f), 0.0f, 1.0f);
     ov.board_toast_title = board_toast_title_;
@@ -434,7 +408,8 @@ void Fh2SessionDirector::populate_mode_event_banner(const GameSession& s, HudMod
     ov.banner_detail = "PRESS [X] OR [ENTER] TO LAUNCH NEXT CHAMPIONSHIP STAGE";
     ov.banner_progress = float(done_stg) / float(stg_tot);
     ov.banner_accent = ui::rgba(250, 184, 28, 255);
-  } else if (fh2_session_ && fh2_session_->championship().is_active()) {
+  } else if (fh2_session_ && fh2_session_->championship().is_active() &&
+             race_ui_flow_.phase != Fh2RaceFlowPhase::kRacing) {
     const auto& ch = fh2_session_->championship();
     const auto* rp0 = s.sys.racing_line ? s.sys.director.racer(0) : nullptr;
     const uint32_t pos = rp0 ? rp0->position : 1u;
@@ -514,6 +489,7 @@ void Fh2SessionDirector::populate_mode_event_banner(const GameSession& s, HudMod
 }
 
 void Fh2SessionDirector::populate_mode_freeroam_banner(const GameSession& s, HudModeOverlay& ov) const {
+  if (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone) return;
   if (boot_flow_.enabled() &&
       boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive) {
     return;
@@ -568,7 +544,8 @@ void Fh2SessionDirector::populate_mode_freeroam_banner(const GameSession& s, Hud
       ov.banner_detail =
           "HERO CAR: " + upper_ascii(hero) + "  -  REWARD +" + format_comma_int(int(bl->reward_credits)) + " CR";
       ov.banner_accent = ui::rgba(250, 184, 28, 255);
-    } else if (std::string hub_lbl; find_nearby_festival_or_hub(s, ppos.x, ppos.z, hub_lbl)) {
+    } else if (std::string hub_lbl; !is_near_citadel_circuit_trigger(ppos.x, ppos.z) &&
+                                    find_nearby_festival_or_hub(s, ppos.x, ppos.z, hub_lbl)) {
       ov.show_banner = true;
       ov.banner_title = "PRESS X TO ENTER HORIZON FESTIVAL";
       ov.banner_detail = hub_lbl + "  -  GARAGE, AUTOSHOW, UPGRADES & EVENTS";
@@ -595,7 +572,28 @@ void Fh2SessionDirector::augment_mode_overlay_hud(const GameSession& s, const fl
   ov.has_view_proj = true;
   std::copy(vp, vp + 16, ov.view_proj.begin());
   ov.camera_eye = eye;
-  if (traffic_host_) {
+  if (s.total_cars > 1u && s.sys.vehicles.size() > 1u) {
+    static constexpr const char* kLastNames[8] = {"User",  "Di Serio", "Kang",  "Panov",
+                                                  "Byrne", "Moreau",   "Conti", "Takahashi"};
+    for (size_t i = 1u; i < s.total_cars && i < s.sys.vehicles.size(); ++i) {
+      if (!s.sys.vehicles[i]) continue;
+      const drive::Vec3 rp = s.sys.vehicles[i]->position();
+      const double dx = rp.x - double(eye[0]), dy = (rp.y + 1.8) - double(eye[1]), dz = rp.z - double(eye[2]);
+      const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (dist > 118.0 || dist < 4.0) continue;
+      if (s.sys.ground) {
+        drive::Hit hit{};
+        if (s.sys.ground->raycast({eye[0], eye[1], eye[2]}, {dx / dist, dy / dist, dz / dist}, dist - 3.0, hit) &&
+            hit.distance < dist - 3.5) {
+          continue;
+        }
+      }
+      const auto* prog = s.sys.racing_line ? s.sys.director.racer(i) : nullptr;
+      const int rank = prog ? int(prog->position) : int(i);
+      ov.drivatar_tags.push_back(
+          DrivatarHudTag{{float(rp.x), float(rp.y), float(rp.z)}, kLastNames[i % 8u], "RACE", rank});
+    }
+  } else if (traffic_host_) {
     std::vector<OpenWorldDrivatarTag> tags;
     traffic_host_->collect_drivatar_tags(tags);
     ov.drivatar_tags.reserve(tags.size() + 1u);
@@ -632,47 +630,40 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double /*anim_
       }
       return;
     }
+    if (race_ui_flow_.phase == Fh2RaceFlowPhase::kRacing && race_ui_flow_.go_banner_remaining_s > 0.0) {
+      (void)fh2ui::draw_fh2_countdown_words(0.0, true, race_ui_flow_.go_banner_remaining_s,
+                                            float(std::max<uint32_t>(1u, fb_w)), float(std::max<uint32_t>(1u, fb_h)),
+                                            out_ui);
+    }
     const bool show_flow_banner = !boot_flow_.enabled() ||
                                   boot_flow_.controller().stage() != shift::games::fh2::Fh2FlowStage::kRoadTripConvoy ||
                                   !(fh2_session_ && fh2_session_->road_trip().state().active);
     if (show_flow_banner) boot_flow_.render_hud_objective_banner(fb_w, fb_h, out_ui);
+    const float w = float(std::max<uint32_t>(1u, fb_w)), h = float(std::max<uint32_t>(1u, fb_h));
+    const float sc = std::min(w / 1280.0f, h / 720.0f);
     if (in_arrival && arrival_el >= 2.0 && arrival_el <= 5.2) {
-      const float w = float(std::max<uint32_t>(1u, fb_w));
-      const float h = float(std::max<uint32_t>(1u, fb_h));
-      const float sc = std::min(w / 1280.0f, h / 720.0f);
-      const float fin = std::clamp(float((arrival_el - 2.0) / 0.40), 0.0f, 1.0f);
-      const float fout = std::clamp(float((5.2 - arrival_el) / 0.55), 0.0f, 1.0f);
-      const uint8_t a = static_cast<uint8_t>(std::lround(std::min(fin, fout) * 250.0f));
-      const uint8_t sa = static_cast<uint8_t>(std::lround(std::min(fin, fout) * 185.0f));
-      ui::TextStyle sub{};
-      sub.font = ui::Font::kB;
-      sub.size = 20.0f * sc;
-      sub.align = ui::Align::kCenter;
-      sub.color = ui::rgba(0, 0, 0, sa);
+      const float k = std::min(std::clamp(float((arrival_el - 2.0) / 0.40), 0.0f, 1.0f),
+                               std::clamp(float((5.2 - arrival_el) / 0.55), 0.0f, 1.0f));
+      const uint8_t a = static_cast<uint8_t>(std::lround(k * 250.0f)),
+                    sa = static_cast<uint8_t>(std::lround(k * 185.0f));
+      ui::TextStyle sub{
+          .size = 20.0f * sc, .color = ui::rgba(0, 0, 0, sa), .align = ui::Align::kCenter, .font = ui::Font::kB};
       out_ui.text(w * 0.5f + 1.5f * sc, h * 0.265f + 1.5f * sc, "RACE TO", sub);
       sub.color = ui::rgba(255, 255, 255, a);
       out_ui.text(w * 0.5f, h * 0.265f, "RACE TO", sub);
-      ui::TextStyle big = sub;
-      big.size = 42.0f * sc;
-      big.color = ui::rgba(0, 0, 0, sa);
+      ui::TextStyle big{
+          .size = 42.0f * sc, .color = ui::rgba(0, 0, 0, sa), .align = ui::Align::kCenter, .font = ui::Font::kB};
       out_ui.text(w * 0.5f + 2.0f * sc, h * 0.298f + 2.0f * sc, "THE FESTIVAL", big);
       big.color = ui::rgba(255, 255, 255, a);
       out_ui.text(w * 0.5f, h * 0.298f, "THE FESTIVAL", big);
     }
     if (arrival_handoff_active_ && in_arrival) {
-      const float w = float(std::max<uint32_t>(1u, fb_w));
-      const float h = float(std::max<uint32_t>(1u, fb_h));
-      const float sc = std::min(w / 1280.0f, h / 720.0f);
-      const float cy = h * 0.922f;
-      ui::TextStyle ts{};
-      ts.font = ui::Font::kB;
-      ts.size = 18.0f * sc;
-      ts.align = ui::Align::kCenter;
+      ui::TextStyle ts{
+          .size = 18.0f * sc, .color = ui::rgba(0, 0, 0, 195), .align = ui::Align::kCenter, .font = ui::Font::kB};
       ts.keep_case = true;
-      ts.color = ui::rgba(0, 0, 0, 195);
-      out_ui.text(w * 0.5f + 1.5f * sc, cy + 1.5f * sc, "Press  RT  to accelerate", ts);
+      out_ui.text(w * 0.5f + 1.5f * sc, h * 0.922f + 1.5f * sc, "Press  RT  to accelerate", ts);
       ts.color = ui::rgba(250, 252, 255, 248);
-      out_ui.text(w * 0.5f, cy, "Press  RT  to accelerate", ts);
+      out_ui.text(w * 0.5f, h * 0.922f, "Press  RT  to accelerate", ts);
     }
   }
 }
@@ -680,36 +671,52 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double /*anim_
 bool Fh2SessionDirector::eval_title_camera(const GameSession& s, uint32_t fb_w, uint32_t fb_h, float out_vp[16],
                                            std::array<float, 3>& out_eye, float& out_near_z, float& out_far_z,
                                            std::string& out_cam_name) const {
-  if (!boot_flow_.enabled() || !boot_flow_.controller().is_starter_picker_open() || s.sys.vehicles.empty()) {
-    return false;
-  }
+  if (s.sys.vehicles.empty()) return false;
   const drive::Vec3 pos = s.sys.vehicles[0]->position();
   const drive::Vec3 fwd = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-  const float orbit_ang = std::atan2(float(fwd.x), float(fwd.z)) + 0.62f +
-                          float(boot_flow_.controller().snapshot().stage_elapsed_s) * 0.24f;
-  const std::array<float, 3> target{float(pos.x), float(pos.y) + 0.52f, float(pos.z)};
-  out_eye = {target[0] + std::sin(orbit_ang) * 5.1f, float(pos.y) + 1.38f, target[2] + std::cos(orbit_ang) * 5.1f};
+  const float hdg = std::atan2(float(fwd.x), float(fwd.z));
   const float aspect = fb_h > 0u ? float(fb_w) / float(fb_h) : (16.0f / 9.0f);
   out_near_z = 0.15f;
   out_far_z = 2500.0f;
-  build_vulkan_camera_vp(out_eye, target, 42.0f, aspect, out_near_z, out_far_z, out_vp);
-  out_cam_name = "HORIZON SHOWROOM";
+  const auto ph = race_ui_flow_.phase;
+  const bool in_race_cam = (ph != Fh2RaceFlowPhase::kNone && ph != Fh2RaceFlowPhase::kRacing);
+  if (!in_race_cam && (!boot_flow_.enabled() || !boot_flow_.controller().is_starter_picker_open())) return false;
+  struct GridCam {
+    float ang, rad, eye_h, tgt_h, fov, lead_f, side_o;
+  };
+  const float t = float(race_ui_flow_.phase_elapsed_s);
+  GridCam gc{hdg - 2.28f + t * 0.04f, 3.05f, 0.88f, 0.72f, 44.0f, -0.35f, 0.15f};
+  if (!in_race_cam) {
+    gc = {hdg + 0.62f + float(boot_flow_.controller().snapshot().stage_elapsed_s) * 0.24f,
+          5.1f,
+          1.38f,
+          0.52f,
+          42.0f,
+          0.0f,
+          0.0f};
+  } else if (ph == Fh2RaceFlowPhase::kGridIntro) {
+    const float u = std::clamp((t - 4.2f) / 5.2f, 0.0f, 1.0f);
+    gc = {hdg - 1.48f + t * 0.03f + u * 1.15f,
+          2.35f + u * 2.4f,
+          0.34f + u * 0.85f,
+          0.30f + u * 0.35f,
+          40.0f,
+          1.80f - u * 1.50f,
+          -0.20f};
+  } else if (ph == Fh2RaceFlowPhase::kPreRaceMenu || ph == Fh2RaceFlowPhase::kStartingGridView ||
+             ph == Fh2RaceFlowPhase::kDifficultyView) {
+    gc = {hdg + 0.52f + std::sin(t * 0.25f) * 0.08f, 5.2f, 1.22f, 0.65f, 44.0f, 0.0f, 0.0f};
+  } else if (ph == Fh2RaceFlowPhase::kCountdown) {
+    gc = (t < 2.25f) ? GridCam{hdg + 0.46f - t * 0.04f, 3.15f, 0.58f, 0.68f, 46.0f, 0.20f, 0.18f}
+                     : GridCam{hdg + 2.68f + (t - 2.25f) * 0.18f, 5.4f, 1.35f, 0.85f, 48.0f, 0.0f, 0.0f};
+  }
+  const std::array<float, 3> target{float(pos.x) + float(fwd.x) * gc.lead_f + float(fwd.z) * gc.side_o,
+                                    float(pos.y) + gc.tgt_h,
+                                    float(pos.z) + float(fwd.z) * gc.lead_f - float(fwd.x) * gc.side_o};
+  out_eye = {target[0] + std::sin(gc.ang) * gc.rad, float(pos.y) + gc.eye_h, target[2] + std::cos(gc.ang) * gc.rad};
+  build_vulkan_camera_vp(out_eye, target, gc.fov, aspect, out_near_z, out_far_z, out_vp);
+  out_cam_name = in_race_cam ? "HORIZON GRID" : "HORIZON SHOWROOM";
   return true;
-}
-
-void Fh2SessionDirector::save_session(GameSession& s) {
-  if (async_save_) async_save_->flush_and_stop();
-  if (!s.cfg->no_save && fh2_session_) (void)fh2_session_->save(nullptr);
-}
-
-void Fh2SessionDirector::export_profile(const GameSession& s, const std::filesystem::path& out_dir, double driven_m,
-                                        double peak_spd_mps) {
-  export_fh2_profile_snapshot(retail_mirror_, have_retail_mirror_, s.active_car_label, driven_m, peak_spd_mps, out_dir,
-                              s.cfg->import_dir);
-}
-
-void Fh2SessionDirector::attach_parity_hooks(GameSession& /*s*/, MultiGameHeadlessParityCallbacks& cb) {
-  attach_fh2_parity_hooks(cb);
 }
 
 }  // namespace carview

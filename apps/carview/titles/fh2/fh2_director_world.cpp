@@ -533,18 +533,7 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   }
 
   // Match retail midday Mediterranean sun (13:00) on fresh arrival launch.
-  if (!s.cfg->hour_explicit) {
-    s.tod_clock.set_hour(13.0);
-    if (s.has_tod) {
-      s.tod_state = s.tod_system.evaluate(s.tod_clock);
-      calibrate_tod_state(s.tod_state);
-      s.sky_sample = s.sky_model->evaluate(float(s.tod_clock.hour()));
-      std::string sky_err;
-      (void)s.sys.gpu_host.upload_sky_dome(s.sky_sample, sky_err);
-      on_tod_hour_changed(13.0);
-    }
-    s.sys.renderer.reset_auto_exposure();
-  }
+  if (!s.cfg->hour_explicit) apply_tod_hour(s, 13.0, /*reset_exposure=*/true);
 
   if (fh2_session_) {
     const auto& fest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
@@ -664,6 +653,71 @@ bool Fh2SessionDirector::find_nearby_festival_or_hub(const GameSession& s, doubl
     }
   }
   return false;
+}
+
+bool Fh2SessionDirector::is_near_citadel_circuit_trigger(double px, double pz) const {
+  if (!fh2_session_ || car_meet_active_ || showcase_dir_.active() || showdown_.active || h2h_.active() ||
+      fh2_session_->championship().is_active() || fh2_session_->bucket_list().is_active()) {
+    return false;
+  }
+  // TrackRoute411 start_location_00 anchor (-4170.19, -1742.39) is 2.2 m from the
+  // Sisteron freeroam spawn (-4168, -1742) and >15 m from the Slice 2 Hub stop zone.
+  return std::hypot(px - (-4170.19), pz - (-1742.39)) <= 10.0;
+}
+
+void Fh2SessionDirector::apply_tod_hour(GameSession& s, double hour, bool reset_exposure) {
+  s.tod_clock.set_hour(hour);
+  if (s.has_tod) {
+    s.tod_state = s.tod_system.evaluate(s.tod_clock);
+    calibrate_tod_state(s.tod_state);
+    if (s.sky_model) {
+      s.sky_sample = s.sky_model->evaluate(float(hour));
+      std::string sky_err;
+      (void)s.sys.gpu_host.upload_sky_dome(s.sky_sample, sky_err);
+    }
+    on_tod_hour_changed(hour);
+  }
+  s.zone_blender.initialized = false;
+  s.have_uploaded_tod_lut = false;
+  if (reset_exposure) s.sys.renderer.reset_auto_exposure();
+}
+
+bool Fh2SessionDirector::prepare_citadel_championship_grid(GameSession& s) {
+  if (s.showroom_mode || !fh2_session_ || s.sys.vehicles.empty()) return false;
+  const drive::Vec3 cur_p = s.sys.vehicles[0]->position();
+  const drive::Vec3 cur_f = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+  pre_race_freeroam_pos_ = {cur_p.x, cur_p.y, cur_p.z};
+  pre_race_freeroam_heading_ = std::atan2(cur_f.x, cur_f.z);
+  pre_race_freeroam_tod_hour_ = s.has_tod ? s.tod_clock.hour() : s.cfg->hour;
+  has_pre_race_freeroam_tod_ = true;
+
+  // Match retail Event 443 daytime sun (TimeOfDayStart=48000s -> 13:20 sunny afternoon).
+  apply_tod_hour(s, 13.33, /*reset_exposure=*/true);
+
+  const auto def = shift::games::fh2::make_sisteron_citadel_championship_def(fh2_session_->catalog());
+  const auto* active_cc = s.catalog ? s.catalog->find_car_by_media(s.car_stats.media_name) : nullptr;
+  if (!fh2_session_->championship().start(def, nullptr, build_eligibility_for_car(active_cc), &s.vfs, nullptr)) {
+    return false;
+  }
+  clear_active_side_modes(s);
+  champ_stage_awarded_ = false;
+  champ_next_stage_ready_ = false;
+  champ_last_completed_stage_ = 0;
+  if (traffic_host_) traffic_host_->clear_agents();
+  ensure_race_ai_grid(s, 8u);
+  if (!setup_championship_route(s)) return false;
+  s.sys.director.set_phase(race::RacePhase::kPreRace);
+  s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
+  s.sys.drive_cam.reset();
+  s.sys.has_vehicle_poses_before = false;
+  s.skid_sys.clear();
+  s.reset_rewind_all();
+  race_ui_flow_.grid_prepared = true;
+  race_ui_flow_.crossed_start_line = false;
+  race_ui_flow_.race_clock_s = 0.0;
+  race_ui_flow_.lap_clock_s = 0.0;
+  queue_async_save(s);
+  return true;
 }
 
 void Fh2SessionDirector::trigger_radio_toast(std::string_view label) {

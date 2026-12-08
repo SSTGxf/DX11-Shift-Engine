@@ -199,6 +199,8 @@ class Fh2OpenWorldSession {
   void set_active_hub(std::string_view hub_key) { active_hub_ = hub_key; }
   void set_active_paint_rgb(const std::array<float, 3>& rgb) noexcept { active_paint_rgb_ = rgb; }
   std::array<float, 3> active_paint_rgb() const noexcept { return active_paint_rgb_; }
+  void set_tod_hour(float hr) noexcept { tod_hour_ = hr; }
+  float saved_tod_hour() const noexcept { return tod_hour_; }
   void set_flow_stage(uint8_t stage) noexcept { flow_stage_ = stage; }
   uint8_t saved_flow_stage() const noexcept { return flow_stage_; }
   std::array<double, 3> saved_position() const noexcept { return last_pos_; }
@@ -274,6 +276,7 @@ class Fh2OpenWorldSession {
   uint8_t flow_stage_ = 0u;
   std::string active_hub_;
   std::array<float, 3> active_paint_rgb_ = {-1.0f, -1.0f, -1.0f};
+  float tod_hour_ = -1.0f;
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   std::filesystem::path state_root_;
 

@@ -1,0 +1,42 @@
+// Shared TrackRoute XML + OWT starting-grid, start-line, and checkpoint builder
+// for FH1/FH2 open-world circuit and sprint races (derived from FH1 RaceView).
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <functional>
+#include <vector>
+
+#include "race/owt.h"
+#include "race/race_director.h"
+#include "race/route.h"
+
+namespace race {
+
+// Ground height sampler callback: returns true and writes ground Y when valid.
+using GroundHeightSampler = std::function<bool(double x, double z, double& out_y)>;
+
+// Grounds an OWT AI line against terrain collision and validates basic integrity.
+bool validate_and_ground_owt(const GroundHeightSampler& sampler, double ref_x, double ref_z, AiLineFile& line,
+                             double max_start_dist_m);
+
+// Builds an exact starting grid from authored `start_location_00..N` transforms in `route`.
+// Places player (index 0) at `player_slot_index` (0-based from pole; e.g. 7 for P8 on an 8-car grid)
+// and AI racers (indices 1..N-1) in the remaining slots in pole-to-back order.
+// Returns empty vector if `route` has fewer than 2 authored start slots.
+std::vector<GridSlotPose> build_grid_from_route_slots(const Route& route, size_t total_cars, size_t player_slot_index);
+
+// Extracts the authored start/finish line position and unit forward direction from `route`
+// (`finish_line` or `start_gantry_cannon_00` / `route_waypoint_00`).
+bool extract_route_start_line(const Route& route, std::array<double, 2>& out_pos_xz, std::array<double, 2>& out_dir_xz);
+
+// Returns true when moving from `prev_xz` to `cur_xz` crosses the start/finish line plane forward
+// within `half_width_m` lateral distance.
+bool crossed_start_line_forward(const std::array<double, 2>& line_pos_xz, const std::array<double, 2>& line_dir_xz,
+                                const std::array<double, 2>& prev_xz, const std::array<double, 2>& cur_xz,
+                                double half_width_m = 24.0);
+
+// Grounds a list of grid slot poses using the provided height sampler (leaving Y untouched on miss).
+void ground_grid_poses(std::vector<GridSlotPose>& grid, const GroundHeightSampler& sampler);
+
+}  // namespace race

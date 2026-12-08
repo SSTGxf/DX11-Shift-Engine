@@ -84,8 +84,8 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
 }
 
 void populate_fh2_grid_rows(const GameSession& s, Fh2RetailMenuContext& mctx) {
-  static constexpr const char* kRivalNames[8] = {"HORIZON DRIVER", "M. ROSSI", "D. DARIUS",    "S. BENNETT",
-                                                 "L. MOREAU",      "A. CONTI", "K. TAKAHASHI", "E. VOGEL"};
+  static constexpr const char* kRivalNames[8] = {"User",       "Marco Di Serio", "Joong-ho Kang",    "Kirill Panov",
+                                                 "Liam Byrne", "Elena Moreau",   "Alessandro Conti", "Kenji Takahashi"};
   struct GridSortEntry {
     RaceHudRow row;
     std::string car;
@@ -100,7 +100,7 @@ void populate_fh2_grid_rows(const GameSession& s, Fh2RetailMenuContext& mctx) {
     const auto* rp = (s.sys.racing_line && i < s.total_cars) ? s.sys.director.racer(i) : nullptr;
     e.row.place = rp ? int(rp->position) : int(i + 1);
     e.row.player = (i == 0);
-    e.row.name = kRivalNames[i % 8u];
+    e.row.name = (i == 0 && !mctx.player_name.empty()) ? mctx.player_name : kRivalNames[i % 8u];
     const std::string cmedia = (i < s.car_media_names.size()) ? s.car_media_names[i] : s.active_car_label;
     e.car = (i == 0) ? s.active_car_label : s.resolve_car_label(cmedia);
     e.pi = (i == 0) ? mctx.car_pi : std::clamp(mctx.car_pi - int(i) * 8, 300, 999);
@@ -161,6 +161,7 @@ std::string Fh2SessionDirector::initial_race_flow_title(const GameSession& /*s*/
 }
 
 void Fh2SessionDirector::on_shell_ready(GameSession& s) {
+  s.live_metric_units = true;
   last_shell_credits_ = s.sys.game_shell.credits();
   sync_shell_and_map_state(s);
   sync_map_selection_to_hub(s, active_hub_name(s));
@@ -438,7 +439,7 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
   mctx.car_name = s.active_car_label;
   mctx.car_pi = s.sys.game_shell.active_car_pi();
   mctx.car_class = MultiGameShell::class_letter_for_pi(s.game_id, mctx.car_pi);
-  mctx.player_name = "HORIZON DRIVER";
+  mctx.player_name = "User";
   mctx.credits = fh2_session_ ? fh2_session_->progression().credits() : int64_t(s.sys.game_shell.credits());
   mctx.driver_level = fh2_session_ ? fh2_session_->progression().driver_level() : int(s.sys.game_shell.driver_level());
   const auto* cc = s.catalog ? s.catalog->find_car_by_media(s.car_stats.media_name) : nullptr;
@@ -471,7 +472,7 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
     if (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty()) {
       mctx.nav_roads = &fh2_session_->navigation().roads();
     }
-    if (fh2_session_->navigation().gps_navigator().active()) {
+    if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && fh2_session_->navigation().gps_navigator().active()) {
       fh2_session_->navigation().gps_navigator().remaining_polyline(mctx.gps_route, 4000.0);
     }
     append_fh2_map_pois(s, *fh2_session_, mctx);
@@ -491,14 +492,19 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
   populate_fh2_grid_rows(s, mctx);
   if (const auto* rp0 = s.sys.racing_line ? s.sys.director.racer(0) : nullptr) {
     mctx.post_race_place = std::max(1, int(rp0->position));
-    mctx.post_race_time_s = s.sys.vehicles.empty() ? 0.0 : s.sys.vehicles[0]->time();
+    mctx.post_race_time_s =
+        (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone)
+            ? ((race_ui_flow_.phase == Fh2RaceFlowPhase::kRacing && race_ui_flow_.crossed_start_line)
+                   ? race_ui_flow_.lap_clock_s
+                   : -1.0)
+            : (s.sys.vehicles.empty() ? 0.0 : s.sys.vehicles[0]->time());
   }
   const auto& pr = s.sys.game_shell.post_race();
   if (pr.base_cr > 0u || pr.xp_earned > 0u) {
     mctx.post_race_place = std::max(1, int(pr.finish_position));
     mctx.post_race_cr_award = int64_t(pr.base_cr + pr.assist_bonus_cr + pr.clean_bonus_cr);
     mctx.post_race_xp_award = int64_t(pr.xp_earned);
-    if (pr.best_lap_s > 0.0) mctx.post_race_time_s = pr.best_lap_s;
+    if (pr.best_lap_s > 0.0 && race_ui_flow_.phase == Fh2RaceFlowPhase::kNone) mctx.post_race_time_s = pr.best_lap_s;
   } else {
     mctx.post_race_cr_award = 18500;
     mctx.post_race_xp_award = 3200;
@@ -686,6 +692,52 @@ void Fh2SessionDirector::try_handle_restart_race(GameSession& s, bool& out_handl
   const uint32_t stg_laps = (s.sys.racing_line && s.sys.racing_line->is_closed_circuit()) ? 3u : 1u;
   s.sys.race_flow.start_race(stg_title, stg_laps, 15000u, 2500u, /*countdown=*/!s.showroom_mode);
   out_handled = true;
+}
+
+void Fh2SessionDirector::save_session(GameSession& s) {
+  if (async_save_) async_save_->flush_and_stop();
+  if (!s.cfg->no_save && fh2_session_) (void)fh2_session_->save(nullptr);
+}
+
+void Fh2SessionDirector::export_profile(const GameSession& s, const std::filesystem::path& out_dir, double driven_m,
+                                        double peak_spd_mps) {
+  export_fh2_profile_snapshot(retail_mirror_, have_retail_mirror_, s.active_car_label, driven_m, peak_spd_mps, out_dir,
+                              s.cfg->import_dir);
+}
+
+void Fh2SessionDirector::attach_parity_hooks(GameSession& /*s*/, MultiGameHeadlessParityCallbacks& cb) {
+  attach_fh2_parity_hooks(cb);
+}
+
+std::string Fh2SessionDirector::build_career_status(const GameSession& s) const {
+  if (!fh2_session_) return {};
+  const auto hs = fh2_session_->hud_summary();
+  char buf[192];
+  std::string display_hub = upper_ascii(!s.current_hub_name.empty() ? s.current_hub_name : hs.active_hub_name);
+  std::snprintf(buf, sizeof(buf), "FH2 %s - CR %lld - LVL %d - BOARDS %d/%d - BARNS %d/%d",
+                hs.road_trip_active
+                    ? (std::string("ROAD TRIP: ") + display_hub).c_str()
+                    : (hs.bucket_list_active ? hs.active_bucket_list_name.c_str() : display_hub.c_str()),
+                static_cast<long long>(hs.credits), hs.driver_level, hs.bonus_boards_smashed, hs.bonus_boards_total,
+                hs.barns_collected, hs.barns_total);
+  return buf;
+}
+
+std::string Fh2SessionDirector::active_hub_name(const GameSession& s) const {
+  if (!s.current_hub_name.empty()) return s.current_hub_name;
+  if (fh2_session_) {
+    const auto hs = fh2_session_->hud_summary();
+    if (!hs.active_hub_name.empty()) return hs.active_hub_name;
+  }
+  return "Nice";
+}
+
+void Fh2SessionDirector::get_ui_progression(const GameSession& /*s*/, int64_t& credits, int64_t& xp, int& level) const {
+  if (!fh2_session_) return;
+  const auto hs = fh2_session_->hud_summary();
+  credits = hs.credits;
+  xp = hs.driver_xp;
+  level = hs.driver_level;
 }
 
 }  // namespace carview

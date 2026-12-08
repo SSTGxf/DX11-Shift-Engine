@@ -28,13 +28,21 @@ static constexpr std::array<std::array<float, 3>, 8> kGridPaints{{
     {0.58f, 0.14f, 0.76f},
 }};
 
-void configure_drive_cam_car(DriveCameraController& cam, bool& stepped_flag, const drive::Vehicle& v) {
+void configure_drive_cam_car(DriveCameraController& cam, bool& stepped_flag, const drive::Vehicle& v,
+                             const Showroom* sr = nullptr) {
   drive::CameraCar car{};
   const auto& p = v.params();
-  car.box_min = {-p.size.x * 0.5, 0.0, p.body_box_z - p.size.z * 0.5};
-  car.box_max = {p.size.x * 0.5, p.size.y, p.body_box_z + p.size.z * 0.5};
-  car.com = {p.centre_of_mass.x, p.centre_of_mass.y, p.centre_of_mass.z};
-  car.steering_wheel = {-0.34, 0.87, 0.37};
+  // DriveCameraController passes pose.pos (CoM) as car_to_world origin and wheel_ground_y == -com.y,
+  // so express the car bounding box relative to CoM using actual carbin roof height when available.
+  double roof_h = p.size.y;
+  if (sr && (sr->bounds_max()[1] - sr->bounds_min()[1]) > 0.5f) {
+    roof_h = std::min(roof_h, double(sr->bounds_max()[1] - sr->bounds_min()[1]));
+  }
+  const double com_y = p.centre_of_mass.y;
+  car.box_min = {-p.size.x * 0.5, -com_y, p.body_box_z - p.size.z * 0.5};
+  car.box_max = {p.size.x * 0.5, roof_h - com_y, p.body_box_z + p.size.z * 0.5};
+  car.com = {p.centre_of_mass.x, 0.0, p.centre_of_mass.z};
+  car.steering_wheel = {-0.34, 0.87 - com_y, 0.37};
   cam.set_car(car);
   stepped_flag = false;
 }
@@ -341,7 +349,7 @@ void GameSession::init_surface_table_and_vehicles() {
     }
   }
   if (!sys.vehicles.empty()) {
-    configure_drive_cam_car(sys.drive_cam, sys.drive_cam_stepped, *sys.vehicles[0]);
+    configure_drive_cam_car(sys.drive_cam, sys.drive_cam_stepped, *sys.vehicles[0], sys.gpu_host.showroom());
   }
   sys.has_vehicle_poses_before = false;
   tel_page = static_cast<TelemetryPage>(cfg->telemetry_page);
@@ -393,7 +401,7 @@ void GameSession::rebuild_player_vehicle_preserving_pose() {
   if (!sys.consumables.empty()) drive::init_consumables(sys.consumables[0], sys.base_params, sys.tuning, 55.0);
   if (!sys.brains.empty() && sys.brains[0]) sys.brains[0]->configure_for_vehicle(sys.vehicles[0]->params());
   sys.cam_rig.reset_smoothing(*sys.vehicles[0]);
-  configure_drive_cam_car(sys.drive_cam, sys.drive_cam_stepped, *sys.vehicles[0]);
+  configure_drive_cam_car(sys.drive_cam, sys.drive_cam_stepped, *sys.vehicles[0], sys.gpu_host.showroom());
   sys.has_vehicle_poses_before = false;
 }
 

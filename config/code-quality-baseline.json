@@ -607,9 +607,6 @@
     "games/fh2/src/fh2_progression.cpp": {
       "duplicate_helpers": 1
     },
-    "games/fh2/src/fh2_road_trip.cpp": {
-      "duplicate_helpers": 1
-    },
     "games/fh2/src/fh2_save.cpp": {
       "max_func_loc": 185
     },
@@ -1010,7 +1007,7 @@
       "max_capture_lambda_loc": 50
     },
     "libs/race/src/race_director.cpp": {
-      "max_loc": 1218,
+      "max_loc": 1216,
       "max_func_loc": 188,
       "max_capture_lambda_loc": 53
     },

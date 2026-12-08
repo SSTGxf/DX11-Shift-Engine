@@ -13,6 +13,7 @@
 #include "games/fh2/fh2_session.h"
 #include "games/fh2/fh2_showcases.h"
 #include "runtime/game_session_director.h"
+#include "titles/fh2/fh2_async_save.h"
 #include "titles/fh2/fh2_audio_adapter.h"
 #include "titles/fh2/fh2_ftue_screens.h"
 #include "titles/fh2/fh2_world_fx.h"
@@ -21,7 +22,6 @@ namespace carview {
 
 struct Fh2RetailMenuContext;
 struct Fh2RetailUiBridge;
-class Fh2AsyncSaveQueue;
 class OpenWorldTrafficHost;
 
 struct Fh2LiveShowdownState {
@@ -40,6 +40,37 @@ struct Fh2CarMeetShowcaseCar {
   drive::Quat orientation{};
   size_t asset_index = 0;
   std::array<float, 3> paint{0.85f, 0.14f, 0.14f};
+};
+
+enum class Fh2RaceFlowPhase : uint8_t {
+  kNone = 0,
+  kEventEntryMenu,
+  kSavingLoading,
+  kGridIntro,
+  kPreRaceMenu,
+  kStartingGridView,
+  kDifficultyView,
+  kCountdown,
+  kRacing,
+};
+
+struct Fh2RaceUiFlowState {
+  Fh2RaceFlowPhase phase = Fh2RaceFlowPhase::kNone;
+  double phase_elapsed_s = 0.0;
+  double go_banner_remaining_s = 0.0;
+  int event_menu_cursor = 0;
+  int prerace_menu_cursor = 0;
+  int64_t pending_champ_id = 1;
+  std::string hub_title = "SISTERON";
+  std::string event_title = "CITADEL CIRCUIT";
+  std::string event_subtitle = "ASPHALT CIRCUIT RACE - 3 LAPS";
+  std::string division_name = "Supercars";
+  int divisions_done = 1;
+  int divisions_total = 10;
+  bool grid_prepared = false;
+  bool crossed_start_line = false;
+  double race_clock_s = 0.0;
+  double lap_clock_s = 0.0;
 };
 
 class Fh2SessionDirector final : public ITitleSessionDirector {
@@ -169,12 +200,18 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void commit_starter_selection(GameSession& s, const shift::games::fh2::Fh2FlowActions& flow_act);
   const shift::games::fh2::Fh2BucketListDef* find_nearby_bucket_list(double px, double pz) const;
   bool find_nearby_festival_or_hub(const GameSession& s, double px, double pz, std::string& out_label) const;
+  bool is_near_citadel_circuit_trigger(double px, double pz) const;
+  void apply_tod_hour(GameSession& s, double hour, bool reset_exposure);
   void trigger_radio_toast(std::string_view label);
 
   // Event & mode launchers (fh2_director_events.cpp)
+  void clear_active_side_modes(GameSession& s);
   void ensure_race_ai_grid(GameSession& s, size_t desired_total_cars);
   shift::games::fh2::Fh2CarEligibilityInput build_eligibility_for_car(const shift::catalog::CatalogCar* cc) const;
   bool setup_championship_route(GameSession& s);
+  bool prepare_citadel_championship_grid(GameSession& s);
+  void start_race_green_flag(GameSession& s);
+  void abort_race_to_freeroam(GameSession& s);
   bool start_championship_live(GameSession& s, int64_t champ_id);
   bool launch_next_championship_stage(GameSession& s);
   bool start_road_trip_live(GameSession& s, int hub_idx);
@@ -183,6 +220,10 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool start_h2h_live(GameSession& s, uint8_t h2h_ai_diff = 3u);
   bool enter_car_meet_live(GameSession& s, std::string_view hub_key);
   bool start_car_meet_showdown_live(GameSession& s);
+
+  // Interactive race flow UI hooks (fh2_director_input.cpp / fh2_director_render.cpp)
+  bool handle_race_flow_sdl_event(GameSession& s, const SDL_Event& ev);
+  bool step_and_render_race_flow(GameSession& s, float dt_sec, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
 
   // Shell & retail menu helpers (fh2_director_shell.cpp)
   void sync_map_selection_to_hub(GameSession& s, std::string_view hub_name);
@@ -268,6 +309,14 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool champ_stage_awarded_ = false;
   bool champ_next_stage_ready_ = false;
   int champ_last_completed_stage_ = 0;
+  Fh2RaceUiFlowState race_ui_flow_{};
+  bool has_race_start_line_ = false;
+  std::array<double, 2> race_start_line_pos_{0.0, 0.0};
+  std::array<double, 2> race_start_line_dir_{1.0, 0.0};
+  bool has_pre_race_freeroam_tod_ = false;
+  double pre_race_freeroam_tod_hour_ = 13.0;
+  std::array<double, 3> pre_race_freeroam_pos_{0.0, 0.0, 0.0};
+  double pre_race_freeroam_heading_ = 0.0;
   bool bl_was_active_ = false;
   int bl_active_id_ = 0;
   double bl_peak_kmh_ = 0.0;

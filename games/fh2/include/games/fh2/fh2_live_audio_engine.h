@@ -33,23 +33,19 @@ class Fh2MasterContourFilter {
  public:
   explicit Fh2MasterContourFilter(int sample_rate = 48000);
   void configure(int sample_rate);
-  void reset();
+  void reset() { st_ = State{}; }
   void process_interleaved(float* stereo, size_t frames);
 
  private:
+  struct State {
+    double hpx[2] = {}, hpy[2] = {};
+    double s1x1[2] = {}, s1x2[2] = {}, s1y1[2] = {}, s1y2[2] = {};
+    double s2x1[2] = {}, s2x2[2] = {}, s2y1[2] = {}, s2y2[2] = {};
+  };
   double hp_a_ = 0.0;
   std::array<double, 5> eq1_{};
   std::array<double, 5> eq2_{};
-  double hpx_[2] = {};
-  double hpy_[2] = {};
-  double s1x1_[2] = {};
-  double s1x2_[2] = {};
-  double s1y1_[2] = {};
-  double s1y2_[2] = {};
-  double s2x1_[2] = {};
-  double s2x2_[2] = {};
-  double s2y1_[2] = {};
-  double s2y2_[2] = {};
+  State st_{};
 };
 
 class Fh2LiveAudioEngine {
@@ -95,6 +91,7 @@ class Fh2LiveAudioEngine {
   float sfx_gain() const { return sfx_gain_.load(std::memory_order_relaxed); }
   void set_music_gain(float gain);
   void set_music_duck_gain(float duck_gain);
+  void set_race_audio_state(int mode, int countdown_stage);
   void set_fmv_audio(audio::AudioEngine::FmvAudioFn fn, void* ctx);
 
   // Pre-allocates a lock-free PCM tap buffer before playback begins so
@@ -128,6 +125,7 @@ class Fh2LiveAudioEngine {
   audio::VehicleAudioState build_vehicle_state(const drive::Vehicle& v, const audio::EnginePlayer::Update& u) const;
   void mix_quad_ambience(float* out_interleaved, size_t frames);
   void mix_radio_music(float* out_interleaved, size_t frames);
+  void mix_race_pack_and_stinger(float* out_interleaved, size_t frames);
   void record_tap_frames(const float* stereo, size_t frames);
 
   audio::AudioEngine engine_{kSampleRate};
@@ -166,6 +164,22 @@ class Fh2LiveAudioEngine {
   std::atomic<size_t> tap_write_frames_{0u};
   std::atomic<bool> tap_enabled_{false};
   bool tap_trim_preroll_ = false;
+
+  std::atomic<int> race_audio_mode_{0};
+  std::atomic<uint32_t> stinger_seq_{0u};
+  std::atomic<bool> stinger_is_go_{false};
+  std::atomic<float> rt_load_norm_{0.0f};
+  int last_countdown_stage_ = 0;
+  uint32_t rt_stinger_seen_ = 0u;
+  double rt_stinger_t_ = 10.0;
+  double rt_stinger_phase_ = 0.0;
+  double rt_stinger_hi_phase_ = 0.0;
+  bool rt_stinger_go_ = false;
+  uint32_t rt_sub_rng_ = 0x9E3779B9u;
+  double rt_sub_lp1_ = 0.0;
+  double rt_sub_lp2_ = 0.0;
+  double rt_sub_hp_ = 0.0;
+  double rt_sub_prev_ = 0.0;
 };
 
 bool write_fh2_pcm16_stereo_wav(const std::filesystem::path& path, int rate, const float* stereo, size_t frames);

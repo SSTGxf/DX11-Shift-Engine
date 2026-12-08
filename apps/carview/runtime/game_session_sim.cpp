@@ -188,6 +188,38 @@ void emit_player_wall_sparks(GameSession& s, float step_dt_f) {
   s.player_wall_spark_cd = 0.08f;
 }
 
+drive::Input compute_grid_hold_input(const drive::Vehicle& veh, bool countdown_rev, bool is_interactive_player,
+                                     const drive::Input& player_in) {
+  // Hold stationary with service brake above 0.1 (keeps clutch open) and below 0.5 (never Reverse),
+  // with zero handbrake so GO! engages in 1 tick while revving toward launch RPM during countdown
+  // for authentic grid audio and instant launch bite.
+  drive::Input in{};
+  in.brake = 0.25;
+  in.handbrake = 0.0;
+  in.steer = 0.0;
+  if (countdown_rev) {
+    const auto& vp = veh.params();
+    const double target_rpm = std::clamp(vp.launch_rpm * 0.98, 3800.0, vp.redline_rpm * 0.66);
+    const double rev_thr = std::clamp((target_rpm - veh.rpm()) / 1200.0 + 0.22, 0.0, 0.85);
+    in.throttle = is_interactive_player ? std::max(player_in.throttle, rev_thr) : rev_thr;
+  }
+  return in;
+}
+
+void apply_grid_hill_start_assist(const GameSession& s, drive::Input& in) {
+  if (!s.sys.racing_line || s.sys.director.phase() != race::RacePhase::kRacing ||
+      s.sys.director.race_clock_s() >= 1.5) {
+    return;
+  }
+  const auto& veh = *s.sys.vehicles[0];
+  if (in.throttle < 0.05 && in.brake < 0.05 && std::fabs(veh.speed()) < 1.2) {
+    const auto& vp = veh.params();
+    const double target_rpm = std::clamp(vp.launch_rpm * 0.94, 3800.0, vp.redline_rpm * 0.64);
+    in.brake = 0.25;
+    in.throttle = std::clamp((target_rpm - veh.rpm()) / 1200.0 + 0.20, 0.0, 0.80);
+  }
+}
+
 }  // namespace
 
 void GameSession::update_field_fx(float dt_sec) {
@@ -214,12 +246,19 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
   for (size_t i = 0; i < total_cars; ++i) const_ptrs[i] = sys.vehicles[i].get();
   snapshot_vehicle_poses_before(*this);
 
+  const bool grid_hold_locked = sys.race_flow.controls_locked() || title->is_driving_input_blocked(*this) ||
+                                (sys.racing_line && (sys.director.phase() == race::RacePhase::kPreRace ||
+                                                     sys.director.phase() == race::RacePhase::kCountdown));
+  const bool countdown_rev =
+      sys.racing_line && (sys.director.phase() == race::RacePhase::kCountdown || sys.race_flow.controls_locked());
+
   for (size_t i = 0; i < total_cars; ++i) {
     drive::Input in{};
-    if (i == 0 && interactive_player) {
-      if (!title->override_player_drive_input(*this, player_in, in)) {
-        in = player_in;
-      }
+    if (grid_hold_locked) {
+      in = compute_grid_hold_input(*sys.vehicles[i], countdown_rev, i == 0 && interactive_player, player_in);
+    } else if (i == 0 && interactive_player) {
+      if (!title->override_player_drive_input(*this, player_in, in)) in = player_in;
+      apply_grid_hill_start_assist(*this, in);
       sys.last_assist_tel = apply_driving_assists(sys.assists_cfg, *sys.vehicles[0], sys.racing_line, in);
     } else if (i < sys.brains.size() && sys.brains[i]) {
       in = sys.brains[i]->compute_input(i, *sys.vehicles[i], const_ptrs, &sys.consumables[i], &sys.pit_ctrls[i],

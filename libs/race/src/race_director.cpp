@@ -655,21 +655,19 @@ void RaceDirector::step(std::span<const drive::Vehicle* const> vehicles, double 
 
     const double prev_s = r.lap_distance_m;
     const double new_s = cum_s_[best_i];
-
+    const bool pre_start = closed_ && has_gates && r.lap == 1 && r.next_checkpoint_index == 0;
+    const double eff_s = (pre_start && new_s > lap_length_m_ * 0.5) ? (new_s - lap_length_m_) : new_s;
     if (has_gates) {
-      // Ordered checkpoint gate validation controls lap/finish progression and blocks corner-cutting.
-      update_racer_checkpoints(r, trk, pos, new_s, dt);
-    } else {
-      if (closed_ && prev_s > lap_length_m_ * 0.72 && new_s < lap_length_m_ * 0.28) {
-        complete_lap_or_finish(r);
-      } else if (!closed_ && new_s >= lap_length_m_ - 15.0) {
-        complete_lap_or_finish(r);
-      }
+      update_racer_checkpoints(r, trk, pos, eff_s, dt);
+    } else if (closed_ && prev_s > lap_length_m_ * 0.72 && new_s < lap_length_m_ * 0.28) {
+      complete_lap_or_finish(r);
+    } else if (!closed_ && new_s >= lap_length_m_ - 15.0) {
+      complete_lap_or_finish(r);
     }
 
     r.spline_index = best_i;
     r.lap_distance_m = new_s;
-    r.total_distance_m = double(r.lap - 1) * lap_length_m_ + new_s;
+    r.total_distance_m = double(r.lap - 1) * lap_length_m_ + eff_s;
   }
 
   // Sort standings descending by race progress (or drift points in Drift mode).
