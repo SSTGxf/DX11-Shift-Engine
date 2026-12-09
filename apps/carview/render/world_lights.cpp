@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -31,6 +32,7 @@ struct WorldLightFixture {
 struct HostLightBank {
   std::vector<WorldLightFixture> batch_lights;
   std::vector<WorldLightFixture> prop_lights;
+  std::vector<EventBalloonGpuPose> event_balloons;
 };
 
 std::unordered_map<const void*, HostLightBank>& fixture_store() {
@@ -153,19 +155,30 @@ void append_glow_list(const std::vector<WorldLightFixture>& list, const std::arr
   }
 }
 
-void ingest_game_obj_hub_lights(const std::filesystem::path& world_dir, std::vector<WorldLightFixture>& out) {
+void ingest_game_obj_hub_lights_and_balloons(const std::filesystem::path& world_dir,
+                                             std::vector<WorldLightFixture>& out_lights,
+                                             std::vector<EventBalloonGpuPose>& out_balloons) {
+  out_balloons.clear();
   const std::filesystem::path gobj_path = world_dir / "Ribbon_00" / "GameObjs.xml";
   std::string gtext;
   if (!shift::core::read_text_file(gobj_path, gtext) || gtext.empty()) return;
   const std::string_view gv(gtext);
+  std::unordered_set<uint64_t> seen_balloons;
   size_t gp = 0u;
+  size_t bidx = 0u;
   while ((gp = gv.find("GameplayID=\"", gp)) != std::string_view::npos) {
     const size_t g0 = gp + 12u;
     const size_t g1 = gv.find('"', g0);
     if (g1 == std::string_view::npos) break;
     gp = g1 + 1u;
     const std::string gid = shift::core::lower_ascii(gv.substr(g0, g1 - g0));
-    if (gid.find("destination_hub") == std::string::npos && gid.find("festival_") == std::string::npos) continue;
+    const bool is_main_festival = (gid.rfind("festival_", 0) == 0);
+    const bool is_regional_hub = !is_main_festival && (gid.find("destination_hub") != std::string::npos);
+    const bool is_race_event = (gid.size() >= 2u && gid[0] == 'e' && std::isdigit(static_cast<unsigned char>(gid[1])) &&
+                                gid.rfind("e3", 0) != 0);
+    const bool is_bucket_list =
+        (gid.size() >= 3u && gid[0] == 'b' && gid[1] == 'l' && std::isdigit(static_cast<unsigned char>(gid[2])));
+    if (!is_main_festival && !is_regional_hub && !is_race_event && !is_bucket_list) continue;
     const size_t ptag = gv.find("<Pos ", gp);
     if (ptag == std::string_view::npos || ptag - gp > 256u) continue;
     const size_t pend = gv.find('>', ptag);
@@ -176,19 +189,41 @@ void ingest_game_obj_hub_lights(const std::filesystem::path& world_dir, std::vec
         !parse_xml_attr_float(tag, "z=", z)) {
       continue;
     }
-    WorldLightFixture fx{};
-    fx.pos[0] = x;
-    fx.pos[1] = y + 6.5f;
-    fx.pos[2] = z;
-    fx.color[0] = 0.92f;
-    fx.color[1] = 0.24f;
-    fx.color[2] = 0.96f;
-    fx.glow_radius_m = 4.2f;
-    fx.point_radius_m = 58.0f;
-    fx.point_intensity = 22.0f;
-    fx.emit_halo = true;
-    fx.is_streetlamp = false;
-    out.push_back(fx);
+    if (std::fabs(x) < 1.0f && std::fabs(z) < 1.0f) continue;
+    if (is_main_festival || is_regional_hub) {
+      WorldLightFixture fx{};
+      fx.pos[0] = x;
+      fx.pos[1] = y + (is_main_festival ? 9.5f : 8.5f);
+      fx.pos[2] = z;
+      if (is_main_festival) {
+        fx.color[0] = 0.88f;
+        fx.color[1] = 0.34f;
+        fx.color[2] = 0.96f;
+        fx.glow_radius_m = 3.2f;
+        fx.point_radius_m = 44.0f;
+        fx.point_intensity = 12.0f;
+      } else {
+        // Regional hubs use warm Mediterranean streetlamp amber-white (never magenta ground wash).
+        fx.color[0] = 1.0f;
+        fx.color[1] = 0.86f;
+        fx.color[2] = 0.65f;
+        fx.glow_radius_m = 1.4f;
+        fx.point_radius_m = 36.0f;
+        fx.point_intensity = 9.0f;
+      }
+      fx.emit_halo = true;
+      fx.is_streetlamp = !is_main_festival;
+      out_lights.push_back(fx);
+    } else if (seen_balloons.insert(quantize_cell_key(x, 0.0f, z, 28.0f)).second) {
+      EventBalloonGpuPose bp{};
+      bp.base_pos = {x, y, z};
+      bp.color_rgb =
+          is_bucket_list ? std::array<float, 3>{0.26f, 0.78f, 0.24f} : std::array<float, 3>{0.14f, 0.54f, 0.94f};
+      bp.tether_height_m = 42.0f + float(bidx % 3u) * 4.0f;
+      bp.radius_m = 4.4f;
+      bp.phase = float(bidx++) * 0.85f;
+      out_balloons.push_back(bp);
+    }
   }
 }
 
@@ -235,7 +270,8 @@ void extract_world_light_fixtures(const void* host_key, std::span<const world::W
 }
 
 void ingest_world_coll_obj_lights(const void* host_key, const std::filesystem::path& world_dir) {
-  auto& out = fixture_store()[host_key].prop_lights;
+  auto& bank = fixture_store()[host_key];
+  auto& out = bank.prop_lights;
   out.clear();
   const std::filesystem::path xml_path = world_dir / "Ribbon_00" / "CollObjs.xml";
   std::string text;
@@ -283,7 +319,13 @@ void ingest_world_coll_obj_lights(const void* host_key, const std::filesystem::p
       out.push_back(fx);
     }
   }
-  ingest_game_obj_hub_lights(world_dir, out);
+  ingest_game_obj_hub_lights_and_balloons(world_dir, out, bank.event_balloons);
+}
+
+std::vector<EventBalloonGpuPose> collect_world_event_balloons(const void* host_key) {
+  auto it = fixture_store().find(host_key);
+  if (it == fixture_store().end()) return {};
+  return it->second.event_balloons;
 }
 
 void clear_world_light_fixtures(const void* host_key) {

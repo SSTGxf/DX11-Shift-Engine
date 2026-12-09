@@ -457,9 +457,20 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   update_guest_instances(M_inv_d, eye, cars);
 
   cockpit_gauge_.set_frame_camera(view_proj, eye);
-  overlay_.set_ocean_night_factor(eff_tod.switch_on_lights);
-  overlay_.build_overlay(world_origin_x_, world_origin_z_, eye, real_time_sec, !showcase_pgeo_verts_.empty(),
-                         overlay_scratch_);
+  if (showroom_interior_) {
+    overlay_scratch_.clear();
+  } else {
+    if (!overlay_.has_event_balloons()) {
+      auto balloons = collect_world_event_balloons(this);
+      if (!balloons.empty()) {
+        overlay_.set_event_balloons(balloons);
+        primary_->set_world_glows(collect_world_light_glows(this, world_origin_x_, world_origin_z_));
+      }
+    }
+    overlay_.set_ocean_night_factor(eff_tod.switch_on_lights);
+    overlay_.build_overlay(world_origin_x_, world_origin_z_, eye, real_time_sec, !showcase_pgeo_verts_.empty(),
+                           overlay_scratch_);
+  }
   primary_->set_world_overlay(overlay_scratch_);
   update_showcase_mesh();
 }

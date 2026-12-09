@@ -1226,7 +1226,7 @@
       "max_nesting": 9
     },
     "libs/world/src/world_anim.cpp": {
-      "max_loc": 4649,
+      "max_loc": 4646,
       "max_func_loc": 906,
       "max_capture_lambda_loc": 62,
       "max_nesting": 11,

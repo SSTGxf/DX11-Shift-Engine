@@ -302,15 +302,15 @@ std::string controller_button_texture_key(std::string_view button) {
   if (up == "B") return "CONTROLLER/B_BUTTON";
   if (up == "X") return "CONTROLLER/X_BUTTON";
   if (up == "Y") return "CONTROLLER/Y_BUTTON";
-  if (up == "LB") return "CONTROLLER/LB_BUTTON";
-  if (up == "RB") return "CONTROLLER/RB_BUTTON";
-  if (up == "LT") return "CONTROLLER/LT_BUTTON";
-  if (up == "RT") return "CONTROLLER/RT_BUTTON";
+  if (up == "LB") return "CONTROLLER/LBUMPER";
+  if (up == "RB") return "CONTROLLER/RBUMPER";
+  if (up == "LT") return "CONTROLLER/LTRIGGER";
+  if (up == "RT") return "CONTROLLER/RTRIGGER";
   if (up == "START") return "CONTROLLER/START_BUTTON";
   if (up == "BACK" || up == "VIEW") return "CONTROLLER/BACK_BUTTON";
   if (up == "LS" || up == "LSTICK") return "CONTROLLER/L_THUMBSTICK";
-  if (up == "RS" || up == "RSTICK") return "CONTROLLER/R_THUMBSTICK";
-  if (up == "DPAD") return "CONTROLLER/DPAD";
+  if (up == "RS" || up == "RSTICK") return "CONTROLLER/RTHUMBSTICK";
+  if (up == "DPAD") return "CONTROLLER/D_PAD";
   return "CONTROLLER/A_BUTTON";
 }
 

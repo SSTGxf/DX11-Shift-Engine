@@ -370,10 +370,10 @@ void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const 
 void draw_fh2_auto_upgrade_buy_modal_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
                                            float fh, ui::List& out_ui) {
   const auto& p = gf.auto_preview;
-  char body[320];
+  char body[256];
   std::snprintf(body, sizeof(body),
-                "Weight: %s -> %s kg\nPeak Power: %d -> %d KW\nLateral G: %.3f -> %.3f\nClass: %s %d -> %s %d\n\nBuy "
-                "and install all parts for %s Cr?",
+                "Weight: %s -> %s kg  |  Power: %d -> %d KW\nLat G: %.3f -> %.3f  |  Class: %s %d -> %s %d\nInstall "
+                "all parts for %s Cr?",
                 format_credits(p.prev_weight_kg).c_str(), format_credits(p.new_weight_kg).c_str(), p.prev_power_kw,
                 p.new_power_kw, double(p.prev_lat_g), double(p.new_lat_g), p.prev_class.c_str(), p.prev_pi,
                 p.new_class.c_str(), p.new_pi, format_credits(p.cost_cr).c_str());
@@ -381,7 +381,7 @@ void draw_fh2_auto_upgrade_buy_modal_scene(const Fh2RetailMenuContext& ctx, cons
   ui4kit::ModalSpec ms{};
   ms.title = "BUY AND INSTALL";
   ms.message = body;
-  ms.options = {"BUY (" + format_credits(p.cost_cr) + " Cr)"};
+  ms.options = {"BUY (" + format_credits(p.cost_cr) + " Cr)", "CANCEL"};
   ms.selected_option = 0;
   ms.prompts = {{"A", "Yes"}, {"B", "No"}};
   (void)ui4kit::draw_retail_message_modal(out_ui, ms, fw, fh, 1.0f / 60.0f);

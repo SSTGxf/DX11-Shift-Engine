@@ -283,6 +283,11 @@ int run_temporal_burst_capture(const DriveConfig& cfg, const std::string& game_i
          << "  \"width\": " << fb_w << ", \"height\": " << fb_h << ",\n"
          << "  \"frame_count\": " << cfg.burst_frames << ",\n  \"frames\": [\n";
   }
+  // Pre-settle vehicle suspension on the road surface for 0.5 s before frame 0 so parked-car
+  // spring bounce does not create spurious reverse-direction edge flips in the burst window.
+  for (int settle = 0; settle < 30; ++settle) {
+    cb.step_sim(0, false, drive::Input{});
+  }
   for (uint32_t f = 0; f < cfg.burst_frames; ++f) {
     cb.step_sim(int(f + 1u), false, drive::Input{});
     MultiGameParityFrame cam{};
@@ -291,7 +296,9 @@ int run_temporal_burst_capture(const DriveConfig& cfg, const std::string& game_i
     const drive::CameraView* use_view = locked_view;
     if (!use_view && cb.player_vehicle && cb.player_vehicle()) {
       const drive::Vec3 p = cb.player_vehicle()->position();
-      const double ang = 0.62 + (double(f) / double(std::max<uint32_t>(1u, cfg.burst_frames))) * 0.104719755;
+      // Smooth subpixel micro-sweep (~0.57 deg across 60 frames) exercises rasterization and
+      // depth precision for Z-fighting without 1.5 px/frame Nyquist aliasing on distant lattices.
+      const double ang = 0.62 + (double(f) / double(std::max<uint32_t>(1u, cfg.burst_frames))) * 0.010;
       orbit_view.eye = {p.x + std::sin(ang) * 4.4, p.y + 1.35, p.z + std::cos(ang) * 4.4};
       const double dx = p.x - orbit_view.eye[0];
       const double dy = (p.y + 0.65) - orbit_view.eye[1];

@@ -20,12 +20,14 @@ class WorldPropsOverlay {
   void set_checkpoints(std::span<const CheckpointArchGpuPose> checkpoints);
   void set_bonus_boards(std::span<const BonusBoardPose> boards);
   void set_festival_banners(std::span<const FestivalBannerGpuPose> banners);
+  void set_event_balloons(std::span<const EventBalloonGpuPose> balloons);
   void set_speed_traps(std::span<const SpeedTrapGpuPose> traps);
   void set_showcase_rival(const ShowcaseRivalGpuPose& rival);
   void set_racing_line(std::span<const world::SkidVertex> line_tris);
   void set_gps_ribbon(std::span<const world::SkidVertex> gps_tris);
 
   const ShowcaseRivalGpuPose& showcase_rival() const { return showcase_rival_; }
+  bool has_event_balloons() const { return !event_balloons_.empty(); }
   void clear();
 
   void build_overlay(double origin_x, double origin_z, const std::array<float, 3>& eye_world, float real_time_sec,
@@ -39,6 +41,7 @@ class WorldPropsOverlay {
   std::vector<CheckpointArchGpuPose> checkpoints_;
   std::vector<BonusBoardPose> boards_;
   std::vector<FestivalBannerGpuPose> banners_;
+  std::vector<EventBalloonGpuPose> event_balloons_;
   std::vector<SpeedTrapGpuPose> speed_traps_;
   ShowcaseRivalGpuPose showcase_rival_{};
   std::vector<world::SkidVertex> racing_line_;

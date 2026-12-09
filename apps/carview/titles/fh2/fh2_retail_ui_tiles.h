@@ -22,16 +22,6 @@ std::string fh2_wristband_pb_texture(int driver_level);
 void apply_fh2_mirror_to_menu_ctx(const shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
                                   int car_year, double player_x, double player_z, Fh2RetailMenuContext& ctx);
 
-// Configures HOME tab retail .xds artwork, hides non-retail subtitles, and positions
-// selection chrome across Grid_Menu_01 tiles in Anth_925_PAUSE_MENU_FIRSTPASS.
-void bind_fh2_pause_home_tiles(SceneScreen& sc, int gm1, int active_tab, int sel_tile, const Fh2RetailMenuContext& ctx);
-
-// Draws retail HOME pause overlays on top of Grid_Menu_01 (bottom orange selection bar,
-// OVERALL COMPLETION circular progress ring, BARN FINDS icon + counter, PHOTO MODE icon,
-// and PROGRESS tab notification dot).
-void draw_fh2_pause_home_overlays(ui::List& out_ui, const SceneDraw& sd, const SceneFrame& f, int gm1, int tc,
-                                  int active_tab, int sel_tile, int pending_ws, const Fh2RetailMenuContext& ctx);
-
 // Returns calibrated default H_MAP framing (center_u, center_v, half_u, half_v) matching retail.
 std::array<float, 4> fh2_default_map_framing(float state_zoom, float pan_u, float pan_v);
 

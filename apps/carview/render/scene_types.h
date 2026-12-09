@@ -61,6 +61,14 @@ struct FestivalBannerGpuPose {
   uint8_t style = 0;  // 0 = primary accent, 1 = secondary accent
 };
 
+struct EventBalloonGpuPose {
+  std::array<float, 3> base_pos{};
+  std::array<float, 3> color_rgb{0.14f, 0.56f, 0.94f};
+  float tether_height_m = 44.0f;
+  float radius_m = 4.6f;
+  float phase = 0.0f;
+};
+
 struct ShowcaseRivalGpuPose {
   bool active = false;
   std::array<float, 3> position{};

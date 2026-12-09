@@ -180,6 +180,75 @@ void append_festival_banners(const std::vector<FestivalBannerGpuPose>& banners, 
   }
 }
 
+void append_event_balloons(const std::vector<EventBalloonGpuPose>& balloons, float night_factor, double origin_x,
+                           double origin_z, const V3& eye_world, float real_time_sec, std::vector<WorldVertex>& out) {
+  const float ex = float(double(eye_world[0]) - origin_x);
+  const float ez = float(double(eye_world[2]) - origin_z);
+  const float n = std::clamp(night_factor, 0.0f, 1.0f);
+  const float lit = 1.0f - 0.36f * n;
+  constexpr float kMinDist2 = 60.0f * 60.0f;
+  constexpr float kMaxDist2 = 760.0f * 760.0f;
+  constexpr int kSegs = 10;
+  constexpr float kTwoPi = 6.2831853f;
+  size_t emitted = 0u;
+  for (const auto& b : balloons) {
+    const float cx = float(double(b.base_pos[0]) - origin_x);
+    const float cz = float(double(b.base_pos[2]) - origin_z);
+    const float dx = cx - ex;
+    const float dz = cz - ez;
+    const float d2 = dx * dx + dz * dz;
+    if (d2 < kMinDist2 || d2 > kMaxDist2) continue;
+    const float dist = std::sqrt(d2);
+    const float fade = smoothstep_f(60.0f, 110.0f, dist) * (1.0f - smoothstep_f(580.0f, 760.0f, dist));
+    if (fade <= 0.02f) continue;
+
+    // Orient balloon disc billboard-like toward the camera horizontally so it reads cleanly from any road.
+    const float inv_d = 1.0f / std::max(dist, 1.0f);
+    const float fwd_x = -dx * inv_d;
+    const float fwd_z = -dz * inv_d;
+    const float right_x = -fwd_z;
+    const float right_z = fwd_x;
+    const float bob = std::sin(real_time_sec * 1.15f + b.phase) * 0.75f;
+    const float base_y = b.base_pos[1];
+    const float top_y = base_y + b.tether_height_m + bob;
+    const float r = b.radius_m * (0.85f + 0.35f * smoothstep_f(140.0f, 520.0f, dist));
+
+    // Slender vertical tether line.
+    const float tw = 0.14f;
+    const std::array<uint8_t, 4> tether_col{f_to_u8(0.76f * lit), f_to_u8(0.80f * lit), f_to_u8(0.86f * lit),
+                                            f_to_u8(0.45f * fade)};
+    push_quad(out, {cx - right_x * tw, base_y, cz - right_z * tw}, {cx + right_x * tw, base_y, cz + right_z * tw},
+              {cx + right_x * tw, top_y - r * 0.85f, cz + right_z * tw},
+              {cx - right_x * tw, top_y - r * 0.85f, cz - right_z * tw}, {fwd_x, 0.0f, fwd_z}, tether_col);
+
+    // Tethered circular marker balloon (10-gon disc + bright white inner ring).
+    const std::array<uint8_t, 4> disc_col{f_to_u8(b.color_rgb[0] * lit), f_to_u8(b.color_rgb[1] * lit),
+                                          f_to_u8(b.color_rgb[2] * lit), f_to_u8(0.92f * fade)};
+    const std::array<uint8_t, 4> core_col{f_to_u8(0.92f * lit), f_to_u8(0.95f * lit), f_to_u8(0.98f * lit),
+                                          f_to_u8(0.92f * fade)};
+    const V3 ctr{cx, top_y, cz};
+    const V3 nrm{fwd_x, 0.0f, fwd_z};
+    for (int s = 0; s < kSegs; ++s) {
+      const float a0 = kTwoPi * float(s) / float(kSegs);
+      const float a1 = kTwoPi * float(s + 1) / float(kSegs);
+      const V3 p0{cx + right_x * (std::cos(a0) * r), top_y + std::sin(a0) * r, cz + right_z * (std::cos(a0) * r)};
+      const V3 p1{cx + right_x * (std::cos(a1) * r), top_y + std::sin(a1) * r, cz + right_z * (std::cos(a1) * r)};
+      out.push_back(make_wv(ctr, nrm, disc_col, 0.5f, 0.5f));
+      out.push_back(make_wv(p0, nrm, disc_col, 0.75f, 0.5f));
+      out.push_back(make_wv(p1, nrm, disc_col, 0.5f, 0.75f));
+      const float ri = r * 0.34f;
+      const V3 q0{cx + right_x * (std::cos(a0) * ri) + fwd_x * 0.08f, top_y + std::sin(a0) * ri,
+                  cz + right_z * (std::cos(a0) * ri) + fwd_z * 0.08f};
+      const V3 q1{cx + right_x * (std::cos(a1) * ri) + fwd_x * 0.08f, top_y + std::sin(a1) * ri,
+                  cz + right_z * (std::cos(a1) * ri) + fwd_z * 0.08f};
+      out.push_back(make_wv({cx + fwd_x * 0.08f, top_y, cz + fwd_z * 0.08f}, nrm, core_col, 0.5f, 0.5f));
+      out.push_back(make_wv(q0, nrm, core_col, 0.75f, 0.5f));
+      out.push_back(make_wv(q1, nrm, core_col, 0.5f, 0.75f));
+    }
+    if (++emitted >= 8u) break;
+  }
+}
+
 void append_fallback_showcase_rival(const ShowcaseRivalGpuPose& rv, double origin_x, double origin_z,
                                     std::vector<WorldVertex>& out) {
   if (!rv.active) return;
@@ -221,6 +290,10 @@ void WorldPropsOverlay::set_festival_banners(std::span<const FestivalBannerGpuPo
   banners_.assign(banners.begin(), banners.end());
 }
 
+void WorldPropsOverlay::set_event_balloons(std::span<const EventBalloonGpuPose> balloons) {
+  event_balloons_.assign(balloons.begin(), balloons.end());
+}
+
 void WorldPropsOverlay::set_speed_traps(std::span<const SpeedTrapGpuPose> traps) {
   speed_traps_.assign(traps.begin(), traps.end());
 }
@@ -242,6 +315,7 @@ void WorldPropsOverlay::clear() {
   checkpoints_.clear();
   boards_.clear();
   banners_.clear();
+  event_balloons_.clear();
   speed_traps_.clear();
   showcase_rival_ = {};
   racing_line_.clear();
@@ -262,6 +336,10 @@ void WorldPropsOverlay::build_overlay(double origin_x, double origin_z, const st
   // Real disc .pvsz Bonus Boards and Speed Camera poles stream natively in the world;
   // omit procedural placeholder boxes/gantries so disc props render unobstructed.
   if (!banners_.empty()) append_festival_banners(banners_, origin_x, origin_z, real_time_sec, out_verts);
+  if (!event_balloons_.empty()) {
+    append_event_balloons(event_balloons_, ocean_night_factor_, origin_x, origin_z, eye_world, real_time_sec,
+                          out_verts);
+  }
   if (showcase_rival_.active && !has_pgeo_showcase) {
     append_fallback_showcase_rival(showcase_rival_, origin_x, origin_z, out_verts);
   }

@@ -621,8 +621,8 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
   };
 
   for (const RingZone& rz : zones) {
-    const bool allow_props = (rz.ring <= 3u);
-    const bool allow_secondary_pgeo = (rz.ring <= 2u);
+    const bool allow_props = (rz.ring <= 4u);
+    const bool allow_secondary_pgeo = (rz.ring <= 3u);
     std::string pvsz_name;
     if (!pvsz_lookup.empty() && !filename_map.empty()) {
       pvsz_name = pvsz_lookup.zone_filename(static_cast<uint32_t>(rz.zid), filename_map);

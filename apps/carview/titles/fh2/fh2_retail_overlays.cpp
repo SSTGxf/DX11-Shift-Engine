@@ -497,8 +497,10 @@ void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellC
   const int info = sd.find("INFO", cs);
   if (info >= 0) {
     ui4kit::show_subtree_raised(sc, info, 1.0f);
-    sc.hide(sd.find("FLAG", info));
-    sc.hide(sd.find("CAR_LEVEL", info));
+    for (const char* th :
+         {"FLAG", "CAR_LEVEL", "Tokens_Stacker", "Token_Icon_white", "TEXT_PRICE_TOKENS", "TEXT_PRICE_DISCOUNT"}) {
+      sc.hide(sd.find(th, info));
+    }
     sc.text(sd.find("TEXT_MANUFACTURER", info), car.make_name);
     sc.text(sd.find("TEXT_YEAR", info), std::to_string(car.year > 1900 ? car.year : 1968));
     const std::string cls =
@@ -513,8 +515,9 @@ void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellC
                          disp_lo.find("awd") != std::string::npos);
     sc.text(sd.find("TEXT_DRIVETRAIN", info), is_awd ? "AWD" : "RWD");
     if (const int dt = sd.find("DRIVETRAIN", info); dt >= 0) {
-      sc.at(dt).texture =
-          is_awd ? "T:UI4/Horizon/Common/Drivetrain_AWD_Front" : "T:UI4/Horizon/Common/Drivetrain_RWD_Rear";
+      sc.show(dt, 1.0f);
+      sc.at(dt).texture = is_awd ? "T:UI4/Common/Drivetrain_AWD_Front" : "T:UI4/Common/Drivetrain_RWD_Rear";
+      sc.at(dt).tint = kWhite;
     }
     if (const int lg = sd.find("LOGO", info); lg >= 0) {
       std::string make_tok = car.make_name;
@@ -558,11 +561,19 @@ void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellC
       std::snprintf(vbuf, sizeof(vbuf), "%.1f", val);
       sc.text(sd.find("TEXT_NAME", row), kStatNames[size_t(i)]);
       sc.text(sd.find("TEXT_VALUE", row), vbuf);
-      sc.hide(sd.find("C_BUY_PROGRESS_BAR_BKG", row));
-      if (const int emp = sd.find("StatBarEmpty", row); emp >= 0) sc.at(emp).visible_width = 170.0f;
+      if (const int bar = sd.find("Bar", row); bar >= 0) ui4kit::show_subtree_raised(sc, bar, 1.0f);
+      sc.hide(sd.find("Rectangle_Back", row));
+      if (const int emp = sd.find("StatBarEmpty", row); emp >= 0) {
+        sc.show(emp, 0.45f);
+        sc.at(emp).texture = "DIRTTEXTURES/STATBAREMPTY";
+        sc.at(emp).tint = ui::rgba(140, 148, 162, 255);
+        sc.at(emp).visible_width = 170.0f;
+      }
       if (const int fill = sd.find("StatBarFill", row); fill >= 0) {
+        sc.show(fill, 1.0f);
+        sc.at(fill).texture = "DIRTTEXTURES/STATBARFILL";
         sc.at(fill).tint = kWhite;
-        sc.at(fill).visible_width = std::max(1.0f, 170.0f * (val * 0.1f));
+        sc.at(fill).visible_width = std::max(2.0f, 170.0f * (val * 0.1f));
       }
     }
   }
@@ -611,9 +622,18 @@ bool draw_car_select_scene_common(const MultiGameShell& shell, const Fh2RetailMe
   };
   std::vector<SlotThumb> slot_thumbs;
   const int clist = sc.node("CAR_LIST");
+  float list_dx = 0.0f;
   if (clist >= 0) {
     sc.show(clist, 1.0f);
     sc.show(sd.find("Group", clist), 1.0f);
+    if (const int s1 = sd.find("CAR_LIST_ITEM_1", clist); s1 >= 0) {
+      const int bg1 = sd.find("Rectangle", s1);
+      const float x1 = (bg1 >= 0) ? sd.rect(bg1)[0] : sd.at(s1)[0];
+      if (x1 < 120.0f) {
+        list_dx = 240.0f - x1;
+        sc.at(clist).dx = list_dx;
+      }
+    }
   }
   const int base_idx = int(cursor) - 1;
   for (int slot = 0; slot < 15; ++slot) {
@@ -661,9 +681,10 @@ bool draw_car_select_scene_common(const MultiGameShell& shell, const Fh2RetailMe
     out_ui.image(f.x(hero_rect[0]), f.y(hero_rect[1]), f.x(hero_rect[2]), f.y(hero_rect[3]), cur->thumb_uv, kWhite);
   }
   for (const auto& st : slot_thumbs) {
-    (void)ui4kit::emit_scene_hit(out_ui, sd, f, st.node, ui::kHitRow, st.list_idx);
+    (void)ui4kit::emit_scene_hit(out_ui, sd, f, st.node, ui::kHitRow, st.list_idx, list_dx, 0.0f, 1.0f);
     if (st.car && st.car->has_thumb && st.rect[2] > st.rect[0] && st.rect[3] > st.rect[1]) {
-      out_ui.image(f.x(st.rect[0]), f.y(st.rect[1]), f.x(st.rect[2]), f.y(st.rect[3]), st.car->thumb_uv, kWhite);
+      out_ui.image(f.x(st.rect[0] + list_dx), f.y(st.rect[1]), f.x(st.rect[2] + list_dx), f.y(st.rect[3]),
+                   st.car->thumb_uv, kWhite);
     }
   }
   draw_fh2_help_bar(out_ui, fw, fh, prompts);

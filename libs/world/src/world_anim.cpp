@@ -2078,11 +2078,7 @@ void AnimatedWorldSystem::populate_gameobjs_crowds(const std::filesystem::path& 
   };
 
   size_t pos = 0;
-  // Every site in the file (about 550 clusters before the 22 m merge); a cap
-  // of 96 stopped at the planes and exhibitions and left the race starts
-  // after them bare, the Gauntlet's (FR06_NODE) among them, where the
-  // original's free roam shows a crowd at the barriers (first30b,
-  // idle_cam0_first30b_orig.png). build_spectator_mesh culls by distance.
+  // Collect all festival, hub, outpost, and event sites (distance-culled in build_spectator_mesh).
   constexpr size_t kMaxAutoClusters = 1024;
   size_t added = 0;
   while (pos < xml.size() && added < kMaxAutoClusters) {
@@ -2095,10 +2091,11 @@ void AnimatedWorldSystem::populate_gameobjs_crowds(const std::filesystem::path& 
     pos = gid_end + 1;
 
     const bool is_festival = low.rfind("festival_", 0) == 0 || low.rfind("workshop_", 0) == 0;
-    const bool is_outpost = low.rfind("outpost_", 0) == 0;
-    const bool is_race_node = (low.size() >= 8 && low[0] == 'f' && low[1] == 'r' &&
-                               std::isdigit(static_cast<unsigned char>(low[2])) &&
-                               low.find("_node") != std::string::npos);
+    const bool is_outpost = low.rfind("outpost_", 0) == 0 || low.find("destination_hub") != std::string::npos;
+    const bool is_race_node =
+        (low.size() >= 8 && low[0] == 'f' && low[1] == 'r' && std::isdigit(static_cast<unsigned char>(low[2])) &&
+         low.find("_node") != std::string::npos) ||
+        (low.size() >= 2 && low[0] == 'e' && std::isdigit(static_cast<unsigned char>(low[1])));
     const bool is_exhibition = low.rfind("exhibition_fest", 0) == 0 || low.rfind("plane_race_", 0) == 0;
     if (!is_festival && !is_outpost && !is_race_node && !is_exhibition) continue;
 
@@ -3024,7 +3021,7 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
   if (include_grass && ground && post_cfg.grass_height_scale > 0.01f) {
     const float max_r = std::clamp(post_cfg.grass_fade_end * 0.20f, 22.0f, 52.0f);
     const float fade_start = std::clamp(post_cfg.grass_fade_start * 0.14f, 10.0f, max_r - 4.0f);
-    const float cell = 2.8f;
+    const float cell = 1.85f;
     const float h_scale = std::clamp(post_cfg.grass_height_scale, 0.3f, 2.0f);
     constexpr size_t kMaxGrassVerts = 18000;
 
@@ -3076,7 +3073,7 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
       for (int gx = cx0; gx <= cx1; ++gx) {
         for (int gz = cz0; gz <= cz1; ++gz) {
           uint32_t seed = uint32_t(gx) * 73856093u ^ uint32_t(gz) * 19349663u ^ 0x5EED2026u;
-          if (posix_lcg_u(seed) < 0.42f) continue;
+          if (posix_lcg_u(seed) < 0.24f) continue;
           // Uniform barycentric sampling over one of the cell's two ground triangles using sqrt(r2):
           // weights (1 - s, s * (1 - r1), s * r1) with s = sqrt(r2).
           const float r1 = posix_lcg_u(seed);
@@ -3125,11 +3122,11 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
           tf.ox = ox;
           tf.gy = sample.y;
           tf.oz = oz;
-          tf.h_base = 0.16f + 0.18f * posix_lcg_u(seed);
-          const float w = 0.035f + 0.028f * posix_lcg_u(seed);
+          tf.h_base = 0.24f + 0.22f * posix_lcg_u(seed);
+          const float w = 0.085f + 0.065f * posix_lcg_u(seed);
           const float dry = posix_lcg_u(seed);
-          tf.col = {clamp_u8(86.0f + dry * 52.0f), clamp_u8(110.0f + (1.0f - dry) * 30.0f),
-                    clamp_u8(42.0f + dry * 18.0f), 255};
+          tf.col = {clamp_u8(74.0f + dry * 48.0f), clamp_u8(88.0f + (1.0f - dry) * 28.0f),
+                    clamp_u8(42.0f + dry * 16.0f), 255};
           const float ang = posix_lcg_u(seed) * kPi;
           for (int b = 0; b < 3; ++b) {
             const float a = ang + float(b) * (kPi * 0.6667f);
@@ -3157,7 +3154,7 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
       // Collapse-to-zero distance culling past max_r; static grass has zero wind sway (SPEC-GRASS-AND-VEGETATION §3).
       if (fade <= 0.0f) continue;
       const float gh = tf.h_base * h_scale * fade;
-      constexpr float kSplay = 0.09f;
+      constexpr float kSplay = 0.16f;
       for (int b = 0; b < 3; ++b) {
         const float bx = tf.bx[b], bz = tf.bz[b];
         const std::array<float, 3> p0{tf.ox - bx, tf.gy, tf.oz - bz};

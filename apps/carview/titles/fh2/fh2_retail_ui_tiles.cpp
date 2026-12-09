@@ -10,6 +10,7 @@
 
 #include "shift/core/string_utils.h"
 #include "traffic/roads.h"
+#include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -69,18 +70,6 @@ int child_named(const SceneDraw& sd, int parent, std::string_view name) {
   return -1;
 }
 
-bool find_node_rect(const SceneDraw& sd, int root, std::string_view name, std::array<float, 4>& out) {
-  if (root < 0) return false;
-  if (sd.object_name(root) == name) {
-    out = sd.rect(root);
-    return (out[2] - out[0] > 4.0f) && (out[3] - out[1] > 4.0f);
-  }
-  for (int c : sd.children_of(root)) {
-    if (find_node_rect(sd, c, name, out)) return true;
-  }
-  return false;
-}
-
 std::string class_letter_from_fh2_id(int class_id, int pi) {
   switch (class_id) {
     case 0:
@@ -123,51 +112,43 @@ void draw_tex_box(ui::List& l, std::string_view key, float x0, float y0, float x
   }
 }
 
-void draw_completion_tile(ui::List& out_ui, const SceneFrame& f, const std::array<float, 4>& r, int pct) {
-  const float cx = f.x(0.5f * (r[0] + r[2]));
-  const float cy = f.y(r[1] + 0.56f * (r[3] - r[1]));
-  const float rad = std::min(r[2] - r[0], r[3] - r[1]) * 0.275f * f.s;
-  const float thick = 14.0f * f.s;
-  constexpr float kPi = 3.14159265f;
-  const float frac = std::clamp(float(pct) / 100.0f, 0.0f, 1.0f);
-  out_ui.arc(cx, cy, rad, thick, 0.0f, 2.0f * kPi, ui::rgba(232, 188, 22, 255), false);
-  if (frac > 0.005f) {
-    out_ui.arc(cx, cy, rad, thick, 0.0f, frac * 2.0f * kPi, ui::rgba(14, 24, 38, 255), false);
+void draw_native_activation_prompt(ui::List& out_ui, std::string_view region_lbl, std::string_view title_lbl,
+                                   std::string_view action_lbl, std::string_view icon_tex, float fw, float fh,
+                                   float sc_val) {
+  SceneScreen sc(kHudScene);
+  if (!sc.ok()) return;
+  const SceneDraw& sd = sc.scene();
+  const int ap = sc.node("ActivationPrompt");
+  if (ap < 0) return;
+  sc.bindings().fit_text = false;
+  ui4kit::show_subtree_raised(sc, ap, 1.0f);
+  for (const char* h : {"Locked", "CIRCLEFLASH", "SpeedCamera", "SpeedZone", "DottedLine", "Bar"}) {
+    sc.hide(sd.find(h, ap));
   }
-  ui::TextStyle st{};
-  st.font = ui::Font::kE;
-  st.size = 24.0f * f.s;
-  st.align = ui::Align::kCenter;
-  st.color = ui::rgba(16, 24, 36, 255);
-  out_ui.text(cx, cy - 11.5f * f.s, std::to_string(std::clamp(pct, 0, 100)) + "%", st);
-}
-
-void draw_barn_finds_tile(ui::List& out_ui, const SceneFrame& f, const std::array<float, 4>& r, int found, int total) {
-  const float cx = f.x(0.5f * (r[0] + r[2]));
-  const float cy = f.y(r[1] + 0.50f * (r[3] - r[1]));
-  const float half = 66.0f * f.s;
-  std::array<float, 4> uv{};
-  if (carview::ui_texture("T:UI4/Anthem/Infographics/Barn_Find", uv)) {
-    out_ui.image(cx - half, cy - half, cx + half, cy + half, uv, ui::rgba(238, 198, 28, 255));
-  } else {
-    draw_tex_box(out_ui, "T:UI4/Anthem/Infographics/Barn_Find_Icon", cx - half, cy - half, cx + half, cy + half,
-                 ui::rgba(232, 188, 22, 255));
+  if (const int ic = sd.find("Icon", ap); ic >= 0) {
+    sc.show(ic, 1.0f);
+    if (!icon_tex.empty()) sc.at(ic).texture = std::string(icon_tex);
   }
-
-  const std::string s_found = std::to_string(std::max(0, found));
-  const std::string s_rest = " / " + std::to_string(std::max(1, total));
-  ui::TextStyle st_l{};
-  st_l.font = ui::Font::kE;
-  st_l.size = 21.0f * f.s;
-  st_l.color = ui::rgba(18, 26, 38, 255);
-  ui::TextStyle st_r = st_l;
-  st_r.color = ui::rgba(204, 152, 16, 255);
-  const float wl = ui::List::measure(s_found, st_l);
-  const float wr = ui::List::measure(s_rest, st_r);
-  const float x0 = cx - 0.5f * (wl + wr);
-  const float ty = f.y(r[3] - 32.0f);
-  out_ui.text(x0, ty, s_found, st_l);
-  out_ui.text(x0 + wl, ty, s_rest, st_r);
+  if (const int ev = sd.find("Event_Name", ap); ev >= 0) {
+    if (const int t = sd.find("Text", ev); t >= 0) {
+      sc.show(t, 1.0f);
+      sc.at(t).tint = ui::rgba(250, 236, 46, 255);
+      sc.text(t, std::string(region_lbl));
+    }
+    if (const int ti = sd.find("Title", ev); ti >= 0) {
+      sc.show(ti, 1.0f);
+      sc.at(ti).tint = ui::rgba(252, 253, 255, 255);
+      sc.text(ti, std::string(title_lbl));
+    }
+  }
+  if (const int cta = sd.find("Call_to_Action", ap); cta >= 0) {
+    if (const int tn = ui4kit::find_first_text(sd, cta); tn >= 0) {
+      sc.show(tn, 1.0f);
+      sc.at(tn).tint = ui::rgba(248, 250, 252, 252);
+      sc.text(tn, std::string(action_lbl));
+    }
+  }
+  (void)sc.draw(out_ui, hud_frame(HudAnchor::kTopLeft, fw, fh, sc_val), ap);
 }
 
 }  // namespace
@@ -225,116 +206,6 @@ void apply_fh2_mirror_to_menu_ctx(const shift::games::fh2::Fh2RetailProfileMirro
   if (mirror.active_car_upgrades.valid && mirror.active_car_upgrades.display_pi > 0) {
     ctx.car_pi = mirror.active_car_upgrades.display_pi;
     ctx.car_class = class_letter_from_fh2_id(mirror.active_car_upgrades.class_id, ctx.car_pi);
-  }
-}
-
-void bind_fh2_pause_home_tiles(SceneScreen& sc, int gm1, int active_tab, int sel_tile,
-                               const Fh2RetailMenuContext& ctx) {
-  if (gm1 < 0 || active_tab != 0) return;
-  (void)sel_tile;
-  (void)ctx;
-  const SceneDraw& sd = sc.scene();
-  const std::vector<int> btns = sd.children_of(gm1);
-  static constexpr std::array<const char*, 7> kHomeBgTex = {
-      "T:UI4/Anthem/Pause_Home_Map",
-      "T:UI4/Anthem/OnlineRoadtrip_Image_372x183",
-      nullptr,
-      nullptr,
-      "T:UI4/Anthem/Pause_BuyCars1_372x183",
-      nullptr,
-      nullptr,
-  };
-  for (size_t i = 0; i < btns.size() && i < 7u; ++i) {
-    const int btn = btns[i];
-    if (btn < 0) continue;
-    sc.hide(child_named(sd, btn, "Orange_HL"));
-    const bool white_title = (i == 0u || i == 4u);
-    const uint32_t title_ink = white_title ? ui::rgba(252, 253, 255, 255) : ui::rgba(20, 22, 28, 255);
-    std::function<void(int)> walk = [&](int n) {
-      const std::string_view nm = sd.object_name(n);
-      if (nm == "White_BG" && kHomeBgTex[i] != nullptr) {
-        sc.show(n, 1.0f);
-        sc.at(n).texture = kHomeBgTex[i];
-        sc.at(n).tint = ui::rgba(255, 255, 255, 255);
-      } else if (nm == "Button_Text") {
-        sc.at(n).tint = title_ink;
-        if (i == 0u) {
-          sc.text(n, "WORLD MAP");
-          sc.at(n).dx = -16.0f;
-        }
-      } else if (nm == "Desc_Text") {
-        sc.hide(n);
-      }
-      for (int c : sd.children_of(n)) walk(c);
-    };
-    walk(btn);
-  }
-}
-
-void draw_fh2_pause_home_overlays(ui::List& out_ui, const SceneDraw& sd, const SceneFrame& f, int gm1, int tc,
-                                  int active_tab, int sel_tile, int pending_ws, const Fh2RetailMenuContext& ctx) {
-  if (tc >= 0) {
-    const int items = child_named(sd, tc, "GROUP_ITEMS");
-    const int tab4 = child_named(sd, items, "Tab_4");
-    std::array<float, 4> tr{};
-    if (find_node_rect(sd, tab4, "TabBg", tr)) {
-      const float rb_x = f.x(664.0f);
-      const float rb_y = f.y(0.5f * (tr[1] + tr[3]));
-      out_ui.rect(f.x(634.0f), f.y(tr[1]), f.x(694.0f), f.y(tr[3]), ui::rgba(20, 24, 30, 185));
-      ui4::button_glyph(out_ui, rb_x, rb_y, 12.5f * f.s, "RB");
-      if (pending_ws > 0 || ctx.skill_points_avail > 0 || ctx.championships_won > 0) {
-        const float cx = f.x(612.0f);
-        const float cy = f.y(tr[1] + 5.0f);
-        out_ui.circle(cx, cy, 9.5f * f.s, ui::rgba(244, 72, 24, 255));
-        ui::TextStyle ex{};
-        ex.font = ui::Font::kE;
-        ex.size = 13.0f * f.s;
-        ex.align = ui::Align::kCenter;
-        ex.color = ui::rgba(255, 255, 255, 255);
-        out_ui.text(cx, cy - 6.0f * f.s, "!", ex);
-      }
-    }
-  }
-  if (gm1 < 0 || active_tab != 0) return;
-
-  const std::vector<int> btns = sd.children_of(gm1);
-  for (size_t i = 0; i < btns.size() && i < 7u; ++i) {
-    std::array<float, 4> r{};
-    if (!find_node_rect(sd, btns[i], "White_BG", r)) continue;
-    if (i == 0u) {
-      std::array<float, 4> uv{};
-      if (carview::ui_texture("T:UI4/Anthem/Pause_Home_Map", uv)) {
-        const float du = uv[2] - uv[0];
-        const float dv = uv[3] - uv[1];
-        const std::array<float, 4> crop{uv[0] + 0.038f * du, uv[1] + 0.010f * dv, uv[2], uv[3]};
-        out_ui.image(f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3]), crop, ui::rgba(255, 255, 255, 255));
-        ui::TextStyle st_wm{};
-        st_wm.font = ui::Font::kE;
-        st_wm.size = 24.0f * f.s;
-        st_wm.color = ui::rgba(252, 253, 255, 255);
-        out_ui.text(f.x(r[0] + 16.0f), f.y(r[1] + 18.0f), "WORLD MAP", st_wm);
-      }
-    }
-    if (int(i) == sel_tile) {
-      out_ui.rect(f.x(r[0]), f.y(r[3] - 7.5f), f.x(r[2]), f.y(r[3]), ui::rgba(255, 92, 24, 255));
-    }
-    if (i == 2u) {
-      draw_completion_tile(out_ui, f, r, ctx.completion_pct);
-    } else if (i == 3u) {
-      draw_barn_finds_tile(out_ui, f, r, ctx.barns_found, ctx.barns_total);
-    } else if (i == 4u) {
-      draw_tex_box(out_ui, "T:UI4/Anthem/Pause_BuyCars1_372x183", f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3]));
-      ui::TextStyle st_bc{};
-      st_bc.font = ui::Font::kE;
-      st_bc.size = 24.0f * f.s;
-      st_bc.color = ui::rgba(252, 253, 255, 255);
-      out_ui.text(f.x(r[0] + 15.0f), f.y(r[1] + 18.0f), "BUY CARS", st_bc);
-    } else if (i == 5u) {
-      const float x0 = f.x(r[0] + 0.09f * (r[2] - r[0]));
-      const float y0 = f.y(r[1] + 0.17f * (r[3] - r[1]));
-      draw_tex_box(out_ui, "T:UI4/Anthem/PauseMenu/Backgrounds/Photomode", x0, y0, f.x(r[2] - 2.0f), f.y(r[3] - 2.0f),
-                   ui::rgba(255, 255, 255, 255));
-    }
   }
 }
 
@@ -591,54 +462,13 @@ void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in
   }
   const bool near_citadel = !in.in_race && std::hypot(in.player_x - (-4170.19), in.player_z - (-1742.39)) <= 4.5;
   if (near_citadel) {
-    const float lx = 70.0f * sc_val;
-    const float ly = 148.0f * sc_val;
-    const float ic = 72.0f * sc_val;
-    draw_blue_circuit_badge(out_ui, lx + 0.5f * ic, ly + 0.5f * ic, 0.50f * ic);
-
-    ui::TextStyle st_hub{};
-    st_hub.font = ui::Font::kD;
-    st_hub.size = 21.0f * sc_val;
-    st_hub.color = ui::rgba(250, 236, 46, 255);
-    out_ui.text(lx, 234.0f * sc_val, "SISTERON", st_hub);
-
-    ui::TextStyle st_ev{};
-    st_ev.font = ui::Font::kE;
-    st_ev.size = 36.5f * sc_val;
-    st_ev.color = ui::rgba(252, 253, 255, 255);
-    out_ui.text(68.0f * sc_val, 266.0f * sc_val, "CITADEL CIRCUIT", st_ev);
-
-    const float gy = 325.0f * sc_val;
-    ui4::button_glyph(out_ui, 82.0f * sc_val, gy, 10.5f * sc_val, "X");
-    ui::TextStyle st_act{};
-    st_act.font = ui::Font::kD;
-    st_act.size = 21.0f * sc_val;
-    st_act.color = ui::rgba(248, 250, 252, 252);
-    st_act.keep_case = true;
-    out_ui.text(97.0f * sc_val, 314.0f * sc_val, "Enter Race", st_act);
+    draw_native_activation_prompt(out_ui, "SISTERON", "CITADEL CIRCUIT", "Enter Race",
+                                  "T:UI4/Anthem/HudEventIcons/CircuitRace_Done", fw, fh, sc_val);
   } else if (!in.in_race) {
     for (const auto& h : kSouthernEuropeHubs) {
       if (std::hypot(in.player_x - h.wx, in.player_z - h.wz) < 65.0) {
-        const float lx = 68.0f * sc_val;
-        draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", lx - 2.0f * sc_val, 146.0f * sc_val, lx + 62.0f * sc_val,
-                     224.0f * sc_val);
-        ui::TextStyle st_hub{};
-        st_hub.font = ui::Font::kD;
-        st_hub.size = 21.0f * sc_val;
-        st_hub.color = ui::rgba(250, 236, 46, 255);
-        out_ui.text(lx, 234.0f * sc_val, h.name, st_hub);
-        ui::TextStyle st_ev{};
-        st_ev.font = ui::Font::kE;
-        st_ev.size = 36.5f * sc_val;
-        st_ev.color = ui::rgba(252, 253, 255, 255);
-        out_ui.text(lx, 266.0f * sc_val, "HUB", st_ev);
-        ui4::button_glyph(out_ui, 80.0f * sc_val, 325.0f * sc_val, 10.5f * sc_val, "X");
-        ui::TextStyle st_act{};
-        st_act.font = ui::Font::kD;
-        st_act.size = 21.0f * sc_val;
-        st_act.color = ui::rgba(248, 250, 252, 252);
-        st_act.keep_case = true;
-        out_ui.text(96.0f * sc_val, 314.0f * sc_val, "Enter Now", st_act);
+        draw_native_activation_prompt(out_ui, h.name, "HUB", "Enter Now", "T:UI4/Anthem/HudEventIcons/Hub", fw, fh,
+                                      sc_val);
         break;
       }
     }

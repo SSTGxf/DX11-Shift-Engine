@@ -199,8 +199,18 @@ void bind_pause_tile_infographic(SceneScreen& sc, const SceneDraw& sd, int btn, 
       ui4kit::show_subtree_raised(sc, sub, 1.0f);
       const int n1 = sd.find("Text_Number", sub);
       const int n2 = sd.find("Text_Max_Number", sub);
-      sc.text(n1 >= 0 ? n1 : sd.find("Text_Number", parent_set), num);
-      sc.text(n2 >= 0 ? n2 : sd.find("Text_Max_Number", parent_set), denom);
+      const int t1 = (n1 >= 0) ? n1 : sd.find("Text_Number", parent_set);
+      const int t2 = (n2 >= 0) ? n2 : sd.find("Text_Max_Number", parent_set);
+      if (t1 >= 0) {
+        sc.show(t1, 1.0f);
+        sc.at(t1).tint = kInk;
+        sc.text(t1, num);
+      }
+      if (t2 >= 0) {
+        sc.show(t2, 1.0f);
+        sc.at(t2).tint = ui::rgba(176, 128, 12, 255);
+        sc.text(t2, denom);
+      }
     }
   };
   if (info_kind == 1 && set1 >= 0) {
@@ -254,6 +264,10 @@ void walk_pause_tile_nodes(SceneScreen& sc, const SceneDraw& sd, int n, const Pa
     sc.at(n).tint = sp.bg_tint;
   } else if (nm == "White_BG2" || nm == "PageIndicator" || nm == "Desc_Text" || nm == "Button_Text2") {
     sc.hide(n);
+  } else if (nm == "Photomode") {
+    sc.show(n, 1.0f);
+    sc.at(n).texture = "T:UI4/Anthem/PauseMenu/Backgrounds/Photomode";
+    sc.at(n).tint = kWhite;
   } else if (nm == "Button_Text") {
     ui4kit::bind_fitted_text(sc, n, sp.title, sp.max_title_w, sp.white_title ? kWhite : kInk, 0.55f);
   }

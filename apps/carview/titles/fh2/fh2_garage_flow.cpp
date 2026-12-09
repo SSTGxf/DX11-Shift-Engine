@@ -160,9 +160,16 @@ void draw_garage_4tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Ga
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
   if (tile_nodes.size() >= 1u) sc.hide(sd.find("MenuIcon_Garage", tile_nodes[0]));
-  if (tile_nodes.size() >= 2u) {
-    if (const int ic = sd.find("MenuIcon_Paint", tile_nodes[1]); ic >= 0) {
-      sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_Upgrades";
+  static constexpr std::array<std::pair<const char*, const char*>, 3> kGarIcons = {{
+      {"MenuIcon_Paint", "T:UI4/Anthem/MenuIcon_Upgrades"},
+      {"MenuIcon_ChangeCar", "T:UI4/Anthem/MenuIcon_ChangeCar"},
+      {"MenuIcon_BarnFinds", "T:UI4/Anthem/MenuIcon_BarnFinds"},
+  }};
+  for (size_t i = 0; i < kGarIcons.size() && (i + 1u) < tile_nodes.size(); ++i) {
+    if (const int ic = sd.find(kGarIcons[i].first, tile_nodes[i + 1u]); ic >= 0) {
+      sc.show(ic, 1.0f);
+      sc.at(ic).texture = kGarIcons[i].second;
+      sc.at(ic).tint = kWhite;
     }
   }
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
@@ -192,12 +199,16 @@ void draw_upgrades_3tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
   if (tile_nodes.size() >= 1u) {
     if (const int ic = sd.find("MenuIcon_Garage", tile_nodes[0]); ic >= 0) {
+      sc.show(ic, 1.0f);
       sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeAuto";
+      sc.at(ic).tint = kWhite;
     }
   }
   if (tile_nodes.size() >= 2u) {
     if (const int ic = sd.find("MenuIcon_Paint", tile_nodes[1]); ic >= 0) {
+      sc.show(ic, 1.0f);
       sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeCustom";
+      sc.at(ic).tint = kWhite;
     }
   }
   if (tile_nodes.size() >= 3u) sc.hide(sd.find("MenuIcon_ChangeCar", tile_nodes[2]));

@@ -7,6 +7,7 @@
 #include <span>
 #include <vector>
 
+#include "render/scene_types.h"
 #include "world/world.h"
 #include "world/world_backend.h"
 
@@ -27,6 +28,9 @@ void clear_world_light_fixtures(const void* host_key);
 // Builds Showroom-compatible world::WorldGlow records (in world-origin-relative scenery space).
 std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key, double origin_x = 0.0,
                                                         double origin_z = 0.0);
+
+// Returns tethered sky marker balloons extracted from Ribbon_00/GameObjs.xml for nearby events.
+std::vector<EventBalloonGpuPose> collect_world_event_balloons(const void* host_key);
 
 // Transforms nearest Showroom world glows into car-model render space to populate dynamic point lights.
 void fill_showroom_world_point_lights(std::span<const world::WorldGlow> world_glows, const float world_xform[16],
