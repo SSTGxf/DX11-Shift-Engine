@@ -89,12 +89,12 @@ bool classify_emissive_batch(const world::WorldVisualBatch& b, WorldLightFixture
   out.pos[2] = 0.5f * (b.aabb_min[2] + b.aabb_max[2]);
 
   if (is_fest) {
-    out.color[0] = 1.0f;
-    out.color[1] = 0.28f;
-    out.color[2] = 0.20f;
+    out.color[0] = 0.94f;
+    out.color[1] = 0.24f;
+    out.color[2] = 0.88f;
     out.glow_radius_m = std::clamp(0.45f * max_ext, 1.6f, 4.5f);
     out.point_radius_m = 48.0f;
-    out.point_intensity = 24.0f;
+    out.point_intensity = 22.0f;
     out.emit_halo = (max_ext <= 22.0f);
     return true;
   }
@@ -180,12 +180,12 @@ void ingest_game_obj_hub_lights(const std::filesystem::path& world_dir, std::vec
     fx.pos[0] = x;
     fx.pos[1] = y + 6.5f;
     fx.pos[2] = z;
-    fx.color[0] = 1.0f;
-    fx.color[1] = 0.16f;
-    fx.color[2] = 0.22f;
+    fx.color[0] = 0.92f;
+    fx.color[1] = 0.24f;
+    fx.color[2] = 0.96f;
     fx.glow_radius_m = 4.2f;
-    fx.point_radius_m = 56.0f;
-    fx.point_intensity = 24.0f;
+    fx.point_radius_m = 58.0f;
+    fx.point_intensity = 22.0f;
     fx.emit_halo = true;
     fx.is_streetlamp = false;
     out.push_back(fx);
@@ -290,7 +290,7 @@ void clear_world_light_fixtures(const void* host_key) {
   fixture_store().erase(host_key);
 }
 
-std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key) {
+std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key, double origin_x, double origin_z) {
   std::vector<world::WorldGlow> glows;
   auto it = fixture_store().find(host_key);
   if (it == fixture_store().end()) return glows;
@@ -299,7 +299,7 @@ std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key) {
       if (!fx.emit_halo) continue;
       const float gain = fx.is_streetlamp ? 1.05f : 1.25f;
       world::WorldGlow g{};
-      g.position = {fx.pos[0], fx.pos[1], fx.pos[2]};
+      g.position = {float(double(fx.pos[0]) - origin_x), fx.pos[1], float(double(fx.pos[2]) - origin_z)};
       g.color = {fx.color[0] * gain, fx.color[1] * gain, fx.color[2] * gain};
       g.radius = fx.glow_radius_m;
       g.threshold = 0.25f;
@@ -309,6 +309,60 @@ std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key) {
   push(it->second.prop_lights);
   push(it->second.batch_lights);
   return glows;
+}
+
+void fill_showroom_world_point_lights(std::span<const world::WorldGlow> world_glows, const float world_xform[16],
+                                      const float eye_render[3], float night_factor, float tunnel_blend,
+                                      float dyn_pos[6][4], float dyn_col[6][4], int& dyn_count) {
+  const float active = std::max(night_factor, tunnel_blend);
+  if (dyn_count >= 6 || active < 0.12f || world_glows.empty()) return;
+
+  struct Cand {
+    float rx;
+    float ry;
+    float rz;
+    float d2;
+    const world::WorldGlow* g;
+  };
+  std::vector<Cand> cands;
+  cands.reserve(64u);
+  constexpr float kMaxDist2 = 64.0f * 64.0f;
+  for (const auto& g : world_glows) {
+    const float rx = world_xform[0] * g.position[0] + world_xform[4] * g.position[1] + world_xform[8] * g.position[2] +
+                     world_xform[12];
+    const float ry = world_xform[1] * g.position[0] + world_xform[5] * g.position[1] + world_xform[9] * g.position[2] +
+                     world_xform[13];
+    const float rz = world_xform[2] * g.position[0] + world_xform[6] * g.position[1] + world_xform[10] * g.position[2] +
+                     world_xform[14];
+    const float dx = rx - eye_render[0];
+    const float dy = ry - eye_render[1];
+    const float dz = rz - eye_render[2];
+    const float d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 <= kMaxDist2 && std::isfinite(d2)) cands.push_back({rx, ry, rz, d2, &g});
+  }
+  if (cands.empty()) return;
+
+  const size_t slots = size_t(6 - dyn_count);
+  const size_t take = std::min(slots, cands.size());
+  std::partial_sort(cands.begin(), cands.begin() + static_cast<std::ptrdiff_t>(take), cands.end(),
+                    [](const Cand& a, const Cand& b) { return a.d2 < b.d2; });
+
+  const float fade = std::clamp((active - 0.12f) / 0.36f, 0.0f, 1.0f);
+  for (size_t k = 0; k < take && dyn_count < 6; ++k) {
+    const auto& c = cands[k];
+    const bool is_fest = (c.g->radius >= 1.4f);
+    const float radius_m = is_fest ? 48.0f : std::clamp(c.g->radius * 36.0f, 16.0f, 34.0f);
+    const float gain = (is_fest ? 4.2f : 2.65f) * fade;
+    dyn_pos[dyn_count][0] = c.rx;
+    dyn_pos[dyn_count][1] = c.ry;
+    dyn_pos[dyn_count][2] = c.rz;
+    dyn_pos[dyn_count][3] = radius_m;
+    dyn_col[dyn_count][0] = c.g->color[0] * gain;
+    dyn_col[dyn_count][1] = c.g->color[1] * gain;
+    dyn_col[dyn_count][2] = c.g->color[2] * gain;
+    dyn_col[dyn_count][3] = 1.45f;
+    ++dyn_count;
+  }
 }
 
 void fill_world_dyn_lights(const void* host_key, const float focus_xyz[3], float night_amt, float dyn_pos[6][4],

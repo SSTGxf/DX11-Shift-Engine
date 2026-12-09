@@ -2,7 +2,7 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-08T17:45:05.025011+00:00",
+  "generated_at": "2026-12-09T01:26:02.380078+00:00",
   "verdict": "BROKEN_STABILITY",
   "headline_pct": 40.0,
   "behavioral_pct": 75.69,
@@ -28,70 +28,83 @@
         "passed": true,
         "hard_fails": [],
         "gate_failures": [],
-        "mean_ms_ssim": 0.469,
-        "mean_ssim": 0.4709,
-        "mean_delta_e00": 17.19,
-        "audio_score_pct": 74.82,
-        "audio_lufs_delta_db": 0.364,
-        "audio_envelope_corr": 0.6576,
-        "generated_utc": "2026-12-08T07:39:53.553329+00:00"
+        "mean_ms_ssim": 0.4649,
+        "mean_ssim": 0.4845,
+        "mean_delta_e00": 16.75,
+        "audio_score_pct": 66.93,
+        "audio_lufs_delta_db": 0.479,
+        "audio_envelope_corr": 0.6733,
+        "generated_utc": "2026-12-09T00:54:04.163018+00:00"
       },
       "slice2_festival_hub": {
         "title": "Slice 2: Saved Profile Reload Continuity -> Sisteron Horizon Hub Approach & Menu",
         "passed": true,
         "hard_fails": [],
         "gate_failures": [],
-        "mean_ms_ssim": 0.4985,
-        "mean_ssim": 0.5353,
-        "mean_delta_e00": 13.53,
-        "audio_score_pct": 68.69,
-        "audio_lufs_delta_db": 0.749,
-        "audio_envelope_corr": 0.7316,
-        "generated_utc": "2026-12-08T17:38:49.368907+00:00"
+        "mean_ms_ssim": 0.4478,
+        "mean_ssim": 0.4518,
+        "mean_delta_e00": 16.2,
+        "audio_score_pct": 67.89,
+        "audio_lufs_delta_db": 0.977,
+        "audio_envelope_corr": 0.7584,
+        "generated_utc": "2026-12-09T00:55:42.252725+00:00"
       },
       "slice3_championship_race": {
         "title": "Slice 3: Sisteron Citadel Circuit Championship Race 1 Entry -> Grid -> Countdown -> Live 8-Car Race",
         "passed": true,
         "hard_fails": [],
         "gate_failures": [],
-        "mean_ms_ssim": 0.3374,
-        "mean_ssim": 0.3476,
-        "mean_delta_e00": 21.22,
-        "audio_score_pct": 73.7,
-        "audio_lufs_delta_db": 0.232,
-        "audio_envelope_corr": 0.7297,
-        "generated_utc": "2026-12-08T17:41:13.365968+00:00"
+        "mean_ms_ssim": 0.3228,
+        "mean_ssim": 0.3393,
+        "mean_delta_e00": 21.34,
+        "audio_score_pct": 73.12,
+        "audio_lufs_delta_db": 0.126,
+        "audio_envelope_corr": 0.7033,
+        "generated_utc": "2026-12-09T01:16:34.332573+00:00"
       },
       "slice4_freeroam_loop": {
         "title": "Slice 4: Freeroam Core Loop \u2014 Pause Menu -> Perks Unlock & Auto-Save -> Autoshow -> World Map Fast Travel -> Montellino Drive",
         "passed": true,
         "hard_fails": [],
         "gate_failures": [],
-        "mean_ms_ssim": 0.5524,
-        "mean_ssim": 0.5411,
-        "mean_delta_e00": 10.69,
-        "audio_score_pct": 65.49,
-        "audio_lufs_delta_db": 1.292,
-        "audio_envelope_corr": 0.4857,
-        "generated_utc": "2026-12-08T17:44:09.861494+00:00"
+        "mean_ms_ssim": 0.5194,
+        "mean_ssim": 0.5139,
+        "mean_delta_e00": 13.08,
+        "audio_score_pct": 65.66,
+        "audio_lufs_delta_db": 1.37,
+        "audio_envelope_corr": 0.499,
+        "generated_utc": "2026-12-09T01:11:54.792799+00:00"
       },
       "slice5_garage_upgrades_swap": {
         "title": "Slice 5: Horizon Hub Garage \u2014 MY CARS Live Swap (1960 Corvette) -> Auto Upgrade C 600 Purchase -> Leave Garage -> Live Sisteron Drive",
         "passed": true,
         "hard_fails": [],
         "gate_failures": [],
-        "mean_ms_ssim": 0.5305,
-        "mean_ssim": 0.5085,
-        "mean_delta_e00": 13.21,
-        "audio_score_pct": 68.36,
-        "audio_lufs_delta_db": 1.446,
-        "audio_envelope_corr": 0.5839,
-        "generated_utc": "2026-12-08T17:28:04.411899+00:00"
+        "mean_ms_ssim": 0.4646,
+        "mean_ssim": 0.4842,
+        "mean_delta_e00": 16.67,
+        "audio_score_pct": 67.42,
+        "audio_lufs_delta_db": 1.051,
+        "audio_envelope_corr": 0.5397,
+        "generated_utc": "2026-12-09T01:21:22.126195+00:00"
+      },
+      "slice6_activities_rewind": {
+        "title": "Slice 6: Live Freeroam Activities & Rewind \u2014 Nice Massena Fast Travel -> SPEEDCAMERA_004 Speed Trap & Autosave -> High-Speed Y Rewind & A Resume",
+        "passed": true,
+        "hard_fails": [],
+        "gate_failures": [],
+        "mean_ms_ssim": 0.3877,
+        "mean_ssim": 0.4008,
+        "mean_delta_e00": 19.04,
+        "audio_score_pct": 73.48,
+        "audio_lufs_delta_db": 1.324,
+        "audio_envelope_corr": 0.824,
+        "generated_utc": "2026-12-09T01:24:52.984325+00:00"
       }
     },
-    "updated_utc": "2026-12-08T17:44:09.861494+00:00",
-    "slices_total": 6,
-    "slices_passed": 6,
+    "updated_utc": "2026-12-09T01:24:52.984325+00:00",
+    "slices_total": 7,
+    "slices_passed": 7,
     "pass_rate_pct": 100.0
   },
   "overall_archival_pct": 81.77,
@@ -101,7 +114,7 @@
     "p4_visual_render (ms_ssim=0.5718>=0.88, dE00=7.70<=4.0, p05_tile=0.000>=0.65)",
     "p5_ui_ux (mean=0.5836>=0.98, min=0.3510>=0.95, anchor=0.00px<=2.0px)",
     "p6_audio_mix (lufs=0.50dB<=1.5dB, score=74.5%>=90%, env=0.124>=0.85, oct=2.38dB<=3.0dB, cent=29.9%<=15%)",
-    "tier1 (flicker_parity_missing (no 60f temporal burst check); asset_audit_missing (no multi-car integrity sweep); audio_not_live_sdl_tap (offline-only audio bypass))"
+    "tier1 (flicker_failed (car_flip=0.8231%<=0.15%, world_flip=1.8093%<=0.3%, spikes=0); audio_not_live_sdl_tap (offline-only audio bypass))"
   ],
   "tiers": {
     "verdict": "BROKEN_STABILITY",
@@ -112,8 +125,7 @@
     "tier0_reasons": [],
     "tier1_passed": false,
     "tier1_reasons": [
-      "flicker_parity_missing (no 60f temporal burst check)",
-      "asset_audit_missing (no multi-car integrity sweep)",
+      "flicker_failed (car_flip=0.8231%<=0.15%, world_flip=1.8093%<=0.3%, spikes=0)",
       "audio_not_live_sdl_tap (offline-only audio bypass)"
     ]
   },
@@ -229,7 +241,7 @@
       "missing": 0,
       "invalid_entries": [],
       "downgraded_entries": [],
-      "ctest_targets_registered": 144,
+      "ctest_targets_registered": 145,
       "ctest_log": "build/Testing/Temporary/LastTest.log",
       "subsystems": {
         "physics": {

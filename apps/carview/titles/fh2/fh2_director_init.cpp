@@ -692,53 +692,34 @@ bool Fh2SessionDirector::load_engine_audio_for_car(GameSession& s, std::string_v
 }
 
 void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle& v) {
-  if (audio_bridge_.fh2_active()) {
-    if (auto* eng = audio_bridge_.engine()) {
-      const bool mute_car_in_menu = boot_flow_.enabled() && boot_flow_.is_blocking_driving();
-      const bool in_map_ui =
-          !mute_car_in_menu &&
-          ((s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason) || freeroam_ui_.ft_confirm_open ||
-           (freeroam_ui_.ft_loading_timer_s > 0.0) || garage_flow_.is_loading());
-      const bool in_pause_menu =
-          !mute_car_in_menu && !in_map_ui &&
-          (s.sys.game_shell.is_open() || freeroam_ui_.hub_garage_menu_open || garage_flow_.is_active());
-      const int menu_mode = in_map_ui ? 2 : (in_pause_menu ? 1 : 0);
-      int race_mode = 0;
-      int stinger_stage = 0;
-      if (!mute_car_in_menu && menu_mode == 0) {
-        if (race_ui_flow_.phase == Fh2RaceFlowPhase::kCountdown) {
-          race_mode = 2;
-          stinger_stage =
-              (race_ui_flow_.phase_elapsed_s >= 2.25) ? 2 : ((race_ui_flow_.phase_elapsed_s >= 0.55) ? 1 : 0);
-        } else if (race_ui_flow_.phase == Fh2RaceFlowPhase::kRacing) {
-          race_mode = 3;
-          stinger_stage = 3;
-        } else if (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone &&
-                   race_ui_flow_.phase != Fh2RaceFlowPhase::kEventEntryMenu) {
-          race_mode = 1;
-        }
-      }
-      const float race_eng_mult =
-          (menu_mode == 2) ? 0.0f : ((menu_mode == 1) ? 0.15f : ((race_mode >= 2) ? 1.85f : 1.0f));
-      const float race_sfx_mult =
-          (menu_mode == 2) ? 0.0f : ((menu_mode == 1) ? 0.25f : ((race_mode >= 2) ? 1.45f : 1.0f));
-      const float eng_g = mute_car_in_menu
-                              ? 0.0f
-                              : (s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kEngine)] * race_eng_mult);
-      const float sfx_g = mute_car_in_menu
-                              ? 0.0f
-                              : 0.25f * race_sfx_mult *
-                                    (s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kTyres)] +
-                                     s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kWind)] +
-                                     s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kAmbience)] +
-                                     s.live_audio_cfg.bus_mix[static_cast<size_t>(audio::Bus::kOtherCars)]);
-      eng->set_menu_audio_mode(menu_mode);
-      eng->set_race_audio_state(race_mode, stinger_stage);
-      eng->set_engine_gain(eng_g);
-      eng->set_sfx_gain(sfx_g);
+  if (!audio_bridge_.fh2_active()) return;
+  Fh2AudioFrameMixParams p{};
+  p.mute_car_in_menu = boot_flow_.enabled() && boot_flow_.is_blocking_driving();
+  const bool in_map_ui = !p.mute_car_in_menu && ((s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason) ||
+                                                 freeroam_ui_.ft_confirm_open ||
+                                                 (freeroam_ui_.ft_loading_timer_s > 0.0) || garage_flow_.is_loading());
+  const bool in_pause_menu =
+      !p.mute_car_in_menu && !in_map_ui &&
+      (s.sys.game_shell.is_open() || freeroam_ui_.hub_garage_menu_open || garage_flow_.is_active());
+  p.menu_mode = in_map_ui ? 2 : (in_pause_menu ? 1 : 0);
+  if (!p.mute_car_in_menu && p.menu_mode == 0) {
+    if (s.sys.rewind_buf.is_rewinding_or_preview()) {
+      p.rewind_mode = (s.sys.rewind_buf.rewind_flow_state() == RewindFlowState::kPausedPreview) ? 2 : 1;
+      p.rewind_step_seq = s.sys.rewind_buf.rewind_step_seq();
+    } else if (race_ui_flow_.phase == Fh2RaceFlowPhase::kCountdown) {
+      p.race_mode = 2;
+      p.stinger_stage = (race_ui_flow_.phase_elapsed_s >= 2.25) ? 2 : ((race_ui_flow_.phase_elapsed_s >= 0.55) ? 1 : 0);
+    } else if (race_ui_flow_.phase == Fh2RaceFlowPhase::kRacing) {
+      p.race_mode = 3;
+      p.stinger_stage = 3;
+    } else if (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone &&
+               race_ui_flow_.phase != Fh2RaceFlowPhase::kEventEntryMenu) {
+      p.race_mode = 1;
     }
-    audio_bridge_.push_vehicle(v, s.sys.audio_host.muted(), !s.sys.audio_host.active_vo_subtitle().empty());
   }
+  p.host_muted = s.sys.audio_host.muted();
+  p.vo_ducking = !s.sys.audio_host.active_vo_subtitle().empty();
+  apply_fh2_frame_audio_mix(audio_bridge_, s.live_audio_cfg, v, p);
 }
 
 void Fh2SessionDirector::shutdown_title_audio(GameSession& s) {

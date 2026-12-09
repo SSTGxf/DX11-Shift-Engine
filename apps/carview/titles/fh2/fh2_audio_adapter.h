@@ -50,6 +50,7 @@ class Fh2LiveAudioAdapter {
   void apply_audio_config(const AudioConfig& cfg);
   void trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger kind);
   void step_offline_frames(size_t frames);
+  void sync_rewind_tape_cue(int rewind_mode, uint32_t rewind_step_seq);
 
   bool fh2_active() const { return engine_ && engine_->active(); }
   shift::games::fh2::Fh2LiveAudioEngine* engine() { return engine_.get(); }
@@ -67,7 +68,23 @@ class Fh2LiveAudioAdapter {
   std::atomic<size_t> generic_tap_frames_{0u};
   std::atomic<bool> generic_tap_enabled_{false};
   std::vector<float> offline_scratch_;
+  int last_rewind_mode_ = 0;
+  uint32_t last_rewind_step_seq_ = 0u;
 };
+
+struct Fh2AudioFrameMixParams {
+  bool mute_car_in_menu = false;
+  int menu_mode = 0;
+  int race_mode = 0;
+  int stinger_stage = 0;
+  int rewind_mode = 0;  // 0=normal, 1=scrubbing, 2=paused preview
+  uint32_t rewind_step_seq = 0u;
+  bool host_muted = false;
+  bool vo_ducking = false;
+};
+
+void apply_fh2_frame_audio_mix(Fh2LiveAudioAdapter& adapter, const AudioConfig& cfg, const drive::Vehicle& v,
+                               const Fh2AudioFrameMixParams& p);
 
 Fh2LiveAudioAdapter* active_fh2_audio_adapter();
 

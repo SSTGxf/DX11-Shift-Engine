@@ -7,6 +7,13 @@
 #include "world/tod.h"
 
 namespace carview {
+namespace {
+float g_active_tunnel_blend = 0.0f;
+}  // namespace
+
+float active_tunnel_blend() {
+  return g_active_tunnel_blend;
+}
 
 void apply_zone_fog_to_tod(world::TodState& tod, const world::PostZoneBlender& zone_blender) {
   const auto& ft = zone_blender.fog;
@@ -30,13 +37,23 @@ void apply_zone_fog_to_tod(world::TodState& tod, const world::PostZoneBlender& z
 
 void apply_tunnel_and_sun_bounds_to_tod(world::TodState& tod, const world::TrackPostConfig& cfg, float tunnel_blend) {
   const float t = std::clamp(tunnel_blend, 0.0f, 1.0f);
+  g_active_tunnel_blend = t;
   if (t > 0.001f) {
-    const float car_sky_keep = 1.0f - 0.35f * t;
-    const float car_gnd_keep = 1.0f - 0.20f * t;
+    const float sun_keep = 1.0f - 0.86f * t;
+    const float car_sun_keep = 1.0f - 0.82f * t;
+    const float world_sky_keep = 1.0f - 0.62f * t;
+    const float world_gnd_keep = 1.0f - 0.48f * t;
+    const float car_sky_keep = 1.0f - 0.58f * t;
+    const float car_gnd_keep = 1.0f - 0.42f * t;
     for (int k = 0; k < 3; ++k) {
+      tod.sun_color[k] *= sun_keep;
+      tod.car_sun_color[k] *= car_sun_keep;
+      tod.hl_top[k] *= world_sky_keep;
+      tod.hl_bottom[k] *= world_gnd_keep;
       tod.car_hl_top[k] *= car_sky_keep;
       tod.car_hl_bottom[k] *= car_gnd_keep;
     }
+    tod.shadow_intensity *= (1.0f - 0.70f * t);
   }
   if (cfg.sun_size_max >= cfg.sun_size_min && cfg.sun_size_max > 0.0f) {
     tod.sun_object_size = std::clamp(tod.sun_object_size, cfg.sun_size_min, cfg.sun_size_max);

@@ -967,11 +967,15 @@ void main() {
           vec4 ck = texture(headlight_cookie, buv);
           float pat = max(max(ck.r, ck.g), ck.b) * max(ck.a, 0.25);
           highp float dist = sqrt(d2);
-          float att = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.35);
+          float att = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.65);
+          float edge = smoothstep(0.0, 0.22, float(buv.x)) * (1.0 - smoothstep(0.78, 1.0, float(buv.x))) *
+                       smoothstep(0.0, 0.16, float(buv.y)) * (1.0 - smoothstep(0.84, 1.0, float(buv.y)));
           float nl_hl = dot(cov_n, vec3(-to_p / dist));
-          float facing = smoothstep(-0.05, 0.02, nl_hl) * mix(0.35, 1.0, clamp(nl_hl, 0.0, 1.0));
-          chl_sum += headlights.beams[i].color.rgb * pat * att * facing * headlights.beams[i].dir_power.w;
+          float facing = smoothstep(-0.05, 0.04, nl_hl) * mix(0.28, 1.0, clamp(nl_hl, 0.0, 1.0));
+          chl_sum += headlights.beams[i].color.rgb * vec3(1.0, 0.97, 0.90) * pat * att * edge * facing *
+                     headlights.beams[i].dir_power.w;
         }
+        chl_sum = chl_sum / (vec3(1.0) + chl_sum * 0.22);
         cov_col += cov_t.rgb * chl_sum * chl_night * draw.up.w;
       }
     }
@@ -1776,13 +1780,15 @@ void main() {
       vec4 ck = texture(headlight_cookie, buv);
       float pattern = max(max(ck.r, ck.g), ck.b) * max(ck.a, 0.25);
       highp float dist = sqrt(d2);
-      float att = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.35);
-      float edge = smoothstep(0.0, 0.08, buv.x) * (1.0 - smoothstep(0.92, 1.0, buv.x)) *
-                   smoothstep(0.0, 0.08, buv.y) * (1.0 - smoothstep(0.92, 1.0, buv.y));
+      float att = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.65);
+      float edge = smoothstep(0.0, 0.22, buv.x) * (1.0 - smoothstep(0.78, 1.0, buv.x)) *
+                   smoothstep(0.0, 0.16, buv.y) * (1.0 - smoothstep(0.84, 1.0, buv.y));
       float nl_hl = dot(n, vec3(-to_p / dist));
-      float facing = smoothstep(-0.05, 0.02, nl_hl) * mix(0.35, 1.0, clamp(nl_hl, 0.0, 1.0));
-      hl_sum += headlights.beams[i].color.rgb * pattern * att * edge * facing * headlights.beams[i].dir_power.w;
+      float facing = smoothstep(-0.05, 0.04, nl_hl) * mix(0.28, 1.0, clamp(nl_hl, 0.0, 1.0));
+      hl_sum += headlights.beams[i].color.rgb * vec3(1.0, 0.97, 0.90) * pattern * att * edge * facing *
+                headlights.beams[i].dir_power.w;
     }
+    hl_sum = hl_sum / (vec3(1.0) + hl_sum * 0.22);
     colour += albedo_shaded * hl_sum * hl_night * draw.up.w;
   }
 

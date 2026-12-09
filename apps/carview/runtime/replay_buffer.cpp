@@ -70,6 +70,8 @@ void MultiCarRewindBuffer::reset() {
   step_target_time_s_ = 0.0;
   step_anim_elapsed_s_ = 0.0;
   step_anim_duration_s_ = kStepAnimDurationS;
+  step_seq_ = 0u;
+  settle_timer_s_ = 0.0;
   has_pre_rewind_snapshot_ = false;
   pre_rewind_snapshot_ = RewindWorldFrame{};
   preview_vehicles_.clear();
@@ -169,6 +171,8 @@ bool MultiCarRewindBuffer::begin_rewind_step(double step_s, double anim_duration
   step_anim_duration_s_ = anim_dur;
   rewinding_ = true;
   flow_state_ = RewindFlowState::kRewindingStep;
+  ++step_seq_;
+  settle_timer_s_ = 0.0;
   evaluate_preview_at(scrub_time_s_);
   return true;
 }
@@ -224,6 +228,7 @@ void MultiCarRewindBuffer::resume_from_rewind(std::vector<drive::Vehicle>& vehic
   rewinding_ = false;
   flow_state_ = RewindFlowState::kInactive;
   has_pre_rewind_snapshot_ = false;
+  settle_timer_s_ = 0.35;
   if (frames_.empty()) return;
 
   // Pick exact snapshot at or immediately before scrub_time_s_.
@@ -281,6 +286,7 @@ void MultiCarRewindBuffer::cancel_rewind(std::vector<drive::Vehicle>& vehicles,
                                          RewindAuxSnapshot* out_aux) {
   rewinding_ = false;
   flow_state_ = RewindFlowState::kInactive;
+  settle_timer_s_ = 0.35;
   if (frames_.empty() && !has_pre_rewind_snapshot_) return;
 
   const RewindWorldFrame& latest = has_pre_rewind_snapshot_ ? pre_rewind_snapshot_ : frames_.back();
@@ -320,6 +326,11 @@ float MultiCarRewindBuffer::step_anim_progress_01() const {
   if (flow_state_ == RewindFlowState::kInactive) return 0.0f;
   if (flow_state_ == RewindFlowState::kPausedPreview) return 1.0f;
   return static_cast<float>(std::clamp(step_anim_elapsed_s_ / std::max(1e-4, step_anim_duration_s_), 0.0, 1.0));
+}
+
+void MultiCarRewindBuffer::tick_settle(double dt_s) {
+  if (settle_timer_s_ <= 0.0 || !std::isfinite(dt_s) || dt_s <= 0.0) return;
+  settle_timer_s_ = std::max(0.0, settle_timer_s_ - dt_s);
 }
 
 }  // namespace carview

@@ -27,6 +27,16 @@ double freeroam_stinger_duration(uint8_t kind) {
       return 0.62;
     case 5u:  // kFastTravel
       return 0.50;
+    case 6u:  // kRewindTapeStart
+      return 0.58;
+    case 7u:  // kSpeedZoneEnter
+      return 0.36;
+    case 8u:  // kH2hStart
+      return 0.56;
+    case 9u:  // kH2hVictory
+      return 0.78;
+    case 10u:  // kH2hDefeat
+      return 0.65;
     default:
       return 0.0;
   }
@@ -74,6 +84,48 @@ double eval_freeroam_stinger_sample(uint8_t kind, double t, double dt, Fh2Freero
     st.lp += a_lp * (noise - st.lp);
     const double env = 0.16 * std::sin(std::clamp(t / 0.50, 0.0, 1.0) * kPi);
     return st.lp * env;
+  }
+  if (kind == 6u) {
+    // Rewind tape-start whoosh: reverse-tape upward pitch sweep + filtered air burst (FH1 TapeStart cue).
+    const double u = std::clamp(t / 0.58, 0.0, 1.0);
+    const double f_sweep = 210.0 + 1320.0 * u * u;
+    st.phase1 += 2.0 * kPi * f_sweep * dt;
+    st.phase2 += 2.0 * kPi * (f_sweep * 1.498) * dt;
+    const double cutoff = 600.0 + 3200.0 * u;
+    const double a_lp = 1.0 - std::exp(-2.0 * kPi * cutoff * dt);
+    st.lp += a_lp * (noise - st.lp);
+    const double env = std::sin(u * kPi) * (1.0 - 0.35 * u);
+    const double click = (t < 0.015) ? (noise * 0.18 * std::exp(-t * 140.0)) : 0.0;
+    return click + env * (0.14 * st.lp + 0.085 * std::sin(st.phase1) + 0.04 * std::sin(st.phase2));
+  }
+  if (kind == 7u) {
+    // Speed Zone entry: crisp dual-pulse camera gate chime.
+    const double f = (t < 0.14) ? 783.99 : 1046.50;
+    st.phase1 += 2.0 * kPi * f * dt;
+    const double click = (t < 0.018) ? (noise * 0.20 * std::exp(-t * 130.0)) : 0.0;
+    const double env = 0.085 * std::exp(-std::max(0.0, t - 0.01) * 5.8);
+    return click + env * std::sin(st.phase1);
+  }
+  if (kind == 8u) {
+    // Head-to-Head challenge launch pulse.
+    const double f = (t < 0.16) ? 329.63 : 493.88;
+    st.phase1 += 2.0 * kPi * f * dt;
+    st.phase2 += 2.0 * kPi * (f * 2.0) * dt;
+    const double env = 0.10 * std::clamp(t / 0.012, 0.0, 1.0) * std::exp(-t * 4.4);
+    return env * (std::sin(st.phase1) + 0.40 * std::sin(st.phase2));
+  }
+  if (kind == 9u || kind == 10u) {
+    // Head-to-Head finish: ascending triad on victory (9), descending cadence on defeat (10).
+    double f = 440.0;
+    if (kind == 9u) {
+      f = (t < 0.14) ? 523.25 : ((t < 0.28) ? 659.25 : 783.99);
+    } else {
+      f = (t < 0.20) ? 440.0 : ((t < 0.40) ? 392.0 : 329.63);
+    }
+    st.phase1 += 2.0 * kPi * f * dt;
+    st.phase2 += 2.0 * kPi * (f * 0.5) * dt;
+    const double env = 0.095 * std::clamp(t / 0.012, 0.0, 1.0) * std::exp(-t * 3.8);
+    return env * (std::sin(st.phase1) + 0.45 * std::sin(st.phase2));
   }
   return 0.0;
 }
@@ -173,6 +225,39 @@ void apply_fh2_menu_audio_filter(float* out_interleaved, size_t frames, int samp
     const double sub = st.sub_hp * kMenuSubGain;
     out_interleaved[i * 2u] = float(std::clamp(st.lpf_l * kMenuGain + sub, -1.0, 1.0));
     out_interleaved[i * 2u + 1u] = float(std::clamp(st.lpf_r * kMenuGain + sub, -1.0, 1.0));
+  }
+}
+
+void apply_fh2_rewind_audio_filter(float* out_interleaved, size_t frames, int sample_rate, int rewind_mode,
+                                   Fh2MenuAudioRtState& st) {
+  if (rewind_mode <= 0 || !out_interleaved || frames == 0u) return;
+  const double dt = 1.0 / double(std::max(8000, sample_rate));
+  if (rewind_mode >= 2) {
+    // Paused Rewind keyframe preview: freeze/duck background cleanly so UI cues stay crisp.
+    const double a_lpf = 1.0 - std::exp(-2.0 * kPi * 900.0 * dt);
+    constexpr double kPausedGain = 0.08;
+    for (size_t i = 0; i < frames; ++i) {
+      st.lpf_l += a_lpf * (double(out_interleaved[i * 2u]) - st.lpf_l);
+      st.lpf_r += a_lpf * (double(out_interleaved[i * 2u + 1u]) - st.lpf_r);
+      out_interleaved[i * 2u] = float(std::clamp(st.lpf_l * kPausedGain, -1.0, 1.0));
+      out_interleaved[i * 2u + 1u] = float(std::clamp(st.lpf_r * kPausedGain, -1.0, 1.0));
+    }
+    return;
+  }
+  // Active Rewind scrub (FH1 <RewindDSPConfig> inspired band-limited tape bed + subtle tape hiss).
+  const double a_lp = 1.0 - std::exp(-2.0 * kPi * 3772.0 * dt);
+  const double a_hp = std::exp(-2.0 * kPi * 260.0 * dt);
+  constexpr double kScrubGain = 0.32;
+  for (size_t i = 0; i < frames; ++i) {
+    st.lpf_l += a_lp * (double(out_interleaved[i * 2u]) - st.lpf_l);
+    st.lpf_r += a_lp * (double(out_interleaved[i * 2u + 1u]) - st.lpf_r);
+    const double n = next_white(st.rng);
+    st.sub_lp1 += a_lp * (n - st.sub_lp1);
+    st.sub_hp = a_hp * (st.sub_hp + st.sub_lp1 - st.sub_prev);
+    st.sub_prev = st.sub_lp1;
+    const double hiss = st.sub_hp * 0.022;
+    out_interleaved[i * 2u] = float(std::clamp(st.lpf_l * kScrubGain + hiss, -1.0, 1.0));
+    out_interleaved[i * 2u + 1u] = float(std::clamp(st.lpf_r * kScrubGain + hiss, -1.0, 1.0));
   }
 }
 

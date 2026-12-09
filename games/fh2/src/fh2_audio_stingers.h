@@ -18,4 +18,7 @@ void mix_fh2_freeroam_stinger(float* out_interleaved, size_t frames, int sample_
 void apply_fh2_menu_audio_filter(float* out_interleaved, size_t frames, int sample_rate, int menu_mode,
                                  Fh2MenuAudioRtState& st);
 
+void apply_fh2_rewind_audio_filter(float* out_interleaved, size_t frames, int sample_rate, int rewind_mode,
+                                   Fh2MenuAudioRtState& st);
+
 }  // namespace shift::games::fh2

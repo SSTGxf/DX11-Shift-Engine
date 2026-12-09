@@ -24,6 +24,7 @@
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
+#include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -275,47 +276,72 @@ void draw_fh2_map_cursor_and_ft_modal(const Fh2RetailMenuContext& ctx, const Fh2
   const float cv = flow.map_snapped ? flow.map_snapped_v : flow.map_cursor.v();
   const float sx = ((cu - vis_uv[0]) / du) * fw;
   const float sy = ((cv - vis_uv[1]) / dv) * fh;
+  const float cx_canvas = (sx - f.ox) / std::max(1e-4f, f.s);
+  const float cy_canvas = (sy - f.oy) / std::max(1e-4f, f.s);
 
+  // Drive native H_MAP MAP_OVERLAY cursor / lock-on / context popup nodes.
+  SceneScreen sc("H_MAP");
+  if (sc.ok()) {
+    const SceneDraw& sd = sc.scene();
+    sc.bindings().fit_text = false;
+    const int ov = sc.node("MAP_OVERLAY");
+    if (ov >= 0) {
+      sc.show(ov, 1.0f);
+      sc.hide(child(sd, ov, "CURSOR_WINDOW"));
+      sc.hide(child(sd, ov, "STATISTICS"));
+      sc.hide(child(sd, ov, "DETAIL"));
+      const int cur_n = child(sd, ov, "CURSOR");
+      const int snap_n = child(sd, ov, "CURSOR_SNAP");
+      const int pop_n = child(sd, ov, "CONTEXT_POPUP");
+      if (flow.map_snapped && flow.map_snapped_is_hub) {
+        sc.hide(cur_n);
+        if (snap_n >= 0) {
+          ui4kit::show_subtree_raised(sc, snap_n, 1.0f);
+          const auto p = sd.at(snap_n);
+          sc.at(snap_n).dx = cx_canvas - p[0];
+          sc.at(snap_n).dy = cy_canvas - p[1];
+        }
+        if (pop_n >= 0) {
+          ui4kit::show_subtree_raised(sc, pop_n, 1.0f);
+          sc.hide(child(sd, pop_n, "InfoBoxClass"));
+          const int ib = child(sd, pop_n, "InfoBox");
+          std::string tip = flow.map_snapped_title;
+          if (!flow.map_snapped_sub1.empty()) tip += "\n" + flow.map_snapped_sub1;
+          if (!flow.map_snapped_sub2.empty()) tip += "\n" + flow.map_snapped_sub2;
+          sc.text(sd.find("TEXT_INFO", ib >= 0 ? ib : pop_n), tip);
+          const auto pp = sd.at(pop_n);
+          sc.at(pop_n).dx = std::clamp(cx_canvas, 130.0f, 1130.0f) - pp[0];
+          sc.at(pop_n).dy = std::max(120.0f, cy_canvas - 72.0f) - pp[1];
+        }
+      } else {
+        sc.hide(snap_n);
+        sc.hide(pop_n);
+        if (cur_n >= 0) {
+          ui4kit::show_subtree_raised(sc, cur_n, 1.0f);
+          const auto p = sd.at(cur_n);
+          sc.at(cur_n).dx = cx_canvas - p[0];
+          sc.at(cur_n).dy = cy_canvas - p[1];
+        }
+      }
+      (void)sc.draw(out_ui, f, ov);
+    }
+  }
   if (flow.map_snapped && flow.map_snapped_is_hub) {
-    // Enlarged pink Horizon Hub pin anchored cleanly at its bottom tip.
     const float pw = 29.0f * s, ph = 36.0f * s;
     std::array<float, 4> huv{};
     if (carview::ui_texture("T:UI4/Anthem/HudEventIcons/Hub", huv)) {
       out_ui.image(sx - pw, sy - ph * 1.95f, sx + pw, sy + ph * 0.05f, huv, ui::rgba(255, 255, 255, 255));
-    } else {
-      out_ui.circle(sx, sy - 24.0f * s, 22.0f * s, ui::rgba(244, 48, 98, 255));
     }
-    // Retail dark tooltip card directly above the snapped Hub pin.
-    const float tw = 178.0f * s, th = 86.0f * s;
-    const float tx0 = std::clamp(sx - 0.45f * tw, 24.0f * s, fw - tw - 24.0f * s);
-    const float ty0 = std::max(74.0f * s, sy - ph * 2.05f - th - 8.0f * s);
-    out_ui.rect(tx0, ty0, tx0 + tw, ty0 + 30.0f * s, ui::rgba(32, 38, 46, 245));
-    out_ui.rect(tx0, ty0 + 30.0f * s, tx0 + tw, ty0 + th, ui::rgba(14, 18, 24, 220));
-    out_ui.text(tx0 + 10.0f * s, ty0 + 7.0f * s, flow.map_snapped_title,
-                ui::TextStyle{.size = 16.5f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE});
-    ui::TextStyle s1{.size = 14.5f * s, .color = ui::rgba(242, 246, 252, 245), .font = ui::Font::kB};
-    s1.keep_case = true;
-    out_ui.text(tx0 + 10.0f * s, ty0 + 36.0f * s, flow.map_snapped_sub1, s1);
-    ui::TextStyle s2{.size = 13.5f * s, .color = ui::rgba(196, 204, 214, 235), .font = ui::Font::kB};
-    s2.keep_case = true;
-    out_ui.text(tx0 + 10.0f * s, ty0 + 58.0f * s, flow.map_snapped_sub2, s2);
-  } else {
-    out_ui.arc(sx, sy, 14.5f * s, 4.5f * s, 0.0f, 6.28318f, ui::rgba(10, 14, 20, 185));
-    out_ui.arc(sx, sy, 14.5f * s, 2.6f * s, 0.0f, 6.28318f, ui::rgba(255, 255, 255, 250));
   }
 
   if (flow.ft_confirm_open) {
-    out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(4, 6, 10, 174));
-    out_ui.text(f.x(456), f.y(264), "FAST TRAVEL",
-                ui::TextStyle{.size = 33.0f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE});
-    out_ui.rect(f.x(454), f.y(306), f.x(826), f.y(382), ui::rgba(36, 44, 54, 245));
-    ui::TextStyle mst{.size = 16.5f * s, .color = ui::rgba(232, 236, 242, 246), .font = ui::Font::kB};
-    mst.keep_case = true;
+    ui4kit::ModalSpec ms{};
+    ms.title = "FAST TRAVEL";
     const std::string cost_line =
         (flow.ft_confirm_cost_cr <= 0) ? "free?" : (format_credits(flow.ft_confirm_cost_cr) + " credits?");
-    out_ui.text(f.x(468), f.y(322), "Are you sure you want to fast travel here for", mst);
-    out_ui.text(f.x(468), f.y(348), cost_line, mst);
-    draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Ok"}, {"B", "Cancel"}});
+    ms.message = "Are you sure you want to fast travel here for " + cost_line;
+    ms.prompts = {{"A", "Ok"}, {"B", "Cancel"}};
+    (void)ui4kit::draw_retail_message_modal(out_ui, ms, fw, fh, 1.0f / 60.0f);
     return;
   }
 
@@ -348,13 +374,15 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
     ms.pan_v = 0.0f;
   }
   MapCursorParams params{};
-  params.pan_speed_u_per_s = 0.3882f;
-  params.pan_speed_v_per_s = 0.5580f;
-  params.min_u = 0.025f;
-  params.max_u = 0.968f;
-  params.min_v = 0.080f;
-  params.max_v = 0.920f;
-  params.snap_radius_px = 54.0f;
+  // Calibrated to retail Xbox 360 FH2 H_MAP isotropic cursor speed and playable landmass bounds
+  // (matches both Slice 4 Top-Right -> Montellino and Slice 6 Bottom-Left -> Nice Massena snaps).
+  params.pan_speed_u_per_s = 0.2296f;
+  params.pan_speed_v_per_s = 0.2512f;
+  params.min_u = 0.1029f;
+  params.max_u = 0.9270f;
+  params.min_v = 0.2129f;
+  params.max_v = 0.7871f;
+  params.snap_radius_px = 64.0f;
   params.follow_margin_x = 0.18f;
   params.follow_margin_y = 0.18f;
   if (!fu.ft_confirm_open) {

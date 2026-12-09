@@ -6,7 +6,9 @@
 
 #include "minimap_hud.h"
 #include "render/tod_post_sync.h"
+#include "shift/core/string_utils.h"
 #include "ui.h"
+#include "ui/ui4_rewind_overlay.h"
 
 namespace carview {
 namespace {
@@ -312,7 +314,7 @@ void GameSession::push_frame_vfx(const std::array<float, 3>& cam_eye, float sim_
 HudModeOverlay GameSession::build_mode_overlay(bool capture_clean_photo) const {
   HudModeOverlay ov{};
   ov.is_showroom = showroom_mode;
-  if (capture_clean_photo) {
+  if (capture_clean_photo || sys.rewind_buf.is_rewinding_or_preview()) {
     ov.hide_all_hud = true;
     return ov;
   }
@@ -349,17 +351,6 @@ HudModeOverlay GameSession::build_mode_overlay(bool capture_clean_photo) const {
     ov.banner_title = sys.photo_mode.status_summary();
     ov.banner_detail = "MOUSE/WASD: ORBIT/DOLLY  -  F: PRESET  -  ENTER: SAVE PNG  -  F6: EXIT";
     ov.banner_accent = ui::rgba(72, 188, 252, 255);
-  } else if (sys.rewind_buf.is_rewinding_or_preview()) {
-    ov.show_banner = true;
-    const bool paused_preview = (sys.rewind_buf.rewind_flow_state() == RewindFlowState::kPausedPreview);
-    ov.banner_title = paused_preview ? "REWIND PAUSED  //  [A] RESUME   [Y] REWIND MORE   [B] CANCEL" : "REWINDING...";
-    char rbuf[128];
-    std::snprintf(rbuf, sizeof(rbuf), "T=%.2FS  (WINDOW %.2FS..%.2FS - %zu FRAMES)",
-                  sys.rewind_buf.current_scrub_time_s(), sys.rewind_buf.oldest_time_s(), sys.rewind_buf.newest_time_s(),
-                  sys.rewind_buf.frame_count());
-    ov.banner_detail = rbuf;
-    ov.banner_progress = sys.rewind_buf.scrub_progress_01();
-    ov.banner_accent = ui::rgba(246, 178, 36, 255);
   } else if (sys.racing_line && sys.director.racer(0) && sys.director.racer(0)->missed_checkpoint) {
     const double rem_s = std::max(
         0.0, race::RaceDirector::kMissedCheckpointResetDelayS - sys.director.racer(0)->missed_checkpoint_timer_s);
@@ -408,7 +399,10 @@ void GameSession::update_cockpit_gauge_overlay(bool is_cockpit) {
 }
 
 bool GameSession::should_show_rearview_mirror(bool is_cockpit_cam) const {
-  if (showroom_mode || sys.photo_mode.active() || sys.replay_dir.is_active() || sys.game_shell.is_open()) return false;
+  if (showroom_mode || sys.photo_mode.active() || sys.replay_dir.is_active() || sys.game_shell.is_open() ||
+      sys.rewind_buf.is_rewinding_or_preview()) {
+    return false;
+  }
   if (sys.ui4_host.active_screen() != MultiGameUiScreen::kHud) return false;
   if (is_cockpit_cam) return true;
   const DriveCameraMode m = sys.cam_rig.mode();
@@ -478,6 +472,33 @@ void GameSession::build_session_frame_hud(double anim_time_s, float dt_sec, cons
   (void)is_cockpit;
   const TitleHudHooks hooks = title->make_title_hud_hooks(*this, anim_time_s);
   build_session_hud(sp, hooks, out_ui, out_title_hud_drawn);
+  // Rewind overlay labels match FH2 retail Title Case (e.g. "Resume From Here", "Rewind Further", "Cancel").
+  const bool rewind_active = sys.rewind_buf.is_rewinding_or_preview();
+  const bool rewind_settling = !rewind_active && sys.rewind_buf.is_settling();
+  if (!hide_hud && (rewind_active || rewind_settling)) {
+    auto loc_label = [this](std::string_view table, std::string_view id, std::string_view fallback) -> std::string {
+      if (auto res = loc.resolve_in_table(table, id); res && !res->empty()) return *res;
+      return std::string(fallback);
+    };
+    const auto rstate = sys.rewind_buf.rewind_flow_state();
+    Ui4RewindOverlayInput rw_in{};
+    rw_in.paused_at_keyframe = (rstate == RewindFlowState::kPausedPreview);
+    rw_in.rewinding = (rstate == RewindFlowState::kRewindingStep) ||
+                      (rstate == RewindFlowState::kInactive && sys.rewind_buf.is_rewinding());
+    rw_in.at_oldest_slot = (sys.rewind_buf.current_scrub_time_s() <= sys.rewind_buf.oldest_time_s() + 0.08);
+    rw_in.loop_rewind = rw_in.rewinding && (sys.rewind_buf.rewind_step_seq() > 1u);
+    rw_in.settling = rewind_settling;
+    rw_in.allow_view_replay = true;
+    rw_in.dt_sec = std::clamp(dt_sec, 0.0f, 0.1f);
+    rw_in.label_rewinding = loc_label("HelpButtons", "IDS_REWINDING", "Rewinding");
+    rw_in.label_resume = loc_label("HelpButtons", "IDS_Resume_From_Here", "Resume From Here");
+    rw_in.label_rewind_further = loc_label("HelpButtons", "IDS_Rewind_Further", "Rewind Further");
+    rw_in.label_view_replay = loc_label("InGame", "IDS_ViewReplay", "View Replay");
+    rw_in.label_cancel = loc_label("HelpButtons", "IDS_Cancel", "Cancel");
+    if (draw_ui4_rewind_overlay(out_ui, rw_in, fb_w, fb_h) && out_title_hud_drawn) {
+      *out_title_hud_drawn = true;
+    }
+  }
 }
 
 }  // namespace carview

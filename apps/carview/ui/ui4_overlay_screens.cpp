@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "shift/core/string_utils.h"
+#include "ui4_chrome.h"
 
 namespace carview {
 namespace {
@@ -420,6 +421,8 @@ void draw_loading_progress_panel(ui::List& out_ui, const shift::ui::UiViewModel&
 
 void MultiGameUi4Host::render_title_screen(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm,
                                            uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
+  if (ui4::suppress_retail_fallback("120_P_PRE_SPLASH")) return;
+  ui4::record_retail_fallback_draw("120_P_PRE_SPLASH");
   const float fw = float(std::max<uint32_t>(1u, fb_w));
   const float fh = float(std::max<uint32_t>(1u, fb_h));
   const float sc = std::min(fw / 1280.0f, fh / 720.0f);
@@ -534,6 +537,8 @@ void MultiGameUi4Host::render_title_screen(Renderer* renderer, Ui4GpuBridge& bri
 
 void MultiGameUi4Host::render_loading_screen(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm,
                                              uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
+  if (ui4::suppress_retail_fallback("2_C_INI_LOADING")) return;
+  ui4::record_retail_fallback_draw("2_C_INI_LOADING");
   const float fw = float(std::max<uint32_t>(1u, fb_w));
   const float fh = float(std::max<uint32_t>(1u, fb_h));
   const float sc = std::min(fw / 1280.0f, fh / 720.0f);
@@ -626,6 +631,8 @@ void MultiGameUi4Host::render_loading_screen(Renderer* renderer, Ui4GpuBridge& b
 void MultiGameUi4Host::render_controls_screen(Renderer* renderer, Ui4GpuBridge& bridge,
                                               const shift::ui::UiViewModel& vm, uint32_t fb_w, uint32_t fb_h,
                                               ui::List& out_ui) {
+  if (ui4::suppress_retail_fallback("H_CONTROLLER_LOADING_SCREEN")) return;
+  ui4::record_retail_fallback_draw("H_CONTROLLER_LOADING_SCREEN");
   const float fw = float(std::max<uint32_t>(1u, fb_w));
   const float fh = float(std::max<uint32_t>(1u, fb_h));
   const float sc = std::min(fw / 1280.0f, fh / 720.0f);

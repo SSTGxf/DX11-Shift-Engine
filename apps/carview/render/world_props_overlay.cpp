@@ -41,12 +41,14 @@ WorldVertex make_wv(const V3& p, const V3& n, std::array<uint8_t, 4> rgba, float
 
 void push_quad(std::vector<WorldVertex>& out, const V3& a, const V3& b, const V3& c, const V3& d, const V3& n,
                std::array<uint8_t, 4> rgba) {
-  out.push_back(make_wv(a, n, rgba, 0.0f, 0.0f));
-  out.push_back(make_wv(b, n, rgba, 1.0f, 0.0f));
-  out.push_back(make_wv(c, n, rgba, 1.0f, 1.0f));
-  out.push_back(make_wv(a, n, rgba, 0.0f, 0.0f));
-  out.push_back(make_wv(c, n, rgba, 1.0f, 1.0f));
-  out.push_back(make_wv(d, n, rgba, 0.0f, 1.0f));
+  // Keep non-driving-line overlay UVs away from (0, 0) / +-1 so Showroom::set_world_overlay
+  // never misclassifies prop/ocean quads as a 3D driving-line ribbon.
+  out.push_back(make_wv(a, n, rgba, 0.25f, 0.25f));
+  out.push_back(make_wv(b, n, rgba, 0.75f, 0.25f));
+  out.push_back(make_wv(c, n, rgba, 0.75f, 0.75f));
+  out.push_back(make_wv(a, n, rgba, 0.25f, 0.25f));
+  out.push_back(make_wv(c, n, rgba, 0.75f, 0.75f));
+  out.push_back(make_wv(d, n, rgba, 0.25f, 0.75f));
 }
 
 void push_box(std::vector<WorldVertex>& out, const V3& center, float yaw_rad, const V3& half_ext,
@@ -82,31 +84,37 @@ float smoothstep_f(float edge0, float edge1, float x) {
   return t * t * (3.0f - 2.0f * t);
 }
 
-std::array<uint8_t, 4> ocean_vertex_rgba(float vx, float vz, float cx, float cz, const std::array<float, 3>& deep_rgb) {
+std::array<uint8_t, 4> ocean_vertex_rgba(float vx, float vz, float cx, float cz, const std::array<float, 3>& deep_rgb,
+                                         float night_factor) {
   const float dist = std::hypot(vx - cx, vz - cz);
+  const float n = std::clamp(night_factor, 0.0f, 1.0f);
   // Keep near shoreline clear for real animated coastal water, and dissolve alpha to 0 before the
   // horizon so kFlagUnlitVertexColor never renders a dark fogless band against the sky dome.
   const float near_in = smoothstep_f(180.0f, 440.0f, dist);
   const float far_out = 1.0f - smoothstep_f(900.0f, 2350.0f, dist);
-  const float alpha = 0.55f * near_in * far_out;
+  const float alpha = (0.55f - 0.18f * n) * near_in * far_out;
   const float haze_t = smoothstep_f(320.0f, 2100.0f, dist);
-  // Compensate for world_frag.glsl pow(v_colour.rgb, 2.2) so ocean stays luminous azure -> sky haze.
-  const std::array<float, 3> sea_srgb{
+  // Compensate for world_frag.glsl pow(v_colour.rgb, 2.2) in daylight, and darken smoothly to
+  // deep cobalt Mediterranean navy at dusk/night so the sea never glows on the night horizon.
+  const std::array<float, 3> day_sea{
       std::max(deep_rgb[0], 0.26f),
       std::max(deep_rgb[1], 0.54f),
       std::max(deep_rgb[2], 0.72f),
   };
-  constexpr std::array<float, 3> kHorizonHaze{0.66f, 0.78f, 0.88f};
-  return {
-      f_to_u8(sea_srgb[0] + (kHorizonHaze[0] - sea_srgb[0]) * haze_t),
-      f_to_u8(sea_srgb[1] + (kHorizonHaze[1] - sea_srgb[1]) * haze_t),
-      f_to_u8(sea_srgb[2] + (kHorizonHaze[2] - sea_srgb[2]) * haze_t),
-      f_to_u8(alpha),
-  };
+  constexpr std::array<float, 3> kDayHaze{0.66f, 0.78f, 0.88f};
+  constexpr std::array<float, 3> kNightSea{0.04f, 0.07f, 0.14f};
+  constexpr std::array<float, 3> kNightHaze{0.06f, 0.09f, 0.16f};
+  std::array<float, 3> rgb{};
+  for (size_t k = 0; k < 3u; ++k) {
+    const float sea_k = day_sea[k] + (kNightSea[k] - day_sea[k]) * n;
+    const float haze_k = kDayHaze[k] + (kNightHaze[k] - kDayHaze[k]) * n;
+    rgb[k] = sea_k + (haze_k - sea_k) * haze_t;
+  }
+  return {f_to_u8(rgb[0]), f_to_u8(rgb[1]), f_to_u8(rgb[2]), f_to_u8(alpha)};
 }
 
-void append_ocean_grid(float sea_y, const std::array<float, 3>& deep_rgb, double origin_x, double origin_z,
-                       const V3& eye_world, std::vector<WorldVertex>& out) {
+void append_ocean_grid(float sea_y, const std::array<float, 3>& deep_rgb, float night_factor, double origin_x,
+                       double origin_z, const V3& eye_world, std::vector<WorldVertex>& out) {
   constexpr int kGrid = 8;
   constexpr float kHalfSpan = 2600.0f;
   const float cx = float(double(eye_world[0]) - origin_x);
@@ -119,17 +127,18 @@ void append_ocean_grid(float sea_y, const std::array<float, 3>& deep_rgb, double
     for (int iz = 0; iz < kGrid; ++iz) {
       const float z0 = cz - kHalfSpan + step * float(iz);
       const float z1 = z0 + step;
-      const auto c00 = ocean_vertex_rgba(x0, z0, cx, cz, deep_rgb);
-      const auto c10 = ocean_vertex_rgba(x1, z0, cx, cz, deep_rgb);
-      const auto c11 = ocean_vertex_rgba(x1, z1, cx, cz, deep_rgb);
-      const auto c01 = ocean_vertex_rgba(x0, z1, cx, cz, deep_rgb);
+      const auto c00 = ocean_vertex_rgba(x0, z0, cx, cz, deep_rgb, night_factor);
+      const auto c10 = ocean_vertex_rgba(x1, z0, cx, cz, deep_rgb, night_factor);
+      const auto c11 = ocean_vertex_rgba(x1, z1, cx, cz, deep_rgb, night_factor);
+      const auto c01 = ocean_vertex_rgba(x0, z1, cx, cz, deep_rgb, night_factor);
       if (c00[3] == 0u && c10[3] == 0u && c11[3] == 0u && c01[3] == 0u) continue;
-      out.push_back(make_wv({x0, sea_y, z0}, up, c00, 0.0f, 0.0f));
-      out.push_back(make_wv({x1, sea_y, z0}, up, c10, 1.0f, 0.0f));
-      out.push_back(make_wv({x1, sea_y, z1}, up, c11, 1.0f, 1.0f));
-      out.push_back(make_wv({x0, sea_y, z0}, up, c00, 0.0f, 0.0f));
-      out.push_back(make_wv({x1, sea_y, z1}, up, c11, 1.0f, 1.0f));
-      out.push_back(make_wv({x0, sea_y, z1}, up, c01, 0.0f, 1.0f));
+      // Non-(0,0) UVs prevent Showroom::set_world_overlay from treating ocean quads as a driving line.
+      out.push_back(make_wv({x0, sea_y, z0}, up, c00, 0.25f, 0.25f));
+      out.push_back(make_wv({x1, sea_y, z0}, up, c10, 0.75f, 0.25f));
+      out.push_back(make_wv({x1, sea_y, z1}, up, c11, 0.75f, 0.75f));
+      out.push_back(make_wv({x0, sea_y, z0}, up, c00, 0.25f, 0.25f));
+      out.push_back(make_wv({x1, sea_y, z1}, up, c11, 0.75f, 0.75f));
+      out.push_back(make_wv({x0, sea_y, z1}, up, c01, 0.25f, 0.75f));
     }
   }
 }
@@ -196,6 +205,10 @@ void WorldPropsOverlay::set_ocean_plane(bool enabled, float sea_level_y, std::ar
   }
 }
 
+void WorldPropsOverlay::set_ocean_night_factor(float night_factor) {
+  ocean_night_factor_ = std::isfinite(night_factor) ? std::clamp(night_factor, 0.0f, 1.0f) : 0.0f;
+}
+
 void WorldPropsOverlay::set_checkpoints(std::span<const CheckpointArchGpuPose> checkpoints) {
   checkpoints_.assign(checkpoints.begin(), checkpoints.end());
 }
@@ -239,8 +252,10 @@ void WorldPropsOverlay::build_overlay(double origin_x, double origin_z, const st
                                       float real_time_sec, bool has_pgeo_showcase,
                                       std::vector<WorldVertex>& out_verts) const {
   out_verts.clear();
-  if (ocean_enabled_)
-    append_ocean_grid(ocean_sea_level_y_, ocean_deep_color_, origin_x, origin_z, eye_world, out_verts);
+  if (ocean_enabled_) {
+    append_ocean_grid(ocean_sea_level_y_, ocean_deep_color_, ocean_night_factor_, origin_x, origin_z, eye_world,
+                      out_verts);
+  }
   if (!racing_line_.empty()) append_skid_ribbon(racing_line_, origin_x, origin_z, 0.045f, out_verts);
   if (!gps_ribbon_.empty()) append_skid_ribbon(gps_ribbon_, origin_x, origin_z, 0.065f, out_verts);
   if (!checkpoints_.empty()) append_checkpoints(checkpoints_, origin_x, origin_z, out_verts);

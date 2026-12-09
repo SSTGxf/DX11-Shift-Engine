@@ -4,6 +4,7 @@
 #include "fh1data/xds.h"
 #include "glow_frag_spv.h"
 #include "glow_vert_spv.h"
+#include "render/world_lights.h"
 #include "showroom_internal.h"
 
 #include <algorithm>
@@ -32,9 +33,9 @@ void Showroom::load_car_lamps(const std::filesystem::path& game_root, const std:
         const std::string xml(reinterpret_cast<const char*>(data.data()), data.size());
         lamp_colors_.load_shader_settings_xml(xml);
       }
-    } else if (ends_with(ml, ".carbin") && ml.find("_cockpit") == std::string::npos &&
-               ml.find("_lod0") == std::string::npos && ml.find("_damage") == std::string::npos &&
-               lamp_points_.empty()) {
+    } else if (ends_with(ml, ".carbin") && base.rfind("stripped_", 0) != 0 &&
+               ml.find("_cockpit") == std::string::npos && ml.find("_lod0") == std::string::npos &&
+               ml.find("_damage") == std::string::npos && lamp_points_.empty()) {
       std::vector<uint8_t> data;
       if (folder.read(name, data, nullptr)) {
         auto pts = fh1::parse_carbin_lamp_points(data);
@@ -486,7 +487,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     out.dir_power[0] = fwd[0];
     out.dir_power[1] = fwd[1];
     out.dir_power[2] = fwd[2];
-    out.dir_power[3] = (fullbeam ? 7.8f : 5.8f) * head_amt * power_scale;
+    out.dir_power[3] = (fullbeam ? 5.6f : 3.6f) * head_amt * power_scale;
     out.color[0] = color[0];
     out.color[1] = color[1];
     out.color[2] = color[2];
@@ -537,15 +538,15 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
         eval_headlight_corner_damage(damage_corners_[0], legacy_front_dmg, has_corner_dmg, tod_real_time_, 0.0f);
     const float fr_mult =
         eval_headlight_corner_damage(damage_corners_[1], legacy_front_dmg, has_corner_dmg, tod_real_time_, 1.73f);
-    // Calibrate dual overlapping beams (~0.64x each) so center road illumination stays natural
+    // Calibrate dual overlapping beams (~0.56x each) so center road illumination stays natural
     // while distinct L/R pools separate crisply on close walls and vehicles.
     if (fl_mult > 0.005f && beam_count < kMaxHeadlightBeams &&
-        build_beam_at(ltm, dual.left, spec.color, head_amt, player_fullbeam, -1.5f, 0.64f * fl_mult,
+        build_beam_at(ltm, dual.left, spec.color, head_amt, player_fullbeam, -1.5f, 0.56f * fl_mult,
                       hl.beams[beam_count])) {
       ++beam_count;
     }
     if (fr_mult > 0.005f && beam_count < kMaxHeadlightBeams &&
-        build_beam_at(ltm, dual.right, spec.color, head_amt, player_fullbeam, +1.5f, 0.64f * fr_mult,
+        build_beam_at(ltm, dual.right, spec.color, head_amt, player_fullbeam, +1.5f, 0.56f * fr_mult,
                       hl.beams[beam_count])) {
       ++beam_count;
     }
@@ -939,7 +940,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       for (size_t gi = s_wg_cache.validated_cursor; gi < end_idx; ++gi) {
         const auto& g = world_glows_[gi];
         std::array<float, 3> pos = g.position;
-        if (!prop_boxes.empty()) {
+        if (!prop_boxes.empty() && g.radius < 1.4f) {
           bool anchored = false;
           float best_below_top = -1e9f;
           for (const auto& pb : prop_boxes) {
@@ -992,7 +993,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
           }
         }
 
-        const bool is_floodlight = (g.color[2] > 0.70f);
+        const bool is_floodlight = (g.color[2] > 0.70f && g.color[1] > 0.70f);
         ValidatedWorldGlow vg{};
         vg.position = pos;
         vg.always_lit = is_tunnel_ceiling_light;
@@ -1053,37 +1054,12 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       wc.push_back({d2, i, fade, p});
     }
     std::sort(wc.begin(), wc.end(), [](const WorldCand& a, const WorldCand& b) { return a.dist2 < b.dist2; });
-    // R3-REN-10: Feed top-N nearest active night streetlamp / tunnel lamp fixtures to showroom.frag
-    // so warm sodium/metal-halide highlights glide smoothly across car paint & clearcoat at night.
-    if (world_lit_ && dyn_light_count < 6 && !wc.empty()) {
-      const float ref_x = draw_car_ ? 0.0f : frame_.eye[0];
-      const float ref_y = draw_car_ ? 0.85f : frame_.eye[1];
-      const float ref_z = draw_car_ ? 0.0f : frame_.eye[2];
-      struct CarLightCand {
-        float car_d2;
-        size_t wc_idx;
-      };
-      std::vector<CarLightCand> car_lights;
-      car_lights.reserve(std::min<size_t>(wc.size(), 64u));
-      for (size_t wi = 0; wi < wc.size(); ++wi) {
-        const auto& c = wc[wi];
-        const float cdx = c.pos[0] - ref_x;
-        const float cdy = c.pos[1] - ref_y;
-        const float cdz = c.pos[2] - ref_z;
-        const float cd2 = cdx * cdx + cdy * cdy + cdz * cdz;
-        if (cd2 <= 42.0f * 42.0f) car_lights.push_back({cd2, wi});
-      }
-      std::sort(car_lights.begin(), car_lights.end(),
-                [](const CarLightCand& a, const CarLightCand& b) { return a.car_d2 < b.car_d2; });
-      for (const auto& cl : car_lights) {
-        if (dyn_light_count >= 6) break;
-        const auto& c = wc[cl.wc_idx];
-        const auto& g = s_wg_cache.glows[c.idx];
-        const float radius_m = std::clamp(g.radius * 36.0f, 16.0f, 34.0f);
-        const float gain = c.fade * 2.65f;
-        push_dyn_light(c.pos[0], c.pos[1], c.pos[2], radius_m, g.color[0] * gain, g.color[1] * gain,
-                       g.color[2] * gain, 1.45f);
-      }
+    // R3-REN-10: Feed top-N nearest active night streetlamp / festival / tunnel lights to showroom.frag.
+    if (world_lit_ && dyn_light_count < 6) {
+      const float ref[3] = {draw_car_ ? 0.0f : frame_.eye[0], draw_car_ ? 0.85f : frame_.eye[1],
+                            draw_car_ ? 0.0f : frame_.eye[2]};
+      fill_showroom_world_point_lights(world_glows_, world_transform_, ref, night_factor, tunnel_blend_,
+                                       frame_.dyn_light_pos, frame_.dyn_light_col, dyn_light_count);
       frame_.dyn_light_meta[0] = float(dyn_light_count);
     }
     for (const auto& c : wc) {

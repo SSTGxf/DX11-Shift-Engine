@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "slice_id": "slice6_activities_rewind",
+  "title": "Slice 6: Live Freeroam Activities & Rewind — Nice Massena Fast Travel -> SPEEDCAMERA_004 Speed Trap & Autosave -> High-Speed Y Rewind & A Resume",
+  "game": "fh2",
+  "seed": "freeroam",
+  "skip_intro_movies": true,
+  "resolution": [1280, 720],
+  "duration_s": 64.5,
+  "audio_capture_s": 61.5,
+  "gates": {
+    "min_mean_ms_ssim": 0.35,
+    "max_mean_delta_e00": 22.0,
+    "max_lufs_delta_db": 8.0,
+    "min_audio_envelope_corr": 0.35,
+    "max_audio_octave_delta_db": 10.0,
+    "require_non_silent_audio": true,
+    "require_non_black_frames": true
+  },
+  "events": [
+    { "t_s": 4.2,   "action": "tap",     "buttons": ["A"],    "hold_s": 0.25, "note": "Press A on Title Screen -> Saved-Profile Loading" },
+    { "t_s": 13.0,  "action": "tap",     "buttons": ["BACK"], "hold_s": 0.22, "note": "Open full-screen World Map from Sisteron freeroam" },
+    { "t_s": 15.0,  "action": "set",     "buttons": [], "lx": -32000, "ly": -32000, "note": "Hard-clamp World Map cursor to Bottom-Left corner to zero drift (3.50s)" },
+    { "t_s": 18.50, "action": "set",     "buttons": [], "lx": 22000,  "ly": 0,      "note": "Glide East across empty Mediterranean Sea to Nice Massena Hub X (2.78s, avoids west icon magnets)" },
+    { "t_s": 21.28, "action": "set",     "buttons": [], "lx": 0,      "ly": 22000,  "note": "Glide North from open sea dead-center onto Nice Massena pink H pin Y (2.44s)" },
+    { "t_s": 23.72, "action": "release", "buttons": [],                             "note": "Stop cursor locked onto Nice Massena Hub" },
+    { "t_s": 24.8,  "action": "tap",     "buttons": ["X"],    "hold_s": 0.22, "note": "Press X (Fast Travel 6,600 Cr) -> FAST TRAVEL confirm modal" },
+    { "t_s": 26.8,  "action": "tap",     "buttons": ["A"],    "hold_s": 0.22, "note": "Confirm Fast Travel -> Load & Rollout at Nice Massena Hub" },
+    { "t_s": 35.0,  "action": "set",     "buttons": [], "rt": 145, "lx": 0,         "note": "Roll straight forward past orange plaza barriers into open Place Massena" },
+    { "t_s": 37.0,  "action": "set",     "buttons": [], "rt": 130, "lx": -24000,    "note": "Turn 85-deg left across center of Place Massena clear of red colonnade" },
+    { "t_s": 38.60, "action": "set",     "buttons": [], "rt": 145, "lx": 0,         "note": "Cruise straight north across Place Massena to SPEEDCAMERA_004 intersection" },
+    { "t_s": 42.60, "action": "set",     "buttons": [], "lt": 180, "lx": 0,         "note": "Brake cleanly into wide intersection center for zero-understeer 90-deg turn" },
+    { "t_s": 43.40, "action": "set",     "buttons": [], "rt": 110, "lx": -26000,    "note": "Crisp 35 km/h 88-deg left turn centered into 6-lane Nice boulevard" },
+    { "t_s": 44.37, "action": "set",     "buttons": [], "rt": 245, "lx": 0,         "note": "Accelerate out of Place Massena onto 6-lane Nice boulevard" },
+    { "t_s": 48.80, "action": "set",     "buttons": [], "rt": 245, "lx": -11000,    "note": "Curve smoothly left into center lanes of 6-lane boulevard through SPEEDCAMERA_004" },
+    { "t_s": 50.00, "action": "set",     "buttons": [], "rt": 245, "lx": 0,         "note": "Full throttle dead-center past SPEEDCAMERA_004 Speed Trap" },
+    { "t_s": 54.5,  "action": "release", "buttons": [],                             "note": "Release throttle after Speed Trap PB/CR/Saving banner" },
+    { "t_s": 55.0,  "action": "tap",     "buttons": ["Y"],    "hold_s": 0.22, "note": "Trigger live high-speed Y Rewind (921_I_REWIND)" },
+    { "t_s": 59.8,  "action": "tap",     "buttons": ["A"],    "hold_s": 0.22, "note": "Press A (Resume From Here) preserving high forward speed" }
+  ],
+  "checkpoints": [
+    { "id": "cp01_sisteron_freeroam",  "t_s": 12.0, "label": "Sisteron Freeroam Spawn (AUD_R8Plus_13)",               "expect_non_black": true },
+    { "id": "cp02_map_nice_hub",       "t_s": 24.3, "label": "World Map Snapped on Nice Massena Hub (6,600 Cr FT)",   "expect_non_black": true },
+    { "id": "cp03_nice_hub_spawn",     "t_s": 34.0, "label": "Post-Fast-Travel Spawn at Nice Massena Hub",            "expect_non_black": true },
+    { "id": "cp04_nice_boulevard",     "t_s": 48.4, "label": "High-Speed Nice Boulevard Acceleration",                "expect_non_black": true },
+    { "id": "cp05_speedtrap_hit",      "t_s": 50.8, "label": "SPEEDCAMERA_004 Live Speed Trap Crossing (KM/H)",       "expect_non_black": true },
+    { "id": "cp06_speedtrap_pb_save",  "t_s": 53.2, "label": "Speed Trap Phase 2 Banner (PB, +100 CR, Saving)",       "expect_non_black": true },
+    { "id": "cp07_rewind_prompt",      "t_s": 58.8, "label": "High-Speed Y Rewind Prompt Bar (921_I_REWIND)",         "expect_non_black": true },
+    { "id": "cp08_rewind_resume",      "t_s": 62.2, "label": "Post-Rewind High-Speed Resume (HUD Restored)",          "expect_non_black": true }
+  ]
+}

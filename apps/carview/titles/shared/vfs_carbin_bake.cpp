@@ -262,12 +262,14 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
 
 bool convert_carbin_to_model(const std::vector<uint8_t>& bytes, const std::string& name, cars::bake::Role role,
                              cars::bake::Corner corner, const std::set<std::string>& own_xds, cars::bake::Model& out,
-                             LoadedCarStats* stats, std::vector<PartBoundsRecord>* emitted_ext) {
+                             LoadedCarStats* stats) {
   fh1::Carbin cb;
   if (!fh1::parse_carbin(bytes, cb, nullptr)) return false;
   const auto transparent = fh1::carbin_transparent_flags(cb);
+  const bool filter_variants =
+      (role == cars::bake::Role::kExterior || role == cars::bake::Role::kLod0 || role == cars::bake::Role::kCockpit);
   CarUpgradeFilter filter;
-  if (role == cars::bake::Role::kExterior || role == cars::bake::Role::kLod0) filter.index_carbin(cb);
+  if (filter_variants) filter.index_carbin(cb);
 
   out.name = name;
   out.role = role;
@@ -286,13 +288,11 @@ bool convert_carbin_to_model(const std::vector<uint8_t>& bytes, const std::strin
     const fh1::CarbinPart& part = cb.parts[p];
     if (part.empty_box()) continue;
     const std::string plow = shift::core::lower_ascii(part.name);
-    if ((role == cars::bake::Role::kExterior || role == cars::bake::Role::kLod0) &&
-        filter.should_skip_upgrade_variant(part.name)) {
+    // Keep all stock LOD0 parts from *_cockpit.carbin (hooda, a_pillar/fenders, mirrorL/R,
+    // glassF/LF/RF, headlightL/R) matching FH1 libs/cars/src/bake.cpp; Showroom::assemble_body_and_cockpit_draws
+    // deduplicates cockpit parts strictly against the selected LOD0 body model's part names.
+    if (filter_variants && filter.should_skip_upgrade_variant(part.name)) {
       continue;
-    }
-    if (role == cars::bake::Role::kCockpit && emitted_ext) {
-      if (is_cockpit_exterior_shell_part(plow)) continue;
-      if (is_cockpit_part_duplicate(build_carbin_part_bounds(part, true), *emitted_ext)) continue;
     }
     if (stats) {
       if (plow.find("hood") != std::string::npos) stats->has_hood_mesh = true;
@@ -340,9 +340,6 @@ bool convert_carbin_to_model(const std::vector<uint8_t>& bytes, const std::strin
       bp.subsections.push_back(std::move(bs));
     }
     if (!bp.subsections.empty()) {
-      if (emitted_ext && (role == cars::bake::Role::kExterior || role == cars::bake::Role::kLod0)) {
-        emitted_ext->push_back(build_carbin_part_bounds(part, false));
-      }
       if (stats) ++stats->part_count;
       out.parts.push_back(std::move(bp));
     }
@@ -361,12 +358,13 @@ bool load_wheel_or_tyre_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::
   for (const auto& t : out.textures) own_xds.insert(t.name);
   const cars::bake::Role role = tyre ? cars::bake::Role::kTyre : cars::bake::Role::kWheel;
   for (const auto& m : src.members) {
+    if (m.find('/') != std::string::npos || m.find('\\') != std::string::npos) continue;
     const std::string base = basename_lower(m);
-    if (!shift::core::iends_with_ascii(base, ".carbin")) continue;
+    if (!shift::core::iends_with_ascii(base, ".carbin") || shift::core::istarts_with_ascii(base, "stripped_")) continue;
     std::vector<uint8_t> raw;
     if (!src.read_member(m, raw, vfs)) continue;
     cars::bake::Model mdl;
-    if (convert_carbin_to_model(raw, base, role, cars::bake::Corner::kNone, own_xds, mdl, nullptr, nullptr)) {
+    if (convert_carbin_to_model(raw, base, role, cars::bake::Corner::kNone, own_xds, mdl, nullptr)) {
       out.models.push_back(std::move(mdl));
     }
   }
@@ -433,9 +431,15 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
   info.rim_inches = {19, 19};
   info.caliper_rgb = {0xB81410u, 0xB81410u};
 
+  uint32_t oem_rgb = 0xD2241Eu;
   if (const auto* entry = catalog.find_car_by_media(src.media_name)) {
     if (!entry->display_name.empty()) info.display_name = entry->display_name;
     info.car_id = entry->id;
+    if (entry->has_oem_paint) {
+      auto to_u8 = [](float c) -> uint32_t { return uint32_t(std::clamp(int(std::lround(c * 255.0f)), 0, 255)); };
+      oem_rgb = (to_u8(entry->oem_paint_rgb[0]) << 16u) | (to_u8(entry->oem_paint_rgb[1]) << 8u) |
+                to_u8(entry->oem_paint_rgb[2]);
+    }
   }
   shift::catalog::CatalogCarVisualGeometry vg;
   (void)catalog.query_car_visual_geometry(info.car_id, vg);
@@ -447,10 +451,17 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
   col.id = 1;
   col.sequence = 1;
   col.metallic = true;
-  col.rgb = 0xD2241Eu;
+  col.rgb = oem_rgb;
+  const CarAtlasSelection atlas_sel = select_car_atlas_members(src.members, src.media_name, true);
+  const std::string l0_base = basename_lower(atlas_sel.body_lod0_xds);
+  const std::string l1_base = basename_lower(atlas_sel.body_lod1_xds);
   col.atlas_lod0 =
-      own.count("nodamage_lod0.xds") ? "nodamage_lod0.xds" : (own.count("nodamage.xds") ? "nodamage.xds" : "");
-  col.atlas_lod = own.count("nodamage.xds") ? "nodamage.xds" : col.atlas_lod0;
+      (!l0_base.empty() && own.count(l0_base))
+          ? l0_base
+          : (own.count("nodamage_lod0.xds") ? "nodamage_lod0.xds" : (own.count("nodamage.xds") ? "nodamage.xds" : ""));
+  col.atlas_lod = (!l1_base.empty() && own.count(l1_base))
+                      ? l1_base
+                      : (own.count("nodamage.xds") ? "nodamage.xds" : col.atlas_lod0);
   info.colours.push_back(std::move(col));
 
   std::array<float, 3> bmin{FLT_MAX, FLT_MAX, FLT_MAX};
@@ -502,8 +513,9 @@ bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shi
   std::vector<std::string> exterior_first;
   std::vector<std::string> cockpit_later;
   for (const auto& m : src.members) {
+    if (m.find('/') != std::string::npos || m.find('\\') != std::string::npos) continue;
     const std::string base = basename_lower(m);
-    if (!shift::core::iends_with_ascii(base, ".carbin")) continue;
+    if (!shift::core::iends_with_ascii(base, ".carbin") || shift::core::istarts_with_ascii(base, "stripped_")) continue;
     if (shift::core::iends_with_ascii(base, "_cockpit.carbin")) {
       cockpit_later.push_back(m);
     } else {
@@ -511,7 +523,6 @@ bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shi
     }
   }
 
-  std::vector<PartBoundsRecord> emitted_ext;
   auto process_member = [&](const std::string& m) {
     const std::string base = basename_lower(m);
     cars::bake::Corner corner = cars::bake::Corner::kNone;
@@ -519,8 +530,8 @@ bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shi
     std::vector<uint8_t> raw;
     if (!src.read_member(m, raw, vfs)) return;
     cars::bake::Model mdl;
-    if (convert_carbin_to_model(raw, base, role, corner, own_xds, mdl, &out.stats, &emitted_ext)) {
-      if (out.stats.carbin_member.empty()) out.stats.carbin_member = m;
+    if (convert_carbin_to_model(raw, base, role, corner, own_xds, mdl, &out.stats)) {
+      if (role == cars::bake::Role::kLod0 || out.stats.carbin_member.empty()) out.stats.carbin_member = m;
       out.car.models.push_back(std::move(mdl));
     }
   };

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "fh1data/xds.h"
+#include "render/showroom_studio_lighting.h"
 #include "render/world_lights.h"
 #include "shift/vfs/vfs.h"
 #include "titles/shared/vfs_carbin_bake.h"
@@ -36,6 +37,9 @@ bool SceneHost::upload_environment_cubemap(const shift::vfs::VirtualFileSystem& 
     return true;
   }
   if (!primary_->upload_environment_faces(xpr.size, xpr.faces, error)) return false;
+  (void)parse_studio_track_settings_from_vfs(vfs, cubemap_vpath, studio_lighting_);
+  update_studio_cubemap_mean(xpr.faces, studio_lighting_);
+  if (showroom_interior_) set_active_studio_interior_lighting(&studio_lighting_);
   has_xpr_cubemap_ = true;
   return true;
 }
@@ -60,7 +64,7 @@ bool SceneHost::upload_world(const world::IWorldBackend& backend, const world::M
   }
   world_chunk_count_ = std::max<size_t>(wt.materials.size(), wt.positions.empty() ? 0u : 1u);
   if (!primary_->set_world(wt, error)) return false;
-  primary_->set_world_glows(collect_world_light_glows(this));
+  primary_->set_world_glows(collect_world_light_glows(this, world_origin_x_, world_origin_z_));
   return true;
 }
 

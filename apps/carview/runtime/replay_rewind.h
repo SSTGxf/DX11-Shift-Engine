@@ -94,6 +94,9 @@ class MultiCarRewindBuffer {
   bool is_rewinding() const { return rewinding_; }
   bool is_rewinding_or_preview() const { return rewinding_ || flow_state_ != RewindFlowState::kInactive; }
   RewindFlowState rewind_flow_state() const { return flow_state_; }
+  uint32_t rewind_step_seq() const { return step_seq_; }
+  bool is_settling() const { return settle_timer_s_ > 0.0; }
+  void tick_settle(double dt_s);
 
   // Legacy continuous hold-to-scrub API (kept intact for existing callers/tests).
   bool begin_rewind();
@@ -152,6 +155,8 @@ class MultiCarRewindBuffer {
   double step_target_time_s_ = 0.0;
   double step_anim_elapsed_s_ = 0.0;
   double step_anim_duration_s_ = kStepAnimDurationS;
+  uint32_t step_seq_ = 0u;
+  double settle_timer_s_ = 0.0;
 
   bool has_pre_rewind_snapshot_ = false;
   RewindWorldFrame pre_rewind_snapshot_{};

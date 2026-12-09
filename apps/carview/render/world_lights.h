@@ -24,8 +24,14 @@ void extract_world_light_fixtures(const void* host_key, std::span<const world::W
 void ingest_world_coll_obj_lights(const void* host_key, const std::filesystem::path& world_dir);
 void clear_world_light_fixtures(const void* host_key);
 
-// Builds Showroom-compatible world::WorldGlow records from all extracted fixtures for host_key.
-std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key);
+// Builds Showroom-compatible world::WorldGlow records (in world-origin-relative scenery space).
+std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key, double origin_x = 0.0,
+                                                        double origin_z = 0.0);
+
+// Transforms nearest Showroom world glows into car-model render space to populate dynamic point lights.
+void fill_showroom_world_point_lights(std::span<const world::WorldGlow> world_glows, const float world_xform[16],
+                                      const float eye_render[3], float night_factor, float tunnel_blend,
+                                      float dyn_pos[6][4], float dyn_col[6][4], int& dyn_count);
 
 void compute_night_reflect_tint(float night_amt, float out_rgba[4]);
 float compute_car_lamp_night_scale(uint8_t lamp_channel, float night_amt, bool hdr_post);

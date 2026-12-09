@@ -35,8 +35,8 @@ void main() {
   // Exact StarPowers = (0.25, 0.97, 7.0, StarFade):
   // star_alpha = StarFade * pow(clamp((w - 0.25) / (0.97 - 0.25), 0, 1), 7.0)
   float t = clamp((in_star.w - pc.params.x) / max(pc.params.y - pc.params.x, 1e-4), 0.0, 1.0);
-  float horizon = smoothstep(0.0, 0.08, dir.y);
-  v_alpha = pc.params.w * pow(t, pc.params.z) * horizon;
+  float horizon = smoothstep(0.0, 0.12, dir.y);
+  v_alpha = pc.params.w * pow(t, pc.params.z + 2.5) * horizon * 0.42;
   if (v_alpha <= 0.0005) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     v_alpha = 0.0;

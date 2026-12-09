@@ -452,10 +452,17 @@ void test_tod_post_sync_zone_fog_and_helpers() {
   cfg.wind_dir[0] = 3.0f;
   cfg.wind_dir[2] = 4.0f;
   tod.sun_object_size = 30.0f;
+  tod.sun_color = {1.0f, 1.0f, 1.0f};
   tod.car_hl_top = {1.0f, 1.0f, 1.0f};
+  tod.shadow_intensity = 1.0f;
   carview::apply_tunnel_and_sun_bounds_to_tod(tod, cfg, 1.0f);
   CHECK(near_f(tod.sun_object_size, 18.0f));
-  CHECK(near_f(tod.car_hl_top[0], 0.65f));
+  CHECK(near_f(tod.sun_color[0], 0.14f));
+  CHECK(near_f(tod.car_hl_top[0], 0.42f));
+  CHECK(near_f(tod.shadow_intensity, 0.30f));
+  CHECK(near_f(carview::active_tunnel_blend(), 1.0f));
+  carview::apply_tunnel_and_sun_bounds_to_tod(tod, cfg, 0.0f);
+  CHECK(near_f(carview::active_tunnel_blend(), 0.0f));
 
   float wx = 0.0f, wz = 0.0f;
   carview::normalize_wind_direction_xz(cfg, wx, wz);

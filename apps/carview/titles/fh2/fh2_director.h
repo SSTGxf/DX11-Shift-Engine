@@ -357,6 +357,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   float speed_trap_flash_timer_ = 0.0f;
   float speed_trap_banner_timer_ = 0.0f;
   double speed_trap_banner_kmh_ = 0.0;
+  double speed_trap_banner_best_kmh_ = 0.0;
   bool speed_trap_banner_pb_ = true;
   bool speed_trap_banner_is_zone_ = false;
   std::string speed_trap_banner_name_;

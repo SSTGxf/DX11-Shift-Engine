@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "shift/core/string_utils.h"
+#include "ui4_chrome.h"
 
 namespace carview {
 namespace {
@@ -546,7 +547,8 @@ void MultiGameUi4Host::fh2_map_pan_delta(float du, float dv) {
 bool MultiGameUi4Host::render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& bridge, std::string_view active_hub,
                                             float player_x, float player_z, const shift::ui::UiViewModel& vm,
                                             uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
-  if (!vfs_) return false;
+  if (!vfs_ || ui4::suppress_retail_fallback("H_MAP")) return false;
+  ui4::record_retail_fallback_draw("H_MAP");
   const Ui4AtlasSlot map_slot = bridge.resolve_horizon_sprite(renderer, *vfs_, "Map/background/low-0-0.xds", 1024u);
   if (!map_slot.valid) return false;
   const Ui4AtlasSlot logo_slot = bridge.resolve_horizon_sprite(renderer, *vfs_, "E3/LogoMedium.xds", 256u);

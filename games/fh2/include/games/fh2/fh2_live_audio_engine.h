@@ -33,6 +33,11 @@ enum class Fh2FreeroamStinger : uint8_t {
   kSpeedTrapPb = 3,
   kPerkUnlock = 4,
   kFastTravel = 5,
+  kRewindTapeStart = 6,
+  kSpeedZoneEnter = 7,
+  kH2hStart = 8,
+  kH2hVictory = 9,
+  kH2hDefeat = 10,
 };
 
 struct Fh2RaceStingerRtState {
@@ -135,6 +140,7 @@ class Fh2LiveAudioEngine {
   void set_music_duck_gain(float duck_gain);
   void set_race_audio_state(int mode, int countdown_stage);
   void set_menu_audio_mode(int mode);
+  void set_rewind_audio_mode(int mode);
   void trigger_freeroam_stinger(Fh2FreeroamStinger kind);
   void set_fmv_audio(audio::AudioEngine::FmvAudioFn fn, void* ctx);
 
@@ -220,6 +226,8 @@ class Fh2LiveAudioEngine {
   Fh2FreeroamStingerRtState rt_freeroam_st_{};
   std::atomic<int> menu_audio_mode_{0};
   Fh2MenuAudioRtState rt_menu_st_{};
+  std::atomic<int> rewind_audio_mode_{0};
+  Fh2MenuAudioRtState rt_rewind_st_{};
 };
 
 bool write_fh2_pcm16_stereo_wav(const std::filesystem::path& path, int rate, const float* stereo, size_t frames);

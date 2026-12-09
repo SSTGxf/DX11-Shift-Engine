@@ -140,6 +140,16 @@ void Fh2LiveAudioAdapter::trigger_freeroam_stinger(shift::games::fh2::Fh2Freeroa
   if (engine_) engine_->trigger_freeroam_stinger(kind);
 }
 
+void Fh2LiveAudioAdapter::sync_rewind_tape_cue(int rewind_mode, uint32_t rewind_step_seq) {
+  const bool entered_scrub = (rewind_mode == 1 && last_rewind_mode_ != 1);
+  const bool stepped_further = (rewind_mode == 1 && rewind_step_seq != last_rewind_step_seq_);
+  if (entered_scrub || stepped_further) {
+    trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kRewindTapeStart);
+  }
+  last_rewind_mode_ = rewind_mode;
+  last_rewind_step_seq_ = rewind_step_seq;
+}
+
 void Fh2LiveAudioAdapter::step_offline_frames(size_t frames) {
   if (!engine_ || !engine_->active() || frames == 0u) return;
   if (offline_scratch_.size() < frames * 2u) offline_scratch_.resize(frames * 2u, 0.0f);
@@ -212,6 +222,46 @@ bool load_vfs_car_engine_audio(Fh2LiveAudioAdapter& adapter, VfsAudioHost& audio
     (void)adapter.swap_car(std::string(media_name), upgrades, idle_rpm, redline_rpm, nullptr);
   }
   return audio_host.load_car_engine_bank(media_name, redline_rpm, cyl, asp, rot);
+}
+
+void apply_fh2_frame_audio_mix(Fh2LiveAudioAdapter& adapter, const AudioConfig& cfg, const drive::Vehicle& v,
+                               const Fh2AudioFrameMixParams& p) {
+  if (!adapter.fh2_active()) return;
+  auto* eng = adapter.engine();
+  if (eng) {
+    const int eff_rewind = (!p.mute_car_in_menu && p.menu_mode == 0) ? std::clamp(p.rewind_mode, 0, 2) : 0;
+    adapter.sync_rewind_tape_cue(eff_rewind, p.rewind_step_seq);
+    float eng_mult = (p.menu_mode == 2) ? 0.0f : ((p.menu_mode == 1) ? 0.15f : ((p.race_mode >= 2) ? 1.85f : 1.0f));
+    float sfx_mult = (p.menu_mode == 2) ? 0.0f : ((p.menu_mode == 1) ? 0.25f : ((p.race_mode >= 2) ? 1.45f : 1.0f));
+    if (eff_rewind == 1) {
+      eng_mult *= 0.175f;  // FH1 <Rewind> focus_car target
+      sfx_mult = 0.0f;     // Mute secondary SFX during rewind scrub
+    } else if (eff_rewind >= 2) {
+      eng_mult = 0.0f;  // Freeze engine during paused keyframe preview
+      sfx_mult = 0.0f;
+    }
+    const float eng_g = p.mute_car_in_menu ? 0.0f : (cfg.bus_mix[static_cast<size_t>(audio::Bus::kEngine)] * eng_mult);
+    const float sfx_g = p.mute_car_in_menu ? 0.0f
+                                           : 0.25f * sfx_mult *
+                                                 (cfg.bus_mix[static_cast<size_t>(audio::Bus::kTyres)] +
+                                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kWind)] +
+                                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kAmbience)] +
+                                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kOtherCars)]);
+    eng->set_menu_audio_mode(p.menu_mode);
+    eng->set_rewind_audio_mode(eff_rewind);
+    eng->set_race_audio_state(p.race_mode, p.stinger_stage);
+    eng->set_engine_gain(eng_g);
+    eng->set_sfx_gain(sfx_g);
+    const float music_duck =
+        (eff_rewind == 1)
+            ? 0.25f
+            : ((eff_rewind >= 2) ? 0.20f : (p.vo_ducking ? audio::LiveMultiTitleMixer::kVoDuckGainLinear : 1.0f));
+    eng->set_muted(p.host_muted);
+    eng->set_music_duck_gain(music_duck);
+    eng->push_vehicle(v);
+    return;
+  }
+  adapter.push_vehicle(v, p.host_muted, p.vo_ducking);
 }
 
 void shutdown_vfs_audio_adapter(Fh2LiveAudioAdapter& adapter, VfsAudioHost& audio_host, std::string_view badge,

@@ -21,6 +21,7 @@
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
+#include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -109,78 +110,14 @@ bool draw_fh2_starting_grid_scene(const Fh2RetailMenuContext& ctx, float fw, flo
   return drawn > 0;
 }
 
-void draw_prerace_sim_panel(ui::List& out_ui, const MultiGameShell& shell, const std::string& on_s,
-                            const std::string& off_s, float rx0, float py0, float rw, float ph, float row_h,
-                            float row_gap, float s) {
-  const auto& a = shell.assists();
-  out_ui.shadow(rx0, py0, rx0 + rw, py0 + ph, ui::rgba(0, 0, 0, 165), 6.0f * s, 14.0f * s);
-  out_ui.rect(rx0, py0, rx0 + rw, py0 + ph, ui::rgba(14, 18, 28, 232), 6.0f * s, ui::rgba(20, 26, 38, 238));
-  out_ui.rect(rx0, py0, rx0 + rw, py0 + 3.5f * s, ui::rgba(246, 134, 18, 255));
-  out_ui.frame(rx0, py0, rx0 + rw, py0 + ph, ui::rgba(255, 255, 255, 58), 1.2f * s, 6.0f * s);
-  out_ui.text(rx0 + 20.0f * s, py0 + 18.0f * s, "DRIVER & SIMULATION",
-              ui::TextStyle{.size = 18.0f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE});
-  out_ui.text(
-      rx0 + rw - 20.0f * s, py0 + 21.0f * s, "TOTAL: +" + std::to_string(shell.difficulty_credit_bonus_pct()) + "% CR",
-      ui::TextStyle{
-          .size = 13.0f * s, .color = ui::rgba(255, 206, 68, 255), .align = ui::Align::kRight, .font = ui::Font::kD});
-
-  const std::array<std::pair<const char*, std::string>, 5> drows = {{
-      {"DRIVATAR DIFFICULTY", upper_utf8(ai_difficulty_name(a.ai_difficulty))},
-      {"STEERING", upper_utf8(steering_assist_mode_name(a.steering_mode))},
-      {"SHIFTING", upper_utf8(shifting_mode_name(a.effective_shifting_mode()))},
-      {"DAMAGE & TYRE WEAR", upper_utf8(damage_mode_name(a.damage_mode))},
-      {"REWIND", a.rewind_enabled ? on_s : off_s},
-  }};
-  float dry = py0 + 58.0f * s;
-  for (const auto& dr : drows) {
-    out_ui.rect(rx0 + 18.0f * s, dry, rx0 + rw - 18.0f * s, dry + row_h, ui::rgba(26, 32, 46, 224), 5.0f * s);
-    out_ui.frame(rx0 + 18.0f * s, dry, rx0 + rw - 18.0f * s, dry + row_h, ui::rgba(255, 255, 255, 42), 1.0f * s,
-                 5.0f * s);
-    out_ui.text(rx0 + 36.0f * s, dry + 18.5f * s, dr.first,
-                ui::TextStyle{.size = 15.0f * s, .color = ui::rgba(220, 228, 240, 255), .font = ui::Font::kE});
-    out_ui.text(
-        rx0 + rw - 36.0f * s, dry + 18.5f * s, dr.second,
-        ui::TextStyle{
-            .size = 15.0f * s, .color = ui::rgba(255, 212, 92, 248), .align = ui::Align::kRight, .font = ui::Font::kE});
-    dry += row_h + row_gap;
-  }
-}
-
 bool draw_fh2_prerace_assists_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
                                     ui::List& out_ui) {
+  SceneScreen sc("300_C_OPT_ASSISTS_DIFFICULTY");
+  if (!sc.ok()) return false;
+  const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
+  sc.bindings().fit_text = false;
 
-  // Render Anth_RaceMenu (fallback Anth_STARTING_GRID) as the authentic Anark backdrop!
-  bool drew_scene = false;
-  {
-    SceneScreen sc("Anth_RaceMenu");
-    if (!sc.ok()) sc = SceneScreen("Anth_STARTING_GRID");
-    if (sc.ok()) {
-      const SceneDraw& sd = sc.scene();
-      sc.bindings().fit_text = false;
-      const int bg_fade = sc.node("BG_Fade");
-      const int tt = sc.node("TitleTape");
-      const int pb = sc.node("PlayerBar");
-      const int bb = sc.node("ButtonBar");
-      if (const fh1::UiScene* raw = sd.scene(); raw)
-        for (int i = 0; i < int(raw->nodes.size()); ++i)
-          if (raw->nodes[size_t(i)].parent < 0 && i != bg_fade && i != tt && i != pb && i != bb) sc.hide(i);
-      sc.show(bg_fade, 0.58f);
-      sc.hide(sc.node("Timer"));
-      sc.hide(sc.node("Multiplayer_Timer"));
-      if (tt >= 0) {
-        sc.show(tt, 1.0f);
-        const int g = child(sd, tt, "Group");
-        sc.text(child(sd, g, "TitleTapeText_Previous"), upper_utf8(ctx.hub_name));
-        sc.text(child(sd, g, "TitleTapeText"), loc_upper(ctx.loc, "PreRace", "IDS_PreRace", "PRE-RACE"));
-      }
-      bind_anthem_player_bar(sc, pb, ctx);
-      prepare_inline_button_bar(sc, bb);
-      drew_scene = sc.draw(out_ui, f) > 0;
-    }
-  }
-  if (!drew_scene) out_ui.fullscreen_backdrop(0.0f, 0.0f, fw, fh, ui::rgba(10, 14, 22, 185));
   const auto& a = shell.assists();
   const size_t cur = std::min<size_t>(4u, shell.prerace_cursor());
   const std::string on_s = loc_upper(ctx.loc, "Options", "IDS_On", "ON");
@@ -189,61 +126,62 @@ bool draw_fh2_prerace_assists_scene(const MultiGameShell& shell, const Fh2Retail
                              : (a.suggested_line == SuggestedLineMode::kBrakingOnly)
                                  ? loc_upper(ctx.loc, "Options", "IDS_BrakingOnly", "BRAKING")
                                  : loc_upper(ctx.loc, "Options", "IDS_Full", "FULL");
-  const std::array<std::tuple<std::string, std::string, bool>, 5> rows = {{
-      {loc_upper(ctx.loc, "InGame", "IDS_ABS", "ABS"), a.abs ? on_s : off_s, false},
-      {loc_upper(ctx.loc, "InGame", "IDS_TCS", "TCS"), a.tcs ? on_s : off_s, false},
-      {loc_upper(ctx.loc, "InGame", "IDS_STM", "STM"), a.stm ? on_s : off_s, false},
-      {loc_upper(ctx.loc, "Options", "IDS_BrakingLine", "BRAKING LINE"), line_s, false},
+  const std::array<std::pair<std::string, std::string>, 10> rows = {{
+      {loc_upper(ctx.loc, "InGame", "IDS_ABS", "ABS"), a.abs ? on_s : off_s},
+      {loc_upper(ctx.loc, "InGame", "IDS_TCS", "TCS"), a.tcs ? on_s : off_s},
+      {loc_upper(ctx.loc, "InGame", "IDS_STM", "STM"), a.stm ? on_s : off_s},
+      {loc_upper(ctx.loc, "Options", "IDS_BrakingLine", "BRAKING LINE"), line_s},
       {loc_upper(ctx.loc, "HelpButtons", "IDS_StartRace", "START RACE"),
-       "+" + std::to_string(shell.assist_cr_bonus_pct()) + "% CR", true},
+       "+" + std::to_string(shell.assist_cr_bonus_pct()) + "% CR"},
+      {"DRIVATAR DIFFICULTY", upper_utf8(ai_difficulty_name(a.ai_difficulty))},
+      {"STEERING", upper_utf8(steering_assist_mode_name(a.steering_mode))},
+      {"SHIFTING", upper_utf8(shifting_mode_name(a.effective_shifting_mode()))},
+      {"DAMAGE & TYRE WEAR", upper_utf8(damage_mode_name(a.damage_mode))},
+      {"REWIND", a.rewind_enabled ? on_s : off_s},
   }};
-  const float px0 = f.x(84.0f), py0 = f.y(184.0f), pw = 540.0f * s, ph = 398.0f * s;
-  const float row_h = 54.0f * s, row_gap = 10.0f * s;
-  auto draw_card_frame = [&](float x0, float w, const std::string& title, const std::string& badge) {
-    out_ui.shadow(x0, py0, x0 + w, py0 + ph, ui::rgba(0, 0, 0, 165), 6.0f * s, 14.0f * s);
-    out_ui.rect(x0, py0, x0 + w, py0 + ph, ui::rgba(14, 18, 28, 232), 6.0f * s, ui::rgba(20, 26, 38, 238));
-    out_ui.rect(x0, py0, x0 + w, py0 + 3.5f * s, ui::rgba(246, 134, 18, 255));
-    out_ui.frame(x0, py0, x0 + w, py0 + ph, ui::rgba(255, 255, 255, 58), 1.2f * s, 6.0f * s);
-    ui::TextStyle hst{.size = 18.0f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE};
-    ui::TextStyle bst{
-        .size = 13.0f * s, .color = ui::rgba(255, 206, 68, 255), .align = ui::Align::kRight, .font = ui::Font::kD};
-    out_ui.text(x0 + 20.0f * s, py0 + 18.0f * s, title, hst);
-    out_ui.text(x0 + w - 20.0f * s, py0 + 21.0f * s, badge, bst);
-  };
-  draw_card_frame(px0, pw, loc_upper(ctx.loc, "Options", "IDS_DifficultyAssists", "DIFFICULTY & ASSISTS"),
-                  loc_upper(ctx.loc, "PreRace", "IDS_AssistBonus", "BONUS") + ": +" +
-                      std::to_string(shell.assist_cr_bonus_pct()) + "% CR");
-  const float row_x0 = px0 + 18.0f * s, row_w = pw - 36.0f * s;
-  float ry = py0 + 58.0f * s;
-  for (size_t i = 0; i < rows.size(); ++i) {
-    const auto& [r_lbl, r_val, r_cta] = rows[i];
-    const bool sel = (i == cur);
-    const uint32_t bg = r_cta ? (sel ? ui::rgba(246, 134, 18, 255) : ui::rgba(196, 98, 14, 232))
-                              : (sel ? ui::rgba(246, 134, 18, 240) : ui::rgba(26, 32, 46, 224));
-    out_ui.rect(row_x0, ry, row_x0 + row_w, ry + row_h, bg, 5.0f * s);
-    out_ui.frame(row_x0, ry, row_x0 + row_w, ry + row_h,
-                 sel ? ui::rgba(255, 244, 210, 245) : ui::rgba(255, 255, 255, 42), sel ? 1.8f * s : 1.0f * s, 5.0f * s);
-    const uint32_t vc = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(255, 212, 92, 248);
-    out_ui.text(row_x0 + 18.0f * s, ry + 18.5f * s, r_lbl,
-                {.size = 15.5f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE});
-    out_ui.text(row_x0 + row_w - 42.0f * s, ry + 18.5f * s, r_val,
-                {.size = 15.5f * s, .color = vc, .align = ui::Align::kRight, .font = ui::Font::kE});
-    out_ui.add_hit(row_x0, ry, row_x0 + row_w, ry + row_h, r_cta ? ui::kHitConfirm : ui::kHitRow, int(i));
-    if (!r_cta) {
-      const float ax_l = row_x0 + row_w - 156.0f * s, ax_r = row_x0 + row_w - 22.0f * s;
-      ui4::opt_arrow(out_ui, ax_l, ry + 0.5f * row_h, 14.0f * s, -1, ui::rgba(255, 255, 255, 230));
-      ui4::opt_arrow(out_ui, ax_r, ry + 0.5f * row_h, 14.0f * s, +1, ui::rgba(255, 255, 255, 230));
-      out_ui.add_hit(ax_l - 14.0f * s, ry, ax_l + 14.0f * s, ry + row_h, ui::kHitStepLeft, int(i));
-      out_ui.add_hit(ax_r - 14.0f * s, ry, ax_r + 14.0f * s, ry + row_h, ui::kHitStepRight, int(i));
-    }
-    ry += row_h + row_gap;
-  }
-  draw_prerace_sim_panel(out_ui, shell, on_s, off_s, px0 + pw + 28.0f * s, py0, 520.0f * s, ph, row_h, row_gap, s);
 
+  sc.hide(sc.node("NAV_POSITION_INDICATOR"));
+  sc.text(sc.node("TEXT_SCREEN_TITLE"), loc_upper(ctx.loc, "Options", "IDS_DifficultyAssists", "DIFFICULTY & ASSISTS"));
+  sc.text(sc.node("TEXT_SUBMENU"), loc_upper(ctx.loc, "PreRace", "IDS_AssistBonus", "BONUS") + ": +" +
+                                       std::to_string(shell.difficulty_credit_bonus_pct()) + "% CR");
+  if (const int desc = sc.node("Description"); desc >= 0) {
+    ui4kit::show_subtree_raised(sc, desc, 1.0f);
+    sc.text(sd.find("TEXT_TITLE", desc), rows[cur].first);
+    sc.text(sd.find("TEXT_DESCRIPTION", desc),
+            "Adjust driving assists and Drivatar difficulty to increase your credit bonus.");
+  }
+
+  std::vector<int> row_nodes;
+  const int gi = sc.node("Group_Items");
+  for (int i = 0; i < 12; ++i) {
+    const std::string nm = (i == 0) ? "I_SPINNER_ITEM_LG" : ("I_SPINNER_ITEM_LG" + std::to_string(i + 1));
+    const int item = (gi >= 0) ? child(sd, gi, nm) : sc.node(nm);
+    if (item < 0) continue;
+    if (size_t(i) >= rows.size()) {
+      sc.hide(item);
+      continue;
+    }
+    ui4kit::show_subtree_raised(sc, item, 1.0f);
+    const bool sel = (size_t(i) == cur);
+    sc.text(sd.find("Text_Label", item), rows[size_t(i)].first);
+    sc.text(sd.find("Text_Current", item), rows[size_t(i)].second);
+    sc.hide(sd.find("Text_Prev", item));
+    sc.hide(sd.find("Text_Next", item));
+    sc.hide(sd.find("Text_Percent", item));
+    if (const int bg = sd.find("MENU_BG_35L", item); bg >= 0) {
+      sc.at(bg).tint = sel ? ui::rgba(242, 82, 29, 255) : ui::rgba(26, 32, 46, 232);
+    }
+    row_nodes.push_back(item);
+  }
+  for (int b = 0; b < 5; ++b) sc.hide(sc.node("HelpButton" + std::to_string(b)));
+  const int drawn = sc.draw(out_ui, f);
+  for (size_t i = 0; i < std::min<size_t>(5u, row_nodes.size()); ++i) {
+    (void)ui4kit::emit_scene_hit(out_ui, sd, f, row_nodes[i], (i == 4u) ? ui::kHitConfirm : ui::kHitRow, int(i));
+  }
   draw_fh2_help_bar(out_ui, fw, fh,
                     {{"A", loc_upper(ctx.loc, "HelpButtons", "IDS_StartRace", "START RACE")},
                      {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
-  return true;
+  return drawn > 0;
 }
 
 void bind_post_race_standings_rows(SceneScreen& sc, const SceneDraw& sd, int grp, const Fh2RetailMenuContext& ctx,
@@ -326,34 +264,23 @@ void bind_post_race_standings_rows(SceneScreen& sc, const SceneDraw& sd, int grp
 void draw_post_race_payout_strip(ui::List& out_ui, const Fh2RetailMenuContext& ctx, const PostRaceSummary* pr,
                                  const SceneFrame& f, int64_t total_cr_award, int64_t xp_award) {
   if (!pr && total_cr_award <= 0 && xp_award <= 0) return;
-  const float s = f.s;
-  const float bx0 = f.x(84.0f), bx1 = f.x(1196.0f), by0 = f.y(572.0f), bh = 66.0f * s;
-  out_ui.rect(bx0, by0, bx1, by0 + bh, ui::rgba(12, 16, 26, 228), 5.0f * s);
-  out_ui.frame(bx0, by0, bx1, by0 + bh, ui::rgba(246, 134, 18, 165), 1.2f * s, 5.0f * s);
-
-  ui::TextStyle kst{.size = 11.5f * s, .color = ui::rgba(186, 198, 214, 235), .font = ui::Font::kB};
-  ui::TextStyle vst{.size = 15.0f * s, .color = ui::rgba(255, 214, 72, 255), .font = ui::Font::kE};
-  const std::string cr_detail =
-      pr ? (loc_upper(ctx.loc, "PostRace", "IDS_Base", "BASE") + " " + format_credits(int64_t(pr->base_cr)) + "  +  " +
-            loc_upper(ctx.loc, "PostRace", "IDS_Assists", "ASSISTS") + " " +
-            format_credits(int64_t(pr->assist_bonus_cr)) + "  +  " +
-            loc_upper(ctx.loc, "PostRace", "IDS_CleanLap", "CLEAN") + " " + format_credits(int64_t(pr->clean_bonus_cr)))
-         : loc_upper(ctx.loc, "PostRace", "IDS_EventReward", "EVENT REWARD");
-  out_ui.text(bx0 + 18.0f * s, by0 + 12.0f * s, cr_detail, kst);
-  out_ui.text(bx0 + 18.0f * s, by0 + 32.0f * s,
-              "+" + format_credits(total_cr_award) + " CR    /    +" + format_credits(xp_award) + " XP", vst);
-
-  const int dlvl = pr ? int(std::max<uint32_t>(1u, pr->driver_level)) : std::max(1, ctx.driver_level);
-  const float lprog = pr ? std::clamp(pr->level_progress_01, 0.0f, 1.0f) : 0.5f;
-  const float bar_w = 240.0f * s, bar_x1 = bx1 - 18.0f * s, bar_x0 = bar_x1 - bar_w;
-  ui::TextStyle lvst = vst;
-  lvst.size = 13.0f * s;
-  lvst.align = ui::Align::kRight;
-  lvst.color = ui::rgba(255, 255, 255, 255);
-  out_ui.text(bar_x1, by0 + 14.0f * s,
-              loc_upper(ctx.loc, "MyProfile", "IDS_Level", "LEVEL") + " " + std::to_string(dlvl), lvst);
-  out_ui.rect(bar_x0, by0 + 38.0f * s, bar_x1, by0 + 48.0f * s, ui::rgba(255, 255, 255, 38), 4.0f * s);
-  out_ui.rect(bar_x0, by0 + 38.0f * s, bar_x0 + bar_w * lprog, by0 + 48.0f * s, ui::rgba(246, 134, 18, 255), 4.0f * s);
+  SceneScreen sc("H_POST_RACE_CREDITS_BREAKDOWN");
+  if (!sc.ok()) return;
+  const SceneDraw& sd = sc.scene();
+  sc.bindings().fit_text = false;
+  sc.hide(sc.node("ScreenTitle"));
+  sc.hide(sc.node("Breakdown"));
+  sc.hide(sc.node("ButtonBar"));
+  if (const int tot = sc.node("Total"); tot >= 0) {
+    ui4kit::show_subtree_raised(sc, tot, 1.0f);
+    sc.text(sd.find("TEXT_WINNING", tot), "+" + format_credits(total_cr_award) + " CR");
+    sc.text(sd.find("TEXT_WINNING_ECHO", tot), "+" + format_credits(xp_award) + " XP");
+    sc.text(sd.find("TEXT_BALANCE_TITLE", tot),
+            loc_upper(ctx.loc, "MyProfile", "IDS_Level", "LEVEL") + " " +
+                std::to_string(pr ? int(std::max<uint32_t>(1u, pr->driver_level)) : std::max(1, ctx.driver_level)));
+    sc.text(sd.find("TEXT_BALANCE", tot), format_credits(ctx.credits) + " CR");
+    (void)sc.draw(out_ui, f, tot);
+  }
 }
 
 bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
@@ -426,132 +353,75 @@ bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float f
   return drawn > 0;
 }
 
-namespace {
-
-void draw_anthem_top_player_bar_only(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
-  SceneScreen sc("Anth_RaceMenu");
-  if (!sc.ok()) sc = SceneScreen("Anth_STARTING_GRID");
-  if (!sc.ok()) return;
-  const SceneDraw& sd = sc.scene();
-  const int pb = sc.node("PlayerBar");
-  if (pb < 0) return;
-  sc.bindings().fit_text = false;
-  if (const fh1::UiScene* raw = sd.scene(); raw) {
-    for (int i = 0; i < int(raw->nodes.size()); ++i) {
-      if (raw->nodes[size_t(i)].parent < 0 && i != pb) sc.hide(i);
-    }
-  }
-  bind_anthem_player_bar(sc, pb, ctx);
-  (void)sc.draw(out_ui, SceneScreen::frame(fw, fh), pb);
-}
-
-bool draw_disc_tile_image(ui::List& out_ui, std::span<const char* const> keys, float x0, float y0, float x1, float y1,
-                          uint32_t tint = ui::rgba(255, 255, 255, 255)) {
-  std::array<float, 4> uv{};
-  for (const char* key : keys) {
-    if (key && carview::ui_texture(key, uv)) {
-      out_ui.image(x0, y0, x1, y1, uv, tint);
-      return true;
-    }
-  }
-  return false;
-}
-
-void draw_shadow_text(ui::List& out_ui, float x, float y, const std::string& txt, ui::TextStyle st, float s,
-                      float off = 2.0f) {
-  ui::TextStyle sh = st;
-  sh.color = ui::rgba(0, 0, 0, uint8_t((st.color >> 24u) * 3u / 4u));
-  out_ui.text(x + off * s, y + off * s, txt, sh);
-  out_ui.text(x, y, txt, st);
-}
-
-}  // namespace
-
 bool draw_fh2_championship_event_modal(const Fh2RetailMenuContext& ctx, int cursor, std::string_view hub_title,
                                        std::string_view event_title, std::string_view event_subtitle,
                                        std::string_view division_name, int divs_done, int divs_total, float fw,
                                        float fh, ui::List& out_ui) {
+  SceneScreen sc("Anth_EventHub");
+  if (!sc.ok()) return false;
+  const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(8, 12, 18, 92));
-  draw_anthem_top_player_bar_only(ctx, fw, fh, out_ui);
-
-  // Yellow CHAMPIONSHIP EVENT header tab above hero tile (dynamically fitted to text).
-  const ui::TextStyle ev_hdr_st{.size = 33.0f * s, .color = ui::rgba(22, 24, 28, 255), .font = ui::Font::kE};
-  const float ev_hdr_w = ui::List::measure("CHAMPIONSHIP EVENT", ev_hdr_st);
-  const float ev_hdr_x0 = f.x(254.0f);
-  const float ev_hdr_x1 = std::max(f.x(634.0f), ev_hdr_x0 + ev_hdr_w + 38.0f * s);
-  out_ui.rect(ev_hdr_x0, f.y(104.0f), ev_hdr_x1, f.y(166.0f), ui::rgba(246, 237, 38, 255));
-  out_ui.text(ev_hdr_x0 + 18.0f * s, f.y(120.0f), "CHAMPIONSHIP EVENT", ev_hdr_st);
-
-  // Tile 0 (focused hero): ENTER RACE
-  const float hx0 = f.x(254.0f), hy0 = f.y(166.0f), hx1 = f.x(834.0f), hy1 = f.y(552.0f);
-  out_ui.shadow(hx0, hy0, hx1, hy1, ui::rgba(0, 0, 0, 140), 0.0f, 16.0f * s);
-  static constexpr std::array<const char*, 4> kEventBgKeys = {
-      "T:UI4/Anthem/EventTickets/FestivalRaces/670x357/018_670",
-      "T:UI4/Anthem/EventTickets/FestivalRaces/670x357/001_670",
-      "T:UI4/Anthem/DestinationImages/Images_1280x720/Dest_Sisteron_1280x720",
-      "LOADING/BGLOADINGIMAGES/IMAGE2",
+  ui4kit::GridMenuConfig cfg{};
+  cfg.title_main = "CHAMPIONSHIP EVENT";
+  cfg.selected_tile = std::clamp(cursor, 0, 2);
+  cfg.bg_fade_alpha = 0.36f;
+  cfg.tiles = {
+      {"ENTER RACE", "", "", ui::rgba(255, 255, 255, 255), ui::rgba(255, 255, 255, 255), 0u, 360.0f, true, 0},
+      {"CHANGE DIVISION", std::string(division_name), "", ui::rgba(250, 251, 253, 255), ui::rgba(26, 28, 34, 255),
+       ui::rgba(40, 44, 52, 245), 160.0f, false, 1},
+      {"SPONSORED CARS", "Finish on the podium\nin a HUMMER.", "", ui::rgba(250, 251, 253, 255),
+       ui::rgba(26, 28, 34, 255), ui::rgba(40, 44, 52, 245), 160.0f, false, 2},
   };
-  if (!draw_disc_tile_image(out_ui, kEventBgKeys, hx0, hy0, hx1, hy1)) {
-    out_ui.rect(hx0, hy0, hx1, hy1, ui::rgba(36, 46, 62, 245));
+  std::vector<int> tile_nodes;
+  (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
+  if (!tile_nodes.empty()) {
+    const int b0 = tile_nodes[0];
+    sc.hide(sd.find("RaceTypeIcon_PointToPoint", b0));
+    sc.hide(sd.find("EventProgress_Bar", b0));
+    sc.hide(sd.find("STATUS_LABEL_RIGHT", b0));
+    if (const int ti = sd.find("TicketImage", b0); ti >= 0) {
+      sc.at(ti).texture = "T:UI4/Anthem/EventTickets/FestivalRaces/670x357/018_670";
+    }
+    if (const int rd = sd.find("RaceDetails", b0); rd >= 0) {
+      ui4kit::show_subtree_raised(sc, rd, 1.0f);
+      sc.text(sd.find("Race_Title_01_Text", rd), std::string(hub_title));
+      sc.text(sd.find("Race_Title_02_Text", rd), std::string(event_title));
+      sc.text(sd.find("Race_Details_Text", rd), std::string(event_subtitle));
+    }
+    if (const int rc = sd.find("Races_Completed", b0); rc >= 0) {
+      ui4kit::show_subtree_raised(sc, rc, 1.0f);
+      sc.text(sd.find("Races_Title_Text", rc), "DIVISIONS COMPLETE");
+      sc.text(sd.find("Races_Completed_Number_Text", rc), std::to_string(std::max(0, divs_done)));
+      sc.text(sd.find("Race_Slash_Text", rc), "/");
+      sc.text(sd.find("Races_Max_Number_Text", rc), std::to_string(std::max(1, divs_total)));
+    }
   }
-  out_ui.rect(hx0, hy0, hx1, hy0 + 96.0f * s, ui::rgba(8, 12, 18, 130), 0.0f, ui::rgba(8, 12, 18, 0));
-  out_ui.rect(hx0, hy1 - 160.0f * s, hx1, hy1, ui::rgba(8, 10, 16, 0), 0.0f, ui::rgba(8, 10, 16, 215));
-  draw_shadow_text(out_ui, hx0 + 20.0f * s, hy0 + 18.0f * s, "ENTER RACE",
-                   ui::TextStyle{.size = 34.0f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE}, s);
-  draw_shadow_text(out_ui, hx0 + 20.0f * s, hy1 - 104.0f * s, std::string(hub_title),
-                   ui::TextStyle{.size = 24.0f * s, .color = ui::rgba(248, 238, 46, 255), .font = ui::Font::kE}, s);
-  draw_shadow_text(out_ui, hx0 + 20.0f * s, hy1 - 76.0f * s, std::string(event_title),
-                   ui::TextStyle{.size = 30.0f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE}, s);
-  out_ui.text(hx0 + 20.0f * s, hy1 - 38.0f * s, std::string(event_subtitle),
-              ui::TextStyle{.size = 13.5f * s, .color = ui::rgba(218, 224, 232, 238), .font = ui::Font::kB});
-  const std::string div_frac = std::to_string(std::max(0, divs_done)) + "/" + std::to_string(std::max(1, divs_total));
-  draw_shadow_text(
-      out_ui, hx1 - 22.0f * s, hy1 - 68.0f * s, div_frac,
-      ui::TextStyle{
-          .size = 30.0f * s, .color = ui::rgba(255, 255, 255, 255), .align = ui::Align::kRight, .font = ui::Font::kE},
-      s);
-  out_ui.text(
-      hx1 - 22.0f * s, hy1 - 36.0f * s, "DIVISIONS COMPLETE",
-      ui::TextStyle{
-          .size = 13.5f * s, .color = ui::rgba(236, 240, 246, 240), .align = ui::Align::kRight, .font = ui::Font::kD});
-  if (cursor == 0) out_ui.rect(hx0, hy1 - 6.0f * s, hx1, hy1, ui::rgba(242, 82, 29, 255));
-  out_ui.add_hit(hx0, hy0, hx1, hy1, ui::kHitRow, 0);
-
-  // Tile 1 (top-right): CHANGE DIVISION
-  const float rx0 = f.x(836.0f), rx1 = f.x(1014.0f), r1y0 = f.y(173.0f), r1y1 = f.y(356.0f);
-  out_ui.rect(rx0, r1y0, rx1, r1y1, ui::rgba(250, 251, 253, 255));
-  static constexpr std::array<const char*, 1> kDivIcon = {"T:UI4/Anthem/CarDivisions_Image_183x183"};
-  (void)draw_disc_tile_image(out_ui, kDivIcon, rx0 + 28.0f * s, r1y0 + 14.0f * s, rx1, r1y1,
-                             ui::rgba(255, 255, 255, 225));
-  ui::TextStyle dk_hdr{.size = 22.0f * s, .color = ui::rgba(26, 28, 34, 255), .font = ui::Font::kE};
-  out_ui.text(rx0 + 14.0f * s, r1y0 + 18.0f * s, "CHANGE", dk_hdr);
-  out_ui.text(rx0 + 14.0f * s, r1y0 + 42.0f * s, "DIVISION", dk_hdr);
-  ui::TextStyle dk_sub{.size = 15.0f * s, .color = ui::rgba(40, 44, 52, 245), .font = ui::Font::kB};
-  dk_sub.keep_case = true;
-  out_ui.text(rx0 + 14.0f * s, r1y1 - 30.0f * s, std::string(division_name), dk_sub);
-  if (cursor == 1) out_ui.rect(rx0, r1y1 - 5.0f * s, rx1, r1y1, ui::rgba(242, 82, 29, 255));
-  out_ui.add_hit(rx0, r1y0, rx1, r1y1, ui::kHitRow, 1);
-
-  // Tile 2 (bottom-right): SPONSORED CARS
-  const float r2y0 = f.y(362.0f), r2y1 = f.y(545.0f);
-  out_ui.rect(rx0, r2y0, rx1, r2y1, ui::rgba(250, 251, 253, 255));
-  static constexpr std::array<const char*, 2> kSpIcon = {"T:UI4/Anthem/CarSponsor_Image_183x183",
-                                                         "T:UI4/Anthem/CarSponsor_Image_202x202"};
-  (void)draw_disc_tile_image(out_ui, kSpIcon, rx0 + 18.0f * s, r2y0 + 18.0f * s, rx1, r2y1,
-                             ui::rgba(255, 255, 255, 225));
-  out_ui.text(rx0 + 14.0f * s, r2y0 + 18.0f * s, "SPONSORED", dk_hdr);
-  out_ui.text(rx0 + 14.0f * s, r2y0 + 42.0f * s, "CARS", dk_hdr);
-  ui::TextStyle sp_sub = dk_sub;
-  sp_sub.size = 12.2f * s;
-  out_ui.text(rx0 + 14.0f * s, r2y1 - 44.0f * s, "Finish on the podium", sp_sub);
-  out_ui.text(rx0 + 14.0f * s, r2y1 - 26.0f * s, "in a HUMMER.", sp_sub);
-  if (cursor == 2) out_ui.rect(rx0, r2y1 - 5.0f * s, rx1, r2y1, ui::rgba(242, 82, 29, 255));
-  out_ui.add_hit(rx0, r2y0, rx1, r2y1, ui::kHitRow, 2);
-
+  if (tile_nodes.size() >= 2u) {
+    const int b1 = tile_nodes[1];
+    sc.hide(sd.find("CLASS_LG", b1));
+    sc.hide(sd.find("Division_Text", b1));
+    if (const int cb = sd.find("CarBucket_Image", b1); cb >= 0) {
+      sc.show(cb, 1.0f);
+      sc.at(cb).texture = "T:UI4/Anthem/CarDivisions_Image_183x183";
+    }
+  }
+  if (tile_nodes.size() >= 3u) {
+    const int b2 = tile_nodes[2];
+    sc.hide(sd.find("STATUS_LABEL", b2));
+    sc.hide(sd.find("Bonus", b2));
+    sc.hide(sd.find("L_MAN_AlfaRomeo_Logo", b2));
+    sc.hide(sd.find("ButtonStates", b2));
+    if (const int cs = sd.find("CarSponsor_Image_183x183", b2); cs >= 0) {
+      sc.show(cs, 1.0f);
+      sc.at(cs).texture = "T:UI4/Anthem/CarSponsor_Image_183x183";
+    }
+  }
+  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
+  const int drawn = sc.draw(out_ui, f);
+  ui4kit::emit_grid_menu_hits(out_ui, sd, f, tile_nodes, cfg.tiles);
   draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Select"}, {"B", "Back"}, {"X", "Rivals"}});
-  return true;
+  return drawn > 0;
 }
 
 bool draw_fh2_saving_loading_screen(const Fh2RetailMenuContext& ctx, const MultiGameUi4Host* ui4_host, double elapsed_s,
@@ -559,17 +429,8 @@ bool draw_fh2_saving_loading_screen(const Fh2RetailMenuContext& ctx, const Multi
   if (elapsed_s >= 3.2) {
     if (draw_fh2_loading_scene(ctx, ui4_host, fw, fh, out_ui)) return true;
   }
-  const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(4, 6, 10, 255));
-  const float cx = f.x(84.0f), cy = f.y(644.0f), rad = 11.0f * s;
-  const float a0 = float(elapsed_s * 5.2);
-  out_ui.arc(cx, cy, rad, 3.0f * s, 0.0f, 6.28318f, ui::rgba(255, 255, 255, 48));
-  out_ui.arc(cx, cy, rad, 3.2f * s, a0, a0 + 2.3f, ui::rgba(248, 250, 255, 240));
-  ui::TextStyle st{.size = 16.5f * s, .color = ui::rgba(232, 236, 242, 242), .font = ui::Font::kB};
-  st.keep_case = true;
-  out_ui.text(f.x(106.0f), f.y(635.0f), "Saving content. Please don't turn off your console.", st);
-  return true;
+  return ui4kit::draw_retail_saving_spinner(out_ui, "Saving content. Please don't turn off your console.", elapsed_s,
+                                            1.0f, fw, fh, /*fullscreen_dark=*/true);
 }
 
 bool draw_fh2_grid_intro_banner(std::string_view hub_title, std::string_view event_title, double elapsed_s, float fw,
@@ -579,137 +440,148 @@ bool draw_fh2_grid_intro_banner(std::string_view hub_title, std::string_view eve
   const float fout = std::clamp(float((4.2 - elapsed_s) / 0.45), 0.0f, 1.0f);
   const float a = std::min(fin, fout);
   if (a <= 0.01f) return true;
+  SceneScreen sc("PRE_CAREER_EVENT_TITLE");
+  if (!sc.ok()) return false;
+  const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  const uint8_t alpha = uint8_t(std::clamp(a * 255.0f, 0.0f, 255.0f));
-  draw_shadow_text(out_ui, f.x(92.0f), f.y(136.0f), std::string(hub_title),
-                   ui::TextStyle{.size = 39.0f * s, .color = ui::rgba(248, 238, 46, alpha), .font = ui::Font::kE}, s,
-                   2.5f);
-  draw_shadow_text(out_ui, f.x(90.0f), f.y(194.0f), std::string(event_title),
-                   ui::TextStyle{.size = 66.0f * s, .color = ui::rgba(255, 255, 255, alpha), .font = ui::Font::kE}, s,
-                   3.0f);
-  return true;
+  const int tn = sc.node("TEXT_EVENT_NAME");
+  if (tn < 0) return false;
+  sc.bindings().fit_text = false;
+  sc.bindings().opacity = a;
+  sc.hide(sc.node("Rectangle"));
+  ui4kit::show_subtree_raised(sc, sc.node("Group"), 1.0f);
+  const auto p0 = sd.at(tn);
+  const ui::Align al = sd.style(tn, f, 0u).align;
+  auto draw_line = [&](const std::string& s, float x_left, float y_top, float scale, uint32_t col) {
+    if (s.empty()) return 0;
+    sc.show(tn, 1.0f);
+    sc.at(tn).tint = col;
+    sc.at(tn).scale = scale;
+    const float w = sd.measure(tn, s) * scale;
+    const float want_x = (al == ui::Align::kCenter)  ? (x_left + 0.5f * w)
+                         : (al == ui::Align::kRight) ? (x_left + w)
+                                                     : x_left;
+    sc.at(tn).dx = want_x - p0[0];
+    sc.at(tn).dy = y_top - p0[1];
+    sc.text(tn, s);
+    return sc.draw(out_ui, f, tn);
+  };
+  int drawn = 0;
+  drawn += draw_line(std::string(hub_title), 92.0f, 134.0f, 1.15f, ui::rgba(246, 237, 38, 255));
+  drawn += draw_line(std::string(event_title), 92.0f, 186.0f, 1.75f, ui::rgba(255, 255, 255, 255));
+  return drawn > 0;
 }
 
 bool draw_fh2_prerace_grid_menu(const Fh2RetailMenuContext& ctx, int cursor, std::string_view hub_title,
                                 std::string_view event_title, float fw, float fh, ui::List& out_ui) {
+  SceneScreen sc("Anth_RaceMenu");
+  if (!sc.ok()) return false;
+  const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(10, 14, 20, 74));
-  draw_anthem_top_player_bar_only(ctx, fw, fh, out_ui);
-
-  // Yellow header bar: SISTERON / CITADEL CIRCUIT
-  const std::string hub_part = std::string(hub_title) + " / ";
-  const ui::TextStyle h_hub{.size = 33.0f * s, .color = ui::rgba(128, 126, 46, 255), .font = ui::Font::kE};
-  const ui::TextStyle h_ev{.size = 33.0f * s, .color = ui::rgba(22, 24, 28, 255), .font = ui::Font::kE};
-  const float hub_w = ui::List::measure(hub_part, h_hub);
-  const float ev_w = ui::List::measure(std::string(event_title), h_ev);
-  const float hdr_x0 = f.x(182.0f), hdr_y0 = f.y(106.0f), hdr_y1 = f.y(168.0f);
-  const float hdr_x1 = std::max(f.x(598.0f), hdr_x0 + hub_w + ev_w + 40.0f * s);
-  out_ui.rect(hdr_x0, hdr_y0, hdr_x1, hdr_y1, ui::rgba(246, 237, 38, 255));
-  out_ui.text(hdr_x0 + 18.0f * s, hdr_y0 + 15.0f * s, hub_part, h_hub);
-  out_ui.text(hdr_x0 + 18.0f * s + hub_w, hdr_y0 + 15.0f * s, std::string(event_title), h_ev);
-
-  // Col 1: START RACE hero tile
-  const float c0x0 = f.x(166.0f), c0y0 = f.y(168.0f), c0x1 = f.x(548.0f), c0y1 = f.y(552.0f);
-  out_ui.shadow(c0x0, c0y0, c0x1, c0y1, ui::rgba(0, 0, 0, 145), 0.0f, 16.0f * s);
-  static constexpr std::array<const char*, 3> kStartBg = {
-      "T:UI4/Anthem/Start_Event_BG",
-      "T:UI4/Anthem/Pause_BuyCars1_372x372",
-      "LOADING/BGLOADINGIMAGES/IMAGE1",
+  ui4kit::GridMenuConfig cfg{};
+  cfg.title_prefix = std::string(hub_title) + " /";
+  cfg.title_main = std::string(event_title);
+  cfg.selected_tile = std::clamp(cursor, 0, 4);
+  cfg.bg_fade_alpha = 0.28f;
+  cfg.tiles = {
+      {"START RACE", "", "", ui::rgba(255, 255, 255, 255), ui::rgba(255, 255, 255, 255), 0u, 320.0f, true, 0},
+      {"STARTING\nGRID", "", "", ui::rgba(218, 212, 202, 255), ui::rgba(26, 28, 34, 255), 0u, 154.0f, true, 1},
+      {"DIFFICULTY", "", "", ui::rgba(250, 251, 253, 255), ui::rgba(26, 28, 34, 255), 0u, 154.0f, true, 2},
+      {"OPTIONS", "", "", ui::rgba(250, 251, 253, 255), ui::rgba(26, 28, 34, 255), 0u, 154.0f, true, 3},
+      {"QUIT RACE", "", "", ui::rgba(250, 251, 253, 255), ui::rgba(26, 28, 34, 255), 0u, 154.0f, true, 4},
   };
-  if (!draw_disc_tile_image(out_ui, kStartBg, c0x0, c0y0, c0x1, c0y1)) {
-    out_ui.rect(c0x0, c0y0, c0x1, c0y1, ui::rgba(42, 46, 56, 245));
+  std::vector<int> tile_nodes;
+  (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
+  const int gm1 = child_path(sd, sc.node("Grid_Menu"), "Group/Grid_Menu_01");
+  float grid_dx = 0.0f;
+  if (!tile_nodes.empty()) {
+    const int b0 = tile_nodes[0];
+    int b0_bg = sd.find("TicketImage", b0);
+    if (b0_bg < 0) b0_bg = sd.find("White_BG", b0);
+    const auto b0_r = (b0_bg >= 0) ? sd.rect(b0_bg) : std::array<float, 4>{265.0f, 172.0f, 641.0f, 544.0f};
+    const float ref_y0 = b0_r[1], ref_y1 = b0_r[3], ref_h = std::max(100.0f, ref_y1 - ref_y0);
+    if (gm1 >= 0 && b0_r[0] > 180.0f) {
+      grid_dx = 166.0f - b0_r[0];
+      sc.at(gm1).dx = grid_dx;
+      if (const int tt_prev = child_path(sd, gm1, "TitleTape/Group/TitleTapeText_Previous"); tt_prev >= 0) {
+        sc.at(tt_prev).tint = ui::rgba(118, 116, 52, 255);
+      }
+    }
+    if (const int bt0 = sd.find("Button_Text", b0); bt0 >= 0) {
+      const ui::Align al = sd.style(bt0, f, 0u).align;
+      const float tw = sd.measure(bt0, "START RACE");
+      const float want_x = (al == ui::Align::kCenter) ? (b0_r[0] + 18.0f + 0.5f * tw) : (b0_r[0] + 18.0f);
+      sc.at(bt0).dx = want_x - sd.at(bt0)[0];
+      sc.at(bt0).dy = (ref_y0 + 24.0f) - sd.at(bt0)[1];
+    }
+    // Keep Orange_HL visible right below TicketImage on Button_0 when selected.
+    if (cfg.selected_tile == 0) {
+      if (const int hl0 = sd.find("Orange_HL", b0); hl0 >= 0) {
+        const auto hr = sd.rect(hl0);
+        if (hr[2] > hr[0] + 1.0f) {
+          sc.show(hl0, 1.0f);
+          sc.at(hl0).stretch_x = (b0_r[2] - b0_r[0]) / (hr[2] - hr[0]);
+          sc.at(hl0).dx = 0.5f * (b0_r[0] + b0_r[2]) - 0.5f * (hr[0] + hr[2]);
+          sc.at(hl0).dy = (ref_y1 - 2.0f) - hr[1];
+        }
+      }
+    }
+    // Align tall middle columns (STARTING GRID & DIFFICULTY) to Button_0's exact top & bottom edges.
+    for (size_t idx : {size_t(1), size_t(2)}) {
+      if (idx >= tile_nodes.size()) continue;
+      const int btn = tile_nodes[idx];
+      if (const int wb = sd.find("White_BG", btn); wb >= 0) {
+        const auto br = sd.rect(wb);
+        const float bh = br[3] - br[1];
+        if (br[1] < ref_y0 - 10.0f && bh > ref_h + 10.0f) {
+          sc.at(wb).stretch_y = ref_h / bh;
+          sc.at(wb).dy = 0.5f * (ref_y0 + ref_y1) - 0.5f * (br[1] + br[3]);
+        }
+      }
+      const char* ic_nm = (idx == 1u) ? "MenuIcon_StartingGrid" : "MenuIcon_Difficulty";
+      if (const int ic = sd.find(ic_nm, btn); ic >= 0) {
+        const auto ir = sd.rect(ic);
+        if (ir[1] < ref_y0 - 10.0f) sc.at(ic).dy = ref_y0 - ir[1];
+      }
+      if (const int bt = sd.find("Button_Text", btn); bt >= 0) {
+        sc.at(bt).dy = (ref_y0 + 24.0f) - sd.at(bt)[1];
+      }
+    }
   }
-  out_ui.rect(c0x0, c0y0, c0x1, c0y0 + 90.0f * s, ui::rgba(8, 10, 16, 135), 0.0f, ui::rgba(8, 10, 16, 0));
-  draw_shadow_text(out_ui, c0x0 + 18.0f * s, c0y0 + 18.0f * s, "START RACE",
-                   ui::TextStyle{.size = 30.0f * s, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE}, s);
-  if (cursor == 0) out_ui.rect(c0x0, c0y1 - 6.0f * s, c0x1, c0y1, ui::rgba(242, 82, 29, 255));
-  out_ui.add_hit(c0x0, c0y0, c0x1, c0y1, ui::kHitRow, 0);
-
-  // Col 2: STARTING GRID
-  const float ty0 = f.y(174.0f), ty1 = f.y(546.0f);
-  const float c1x0 = f.x(554.0f), c1x1 = f.x(738.0f);
-  out_ui.rect(c1x0, ty0, c1x1, ty1, ui::rgba(218, 212, 202, 255));
-  static constexpr std::array<const char*, 1> kGridIcon = {"T:UI4/Anthem/MenuIcon_StartingGrid"};
-  (void)draw_disc_tile_image(out_ui, kGridIcon, c1x0, ty0, c1x1, ty1);
-  ui::TextStyle dk_tile{.size = 24.0f * s, .color = ui::rgba(26, 28, 34, 255), .font = ui::Font::kE};
-  out_ui.text(c1x0 + 18.0f * s, ty0 + 18.0f * s, "STARTING", dk_tile);
-  out_ui.text(c1x0 + 18.0f * s, ty0 + 46.0f * s, "GRID", dk_tile);
-  if (cursor == 1) out_ui.rect(c1x0, ty1 - 6.0f * s, c1x1, ty1, ui::rgba(242, 82, 29, 255));
-  out_ui.add_hit(c1x0, ty0, c1x1, ty1, ui::kHitRow, 1);
-
-  // Col 3: DIFFICULTY
-  const float c2x0 = f.x(744.0f), c2x1 = f.x(928.0f);
-  out_ui.rect(c2x0, ty0, c2x1, ty1, ui::rgba(250, 251, 253, 255));
-  static constexpr std::array<const char*, 1> kDiffIcon = {"T:UI4/Anthem/MenuIcon_Difficulty"};
-  (void)draw_disc_tile_image(out_ui, kDiffIcon, c2x0 + 12.0f * s, ty0 + 150.0f * s, c2x1, ty1,
-                             ui::rgba(255, 255, 255, 235));
-  out_ui.text(c2x0 + 18.0f * s, ty0 + 18.0f * s, "DIFFICULTY", dk_tile);
-  if (cursor == 2) out_ui.rect(c2x0, ty1 - 6.0f * s, c2x1, ty1, ui::rgba(242, 82, 29, 255));
-  out_ui.add_hit(c2x0, ty0, c2x1, ty1, ui::kHitRow, 2);
-
-  // Col 4: OPTIONS (top) + QUIT RACE (bottom)
-  const float c3x0 = f.x(934.0f), c3x1 = f.x(1118.0f), mid_y = f.y(358.0f);
-  out_ui.rect(c3x0, ty0, c3x1, mid_y, ui::rgba(250, 251, 253, 255));
-  static constexpr std::array<const char*, 1> kOptIcon = {"T:UI4/Anthem/MenuIcon_Options"};
-  (void)draw_disc_tile_image(out_ui, kOptIcon, c3x0 + 26.0f * s, ty0 + 44.0f * s, c3x1, mid_y,
-                             ui::rgba(255, 255, 255, 235));
-  out_ui.text(c3x0 + 18.0f * s, ty0 + 18.0f * s, "OPTIONS", dk_tile);
-  if (cursor == 3) out_ui.rect(c3x0, mid_y - 5.0f * s, c3x1, mid_y, ui::rgba(242, 82, 29, 255));
-  out_ui.add_hit(c3x0, ty0, c3x1, mid_y, ui::kHitRow, 3);
-
-  const float qy0 = f.y(362.0f);
-  out_ui.rect(c3x0, qy0, c3x1, ty1, ui::rgba(250, 251, 253, 255));
-  static constexpr std::array<const char*, 1> kQuitIcon = {"T:UI4/Anthem/MenuIcon_QuitRace"};
-  (void)draw_disc_tile_image(out_ui, kQuitIcon, c3x0 + 26.0f * s, qy0 + 44.0f * s, c3x1, ty1,
-                             ui::rgba(255, 255, 255, 235));
-  out_ui.text(c3x0 + 18.0f * s, qy0 + 18.0f * s, "QUIT RACE", dk_tile);
-  if (cursor == 4) out_ui.rect(c3x0, ty1 - 5.0f * s, c3x1, ty1, ui::rgba(242, 82, 29, 255));
-  out_ui.add_hit(c3x0, qy0, c3x1, ty1, ui::kHitRow, 4);
-
+  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
+  const int drawn = sc.draw(out_ui, f);
+  for (size_t i = 0; i < std::min(tile_nodes.size(), cfg.tiles.size()); ++i) {
+    const int idx = (cfg.tiles[i].hit_index >= 0) ? cfg.tiles[i].hit_index : int(i);
+    (void)ui4kit::emit_scene_hit(out_ui, sd, f, tile_nodes[i], ui::kHitRow, idx, grid_dx, 0.0f, 1.0f);
+  }
   draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Select"}});
-  return true;
+  return drawn > 0;
 }
 
 bool draw_fh2_countdown_words(double elapsed_s, bool is_go, double go_remaining_s, float fw, float fh,
                               ui::List& out_ui) {
-  const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
+  const float sc_val = std::min(fw / 1280.0f, fh / 720.0f);
   if (is_go) {
     if (go_remaining_s <= 0.01) return false;
-    const float t = std::clamp(float(0.78 - go_remaining_s), 0.0f, 0.78f);
-    const float fade = (t < 0.10f) ? (t / 0.10f) : std::clamp((0.78f - t) / 0.30f, 0.0f, 1.0f);
-    const float pop = (t < 0.14f) ? (1.26f - 0.26f * (t / 0.14f)) : 1.0f;
-    const uint8_t a = uint8_t(std::clamp(fade * 255.0f, 0.0f, 255.0f));
-    draw_shadow_text(out_ui, f.x(640.0f), f.y(258.0f), "GO!",
-                     ui::TextStyle{.size = 112.0f * s * pop,
-                                   .color = ui::rgba(255, 255, 255, a),
-                                   .align = ui::Align::kCenter,
-                                   .font = ui::Font::kE},
-                     s, 3.5f);
-    return true;
+    carview::RaceHud rh{};
+    rh.phase = carview::RaceHud::kRacing;
+    rh.clock = std::max(0.0, 0.78 - go_remaining_s);
+    return carview::draw_hud_countdown(out_ui, rh, fw, fh, sc_val);
   }
-  if (elapsed_s >= 0.55 && elapsed_s < 2.25) {
-    const float fin = std::clamp(float((elapsed_s - 0.55) / 0.18), 0.0f, 1.0f);
-    const float fout = std::clamp(float((2.25 - elapsed_s) / 0.22), 0.0f, 1.0f);
-    const uint8_t a = uint8_t(std::clamp(std::min(fin, fout) * 255.0f, 0.0f, 255.0f));
-    draw_shadow_text(
-        out_ui, f.x(274.0f), f.y(264.0f), "GET",
-        ui::TextStyle{
-            .size = 104.0f * s, .color = ui::rgba(255, 255, 255, a), .align = ui::Align::kCenter, .font = ui::Font::kE},
-        s, 3.5f);
-  } else if (elapsed_s >= 2.25 && elapsed_s < 3.85) {
-    const float fin = std::clamp(float((elapsed_s - 2.25) / 0.18), 0.0f, 1.0f);
-    const float fout = std::clamp(float((3.85 - elapsed_s) / 0.20), 0.0f, 1.0f);
-    const uint8_t a = uint8_t(std::clamp(std::min(fin, fout) * 255.0f, 0.0f, 255.0f));
-    draw_shadow_text(
-        out_ui, f.x(810.0f), f.y(272.0f), "READY",
-        ui::TextStyle{
-            .size = 104.0f * s, .color = ui::rgba(255, 255, 255, a), .align = ui::Align::kCenter, .font = ui::Font::kE},
-        s, 3.5f);
+  const bool in_get = (elapsed_s >= 0.55 && elapsed_s < 2.25);
+  const bool in_ready = (elapsed_s >= 2.25 && elapsed_s < 3.85);
+  if (!in_get && !in_ready) return true;
+  SceneScreen sc(kHudScene);
+  if (!sc.ok()) return false;
+  const int cd = sc.node("I_321_Go");
+  if (cd < 0) return false;
+  sc.bindings().fit_text = false;
+  ui4kit::show_subtree_raised(sc, cd, 1.0f);
+  if (const int tn = ui4kit::find_first_text(sc.scene(), cd); tn >= 0) {
+    sc.text(tn, in_get ? "GET" : "READY");
   }
-  return true;
+  return sc.draw(out_ui, SceneScreen::frame(fw, fh), cd) > 0;
 }
 
 }  // namespace fh2ui

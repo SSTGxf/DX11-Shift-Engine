@@ -7,8 +7,11 @@
 #include <cstdio>
 
 #include "audio/vfs_audio_host.h"
+#include "hud_screen.h"
+#include "scene_screen.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
+#include "ui/ui4_scene_toolkit.h"
 
 namespace carview {
 namespace {
@@ -56,312 +59,195 @@ uint32_t rgb01_to_rgba(const std::array<float, 3>& rgb, uint8_t alpha = 255u) {
   return ui::rgba(c(rgb[0]), c(rgb[1]), c(rgb[2]), alpha);
 }
 
-uint32_t class_badge_color(std::string_view cls) {
-  if (cls == "D") return ui::rgba(52, 182, 228, 255);
-  if (cls == "C") return ui::rgba(232, 188, 28, 255);
-  if (cls == "B") return ui::rgba(246, 134, 24, 255);
-  if (cls == "A") return ui::rgba(218, 46, 46, 255);
-  if (cls == "S1") return ui::rgba(148, 72, 224, 255);
-  if (cls == "S2") return ui::rgba(44, 114, 232, 255);
-  return ui::rgba(246, 152, 24, 255);
-}
-
 void draw_skip_prompt(ui::List& out_ui, float w, float h) {
-  const float sc = std::min(w / 1280.0f, h / 720.0f);
-  const float px0 = 64.0f * sc;
-  const float py0 = h - 64.0f * sc;
-  const float pw = 22.0f * sc;
-  const float ph = 14.0f * sc;
-  out_ui.frame(px0, py0, px0 + pw, py0 + ph, ui::rgba(244, 246, 250, 240), 1.6f * sc, 5.0f * sc);
-  ui::TextStyle icon_ts{};
-  icon_ts.font = ui::Font::kB;
-  icon_ts.size = 10.5f * sc;
-  icon_ts.align = ui::Align::kCenter;
-  icon_ts.color = ui::rgba(244, 246, 250, 245);
-  out_ui.text(px0 + pw * 0.52f, py0 + 1.5f * sc, ">", icon_ts);
-  ui::TextStyle skip_ts{};
-  skip_ts.font = ui::Font::kB;
-  skip_ts.size = 18.0f * sc;
-  skip_ts.keep_case = true;
-  skip_ts.color = ui::rgba(0, 0, 0, 180);
-  out_ui.text(px0 + pw + 9.0f * sc + 1.5f * sc, py0 - 2.0f * sc + 1.5f * sc, "Skip", skip_ts);
-  skip_ts.color = ui::rgba(248, 250, 255, 248);
-  out_ui.text(px0 + pw + 9.0f * sc, py0 - 2.0f * sc, "Skip", skip_ts);
+  const std::array<ui4kit::ButtonPrompt, 1> prompts = {{{"START", "Skip"}}};
+  (void)ui4kit::draw_retail_button_bar_scene(out_ui, w, h, prompts, ui4::kHitButton, false);
 }
 
-void draw_starter_header(ui::List& out_ui, float w, float h, float sc, int step) {
-  const float hdr_h = 84.0f * sc;
-  out_ui.rect(0.0f, 0.0f, w, hdr_h, ui::rgba(12, 16, 26, 186), 0.0f, ui::rgba(12, 16, 26, 108));
-  out_ui.rect(0.0f, hdr_h - 2.5f * sc, w, hdr_h, ui::rgba(246, 152, 24, 235));
-  out_ui.rect(36.0f * sc, 16.0f * sc, 41.0f * sc, 66.0f * sc, ui::rgba(246, 152, 24, 255), 2.0f * sc);
+bool draw_starter_car_select_native(Renderer* renderer, Ui4GpuBridge& bridge, const shift::vfs::VirtualFileSystem& vfs,
+                                    ui::List& out_ui, float w, float h,
+                                    const shift::games::fh2::Fh2FlowController& flow,
+                                    const shift::catalog::IRacingCatalog* catalog) {
+  const auto& opts = flow.starter_options();
+  if (opts.empty()) return false;
+  const size_t sel = size_t(std::clamp(flow.selected_starter_index(), 0, int(opts.size()) - 1));
+  const auto& opt = opts[sel];
+  SceneScreen sc("108_C_BUY_CARSELECT");
+  if (!sc.ok()) return false;
+  const SceneDraw& sd = sc.scene();
+  const SceneFrame f = SceneScreen::frame(w, h);
+  sc.bindings().fit_text = false;
 
-  const char* title = (step == 0) ? "HORIZON RECOMMENDS - CHOOSE YOUR FIRST CAR" : "SELECT FACTORY PAINT";
-  ui::TextStyle hdr{};
-  hdr.font = ui::Font::kE;
-  hdr.size = 24.0f * sc;
-  hdr.color = ui::rgba(255, 255, 255, 252);
-  out_ui.text(54.0f * sc, 16.0f * sc, title, hdr);
+  sc.show(sc.node("BG_Fade"), 0.36f);
+  for (const char* hn : {"Timer", "BlackOut", "OnlineRoadtrip_Background", "PACK_NAME", "PRICE_INFO", "SPINNER",
+                         "PlayerBar", "ButtonBar"}) {
+    sc.hide(sc.node(hn));
+  }
+  if (const int tt = sc.node("TitleTape"); tt >= 0) {
+    ui4kit::show_subtree_raised(sc, tt, 1.0f);
+    const int grp = ui4kit::find_child(sd, tt, "Group");
+    sc.text(ui4kit::find_child(sd, grp, "TitleTapeText_Previous"), "HORIZON RECOMMENDS /");
+    sc.text(ui4kit::find_child(sd, grp, "TitleTapeText"), "CHOOSE YOUR FIRST CAR");
+  }
 
-  ui::TextStyle sub{};
-  sub.font = ui::Font::kB;
-  sub.size = 14.5f * sc;
-  sub.keep_case = true;
-  sub.color = ui::rgba(218, 226, 238, 230);
-  out_ui.text(54.0f * sc, 48.0f * sc, "Horizon Festival - Nice, Southern Europe", sub);
-
-  const char* pill = (step == 0) ? "STEP 1 / 2  -  VEHICLE" : "STEP 2 / 2  -  PAINT";
-  const float pw = 198.0f * sc;
-  const float px0 = w - 40.0f * sc - pw;
-  const float py0 = 24.0f * sc;
-  out_ui.rect(px0, py0, px0 + pw, py0 + 34.0f * sc, ui::rgba(22, 28, 42, 198), 6.0f * sc);
-  out_ui.frame(px0, py0, px0 + pw, py0 + 34.0f * sc, ui::rgba(246, 152, 24, 220), 1.3f * sc, 6.0f * sc);
-  ui::TextStyle pts{};
-  pts.font = ui::Font::kD;
-  pts.size = 13.0f * sc;
-  pts.align = ui::Align::kCenter;
-  pts.color = ui::rgba(255, 214, 128, 250);
-  out_ui.text(px0 + pw * 0.5f, py0 + 9.5f * sc, pill, pts);
-  (void)h;
-}
-
-void draw_starter_spec_card(ui::List& out_ui, float w, float h, float sc,
-                            const shift::games::fh2::Fh2FlowController& flow,
-                            const shift::games::fh2::Fh2StarterCarOption& opt,
-                            const shift::catalog::IRacingCatalog* catalog) {
   const shift::catalog::CatalogCar* cc = catalog ? catalog->find_car_by_media(opt.media_name) : nullptr;
   const int year = (cc && cc->year > 0) ? cc->year : opt.year;
   const int pi = (cc && cc->performance_index > 0) ? cc->performance_index : opt.pi;
-  const std::string make_name = opt.make_name;
-  std::string model_name = opt.display_name;
-  const std::string prefix = std::to_string(opt.year) + " " + opt.make_name + " ";
-  if (model_name.size() > prefix.size() && model_name.compare(0, prefix.size(), prefix) == 0) {
-    model_name.erase(0, prefix.size());
-  }
-
   std::array<float, 5> stats{5.6f, 5.4f, 6.2f, 5.8f, 5.5f};
-  if (cc && cc->has_ratings) {
-    stats = cc->ratings_0_10;
-  } else {
-    const float base = std::clamp(float(pi) / 100.0f, 3.2f, 8.8f);
-    stats = {std::clamp(base + 0.3f, 1.0f, 10.0f), std::clamp(base - 0.2f, 1.0f, 10.0f),
-             std::clamp(base + 0.5f, 1.0f, 10.0f), std::clamp(base + 0.1f, 1.0f, 10.0f),
-             std::clamp(base - 0.1f, 1.0f, 10.0f)};
+  if (cc && cc->has_ratings) stats = cc->ratings_0_10;
+
+  if (const int cs = sc.node("CAR_STATS"); cs >= 0) {
+    sc.show(cs, 1.0f);
+    sc.hide(sd.find("CAR_RENTAL", cs));
+    sc.hide(sd.find("BUY_CAR", cs));
+    sc.hide(sd.find("BARNFIND_TEXT", cs));
+    sc.hide(sd.find("Car_Thumb_", cs));
+    if (const int info = sd.find("INFO", cs); info >= 0) {
+      ui4kit::show_subtree_raised(sc, info, 1.0f);
+      sc.text(sd.find("TEXT_MANUFACTURER", info), opt.make_name);
+      sc.text(sd.find("TEXT_CAR_NAME", info), opt.display_name);
+      sc.text(sd.find("TEXT_YEAR", info), std::to_string(year));
+      if (const int csm = sd.find("CLASS_SM", info); csm >= 0) sc.text(sd.find("TEXT_PI", csm), std::to_string(pi));
+      sc.text(sd.find("TEXT_BUCKET_TITLE", info), "HORIZON FESTIVAL");
+      sc.text(sd.find("TEXT_BUCKET", info), "FESTIVAL GIFT - FREE");
+      sc.hide(sd.find("PRICE", info));
+    }
+    static constexpr std::array<const char*, 5> kStatNames = {"SPEED", "HANDLING", "ACCELERATION", "LAUNCH", "BRAKING"};
+    if (const int st = sd.find("STATS", cs); st >= 0) {
+      ui4kit::show_subtree_raised(sc, st, 1.0f);
+      for (int i = 0; i < 5; ++i) {
+        const std::string bn =
+            (i == 0) ? "CAR_STATS_PERFORMANCE_BARS" : ("CAR_STATS_PERFORMANCE_BARS" + std::to_string(i + 1));
+        const int row = sd.find(bn, st);
+        if (row < 0) continue;
+        const float val = std::clamp(stats[size_t(i)], 0.0f, 10.0f);
+        char vb[16];
+        std::snprintf(vb, sizeof(vb), "%.1f", val);
+        sc.text(sd.find("TEXT_NAME", row), kStatNames[size_t(i)]);
+        sc.text(sd.find("TEXT_VALUE", row), vb);
+        if (const int fill = sd.find("StatBarFill", row); fill >= 0) {
+          const auto fr = sd.rect(fill);
+          sc.at(fill).visible_width = std::max(1.0f, std::max(40.0f, fr[2] - fr[0]) * (val * 0.1f));
+        }
+      }
+    }
   }
 
-  const float cw = 336.0f * sc;
-  const float ch = 312.0f * sc;
-  const float cx0 = w - 36.0f * sc - cw;
-  const float cy0 = std::max(102.0f * sc, (h - ch) * 0.42f);
-  out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 110), 8.0f * sc, 14.0f * sc);
-  out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(14, 18, 28, 188), 8.0f * sc, ui::rgba(10, 14, 22, 168));
-  out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(255, 255, 255, 58), 1.2f * sc, 8.0f * sc);
-  out_ui.rect(cx0, cy0, cx0 + cw, cy0 + 4.0f * sc, ui::rgba(246, 152, 24, 245), 2.0f * sc);
-
-  const float pad = 18.0f * sc;
-  char ym_buf[96];
-  std::snprintf(ym_buf, sizeof(ym_buf), "%d %s", year, make_name.c_str());
-  ui::TextStyle ym_ts{.size = 13.0f * sc, .color = ui::rgba(246, 174, 62, 245), .font = ui::Font::kD};
-  out_ui.text(cx0 + pad, cy0 + 16.0f * sc, ym_buf, ym_ts);
-
-  ui::TextStyle mod_ts{.size = 20.0f * sc, .color = ui::rgba(255, 255, 255, 255), .font = ui::Font::kE};
-  out_ui.text(cx0 + pad, cy0 + 36.0f * sc, model_name, mod_ts);
-
-  const float by = cy0 + 68.0f * sc;
-  const float bh = 26.0f * sc;
-  out_ui.rect(cx0 + pad, by, cx0 + pad + 34.0f * sc, by + bh, class_badge_color(opt.class_letter), 4.0f * sc);
-  out_ui.rect(cx0 + pad + 36.0f * sc, by, cx0 + pad + 94.0f * sc, by + bh, ui::rgba(244, 246, 250, 242), 4.0f * sc);
-  ui::TextStyle cls_ts{
-      .size = 14.0f * sc, .color = ui::rgba(255, 255, 255, 255), .align = ui::Align::kCenter, .font = ui::Font::kE};
-  out_ui.text(cx0 + pad + 17.0f * sc, by + 5.5f * sc, opt.class_letter, cls_ts);
-  ui::TextStyle pi_ts{
-      .size = 14.0f * sc, .color = ui::rgba(18, 22, 30, 255), .align = ui::Align::kCenter, .font = ui::Font::kE};
-  out_ui.text(cx0 + pad + 65.0f * sc, by + 5.5f * sc, std::to_string(pi), pi_ts);
-
-  ui::TextStyle free_ts{
-      .size = 13.0f * sc, .color = ui::rgba(132, 236, 162, 245), .align = ui::Align::kRight, .font = ui::Font::kD};
-  out_ui.text(cx0 + cw - pad, by + 6.0f * sc, "FESTIVAL GIFT - FREE", free_ts);
-
-  static constexpr std::array<const char*, 5> kStatLabels = {
-      "SPEED", "HANDLING", "ACCELERATION", "LAUNCH", "BRAKING",
+  struct StarterSlot {
+    int node = -1;
+    int idx = 0;
+    std::array<float, 4> rect{};
+    Ui4AtlasSlot thumb{};
   };
-  const float bar_x0 = cx0 + pad + 114.0f * sc;
-  const float bar_w = cw - pad * 2.0f - 152.0f * sc;
-  float sy = cy0 + 112.0f * sc;
-  for (size_t i = 0; i < 5u; ++i) {
-    const float val = std::clamp(stats[i], 0.0f, 10.0f);
-    ui::TextStyle lbl_ts{.size = 12.0f * sc, .color = ui::rgba(210, 218, 230, 235), .font = ui::Font::kB};
-    out_ui.text(cx0 + pad, sy, kStatLabels[i], lbl_ts);
-    const float by0 = sy + 3.0f * sc;
-    const float by1 = by0 + 8.0f * sc;
-    out_ui.rect(bar_x0, by0, bar_x0 + bar_w, by1, ui::rgba(255, 255, 255, 36), 3.0f * sc);
-    out_ui.rect(bar_x0, by0, bar_x0 + bar_w * (val * 0.1f), by1, ui::rgba(246, 152, 24, 245), 3.0f * sc);
-    char vbuf[16];
-    std::snprintf(vbuf, sizeof(vbuf), "%.1f", val);
-    ui::TextStyle val_ts{
-        .size = 12.5f * sc, .color = ui::rgba(246, 250, 255, 248), .align = ui::Align::kRight, .font = ui::Font::kD};
-    out_ui.text(cx0 + cw - pad, sy - 0.5f * sc, vbuf, val_ts);
-    sy += 27.0f * sc;
+  std::vector<StarterSlot> slots;
+  const int clist = sc.node("CAR_LIST");
+  for (int i = 0; i < 15; ++i) {
+    const int item = (clist >= 0) ? ui4kit::find_child(sd, clist, "CAR_LIST_ITEM_" + std::to_string(i)) : -1;
+    if (item < 0) continue;
+    if (size_t(i) >= opts.size()) {
+      sc.hide(item);
+      continue;
+    }
+    ui4kit::show_subtree_raised(sc, item, 1.0f);
+    const bool active = (size_t(i) == sel);
+    if (const int hl = sd.find("HL_Orange", item); hl >= 0) {
+      if (active) {
+        sc.show(hl, 1.0f);
+        sc.at(hl).tint = ui::rgba(242, 82, 29, 255);
+      } else {
+        sc.hide(hl);
+      }
+    }
+    sc.hide(sd.find("Icons", item));
+    sc.hide(sd.find("CLUB_IMAGE", item));
+    const Ui4AtlasSlot thumb =
+        bridge.resolve_car_thumbnail(renderer, vfs, opts[size_t(i)].car_id, opts[size_t(i)].media_name, 256u);
+    const int img = sd.find("CAR_IMAGE_NEW", item);
+    std::array<float, 4> ir{};
+    if (img >= 0) {
+      ir = sd.rect(img);
+      if (thumb.valid) sc.hide(img);
+    }
+    slots.push_back({item, i, ir, thumb});
   }
 
-  const float py = cy0 + ch - 46.0f * sc;
-  out_ui.line(cx0 + pad, py - 10.0f * sc, cx0 + cw - pad, py - 10.0f * sc, 1.0f * sc, ui::rgba(255, 255, 255, 42));
-  const uint32_t swatch_col = rgb01_to_rgba(flow.selected_paint_rgb(), 255u);
-  out_ui.rect(cx0 + pad, py, cx0 + pad + 26.0f * sc, py + 24.0f * sc, swatch_col, 4.0f * sc);
-  out_ui.frame(cx0 + pad, py, cx0 + pad + 26.0f * sc, py + 24.0f * sc, ui::rgba(255, 255, 255, 190), 1.2f * sc,
-               4.0f * sc);
-  const char* pname = flow.selected_paint_name();
-  std::string plabel = std::string("PAINT: ") + (pname && *pname ? pname : "FACTORY OEM");
-  ui::TextStyle p_ts{.size = 13.0f * sc, .color = ui::rgba(234, 240, 248, 245), .font = ui::Font::kD};
-  out_ui.text(cx0 + pad + 36.0f * sc, py + 5.0f * sc, plabel, p_ts);
-}
-
-void draw_starter_car_carousel(Renderer* renderer, Ui4GpuBridge& bridge, const shift::vfs::VirtualFileSystem& vfs,
-                               ui::List& out_ui, float w, float h, float sc,
-                               const shift::games::fh2::Fh2FlowController& flow) {
-  const auto& opts = flow.starter_options();
-  const int sel = flow.selected_starter_index();
-  const size_t count = std::min<size_t>(opts.size(), 3u);
-  if (count == 0u) return;
-
-  const float card_gap = 18.0f * sc;
-  const float card_w = 324.0f * sc;
-  const float card_h = 132.0f * sc;
-  const float total_w = float(count) * card_w + float(count - 1u) * card_gap;
-  const float start_x = std::max(36.0f * sc, (w - total_w) * 0.5f);
-  const float base_y = h - 52.0f * sc - card_h;
-
-  for (size_t i = 0; i < count; ++i) {
-    const auto& opt = opts[i];
-    const bool active = (int(i) == sel);
-    const float lift = active ? 8.0f * sc : 0.0f;
-    const float cx = start_x + float(i) * (card_w + card_gap);
-    const float cy = base_y - lift;
-
-    out_ui.shadow(cx, cy, cx + card_w, cy + card_h, ui::rgba(0, 0, 0, active ? 130 : 80), 8.0f * sc, 10.0f * sc);
-    out_ui.rect(cx, cy, cx + card_w, cy + card_h, active ? ui::rgba(24, 32, 48, 212) : ui::rgba(14, 18, 28, 168),
-                8.0f * sc);
-    out_ui.frame(cx, cy, cx + card_w, cy + card_h, active ? ui::rgba(246, 152, 24, 255) : ui::rgba(255, 255, 255, 52),
-                 active ? 2.4f * sc : 1.1f * sc, 8.0f * sc);
-    if (active) {
-      out_ui.rect(cx + 2.0f * sc, cy + 2.0f * sc, cx + card_w - 2.0f * sc, cy + 6.0f * sc, ui::rgba(246, 152, 24, 255),
-                  2.0f * sc);
+  const int drawn = sc.draw(out_ui, f);
+  for (const auto& sl : slots) {
+    (void)ui4kit::emit_scene_hit(out_ui, sd, f, sl.node, ui::kHitRow, sl.idx);
+    if (sl.thumb.valid && sl.rect[2] > sl.rect[0] && sl.rect[3] > sl.rect[1]) {
+      out_ui.image(f.x(sl.rect[0]), f.y(sl.rect[1]), f.x(sl.rect[2]), f.y(sl.rect[3]), sl.thumb.uv,
+                   ui::rgba(255, 255, 255, 255));
     }
-
-    const float tx0 = cx + 10.0f * sc;
-    const float ty0 = cy + 12.0f * sc;
-    const float tx1 = cx + 132.0f * sc;
-    const float ty1 = cy + card_h - 12.0f * sc;
-    const Ui4AtlasSlot thumb = bridge.resolve_car_thumbnail(renderer, vfs, opt.car_id, opt.media_name, 256u);
-    if (thumb.valid) {
-      out_ui.image(tx0, ty0, tx1, ty1, thumb.uv, ui::rgba(255, 255, 255, 255), 5.0f * sc);
-    } else {
-      out_ui.rect(tx0, ty0, tx1, ty1, ui::rgba(32, 40, 56, 190), 5.0f * sc);
-    }
-
-    std::string short_model = opt.display_name;
-    const std::string card_prefix = std::to_string(opt.year) + " " + opt.make_name + " ";
-    if (short_model.size() > card_prefix.size() && short_model.compare(0, card_prefix.size(), card_prefix) == 0) {
-      short_model.erase(0, card_prefix.size());
-    }
-    const float rx = tx1 + 12.0f * sc;
-    ui::TextStyle yr_ts{.size = 11.5f * sc, .color = ui::rgba(246, 174, 62, 240), .font = ui::Font::kD};
-    out_ui.text(rx, cy + 18.0f * sc, std::to_string(opt.year) + " " + opt.make_name, yr_ts);
-
-    ui::TextStyle nm_ts{.size = 14.0f * sc,
-                        .color = active ? ui::rgba(255, 255, 255, 255) : ui::rgba(216, 222, 232, 225),
-                        .font = ui::Font::kE};
-    out_ui.text(rx, cy + 40.0f * sc, short_model, nm_ts);
-
-    char pbuf[48];
-    std::snprintf(pbuf, sizeof(pbuf), "%s %d  -  FREE", opt.class_letter.c_str(), opt.pi);
-    ui::TextStyle p_ts{.size = 12.0f * sc, .color = ui::rgba(196, 212, 232, 235), .font = ui::Font::kB};
-    out_ui.text(rx, cy + 88.0f * sc, pbuf, p_ts);
-
-    out_ui.add_hit(cx, cy, cx + card_w, cy + card_h, ui::kHitRow, int(i));
   }
+  const std::array<ui4kit::ButtonPrompt, 1> bp = {{{"A", "Select Car"}}};
+  (void)ui4kit::draw_retail_button_bar_scene(out_ui, w, h, bp, ui::kHitConfirm, true);
+  return drawn > 0;
 }
 
-void draw_starter_paint_carousel(ui::List& out_ui, float w, float h, float sc,
-                                 const shift::games::fh2::Fh2FlowController& flow) {
+bool draw_starter_paint_select_native(ui::List& out_ui, float w, float h,
+                                      const shift::games::fh2::Fh2FlowController& flow) {
   const auto& paints = shift::games::fh2::Fh2FlowController::starter_paint_options();
-  if (paints.empty()) return;
-  const int sel = flow.selected_paint_index();
-  const size_t n = paints.size();
+  if (paints.empty()) return false;
+  const int sel = std::clamp(flow.selected_paint_index(), 0, int(paints.size()) - 1);
+  SceneScreen sc("114_C_BUY_BUYCAR_COLOR");
+  if (!sc.ok()) return false;
+  const SceneDraw& sd = sc.scene();
+  const SceneFrame f = SceneScreen::frame(w, h);
+  sc.bindings().fit_text = false;
 
-  const float tile_w = 116.0f * sc;
-  const float tile_h = 84.0f * sc;
-  const float gap = 10.0f * sc;
-  const float total_w = float(n) * tile_w + float(n - 1u) * gap;
-  const float panel_pad = 14.0f * sc;
-  const float px0 = std::max(24.0f * sc, (w - total_w) * 0.5f - panel_pad);
-  const float py0 = h - 56.0f * sc - tile_h - panel_pad * 2.0f;
-  const float px1 = px0 + total_w + panel_pad * 2.0f;
-  const float py1 = py0 + tile_h + panel_pad * 2.0f;
-
-  out_ui.rect(px0, py0, px1, py1, ui::rgba(14, 18, 28, 178), 10.0f * sc);
-  out_ui.frame(px0, py0, px1, py1, ui::rgba(255, 255, 255, 52), 1.1f * sc, 10.0f * sc);
-
-  const float start_x = px0 + panel_pad;
-  const float tile_y = py0 + panel_pad;
-  for (size_t i = 0; i < n; ++i) {
-    const bool active = (int(i) == sel);
-    const float lift = active ? 6.0f * sc : 0.0f;
-    const float sx = start_x + float(i) * (tile_w + gap);
-    const float sy = tile_y - lift;
-
-    out_ui.rect(sx, sy, sx + tile_w, sy + tile_h, active ? ui::rgba(28, 36, 54, 228) : ui::rgba(18, 22, 34, 185),
-                6.0f * sc);
-    out_ui.rect(sx + 8.0f * sc, sy + 8.0f * sc, sx + tile_w - 8.0f * sc, sy + tile_h - 26.0f * sc,
-                rgb01_to_rgba(paints[i].rgb, 255u), 4.0f * sc);
-    out_ui.frame(sx + 8.0f * sc, sy + 8.0f * sc, sx + tile_w - 8.0f * sc, sy + tile_h - 26.0f * sc,
-                 ui::rgba(255, 255, 255, 130), 1.0f * sc, 4.0f * sc);
-    out_ui.frame(sx, sy, sx + tile_w, sy + tile_h, active ? ui::rgba(246, 152, 24, 255) : ui::rgba(255, 255, 255, 48),
-                 active ? 2.4f * sc : 1.0f * sc, 6.0f * sc);
-
-    ui::TextStyle nts{.size = 9.5f * sc,
-                      .color = active ? ui::rgba(255, 255, 255, 255) : ui::rgba(202, 210, 224, 220),
-                      .align = ui::Align::kCenter,
-                      .font = ui::Font::kB};
-    std::string short_lbl = paints[i].name ? paints[i].name : "";
-    if (const size_t sp = short_lbl.find(' '); sp != std::string::npos && short_lbl.size() > 12u) {
-      short_lbl = short_lbl.substr(0, sp);
+  sc.hide(sc.node("PlayerBar"));
+  sc.hide(sc.node("ButtonBar"));
+  sc.hide(sc.node("PlayerCredits"));
+  if (const int bci = sc.node("BUY_CAR_INFO"); bci >= 0) {
+    ui4kit::show_subtree_raised(sc, bci, 1.0f);
+    sc.text(sd.find("TEXT_CAR_PRICE", bci), paints[size_t(sel)].name ? paints[size_t(sel)].name : "FACTORY OEM");
+    sc.hide(sd.find("tokens", bci));
+    sc.hide(sd.find("TEXT_OR", bci));
+  }
+  if (const int tc = sc.node("TAB_CONTROL"); tc >= 0) {
+    sc.show(tc, 1.0f);
+    sc.hide(ui4kit::find_child(sd, tc, "GROUP_LB"));
+    sc.hide(ui4kit::find_child(sd, tc, "GROUP_RB"));
+    const int items = ui4kit::find_child(sd, tc, "GROUP_ITEMS");
+    for (int i = 0; i < 5; ++i) {
+      const int tn = ui4kit::find_child(sd, items, "Tab_" + std::to_string(i + 1));
+      if (tn < 0) continue;
+      if (i == 0) {
+        sc.show(tn, 1.0f);
+        sc.text(ui4kit::find_child(sd, tn, "Text_Tab"), "FACTORY PAINT");
+      } else {
+        sc.hide(tn);
+      }
     }
-    out_ui.text(sx + tile_w * 0.5f, sy + tile_h - 19.5f * sc, short_lbl, nts);
-    out_ui.add_hit(sx, sy, sx + tile_w, sy + tile_h, ui::kHitRow, int(i));
   }
-}
-
-void draw_starter_footer(ui::List& out_ui, float w, float h, float sc, int step) {
-  const float bar_h = 44.0f * sc;
-  const float y0 = h - bar_h;
-  out_ui.rect(0.0f, y0, w, h, ui::rgba(10, 14, 22, 176));
-
-  ui::TextStyle hint{.size = 13.0f * sc, .color = ui::rgba(216, 224, 238, 228), .font = ui::Font::kB};
-  const char* nav_txt =
-      (step == 0) ? "[LEFT / RIGHT / STICK] BROWSE STARTER CARS" : "[LEFT / RIGHT / STICK] BROWSE FACTORY PAINTS";
-  out_ui.text(36.0f * sc, y0 + 14.0f * sc, nav_txt, hint);
-
-  const float btn_h = 28.0f * sc;
-  const float by = y0 + 8.0f * sc;
-  const char* ok_lbl = (step == 0) ? "[A / ENTER] SELECT CAR" : "[A / ENTER] CONFIRM & DRIVE";
-  const float ok_w = 236.0f * sc;
-  const float ok_x0 = w - 36.0f * sc - ok_w;
-  out_ui.rect(ok_x0, by, ok_x0 + ok_w, by + btn_h, ui::rgba(246, 152, 24, 240), 5.0f * sc);
-  ui::TextStyle ok_ts{
-      .size = 13.0f * sc, .color = ui::rgba(16, 18, 24, 255), .align = ui::Align::kCenter, .font = ui::Font::kE};
-  out_ui.text(ok_x0 + ok_w * 0.5f, by + 7.0f * sc, ok_lbl, ok_ts);
-  out_ui.add_hit(ok_x0, by, ok_x0 + ok_w, by + btn_h, ui::kHitConfirm, 0);
-
-  if (step == 1) {
-    const float bk_w = 154.0f * sc;
-    const float bk_x0 = ok_x0 - 12.0f * sc - bk_w;
-    out_ui.rect(bk_x0, by, bk_x0 + bk_w, by + btn_h, ui::rgba(32, 38, 52, 222), 5.0f * sc);
-    out_ui.frame(bk_x0, by, bk_x0 + bk_w, by + btn_h, ui::rgba(255, 255, 255, 110), 1.1f * sc, 5.0f * sc);
-    ui::TextStyle bk_ts{
-        .size = 13.0f * sc, .color = ui::rgba(244, 248, 255, 245), .align = ui::Align::kCenter, .font = ui::Font::kD};
-    out_ui.text(bk_x0 + bk_w * 0.5f, by + 7.0f * sc, "[B / ESC] BACK", bk_ts);
-    out_ui.add_hit(bk_x0, by, bk_x0 + bk_w, by + btn_h, ui::kHitCancel, 0);
+  std::vector<int> chip_nodes;
+  for (int idx = 0; idx < 240; ++idx) {
+    const std::string cn = (idx == 0) ? "C_BUY_CAR_PAINT_CHIP" : ("C_BUY_CAR_PAINT_CHIP" + std::to_string(idx + 1));
+    const int chip = sc.node(cn);
+    if (chip < 0) continue;
+    if (size_t(idx) >= paints.size()) {
+      sc.hide(chip);
+      continue;
+    }
+    sc.show(chip, 1.0f);
+    if (const int pc = ui4kit::find_child(sd, chip, "PRIMARY_COLOR"); pc >= 0) {
+      sc.at(pc).tint = rgb01_to_rgba(paints[size_t(idx)].rgb, 255u);
+    }
+    if (const int fc = ui4kit::find_child(sd, chip, "FOCUS"); fc >= 0) {
+      if (idx == sel)
+        sc.show(fc, 1.0f);
+      else
+        sc.hide(fc);
+    }
+    chip_nodes.push_back(chip);
   }
+  const int drawn = sc.draw(out_ui, f);
+  for (size_t i = 0; i < chip_nodes.size(); ++i) {
+    (void)ui4kit::emit_scene_hit(out_ui, sd, f, chip_nodes[i], ui::kHitRow, int(i));
+  }
+  const std::array<ui4kit::ButtonPrompt, 2> bp = {{{"A", "Confirm & Drive"}, {"B", "Back"}}};
+  (void)ui4kit::draw_retail_button_bar_scene(out_ui, w, h, bp, ui::kHitConfirm, true);
+  return drawn > 0;
 }
 
 }  // namespace
@@ -482,22 +368,11 @@ bool Fh2BootFlowHost::render_fullscreen_stage(Renderer* renderer, Ui4GpuBridge& 
   if (!flow_.is_starter_picker_open()) return false;
 
   out_ui.clear();
-  const float sc = std::min(w / 1280.0f, h / 720.0f);
   const int step = flow_.starter_picker_step();
-  draw_starter_header(out_ui, w, h, sc, step);
-
-  const auto& opts = flow_.starter_options();
-  if (!opts.empty()) {
-    const size_t sel = size_t(std::clamp(flow_.selected_starter_index(), 0, int(opts.size()) - 1));
-    draw_starter_spec_card(out_ui, w, h, sc, flow_, opts[sel], catalog);
-  }
   if (step == 0) {
-    draw_starter_car_carousel(renderer, bridge, vfs, out_ui, w, h, sc, flow_);
-  } else {
-    draw_starter_paint_carousel(out_ui, w, h, sc, flow_);
+    return draw_starter_car_select_native(renderer, bridge, vfs, out_ui, w, h, flow_, catalog);
   }
-  draw_starter_footer(out_ui, w, h, sc, step);
-  return true;
+  return draw_starter_paint_select_native(out_ui, w, h, flow_);
 }
 
 bool Fh2BootFlowHost::handle_starter_pointer(float mx_px, float my_px, bool clicked,
@@ -534,51 +409,31 @@ void Fh2BootFlowHost::render_hud_objective_banner(uint32_t fb_w, uint32_t fb_h, 
   if (!enabled_) return;
   const float w = float(std::max<uint32_t>(1u, fb_w));
   const float h = float(std::max<uint32_t>(1u, fb_h));
-  const float sc = std::min(w / 1280.0f, h / 720.0f);
-  if (flow_.stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive) {
-    // Retail FH2 top-left arrival objective: clean yellow (i) circle + "Drive to the Festival" text.
-    const float cx = 62.0f * sc;
-    const float cy = 44.0f * sc;
-    const float r = 10.5f * sc;
-    out_ui.circle(cx + 1.0f * sc, cy + 1.5f * sc, r, ui::rgba(0, 0, 0, 120));
-    out_ui.circle(cx, cy, r, ui::rgba(246, 206, 36, 248));
-    ui::TextStyle badge_ts{};
-    badge_ts.font = ui::Font::kB;
-    badge_ts.size = 14.0f * sc;
-    badge_ts.align = ui::Align::kCenter;
-    badge_ts.keep_case = true;
-    badge_ts.color = ui::rgba(20, 24, 30, 255);
-    out_ui.text(cx, cy - 7.5f * sc, "i", badge_ts);
+  const float sc_val = std::min(w / 1280.0f, h / 720.0f);
 
-    ui::TextStyle obj_ts{};
-    obj_ts.font = ui::Font::kB;
-    obj_ts.size = 18.0f * sc;
-    obj_ts.keep_case = true;
-    obj_ts.color = ui::rgba(0, 0, 0, 185);
-    out_ui.text(cx + 18.0f * sc + 1.5f * sc, cy - 9.5f * sc + 1.5f * sc, "Drive to the Festival", obj_ts);
-    obj_ts.color = ui::rgba(250, 252, 255, 250);
-    out_ui.text(cx + 18.0f * sc, cy - 9.5f * sc, "Drive to the Festival", obj_ts);
-    return;
+  std::string msg;
+  if (flow_.stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive) {
+    msg = "Drive to the Festival";
+  } else {
+    const std::string title = flow_.objective_title();
+    if (title.empty()) return;
+    const std::string detail = flow_.objective_detail();
+    msg = detail.empty() ? title : (title + " - " + detail);
   }
-  const std::string title = flow_.objective_title();
-  if (title.empty()) return;
-  const std::string detail = flow_.objective_detail();
-  const float bx = w * 0.03f;
-  const float by = h * 0.035f;
-  const float bw = w * 0.34f;
-  const float bh = h * 0.082f;
-  out_ui.rect(bx, by, bx + bw, by + bh, ui::rgba(12, 16, 26, 195));
-  out_ui.rect(bx, by, bx + 5.0f, by + bh, ui::rgba(246, 152, 24, 255));
-  ui::TextStyle t1{};
-  t1.size = std::max(13.0f, h * 0.020f);
-  t1.color = ui::rgba(246, 152, 24, 255);
-  out_ui.text(bx + 14.0f, by + 8.0f, title, t1);
-  if (!detail.empty()) {
-    ui::TextStyle t2{};
-    t2.size = std::max(11.0f, h * 0.016f);
-    t2.color = ui::rgba(236, 240, 248, 235);
-    out_ui.text(bx + 14.0f, by + bh * 0.50f, detail, t2);
-  }
+  SceneScreen sc(kHudScene);
+  if (!sc.ok()) return;
+  const SceneDraw& sd = sc.scene();
+  const int hi = sc.node("HUDInstruction");
+  if (hi < 0) return;
+  sc.bindings().fit_text = false;
+  (void)ui4_timeline_cache().drive_node_slide(sc, "fh2:947:HUDInstructionObj", hi, "SHOW", 1.0f / 60.0f);
+  ui4kit::show_subtree_raised(sc, hi, 1.0f);
+  sc.hide(sd.find("ObjectiveMiddle", hi));
+  sc.hide(sd.find("ObjectiveBottom", hi));
+  int tn = sd.find("InstructionText", hi);
+  if (tn < 0) tn = ui4kit::find_first_text(sd, hi);
+  if (tn >= 0) sc.text(tn, msg);
+  (void)sc.draw(out_ui, hud_frame(HudAnchor::kTopLeft, w, h, sc_val), hi);
 }
 
 bool Fh2BootFlowHost::consume_sdl_event(const SDL_Event& ev, shift::games::fh2::Fh2FlowInput& in_out, bool& running,

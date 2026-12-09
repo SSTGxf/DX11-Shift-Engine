@@ -16,7 +16,7 @@
 #include "titles/fh2/fh2_director.h"
 #include "titles/fh2/fh2_garage_flow.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
-#include "ui/car_stat_widgets.h"
+#include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -30,542 +30,347 @@ constexpr uint32_t kWhite = ui::rgba(255, 255, 255, 255);
 constexpr uint32_t kCardWhite = ui::rgba(250, 251, 253, 255);
 uint32_t g_live_perks_mask = 0u;
 
-void draw_shadow_txt(ui::List& l, float x, float y, const std::string& txt, ui::TextStyle st, float s,
-                     float off = 2.0f) {
-  ui::TextStyle sh = st;
-  sh.color = ui::rgba(0, 0, 0, uint8_t(std::min<int>(210, int((st.color >> 24) & 0xFFu))));
-  l.text(x + off * s, y + off * s, txt, sh);
-  l.text(x, y, txt, st);
-}
+struct PauseSlotDef {
+  std::string title;
+  const char* bg_tex = nullptr;
+  uint32_t bg_tint = kCardWhite;
+  bool white_title = false;
+  float max_title_w = 240.0f;
+  int nav_cursor = 0;
+  int info_kind = 0;
+};
 
-bool draw_disc_img(ui::List& l, std::string_view key, float x0, float y0, float x1, float y1, uint32_t tint = kWhite) {
-  std::array<float, 4> uv{};
-  if (!carview::ui_texture(std::string(key), uv)) return false;
-  l.image(x0, y0, x1, y1, uv, tint);
-  return true;
-}
+struct PauseDeferredHit {
+  int node = -1;
+  uint32_t group = 0;
+  int index = -1;
+  float dx = 0.0f;
+  float stretch_x = 1.0f;
+};
 
-void draw_anthem_top_bar(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
-  SceneScreen sc("Anth_925_PAUSE_MENU_FIRSTPASS");
-  if (!sc.ok()) return;
-  const int pb = sc.node("PlayerBar");
-  if (pb < 0) return;
-  sc.bindings().fit_text = false;
-  bind_anthem_player_bar(sc, pb, ctx);
-  sc.draw(out_ui, SceneScreen::frame(fw, fh), pb);
-}
-
-void draw_pause_tab_strip(ui::List& l, const SceneFrame& f, int active_tab, bool show_notif) {
-  const float s = f.s;
-  const float y0 = f.y(114.0f), y1 = f.y(156.0f);
-  static constexpr std::array<const char*, 4> kTabs = {"HOME", "SOCIAL", "CARS", "PROGRESS"};
-  static constexpr std::array<float, 4> kWidths = {84.0f, 92.0f, 82.0f, 118.0f};
-
-  // [LB] badge
-  const float lb_x0 = f.x(178.0f), lb_x1 = f.x(246.0f);
-  l.rect(lb_x0, y0, lb_x1, y1, ui::rgba(14, 18, 24, 218));
-  l.frame(lb_x0 + 18.0f * s, y0 + 11.0f * s, lb_x0 + 48.0f * s, y1 - 11.0f * s, ui::rgba(235, 238, 244, 235), 1.4f * s,
-          3.0f * s);
-  l.text(lb_x0 + 33.0f * s, y0 + 15.0f * s, "LB",
-         ui::TextStyle{.size = 11.5f * s, .color = kWhite, .align = ui::Align::kCenter, .font = ui::Font::kE});
-
-  float cx = lb_x1 + 1.5f * s;
-  for (int i = 0; i < 4; ++i) {
-    const float tw = kWidths[size_t(i)] * s;
-    const bool sel = (i == active_tab);
-    l.rect(cx, y0, cx + tw, y1, sel ? kYellow : ui::rgba(14, 18, 24, 218));
-    l.text(cx + 0.5f * tw, y0 + 10.0f * s, kTabs[size_t(i)],
-           ui::TextStyle{.size = 21.0f * s,
-                         .color = sel ? kInk : ui::rgba(246, 248, 252, 248),
-                         .align = ui::Align::kCenter,
-                         .font = ui::Font::kE});
-    l.add_hit(cx, y0, cx + tw, y1, ui::kHitTab, i);
-    if (i == 3 && show_notif) {
-      const float nx = cx + tw - 12.0f * s, ny = y0 - 2.0f * s;
-      l.circle(nx, ny, 10.5f * s, kOrange);
-      l.text(nx, ny - 7.5f * s, "!",
-             ui::TextStyle{.size = 14.5f * s, .color = kWhite, .align = ui::Align::kCenter, .font = ui::Font::kE});
-    }
-    cx += tw + 1.5f * s;
+std::vector<PauseSlotDef> build_pause_slots(int tab, const Fh2RetailMenuContext& ctx) {
+  const auto* loc = ctx.loc;
+  switch (std::clamp(tab, 0, 3)) {
+    case 0:
+      return {
+          {"WORLD MAP", "T:UI4/Anthem/Pause_Home_Map", kWhite, true, 328.0f, 0, 0},
+          {loc_upper(loc, "AN_Roadtrip", "IDS_RoadTrips", "ROAD TRIPS"), "T:UI4/Anthem/OnlineRoadtrip_Image_372x183",
+           kWhite, false, 328.0f, 3, 0},
+          {loc_upper(loc, "PauseMenu", "IDS_OverallCompletion", "OVERALL COMPLETION"), nullptr, kYellow, false, 154.0f,
+           1, 1},
+          {loc_upper(loc, "Map", "IDS_BarnFinds", "BARN FINDS FOUND"), nullptr, kYellow, false, 154.0f, 4, 2},
+          {loc_upper(loc, "AN_PauseMenu", "IDS_BuyCars", "BUY CARS"), "T:UI4/Anthem/Pause_BuyCars1_372x183", kWhite,
+           true, 328.0f, 2, 0},
+          {loc_upper(loc, "AN_PauseMenu", "IDS_PhotoMode", "PHOTO MODE"), nullptr, kCardWhite, false, 154.0f, 5, 0},
+          {loc_upper(loc, "PauseMenu", "IDS_Tab_Options", "SETTINGS"), nullptr, kCardWhite, false, 154.0f, 6, 0},
+      };
+    case 1:
+      return {
+          {"FRIENDS", "T:UI4/Anthem/Pause_Social_Multiplayer", kWhite, true, 328.0f, 0, 0},
+          {"RIVALS", "T:UI4/Anthem/Pause_Social_Rivals", kWhite, true, 328.0f, 1, 0},
+          {"MESSAGE CENTER", nullptr, kCardWhite, false, 328.0f, 2, 3},
+          {"JOIN A CLUB", nullptr, kCardWhite, false, 154.0f, 3, 0},
+          {"SPEED TRAPS DISCOVERED", nullptr, kYellow, false, 154.0f, 4, 4},
+      };
+    case 2:
+      return {
+          {loc_upper(loc, "AN_PauseMenu", "IDS_BuyCars", "BUY CARS"), "T:UI4/Anthem/Pause_BuyCars1_372x372", kWhite,
+           false, 328.0f, 0, 0},
+          {loc_upper(loc, "AN_PauseMenu", "IDS_MyCars", "MY CARS"), "T:UI4/Anthem/Pause_Autoshow_MyCars", kCardWhite,
+           false, 328.0f, 1, 0},
+          {"PHOTO ALBUM", "T:UI4/Anthem/Pause_Progress_PhotoCollection", kWhite, true, 328.0f, 2, 0},
+          {"PERKS UNLOCKED", nullptr, kYellow, false, 154.0f, 3, 5},
+          {"SPEED ZONES DISCOVERED", nullptr, kYellow, false, 154.0f, 4, 6},
+      };
+    case 3:
+    default:
+      return {
+          {"ROAD TRIP PROGRESS", "T:UI4/Anthem/Pause_Progress_RoadtripProgress", kWhite, false, 328.0f, 0, 0},
+          {"SHOWCASE EVENTS", "T:UI4/Anthem/Pause_Progress_ShowcaseEvents", kWhite, true, 328.0f, 1, 0},
+          {"PERKS", "T:UI4/Anthem/Pause_Progress_Perks", kCardWhite, false, 154.0f, 2, 7},
+          {"ACHIEVEMENTS", "T:UI4/Anthem/Pause_Progress_Achievements", kCardWhite, false, 328.0f, 3, 0},
+          {"STATS", "T:UI4/Anthem/Pause_Progress_Stats", kCardWhite, false, 328.0f, 4, 0},
+      };
   }
-
-  // [RB] badge
-  const float rb_x1 = cx + 68.0f * s;
-  l.rect(cx, y0, rb_x1, y1, ui::rgba(14, 18, 24, 218));
-  l.frame(cx + 20.0f * s, y0 + 11.0f * s, cx + 50.0f * s, y1 - 11.0f * s, ui::rgba(235, 238, 244, 235), 1.4f * s,
-          3.0f * s);
-  l.text(cx + 35.0f * s, y0 + 15.0f * s, "RB",
-         ui::TextStyle{.size = 11.5f * s, .color = kWhite, .align = ui::Align::kCenter, .font = ui::Font::kE});
 }
 
-void draw_pause_tile_frame(ui::List& l, float x0, float y0, float x1, float y1, bool sel, uint32_t bg,
-                           std::string_view tex, int hit_idx, float s, bool dark_scrim_top = false,
-                           bool pad_icon = false) {
-  const float lift = sel ? 4.0f * s : 0.0f;
-  const float rx0 = x0 - lift, ry0 = y0 - lift, rx1 = x1 + lift, ry1 = y1 + lift;
-  if (sel) l.shadow(rx0, ry0, rx1, ry1, ui::rgba(0, 0, 0, 155), 0.0f, 14.0f * s);
-  l.rect(rx0, ry0, rx1, ry1, bg);
-  if (!tex.empty()) {
-    if (pad_icon) {
-      const float iw = (rx1 - rx0) * 0.62f, ih = (ry1 - ry0) * 0.62f;
-      (void)draw_disc_img(l, tex, rx1 - iw - 6.0f * s, ry1 - ih - 4.0f * s, rx1 - 2.0f * s, ry1 - 2.0f * s,
-                          ui::rgba(255, 255, 255, 215));
+void bind_pause_tabs(SceneScreen& sc, const SceneDraw& sd, const Fh2RetailMenuContext& ctx, int active_tab,
+                     bool show_notif, std::vector<PauseDeferredHit>& hits) {
+  const std::array<std::string, 4> labels = {
+      loc_upper(ctx.loc, "PauseMenu", "IDS_Tab_Home", "HOME"),
+      loc_upper(ctx.loc, "PauseMenu", "IDS_Tab_Social", "SOCIAL"),
+      loc_upper(ctx.loc, "AN_PauseMenu", "IDS_Autoshow", "CARS"),
+      loc_upper(ctx.loc, "AN_PauseMenu", "IDS_Progress", "PROGRESS"),
+  };
+  const int tc = sc.node("ANTH_TabControl_New");
+  if (tc < 0) return;
+  sc.show(tc, 1.0f);
+  const int lb = child(sd, tc, "GROUP_LB");
+  if (lb >= 0) {
+    sc.show(lb, 1.0f);
+    sc.hide(sd.find("Tab_More_Arrows", lb));
+  }
+  const int items = child(sd, tc, "GROUP_ITEMS");
+  const int lb_bg = (lb >= 0) ? sd.find("Rectangle", lb) : -1;
+  float cur_x = (lb_bg >= 0 && sd.rect(lb_bg)[2] > 220.0f) ? (sd.rect(lb_bg)[2] + 2.0f) : 248.0f;
+  for (int i = 0; i < 6; ++i) {
+    const int tab = child(sd, items, "Tab_" + std::to_string(i + 1));
+    if (tab < 0) continue;
+    if (i >= 4) {
+      sc.hide(tab);
+      continue;
+    }
+    sc.show(tab, 1.0f);
+    const int notif = child(sd, tab, "Notification");
+    if (i == 3 && show_notif && notif >= 0) {
+      ui4kit::show_subtree_raised(sc, notif, 1.0f);
+      sc.text(sd.find("Notification_Text", notif), "!");
     } else {
-      (void)draw_disc_img(l, tex, rx0, ry0, rx1, ry1);
+      sc.hide(notif);
+    }
+    const int txt = child(sd, tab, "Text_Tab");
+    const int bg = child(sd, tab, "TabBg");
+    const int div = child(sd, tab, "TabDivider");
+    const bool sel = (i == active_tab);
+    sc.text(txt, labels[size_t(i)]);
+    const float tw = (txt >= 0) ? sd.measure(txt, labels[size_t(i)]) : 64.0f;
+    const float tab_w = std::max(82.0f, tw + 28.0f);
+    const auto bg_r = (bg >= 0) ? sd.rect(bg) : std::array<float, 4>{250.0f, 0.0f, 330.0f, 40.0f};
+    const float tab_dx = (cur_x + 0.5f * tab_w) - 0.5f * (bg_r[0] + bg_r[2]);
+    const float bg_sx = tab_w / std::max(24.0f, bg_r[2] - bg_r[0]);
+    sc.at(tab).dx = tab_dx;
+    if (bg >= 0) {
+      sc.at(bg).tint = sel ? kYellow : ui::rgba(14, 18, 24, 218);
+      sc.at(bg).alpha = sel ? 1.0f : 0.86f;
+      sc.at(bg).stretch_x = bg_sx;
+      hits.push_back({bg, ui::kHitTab, i, tab_dx, bg_sx});
+    } else {
+      hits.push_back({tab, ui::kHitTab, i, tab_dx, 1.0f});
+    }
+    if (txt >= 0) {
+      sc.at(txt).tint = sel ? kInk : ui::rgba(246, 248, 252, 248);
+      sc.at(txt).dx = (cur_x + 0.5f * (tab_w - tw)) - (sd.at(txt)[0] + tab_dx);
+    }
+    if (div >= 0 && i < 3)
+      sc.show(div, 0.55f);
+    else
+      sc.hide(div);
+    cur_x += tab_w + 2.0f;
+  }
+  if (const int rb = child(sd, tc, "Component_RB"); rb >= 0) {
+    ui4kit::show_subtree_raised(sc, rb, 1.0f);
+    sc.hide(sd.find("Tab_More_Arrows", rb));
+    const int rb_bg = sd.find("Rectangle", rb);
+    const float rb_x0 = (rb_bg >= 0) ? sd.rect(rb_bg)[0] : sd.at(rb)[0];
+    sc.at(rb).dx = (cur_x + 2.0f) - rb_x0;
+  }
+}
+
+void bind_pause_tile_infographic(SceneScreen& sc, const SceneDraw& sd, int btn, int info_kind,
+                                 const Fh2RetailMenuContext& ctx, const MultiGameShell* shell) {
+  const int set1 = sd.find("Infographics_Set1", btn);
+  const int set2 = sd.find("Infographics_Set2", btn);
+  if (set1 >= 0) sc.hide(set1);
+  if (set2 >= 0) sc.hide(set2);
+  if (const int pm = sd.find("Pause_Messages", btn); pm >= 0) {
+    if (info_kind == 3) {
+      ui4kit::show_subtree_raised(sc, pm, 1.0f);
+      for (int k = 1; k <= 4; ++k) sc.hide(sd.find("Pause_Message_Item" + std::to_string(k), pm));
+      sc.text(sd.find("NO_MESSAGES_TEXT", pm),
+              loc_table(ctx.loc, "AN_PauseMenu", "IDS_NoMessages", "You Have No Messages."));
+    } else {
+      sc.hide(pm);
     }
   }
-  if (dark_scrim_top) {
-    l.rect(rx0, ry0, rx1, ry0 + 66.0f * s, ui::rgba(8, 12, 18, 125), 0.0f, ui::rgba(8, 12, 18, 0));
-  }
-  if (sel) l.rect(rx0, ry1 - 6.0f * s, rx1, ry1, kOrange);
-  l.add_hit(rx0, ry0, rx1, ry1, ui::kHitRow, hit_idx);
-}
-
-void draw_pause_home_tab(ui::List& l, const Fh2RetailMenuContext& ctx, const SceneFrame& f, int sel) {
-  const float s = f.s;
-  const ui::TextStyle wt{.size = 26.0f * s, .color = kWhite, .font = ui::Font::kE};
-  const ui::TextStyle dt{.size = 24.0f * s, .color = kInk, .font = ui::Font::kE};
-
-  // 0: WORLD MAP (TL)
-  draw_pause_tile_frame(l, f.x(160), f.y(168), f.x(542), f.y(354), sel == 0, ui::rgba(42, 48, 44, 245),
-                        "T:UI4/Anthem/Pause_Home_Map", 0, s, true);
-  draw_shadow_txt(l, f.x(180), f.y(186), "WORLD MAP", wt, s);
-
-  // 1: OVERALL COMPLETION (TM yellow ring)
-  draw_pause_tile_frame(l, f.x(548), f.y(168), f.x(730), f.y(354), sel == 1, kYellow, "", 1, s);
-  l.text(f.x(639), f.y(190), "OVERALL COMPLETION",
-         ui::TextStyle{.size = 13.5f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-  const int pct = std::clamp(ctx.completion_pct > 0 ? ctx.completion_pct : 26, 0, 100);
-  const float rcx = f.x(639), rcy = f.y(276), rrad = 44.0f * s, rth = 13.5f * s;
-  l.arc(rcx, rcy, rrad, rth, 0.0f, 6.28318f, ui::rgba(222, 184, 28, 255));
-  const float a0 = -1.57079f;
-  l.arc(rcx, rcy, rrad, rth, a0, a0 + 6.28318f * (float(pct) / 100.0f), ui::rgba(18, 24, 34, 255));
-  l.text(rcx, rcy - 14.0f * s, std::to_string(pct) + "%",
-         ui::TextStyle{.size = 25.0f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-
-  // 2: BUY CARS (TR)
-  draw_pause_tile_frame(l, f.x(736), f.y(168), f.x(1104), f.y(354), sel == 2, ui::rgba(36, 40, 46, 245),
-                        "T:UI4/Anthem/Pause_BuyCars1_372x183", 2, s, true);
-  draw_shadow_txt(l, f.x(754), f.y(186), "BUY CARS", wt, s);
-
-  // 3: ONLINE ROAD TRIP / PC SETTINGS (BL)
-  draw_pause_tile_frame(l, f.x(160), f.y(360), f.x(542), f.y(546), sel == 3, ui::rgba(232, 236, 240, 245),
-                        "T:UI4/Anthem/Pause_Home_Online", 3, s, false);
-  l.text(f.x(180), f.y(378), "PC SETTINGS", dt);
-
-  // 4: BARN FINDS FOUND (BM yellow)
-  draw_pause_tile_frame(l, f.x(548), f.y(360), f.x(730), f.y(546), sel == 4, kYellow, "", 4, s);
-  l.text(f.x(639), f.y(380), "BARN FINDS FOUND",
-         ui::TextStyle{.size = 13.5f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-  (void)draw_disc_img(l, "T:UI4/Anthem/Infographics/Barn_Find_Icon", f.x(596), f.y(408), f.x(682), f.y(494),
-                      ui::rgba(220, 178, 22, 255));
-  const std::string bf_s =
-      std::to_string(std::max(0, ctx.barns_found)) + " / " + std::to_string(std::max(1, ctx.barns_total));
-  l.text(f.x(639), f.y(504), bf_s,
-         ui::TextStyle{.size = 22.0f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-
-  // 5: PHOTO MODE (BR-L white)
-  draw_pause_tile_frame(l, f.x(736), f.y(360), f.x(918), f.y(546), sel == 5, kCardWhite,
-                        "T:UI4/Anthem/PauseMenu/Backgrounds/Photomode", 5, s, false, true);
-  l.text(f.x(754), f.y(378), "PHOTO MODE", dt);
-
-  // 6: SETTINGS (BR-R white)
-  draw_pause_tile_frame(l, f.x(924), f.y(360), f.x(1104), f.y(546), sel == 6, kCardWhite,
-                        "T:UI4/Anthem/PauseMenu/Backgrounds/MyProfile", 6, s, false, true);
-  l.text(f.x(942), f.y(378), "SETTINGS", dt);
-}
-
-void draw_pause_social_tab(ui::List& l, const Fh2RetailMenuContext& ctx, const SceneFrame& f, int sel) {
-  const float s = f.s;
-  const ui::TextStyle wt{.size = 26.0f * s, .color = kWhite, .font = ui::Font::kE};
-  const ui::TextStyle dt{.size = 24.0f * s, .color = kInk, .font = ui::Font::kE};
-
-  draw_pause_tile_frame(l, f.x(160), f.y(168), f.x(542), f.y(354), sel == 0, ui::rgba(36, 40, 48, 245),
-                        "T:UI4/Anthem/Pause_Social_Multiplayer", 0, s, true);
-  draw_shadow_txt(l, f.x(180), f.y(186), "FRIENDS", wt, s);
-
-  draw_pause_tile_frame(l, f.x(160), f.y(360), f.x(542), f.y(546), sel == 1, ui::rgba(36, 40, 48, 245),
-                        "T:UI4/Anthem/Pause_Social_Rivals", 1, s, true);
-  draw_shadow_txt(l, f.x(180), f.y(378), "RIVALS", wt, s);
-
-  draw_pause_tile_frame(l, f.x(548), f.y(168), f.x(914), f.y(546), sel == 2, kCardWhite, "", 2, s);
-  l.text(f.x(566), f.y(186), "MESSAGE CENTER", dt);
-  l.text(
-      f.x(731), f.y(352), "You Have No Messages.",
-      ui::TextStyle{
-          .size = 21.0f * s, .color = ui::rgba(120, 124, 130, 255), .align = ui::Align::kCenter, .font = ui::Font::kB});
-
-  draw_pause_tile_frame(l, f.x(920), f.y(168), f.x(1104), f.y(354), sel == 3, kCardWhite,
-                        "T:UI4/Anthem/Pause_Social_JoinClub", 3, s, false, true);
-  l.text(f.x(938), f.y(186), "JOIN A CLUB", dt);
-
-  draw_pause_tile_frame(l, f.x(920), f.y(360), f.x(1104), f.y(546), sel == 4, kYellow, "", 4, s);
-  l.text(f.x(1012), f.y(380), "SPEED TRAPS DISCOVERED",
-         ui::TextStyle{.size = 12.5f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-  (void)draw_disc_img(l, "T:UI4/Anthem/Infographics/Speed_Traps_Discovered", f.x(968), f.y(410), f.x(1056), f.y(494));
-  const std::string st_s =
-      std::to_string(std::max(0, ctx.speed_traps_cleared)) + " / " + std::to_string(std::max(1, ctx.speed_traps_total));
-  l.text(f.x(1012), f.y(504), st_s,
-         ui::TextStyle{.size = 22.0f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-}
-
-void draw_pause_cars_tab(ui::List& l, const Fh2RetailMenuContext& ctx, const MultiGameShell* shell, const SceneFrame& f,
-                         int sel) {
-  const float s = f.s;
-  const ui::TextStyle wt{.size = 26.0f * s, .color = kWhite, .font = ui::Font::kE};
-  const ui::TextStyle dt{.size = 24.0f * s, .color = kInk, .font = ui::Font::kE};
-
-  // 0: BUY CARS (tall hero left)
-  draw_pause_tile_frame(l, f.x(160), f.y(168), f.x(542), f.y(546), sel == 0, ui::rgba(220, 224, 228, 255),
-                        "T:UI4/Anthem/Pause_BuyCars1_372x372", 0, s, false);
-  l.text(f.x(186), f.y(190), "BUY CARS", ui::TextStyle{.size = 34.0f * s, .color = kInk, .font = ui::Font::kE});
-
-  // 1: MY CARS (center-top white)
-  draw_pause_tile_frame(l, f.x(548), f.y(168), f.x(914), f.y(354), sel == 1, kCardWhite,
-                        "T:UI4/Anthem/Pause_Autoshow_MyCars", 1, s, false, true);
-  l.text(f.x(568), f.y(188), "MY CARS", dt);
-
-  // 2: PHOTO ALBUM (center-bottom)
-  draw_pause_tile_frame(l, f.x(548), f.y(360), f.x(914), f.y(546), sel == 2, ui::rgba(36, 42, 48, 245),
-                        "T:UI4/Anthem/Pause_Progress_PhotoCollection", 2, s, true);
-  draw_shadow_txt(l, f.x(568), f.y(378), "PHOTO ALBUM", wt, s);
-
-  // 3: PERKS UNLOCKED (TR yellow 5x5 mini grid)
-  draw_pause_tile_frame(l, f.x(920), f.y(168), f.x(1104), f.y(354), sel == 3, kYellow, "", 3, s);
-  l.text(f.x(1012), f.y(188), "PERKS UNLOCKED",
-         ui::TextStyle{.size = 13.5f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-  const uint32_t pmask = shell ? shell->context().fh2_perks_mask : g_live_perks_mask;
-  int pcnt = 0;
-  for (int i = 0; i < 25; ++i) {
-    if (pmask & (1u << uint32_t(i))) ++pcnt;
-  }
-  const float gx0 = f.x(968), gy0 = f.y(214), gsz = 14.0f * s, ggap = 3.5f * s;
-  for (int idx = 0; idx < 25; ++idx) {
-    const int r = idx / 5, c = idx % 5;
-    const bool lit = (idx >= 20 && (idx - 20) < std::min(5, pcnt)) || (idx < 20 && (24 - idx) < pcnt);
-    const float bx = gx0 + float(c) * (gsz + ggap), by = gy0 + float(r) * (gsz + ggap);
-    l.rect(bx, by, bx + gsz, by + gsz, lit ? ui::rgba(16, 22, 32, 255) : ui::rgba(222, 184, 24, 255));
-  }
-  l.text(f.x(1012), f.y(318), std::to_string(pcnt) + " / 25",
-         ui::TextStyle{.size = 21.0f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-
-  // 4: SPEED ZONES DISCOVERED (BR yellow)
-  draw_pause_tile_frame(l, f.x(920), f.y(360), f.x(1104), f.y(546), sel == 4, kYellow, "", 4, s);
-  l.text(f.x(1012), f.y(378), "SPEED ZONES DISCOVERED",
-         ui::TextStyle{.size = 12.0f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-  (void)draw_disc_img(l, "T:UI4/Anthem/Infographics/Speed_Zone", f.x(952), f.y(406), f.x(1072), f.y(498));
-  l.text(f.x(1012), f.y(506), "4 / 12",
-         ui::TextStyle{.size = 21.0f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-  (void)ctx;
-}
-
-void draw_pause_progress_tab(ui::List& l, const Fh2RetailMenuContext& ctx, const SceneFrame& f, int sel) {
-  const float s = f.s;
-  const ui::TextStyle wt{.size = 26.0f * s, .color = kWhite, .font = ui::Font::kE};
-  const ui::TextStyle dt{.size = 24.0f * s, .color = kInk, .font = ui::Font::kE};
-
-  // 0: ROAD TRIP PROGRESS (TL)
-  draw_pause_tile_frame(l, f.x(160), f.y(168), f.x(542), f.y(354), sel == 0, kCardWhite,
-                        "T:UI4/Anthem/Pause_Progress_RoadtripProgress", 0, s, false, false);
-  l.text(f.x(180), f.y(188), "ROAD TRIP PROGRESS", dt);
-
-  // 1: SHOWCASE EVENTS (BL)
-  draw_pause_tile_frame(l, f.x(160), f.y(360), f.x(542), f.y(546), sel == 1, ui::rgba(36, 46, 62, 245),
-                        "T:UI4/Anthem/Pause_Progress_ShowcaseEvents", 1, s, true);
-  draw_shadow_txt(l, f.x(180), f.y(378), "SHOWCASE EVENTS", wt, s);
-
-  // 2: PERKS (tall center)
-  draw_pause_tile_frame(l, f.x(548), f.y(168), f.x(730), f.y(546), sel == 2, kCardWhite,
-                        "T:UI4/Anthem/Pause_Progress_Perks", 2, s, false, true);
-  l.text(f.x(568), f.y(188), "PERKS", dt);
-  if (ctx.skill_points_avail > 0) {
-    l.rect(f.x(566), f.y(496), f.x(618), f.y(524), kOrange, 3.0f * s);
-    l.text(f.x(592), f.y(501), "NEW",
-           ui::TextStyle{.size = 16.0f * s, .color = kWhite, .align = ui::Align::kCenter, .font = ui::Font::kE});
-  }
-
-  // 3: ACHIEVEMENTS (TR)
-  draw_pause_tile_frame(l, f.x(736), f.y(168), f.x(1104), f.y(354), sel == 3, kCardWhite,
-                        "T:UI4/Anthem/Pause_Progress_Achievements", 3, s, false, true);
-  l.text(f.x(756), f.y(188), "ACHIEVEMENTS", dt);
-
-  // 4: STATS (BR)
-  draw_pause_tile_frame(l, f.x(736), f.y(360), f.x(1104), f.y(546), sel == 4, kCardWhite,
-                        "T:UI4/Anthem/Pause_Progress_Stats", 4, s, false, true);
-  l.text(f.x(756), f.y(378), "STATS", dt);
-}
-
-void draw_buy_car_showcase(ui::List& l, const ShellCarEntry& car, bool buy_mode, const SceneFrame& f) {
-  const float s = f.s;
-  const float px0 = f.x(52), py0 = f.y(164), px1 = f.x(1234), py1 = f.y(512);
-  l.rect(px0, py0, px1, py1, ui::rgba(14, 18, 24, 212));
-
-  // Left spec column (Logo + Race Division + optional Price)
-  const float lx1 = f.x(304);
-  l.rect(px0, py0, lx1, py1, ui::rgba(36, 42, 50, 198));
-  bool drew_logo = false;
-  if (car.has_make_logo) {
-    l.image(f.x(86), f.y(204), f.x(266), f.y(324), car.make_logo_uv, kWhite);
-    drew_logo = true;
-  } else {
-    std::string make_tok = car.make_name;
-    for (char& c : make_tok) {
-      if (c == ' ' || c == '-') c = '_';
+  if (const int badge = sd.find("STATUS_LABEL_BIG_ORANGE", btn); badge >= 0) {
+    if (info_kind == 7 && ctx.skill_points_avail > 0) {
+      ui4kit::show_subtree_raised(sc, badge, 1.0f);
+      sc.text(sd.find("TEXT_LABEL", badge), "NEW");
+    } else {
+      sc.hide(badge);
     }
-    drew_logo = draw_disc_img(l, "T:UI4/Logos/Manufacturer_Logos_LG/L_MAN_" + make_tok + "_Logo", f.x(86), f.y(204),
-                              f.x(266), f.y(324));
   }
-  if (!drew_logo) {
-    l.text(f.x(178), f.y(252), upper_utf8(car.make_name),
-           ui::TextStyle{.size = 24.0f * s, .color = kWhite, .align = ui::Align::kCenter, .font = ui::Font::kE});
+  auto show_ratio = [&](int parent_set, std::string_view child_name, const std::string& num, const std::string& denom) {
+    if (parent_set < 0) return;
+    sc.show(parent_set, 1.0f);
+    const int sub = sd.find(child_name, parent_set);
+    ui4kit::hide_siblings_except(sc, parent_set, std::array<int, 1>{sub});
+    if (sub >= 0) {
+      ui4kit::show_subtree_raised(sc, sub, 1.0f);
+      const int n1 = sd.find("Text_Number", sub);
+      const int n2 = sd.find("Text_Max_Number", sub);
+      sc.text(n1 >= 0 ? n1 : sd.find("Text_Number", parent_set), num);
+      sc.text(n2 >= 0 ? n2 : sd.find("Text_Max_Number", parent_set), denom);
+    }
+  };
+  if (info_kind == 1 && set1 >= 0) {
+    sc.show(set1, 1.0f);
+    const int rp = sd.find("RoadtripProgress", set1);
+    ui4kit::hide_siblings_except(sc, set1, std::array<int, 1>{rp});
+    if (rp >= 0) {
+      ui4kit::show_subtree_raised(sc, rp, 1.0f);
+      for (const char* hc : {"Half_Circle2", "Half_Circle3", "Half_Circle4"}) sc.hide(sd.find(hc, rp));
+      const int pct = std::clamp(ctx.completion_pct > 0 ? ctx.completion_pct : 26, 0, 100);
+      sc.text(sd.find("Text_Percent_Number", rp), std::to_string(pct) + "%");
+      sc.hide(sd.find("Text_Percent", rp));
+    }
+  } else if (info_kind == 2) {
+    show_ratio(set2, "BarnFinds", std::to_string(std::max(0, ctx.barns_found)),
+               "/ " + std::to_string(std::max(1, ctx.barns_total)));
+  } else if (info_kind == 4) {
+    show_ratio(set2, "SpeedTraps", std::to_string(std::max(0, ctx.speed_traps_cleared)),
+               "/ " + std::to_string(std::max(1, ctx.speed_traps_total)));
+  } else if (info_kind == 5) {
+    const uint32_t mask = shell ? shell->context().fh2_perks_mask : g_live_perks_mask;
+    int cnt = 0;
+    for (int b = 0; b < 25; ++b) {
+      if (mask & (1u << uint32_t(b))) ++cnt;
+    }
+    show_ratio(set1, "Perks", std::to_string(cnt), "/ 25");
+  } else if (info_kind == 6) {
+    show_ratio(set2, "SpeedZones", "4", "/ 12");
   }
-  l.rect(px0 + 16.0f * s, f.y(358), lx1 - 16.0f * s, f.y(360), ui::rgba(255, 255, 255, 42));
-  l.text(f.x(70), f.y(372), "RACE DIVISION",
-         ui::TextStyle{.size = 15.0f * s, .color = ui::rgba(170, 178, 190, 240), .font = ui::Font::kE});
-  const std::string disp_lo = shift::core::lower_ascii(car.display_name);
-  const std::string div_str =
-      (car.year > 0 && car.year <= 1974 && car.current_pi < 620)
-          ? "Classic Performance"
-          : ((car.current_pi >= 801) ? "Supercars"
-                                     : ((disp_lo.find("bowler") != std::string::npos)
-                                            ? "Performance Cars"
-                                            : ((car.current_pi < 400) ? "Cult Classics" : "Sports Cars")));
-  ui::TextStyle div_st{.size = 19.0f * s, .color = kWhite, .font = ui::Font::kB};
-  div_st.keep_case = true;
-  l.text(f.x(70), f.y(396), div_str, div_st);
-  if (buy_mode) {
-    l.rect(px0 + 16.0f * s, f.y(434), lx1 - 16.0f * s, f.y(436), ui::rgba(255, 255, 255, 42));
-    l.text(f.x(70), f.y(446), "PRICE",
-           ui::TextStyle{.size = 15.0f * s, .color = ui::rgba(170, 178, 190, 240), .font = ui::Font::kE});
-    const std::string price_s = format_credits(int64_t(car.price_cr));
-    l.text(f.x(70), f.y(470), price_s, ui::TextStyle{.size = 25.0f * s, .color = kWhite, .font = ui::Font::kE});
-    const float cr_x =
-        f.x(70) + ui::List::measure(price_s, ui::TextStyle{.size = 25.0f * s, .font = ui::Font::kE}) + 16.0f * s;
-    l.circle(cr_x, f.y(482), 11.0f * s, kWhite);
-    l.text(cr_x, f.y(475), "CR",
-           ui::TextStyle{.size = 11.0f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-  }
+}
 
-  // Center showcase: Make / Model / Year + large car thumbnail
-  ui::TextStyle mk_st{.size = 30.0f * s, .color = kWhite, .font = ui::Font::kE};
-  mk_st.keep_case = true;
-  l.text(f.x(318), f.y(178), car.make_name, mk_st);
-  std::string model_s = car.display_name;
-  if (model_s.size() > 5 && std::isdigit(static_cast<unsigned char>(model_s[0]))) model_s = model_s.substr(5);
-  if (!car.make_name.empty() && model_s.rfind(car.make_name, 0) == 0) {
-    model_s = model_s.substr(car.make_name.size());
-    while (!model_s.empty() && model_s.front() == ' ') model_s.erase(model_s.begin());
+void walk_pause_tile_nodes(SceneScreen& sc, const SceneDraw& sd, int n, const PauseSlotDef& sp, bool sel) {
+  const std::string_view nm = sd.object_name(n);
+  if (nm == "Guides" || nm == "MessageCount" || nm == "JoinFriend" || nm == "Lock_USE_Small" || nm == "PageIndicator" ||
+      nm == "JoinableElements" || nm.rfind("Locked_Tile", 0) == 0) {
+    sc.hide(n);
+    return;
   }
-  ui::TextStyle md_st{.size = 25.0f * s, .color = ui::rgba(232, 236, 242, 245), .font = ui::Font::kB};
-  md_st.keep_case = true;
-  l.text(f.x(318), f.y(212), model_s, md_st);
-  l.text(f.x(318), f.y(246), std::to_string(car.year > 1900 ? car.year : 1968),
-         ui::TextStyle{.size = 20.0f * s, .color = ui::rgba(224, 228, 236, 240), .font = ui::Font::kE});
-  if (car.has_thumb) l.image(f.x(404), f.y(228), f.x(878), f.y(500), car.thumb_uv, kWhite);
-
-  // Right spec column using shared FH1/FH2 car_stat_widgets
-  const float rx0 = f.x(982);
-  l.rect(rx0, py0, px1, py1, ui::rgba(36, 42, 50, 198));
-  const std::string cls =
-      car.class_letter.empty() ? MultiGameShell::class_letter_for_pi("fh2", car.current_pi) : car.class_letter;
-  ui_widgets::draw_car_class_badge(l, f.x(1010), f.y(182), 72.0f * s, cls, car.current_pi, true);
-  const bool is_awd = (disp_lo.find("quattro") != std::string::npos || disp_lo.find("bowler") != std::string::npos ||
-                       disp_lo.find("awd") != std::string::npos);
-  l.text(f.x(1170), f.y(186), is_awd ? "AWD" : "RWD",
-         ui::TextStyle{.size = 18.0f * s, .color = kWhite, .align = ui::Align::kCenter, .font = ui::Font::kE});
-  (void)draw_disc_img(l, is_awd ? "T:UI4/Common/Drivetrain_AWD_Mid" : "T:UI4/Common/Drivetrain_RWD_Rear", f.x(1130),
-                      f.y(210), f.x(1210), f.y(254));
-  l.rect(rx0 + 16.0f * s, f.y(274), px1 - 16.0f * s, f.y(276), ui::rgba(255, 255, 255, 42));
-  ui_widgets::draw_car_stat_block_5(l, rx0 + 22.0f * s, f.y(290), px1 - rx0 - 44.0f * s, 42.0f * s, car.stats_0_10,
-                                    car.stats_0_10, false, s);
+  if (nm.rfind("Infographics_", 0) == 0 || nm == "Pause_Messages" || nm == "STATUS_LABEL_BIG_ORANGE") return;
+  if (nm == "Orange_HL") {
+    if (sel) {
+      sc.show(n, 1.0f);
+      sc.at(n).tint = kOrange;
+    } else
+      sc.hide(n);
+  } else if (nm == "Shadow") {
+    sc.show(n, sel ? 0.85f : 0.40f);
+  } else if (nm == "White_BG") {
+    sc.show(n, 1.0f);
+    if (sp.bg_tex != nullptr) sc.at(n).texture = sp.bg_tex;
+    sc.at(n).tint = sp.bg_tint;
+  } else if (nm == "White_BG2" || nm == "PageIndicator" || nm == "Desc_Text" || nm == "Button_Text2") {
+    sc.hide(n);
+  } else if (nm == "Button_Text") {
+    ui4kit::bind_fitted_text(sc, n, sp.title, sp.max_title_w, sp.white_title ? kWhite : kInk, 0.55f);
+  }
+  for (int c : sd.children_of(n)) walk_pause_tile_nodes(sc, sd, c, sp, sel);
 }
 
 }  // namespace
 
 bool draw_fh2_retail_pause_4tab(const Fh2RetailMenuContext& ctx, const MultiGameShell* shell, float fw, float fh,
                                 ui::List& out_ui) {
+  SceneScreen sc("Anth_925_PAUSE_MENU_FIRSTPASS");
+  if (!sc.ok()) return false;
+  const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(8, 12, 18, 132));
-  draw_anthem_top_bar(ctx, fw, fh, out_ui);
+  sc.bindings().fit_text = false;
 
   const int tab = std::clamp(ctx.pause_tab, 0, 3);
   const int sel = std::max(0, ctx.pause_tile);
-  const bool show_notif = (ctx.skill_points_avail > 0 || ctx.pending_wheelspins > 0);
-  draw_pause_tab_strip(out_ui, f, tab, show_notif);
+  const bool show_notif =
+      (ctx.skill_points_avail > 0 || ctx.pending_wheelspins > 0 ||
+       (shell && (shell->context().fh2_skill_points > 0 || shell->context().fh2_pending_wheelspins > 0)));
 
-  if (tab == 0)
-    draw_pause_home_tab(out_ui, ctx, f, std::clamp(sel, 0, 6));
-  else if (tab == 1)
-    draw_pause_social_tab(out_ui, ctx, f, std::clamp(sel, 0, 4));
-  else if (tab == 2)
-    draw_pause_cars_tab(out_ui, ctx, shell, f, std::clamp(sel, 0, 4));
-  else
-    draw_pause_progress_tab(out_ui, ctx, f, std::clamp(sel, 0, 4));
+  sc.show(sc.node("BG_Fade"), 0.52f);
+  for (const char* h : {"Multiplayer_Timer", "PopupTimeGroup", "EndOfRaceCountdown", "ScreenTitle"})
+    sc.hide(sc.node(h));
+  std::vector<PauseDeferredHit> hits;
+  bind_pause_tabs(sc, sd, ctx, tab, show_notif, hits);
 
+  int active_grid = -1;
+  if (const int gm = sc.node("Grid_Menu"); gm >= 0) {
+    sc.show(gm, 1.0f);
+    for (int k = 1; k <= 4; ++k) {
+      const int g = sd.find("Grid_Menu_0" + std::to_string(k), gm);
+      if (g < 0) continue;
+      if (k == tab + 1) {
+        sc.show(g, 1.0f);
+        active_grid = g;
+      } else {
+        sc.hide(g);
+      }
+    }
+  }
+  const auto slots = build_pause_slots(tab, ctx);
+  if (active_grid >= 0) {
+    for (int i = 0; i < 8; ++i) {
+      const int btn = sd.find("Button_" + std::to_string(i), active_grid);
+      if (btn < 0) continue;
+      if (size_t(i) >= slots.size()) {
+        sc.hide(btn);
+        continue;
+      }
+      sc.show(btn, 1.0f);
+      const bool sel_btn = (slots[size_t(i)].nav_cursor == sel);
+      walk_pause_tile_nodes(sc, sd, btn, slots[size_t(i)], sel_btn);
+      if (sel_btn) {
+        const int hl = sd.find("Orange_HL", btn);
+        const int bg = sd.find("White_BG", btn);
+        if (hl >= 0 && bg >= 0) {
+          const auto br = sd.rect(bg), hr = sd.rect(hl);
+          if (br[2] > br[0] + 8.0f && hr[2] > hr[0] + 1.0f) {
+            const float hl_h = std::clamp(hr[3] - hr[1], 4.0f, 10.0f);
+            sc.at(hl).stretch_x = (br[2] - br[0]) / (hr[2] - hr[0]);
+            sc.at(hl).dx = 0.5f * (br[0] + br[2]) - 0.5f * (hr[0] + hr[2]);
+            sc.at(hl).dy = (br[3] - hl_h) - hr[1];
+          }
+        }
+      }
+      bind_pause_tile_infographic(sc, sd, btn, slots[size_t(i)].info_kind, ctx, shell);
+      hits.push_back({btn, ui::kHitRow, slots[size_t(i)].nav_cursor, 0.0f, 1.0f});
+    }
+  }
+
+  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
+  const int drawn = sc.draw(out_ui, f);
+  for (const auto& h : hits) {
+    (void)ui4kit::emit_scene_hit(out_ui, sd, f, h.node, h.group, h.index, h.dx, 0.0f, h.stretch_x);
+  }
   draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Select"}, {"B", "Resume"}});
-  return true;
-}
-
-bool draw_fh2_retail_buy_car_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
-                                   ui::List& out_ui) {
-  const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  const bool buy_mode = shell.garage_buy_mode();
-  std::vector<size_t> vis = shell.visible_garage_indices();
-  if (vis.empty()) return false;
-  if (buy_mode) {
-    std::stable_sort(vis.begin(), vis.end(), [&](size_t a, size_t b) {
-      const auto* ca = shell.catalog_car(a);
-      const auto* cb = shell.catalog_car(b);
-      const int pa = ca ? ca->current_pi : 999, pb = cb ? cb->current_pi : 999;
-      if (pa != pb) return pa < pb;
-      return (ca ? ca->make_name : "") < (cb ? cb->make_name : "");
-    });
-  }
-  const size_t cursor = std::min(shell.garage_cursor(), vis.size() - 1u);
-  const ShellCarEntry* cur = shell.catalog_car(vis[cursor]);
-  if (!cur) return false;
-
-  out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(6, 10, 16, 148));
-  draw_anthem_top_bar(ctx, fw, fh, out_ui);
-
-  // Yellow title block: BUY CAR / MY CARS
-  const std::string title = buy_mode ? "BUY CAR" : "MY CARS";
-  out_ui.rect(f.x(52), f.y(86), f.x(204), f.y(150), kYellow);
-  out_ui.text(f.x(70), f.y(104), title, ui::TextStyle{.size = 33.0f * s, .color = kInk, .font = ui::Font::kE});
-
-  draw_buy_car_showcase(out_ui, *cur, buy_mode, f);
-
-  // Bottom 5-card carousel (+ leading dimmed gray slot when at index 0)
-  const float cy0 = f.y(520), cy1 = f.y(644), cw = 212.0f * s, gap = 4.0f * s;
-  const float start_x = f.x(52);
-  const int base_idx = int(cursor) - 1;
-  for (int slot = 0; slot < 5; ++slot) {
-    const int list_i = base_idx + slot;
-    const float sx0 = start_x + float(slot) * (cw + gap);
-    const float sx1 = sx0 + cw;
-    const bool is_sel = (slot == 1);
-    const float ry0 = is_sel ? (cy0 - 6.0f * s) : cy0;
-    const float ry1 = is_sel ? (cy1 + 4.0f * s) : cy1;
-    if (list_i < 0 || size_t(list_i) >= vis.size()) {
-      out_ui.rect(sx0, cy0, sx1, cy1, ui::rgba(128, 130, 126, 205));
-      continue;
-    }
-    const ShellCarEntry* c = shell.catalog_car(vis[size_t(list_i)]);
-    if (is_sel) out_ui.shadow(sx0, ry0, sx1, ry1, ui::rgba(0, 0, 0, 145), 0.0f, 12.0f * s);
-    out_ui.rect(sx0, ry0, sx1, ry1, kCardWhite);
-    if (c && c->has_thumb) {
-      out_ui.image(sx0 + 18.0f * s, ry0 + 16.0f * s, sx1 - 18.0f * s, ry1 - 16.0f * s, c->thumb_uv, kWhite);
-    } else if (c) {
-      out_ui.text(sx0 + 0.5f * cw, ry0 + 48.0f * s, c->make_name,
-                  ui::TextStyle{.size = 15.0f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-    }
-    if (is_sel) out_ui.rect(sx0, ry1 - 6.0f * s, sx1, ry1, kOrange);
-    out_ui.add_hit(sx0, ry0, sx1, ry1, ui::kHitRow, list_i);
-  }
-
-  draw_fh2_help_bar(
-      out_ui, fw, fh,
-      {{"A", "Select"}, {"B", "Back"}, {"X", "Sort"}, {"Y", buy_mode ? "Show Affordable Cars" : "Filter Make"}});
-  return true;
-}
-
-void draw_fh2_retail_my_cars_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx,
-                                   const Fh2GarageFlowState& gf, float fw, float fh, ui::List& out_ui) {
-  const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  const std::vector<size_t> owned = collect_fh2_owned_garage_order(shell);
-  if (owned.empty()) return;
-  const size_t cursor = std::min(gf.my_cars_cursor, owned.size() - 1u);
-  const ShellCarEntry* cur = shell.catalog_car(owned[cursor]);
-  if (!cur) return;
-
-  out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(6, 10, 16, 142));
-  draw_anthem_top_bar(ctx, fw, fh, out_ui);
-  out_ui.rect(f.x(52), f.y(86), f.x(214), f.y(150), kYellow);
-  out_ui.text(f.x(70), f.y(104), "MY CARS", ui::TextStyle{.size = 33.0f * s, .color = kInk, .font = ui::Font::kE});
-
-  draw_buy_car_showcase(out_ui, *cur, false, f);
-
-  const float cy0 = f.y(520), cy1 = f.y(644), cw = 194.0f * s, gap = 4.0f * s;
-  const int base_i = int(cursor) - 1;
-  const std::string act_media = shift::core::lower_ascii(shell.active_car_media());
-  for (int slot = 0; slot < 6; ++slot) {
-    const int li = base_i + slot;
-    const float sx0 = f.x(52) + float(slot) * (cw + gap), sx1 = sx0 + cw;
-    const bool is_sel = (slot == 1);
-    const float ry0 = is_sel ? (cy0 - 6.0f * s) : cy0, ry1 = is_sel ? (cy1 + 4.0f * s) : cy1;
-    if (li < 0 || size_t(li) >= owned.size()) {
-      out_ui.rect(sx0, cy0, sx1, cy1, ui::rgba(80, 84, 88, 175));
-      continue;
-    }
-    const ShellCarEntry* c = shell.catalog_car(owned[size_t(li)]);
-    if (is_sel) out_ui.shadow(sx0, ry0, sx1, ry1, ui::rgba(0, 0, 0, 145), 0.0f, 12.0f * s);
-    out_ui.rect(sx0, ry0, sx1, ry1, kCardWhite);
-    if (c && c->has_thumb) {
-      out_ui.image(sx0 + 14.0f * s, ry0 + 16.0f * s, sx1 - 14.0f * s, ry1 - 16.0f * s, c->thumb_uv, kWhite);
-    } else if (c) {
-      out_ui.text(sx0 + 0.5f * cw, ry0 + 48.0f * s, c->make_name,
-                  ui::TextStyle{.size = 14.0f * s, .color = kInk, .align = ui::Align::kCenter, .font = ui::Font::kE});
-    }
-    if (c && shift::core::lower_ascii(c->media_name) == act_media) {
-      (void)draw_disc_img(out_ui, "T:UI4/Anthem/MenuIcon_ChangeCar", sx0 + 8.0f * s, ry1 - 28.0f * s, sx0 + 28.0f * s,
-                          ry1 - 8.0f * s, ui::rgba(130, 134, 142, 235));
-    }
-    if (is_sel) out_ui.rect(sx0, ry1 - 6.0f * s, sx1, ry1, kOrange);
-  }
-  if (gf.my_cars_action_open) {
-    out_ui.rect(0.0f, 0.0f, fw, fh, ui::rgba(4, 8, 14, 172));
-    out_ui.text(f.x(456), f.y(208), "SELECT AN ACTION",
-                ui::TextStyle{.size = 28.0f * s, .color = kWhite, .font = ui::Font::kE});
-    static constexpr std::array<const char*, 4> kActs = {"GET IN CAR", "VIEW CAR", "SELL CAR", "VIEW HISTORY"};
-    const int ac = std::clamp(gf.my_cars_action_cursor, 0, 3);
-    for (int i = 0; i < 4; ++i) {
-      const float ay0 = f.y(254.0f + float(i) * 38.0f), ay1 = ay0 + 35.0f * s;
-      const bool fsel = (i == ac);
-      const float pad = fsel ? 6.0f * s : 0.0f;
-      out_ui.rect(f.x(456) - pad, ay0, f.x(824) + pad, ay1, fsel ? kOrange : kCardWhite);
-      out_ui.text(f.x(470), ay0 + 8.0f * s, kActs[size_t(i)],
-                  ui::TextStyle{.size = 18.0f * s, .color = fsel ? kWhite : kInk, .font = ui::Font::kE});
-    }
-    draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Select"}, {"B", "Cancel"}});
-    return;
-  }
-  draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", "Select"}, {"B", "Back"}, {"DPAD", "Toggle"}, {"X", "Sort"}, {"RT", "Filter"}});
+  return drawn > 0;
 }
 
 void draw_fh2_garage_top_bar(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
-  draw_anthem_top_bar(ctx, fw, fh, out_ui);
+  SceneScreen sc("Anth_925_PAUSE_MENU_FIRSTPASS");
+  if (const int pb = sc.ok() ? sc.node("PlayerBar") : -1; pb >= 0) {
+    sc.bindings().fit_text = false;
+    bind_anthem_player_bar(sc, pb, ctx);
+    sc.draw(out_ui, SceneScreen::frame(fw, fh), pb);
+  }
 }
 
-void draw_fh2_yellow_breadcrumb(ui::List& l, float fw, float fh, float x0_c, float y0_c, float min_w_c,
+void draw_fh2_yellow_breadcrumb(ui::List& l, float fw, float fh, float /*x0_c*/, float /*y0_c*/, float /*min_w_c*/,
                                 const std::string& dim_prefix, const std::string& bold_title) {
-  const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  const ui::TextStyle st_dim{.size = 30.0f * s, .color = ui::rgba(134, 132, 46, 255), .font = ui::Font::kE};
-  const ui::TextStyle st_dk{.size = 30.0f * s, .color = kInk, .font = ui::Font::kE};
-  const float pw = dim_prefix.empty() ? 0.0f : ui::List::measure(dim_prefix, st_dim);
-  const float tw = ui::List::measure(bold_title, st_dk);
-  const float bx0 = f.x(x0_c), by0 = f.y(y0_c), by1 = f.y(y0_c + 58.0f);
-  const float bw = std::max(min_w_c * s, pw + tw + 40.0f * s);
-  l.rect(bx0, by0, bx0 + bw, by1, kYellow);
-  if (!dim_prefix.empty()) l.text(bx0 + 18.0f * s, by0 + 14.0f * s, dim_prefix, st_dim);
-  l.text(bx0 + 18.0f * s + pw, by0 + 14.0f * s, bold_title, st_dk);
+  SceneScreen sc("Anth_Garage");
+  const int tt = sc.ok() ? sc.node("TitleTape") : -1;
+  if (tt < 0) return;
+  const SceneDraw& sd = sc.scene();
+  sc.bindings().fit_text = false;
+  ui4kit::show_subtree_raised(sc, tt, 1.0f);
+  const int grp = child(sd, tt, "Group"), prev = child(sd, grp, "TitleTapeText_Previous"),
+            main = child(sd, grp, "TitleTapeText");
+  sc.text(main, bold_title);
+  if (dim_prefix.empty()) {
+    sc.hide(prev);
+    if (prev >= 0 && main >= 0) sc.at(main).dx = sd.at(prev)[0] - sd.at(main)[0];
+  } else {
+    sc.show(prev, 1.0f);
+    sc.text(prev, dim_prefix);
+    sc.show(main, 1.0f);
+    if (prev >= 0 && main >= 0)
+      sc.at(main).dx = (sd.at(prev)[0] + sd.measure(prev, dim_prefix) + 8.0f) - sd.at(main)[0];
+  }
+  (void)sc.draw(l, SceneScreen::frame(fw, fh), tt);
 }
 
 void draw_fh2_saving_spinner_toast(double anim_time_s, float alpha, float fw, float fh, ui::List& out_ui) {
-  const float a = std::clamp(alpha, 0.0f, 1.0f);
-  if (a <= 0.01f) return;
-  const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  const float cx = f.x(84.0f), cy = f.y(644.0f), rad = 11.0f * s;
-  const float a0 = float(anim_time_s * 5.6);
-  const uint8_t al = uint8_t(a * 245.0f);
-  out_ui.arc(cx, cy, rad, 3.0f * s, 0.0f, 6.28318f, ui::rgba(255, 255, 255, uint8_t(a * 55.0f)));
-  out_ui.arc(cx, cy, rad, 3.2f * s, a0, a0 + 2.3f, ui::rgba(248, 250, 255, al));
-  out_ui.text(f.x(106.0f), f.y(635.0f), "SAVING",
-              ui::TextStyle{.size = 16.0f * s, .color = ui::rgba(246, 248, 252, al), .font = ui::Font::kE});
+  (void)ui4kit::draw_retail_saving_spinner(out_ui, "SAVING", anim_time_s, alpha, fw, fh, false);
 }
 
 void set_fh2_live_perks_mask(uint32_t mask) {

@@ -233,6 +233,7 @@ class Fh2OpenWorldSession {
 
   const std::vector<freeroam::SpeedActivityEvent>& last_speed_events() const { return last_speed_events_; }
   const std::vector<freeroam::RoadDiscoveredEvent>& last_road_events() const { return last_road_events_; }
+  bool cancel_active_speed_zone();
 
   // Subsystem accessors
   const Fh2Catalog& catalog() const { return catalog_; }

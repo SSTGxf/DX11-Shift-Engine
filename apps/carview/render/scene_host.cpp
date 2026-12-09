@@ -374,8 +374,9 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   last_frame_time_sec_ = real_time_sec;
   has_last_frame_time_ = true;
 
-  const world::TodState eff_tod = tod_state ? *tod_state : synthesize_tod_from_sky(sky);
-  grading_.update(r_, dt, sky, tod_state);
+  const world::TodState eff_tod = showroom_interior_ ? build_studio_interior_tod(studio_lighting_)
+                                                     : (tod_state ? *tod_state : synthesize_tod_from_sky(sky));
+  grading_.update(r_, dt, sky, showroom_interior_ ? nullptr : tod_state);
 
   float M[16], M_inv[16];
   double M_inv_d[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -405,10 +406,11 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
 
   const auto sun_model = transform_dir_3x3(M_inv, eff_tod.sun_dir);
   const auto up_model = transform_dir_3x3(M_inv, {0.0f, 1.0f, 0.0f});
-  const float world_gain = (tod_state != nullptr) ? 1.0f : std::max(0.25f, sky.exposure);
+  const float world_gain = (showroom_interior_ || tod_state != nullptr) ? 1.0f : std::max(0.25f, sky.exposure);
   primary_->set_world_light(sun_model.data(), up_model.data(), world_gain);
   primary_->set_shadow_direction(sun_model.data());
   primary_->set_sky_hidden(showroom_interior_);
+  primary_->set_hub_room_active(showroom_interior_);
   primary_->set_tod(eff_tod, moon_phase_, real_time_sec, eye[1]);
   primary_->set_virtual_mirror_enabled(mirror_enabled_);
 
@@ -431,8 +433,13 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   frame.options[1] = 1.0f;
   frame.options[3] = 1.0f;
   frame.tint[0] = frame.tint[1] = frame.tint[2] = frame.tint[3] = 1.0f;
-  frame.reflect_tint[0] = frame.reflect_tint[1] = frame.reflect_tint[2] = frame.reflect_tint[3] = 1.0f;
-  if (showroom_interior_) frame.ground_color[3] = -1.0f;
+  if (showroom_interior_) {
+    frame.reflect_tint[0] = frame.reflect_tint[1] = frame.reflect_tint[2] = 1.12f;
+    frame.reflect_tint[3] = 1.0f;
+    frame.ground_color[3] = -1.0f;
+  } else {
+    compute_night_reflect_tint(eff_tod.switch_on_lights, frame.reflect_tint);
+  }
   primary_->set_frame(frame);
 
   if (have_player) {
@@ -450,6 +457,7 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   update_guest_instances(M_inv_d, eye, cars);
 
   cockpit_gauge_.set_frame_camera(view_proj, eye);
+  overlay_.set_ocean_night_factor(eff_tod.switch_on_lights);
   overlay_.build_overlay(world_origin_x_, world_origin_z_, eye, real_time_sec, !showcase_pgeo_verts_.empty(),
                          overlay_scratch_);
   primary_->set_world_overlay(overlay_scratch_);
@@ -548,7 +556,11 @@ void SceneHost::clear_showcase_pgeo_model() {
 
 void SceneHost::set_showroom_interior(bool on) {
   showroom_interior_ = on;
-  if (primary_) primary_->set_sky_hidden(on);
+  if (primary_) {
+    primary_->set_sky_hidden(on);
+    primary_->set_hub_room_active(on);
+  }
+  set_active_studio_interior_lighting(on ? &studio_lighting_ : nullptr);
 }
 
 void SceneHost::set_external_post_lut_active(bool active) {
@@ -655,6 +667,7 @@ void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float
 }
 
 void SceneHost::shutdown() {
+  set_active_studio_interior_lighting(nullptr);
   clear_world_light_fixtures(this);
   if (primary_) primary_->set_instances({});
   cockpit_gauge_.shutdown();

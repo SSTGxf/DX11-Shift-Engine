@@ -16,6 +16,7 @@
 #include "render/cockpit_gauge_quad.h"
 #include "render/color_grading.h"
 #include "render/scene_types.h"
+#include "render/showroom_studio_lighting.h"
 #include "render/world_props_overlay.h"
 #include "showroom.h"
 #include "world/sky_lighting.h"
@@ -183,6 +184,7 @@ class SceneHost {
   std::vector<Showroom::ShowcaseVertex> showcase_pgeo_verts_;
   std::vector<Showroom::ShowcaseVertex> showcase_transformed_;
   world::SkyLightingSample sky_sample_{};
+  StudioInteriorLighting studio_lighting_{};
   double world_origin_x_ = 0.0;
   double world_origin_z_ = 0.0;
   size_t world_chunk_count_ = 0;

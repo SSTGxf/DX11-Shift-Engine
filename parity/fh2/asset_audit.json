@@ -1,0 +1,717 @@
+{
+  "schema": "shift-engine.asset-audit-sweep.v1",
+  "generated_at": "2026-12-08T20:32:11.162495+00:00",
+  "game_id": "fh2",
+  "cars_swept": 24,
+  "cars_failed_launch": 0,
+  "cars_failed_image_sanity": 0,
+  "car_upgrade_part_overlap_count": 0,
+  "car_lod0_coarse_standin_used": 0,
+  "car_fallback_texture_count": 0,
+  "car_unbound_slot_draws": 0,
+  "car_cockpit_duplicate_parts": 0,
+  "car_lod_pool_uv_mismatch_count": 0,
+  "world_textures_dropped_by_cap": 0,
+  "world_unswizzled_xds_uploads": 0,
+  "reverse_z_enabled": true,
+  "backface_cull_enabled": true,
+  "cars": [
+    {
+      "media_name": "AUD_R8Plus_13",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 57.16,
+        "luma_std": 44.69,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "LOT_2Eleven_09",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 56.45,
+        "luma_std": 46.66,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "CHE_CamaroSS_69",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 55.98,
+        "luma_std": 45.5,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "BMW_Z4_11",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 56.04,
+        "luma_std": 45.87,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "TOY_SupraRZ_98",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 55.98,
+        "luma_std": 46.44,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "FER_250GTO_64",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 56.38,
+        "luma_std": 46.45,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "NIS_SkylineGTRVSpecII_02",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 55.62,
+        "luma_std": 46.51,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "SUB_Impreza22b_98",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 56.42,
+        "luma_std": 45.83,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "MCL_P1_13",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 56.37,
+        "luma_std": 45.06,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "BUG_VeyronSS_11",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 55.26,
+        "luma_std": 45.24,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "MAZ_RX7_97",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 55.49,
+        "luma_std": 46.49,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "HON_NSXR_92",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 57.8,
+        "luma_std": 44.69,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "MER_SLSAMG_11",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 55.86,
+        "luma_std": 45.93,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "JEE_Wrangler_12",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 56.48,
+        "luma_std": 44.93,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "ACU_IntegraR_01",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 58.02,
+        "luma_std": 45.17,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "AUD_TTRS_10",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 59.01,
+        "luma_std": 45.43,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "CHE_Chevelle_70",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 56.35,
+        "luma_std": 46.24,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "FER_575_02",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 56.66,
+        "luma_std": 45.41,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "FOR_Fiesta_PLAYER_09",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 56.23,
+        "luma_std": 46.72,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "HUM_H1Alpha_06",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 57.89,
+        "luma_std": 43.3,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "LAN_DeltaS4_86",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 55.15,
+        "luma_std": 47.29,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "MER_C32AMG_04",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 55.94,
+        "luma_std": 45.36,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "OLD_442_69",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 59.04,
+        "luma_std": 44.4,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    },
+    {
+      "media_name": "SUB_LegacyB4GT_05",
+      "launch_ok": true,
+      "image_sanity": {
+        "ok": true,
+        "luma_mean": 56.29,
+        "luma_std": 45.61,
+        "magenta_pct": 0.0
+      },
+      "audit": {
+        "schema": "shift-engine.asset-audit.v1",
+        "game_id": "fh2",
+        "passed": false,
+        "reverse_z_enabled": true,
+        "backface_cull_enabled": true,
+        "cars_audited": 0,
+        "car_upgrade_part_overlap_count": 0,
+        "car_lod0_coarse_standin_used": 0,
+        "car_fallback_texture_count": 0,
+        "car_unbound_slot_draws": 0,
+        "car_cockpit_duplicate_parts": 0,
+        "car_lod_pool_uv_mismatch_count": 0,
+        "world_textures_loaded": 771,
+        "world_textures_dropped_by_cap": 0,
+        "world_unswizzled_xds_uploads": 0,
+        "world_batches_unbound": 0,
+        "cars": []
+      }
+    }
+  ],
+  "passed": true
+}

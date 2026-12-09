@@ -80,9 +80,10 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
     s.render_pose_alpha = 1.0f;
     if (!sim_paused) s.sys.replay_dir.step(dt);
   } else if (!sim_paused) {
-    if (s.sys.assists_cfg.rewind_enabled && actions.rewind_trigger && s.sys.rewind_buf.can_rewind()) {
+    if (!blocking_flow_active && s.sys.assists_cfg.rewind_enabled && actions.rewind_trigger &&
+        s.sys.rewind_buf.can_rewind()) {
       if (!s.sys.rewind_buf.is_rewinding_or_preview()) s.title->capture_pre_rewind_sidecar(s, s.vfx_time);
-      (void)s.sys.rewind_buf.begin_rewind_step(MultiCarRewindBuffer::kDefaultStepBackS);
+      (void)s.sys.rewind_buf.begin_rewind_step(4.5, 1.80);
     }
     if (s.sys.rewind_buf.is_rewinding_or_preview()) {
       auto vcopy = s.snapshot_vehicles_vec();
@@ -94,9 +95,12 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
         s.vfx_time = resumed_t;
         s.title->restore_rewind_sidecar_at(s, resumed_t, /*truncate_after=*/true);
         sim_accum = 0.0;
+        s.sys.has_vehicle_poses_before = false;
         s.render_pose_alpha = 1.0f;
-        s.sys.drive_cam.reset();
-        s.sys.drive_cam_stepped = false;
+        if (!s.sys.vehicles.empty()) {
+          s.sys.drive_cam.step_substep(*s.sys.vehicles[0], s.sys.ground, drive::Vehicle::kStep);
+          s.sys.drive_cam_stepped = true;
+        }
       } else if (actions.rewind_cancel) {
         double restored_t = s.vfx_time;
         s.sys.rewind_buf.cancel_rewind(vcopy, s.sys.consumables, s.sys.pit_ctrls, restored_t, &aux);
@@ -104,9 +108,12 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
         s.vfx_time = restored_t;
         s.title->restore_pre_rewind_sidecar(s);
         sim_accum = 0.0;
+        s.sys.has_vehicle_poses_before = false;
         s.render_pose_alpha = 1.0f;
-        s.sys.drive_cam.reset();
-        s.sys.drive_cam_stepped = false;
+        if (!s.sys.vehicles.empty()) {
+          s.sys.drive_cam.step_substep(*s.sys.vehicles[0], s.sys.ground, drive::Vehicle::kStep);
+          s.sys.drive_cam_stepped = true;
+        }
       } else {
         (void)s.sys.rewind_buf.step_rewind_flow(dt, &vcopy, &s.sys.consumables, &s.sys.pit_ctrls, &aux);
         s.restore_vehicles_vec(vcopy);
@@ -122,6 +129,10 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
       apply_vsync_substep_pll(dt, !s.cfg->headless && !s.cfg->bench, sim_accum);
       int steps_this_frame = 0;
       drive::Input effective_in = actions.drive_input;
+      if (s.sys.rewind_buf.is_settling()) {
+        s.sys.rewind_buf.tick_settle(dt);
+        effective_in.handbrake = false;
+      }
       if (actions.clutch_hold) effective_in.clutch = std::max(effective_in.clutch, 1.0);
       if (s.sys.race_flow.controls_locked() || blocking_flow_active) {
         effective_in.throttle = 0.0;

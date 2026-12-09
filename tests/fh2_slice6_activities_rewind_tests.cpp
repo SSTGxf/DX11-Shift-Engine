@@ -1,0 +1,243 @@
+// Unit tests for FH2 Slice 6 (Live Freeroam Activities & Rewind):
+// - MultiCarRewindBuffer step_seq / post-resume settle anti-handbrake window
+// - FH2 Rewind audio filter (mode 0 no-op, mode 1 scrub duck, mode 2 paused freeze) & stingers
+// - Speed Zone road-path corridor refinement (refine_speed_zone_paths) & one-shot rewind cancel
+// - Bonus Board swept-OBB physical smash, 20 kg break impulse, and save/reload continuity
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "drive/vehicle.h"
+#include "fh2_audio_stingers.h"
+#include "freeroam/board_smash.h"
+#include "freeroam/speed_zones.h"
+#include "games/fh2/fh2_save.h"
+#include "games/fh2/fh2_session.h"
+#include "runtime/replay_rewind.h"
+#include "shift/vfs/vfs.h"
+#include "traffic/gps.h"
+#include "traffic/nav.h"
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(expr)                                                        \
+  do {                                                                     \
+    if (!(expr)) {                                                         \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+      ++g_failures;                                                        \
+    }                                                                      \
+  } while (0)
+
+namespace fs = std::filesystem;
+
+double compute_rms(const std::vector<float>& stereo) {
+  if (stereo.empty()) return 0.0;
+  double sum = 0.0;
+  for (float s : stereo) {
+    if (!std::isfinite(s)) return -1.0;
+    sum += double(s) * double(s);
+  }
+  return std::sqrt(sum / double(stereo.size()));
+}
+
+void test_rewind_buffer_step_seq_and_settle() {
+  carview::MultiCarRewindBuffer buf(300);
+  const drive::FlatGround flat;
+  drive::Vehicle v(drive::CarParams{});
+  v.reset({0.0, 0.2, 0.0}, 0.0);
+
+  std::vector<drive::ConsumablesState> cons(1);
+  std::vector<drive::PitStopController> pits(1);
+  for (int i = 0; i <= 140; ++i) {
+    const double t = double(i) * 0.05;  // 0..7.0 s @ 20 Hz
+    v.step({0.0, 0.6, 0.0, false}, flat);
+    std::vector<drive::Vehicle> vs{v};
+    buf.record(t, vs, cons, pits);
+  }
+  CHECK(buf.can_rewind());
+  CHECK(buf.rewind_step_seq() == 0u);
+  CHECK(!buf.is_settling());
+
+  CHECK(buf.begin_rewind_step(3.0, 0.5));
+  CHECK(buf.rewind_step_seq() == 1u);
+  CHECK(buf.rewind_flow_state() == carview::RewindFlowState::kRewindingStep);
+  for (int i = 0; i < 40; ++i) (void)buf.step_rewind_flow(0.02);
+  CHECK(buf.rewind_flow_state() == carview::RewindFlowState::kPausedPreview);
+
+  // Second Y tap steps back further and bumps rewind_step_seq so TapeStart cue replays.
+  CHECK(buf.begin_rewind_step(3.0, 0.5));
+  CHECK(buf.rewind_step_seq() == 2u);
+  for (int i = 0; i < 40; ++i) (void)buf.step_rewind_flow(0.02);
+  CHECK(buf.rewind_flow_state() == carview::RewindFlowState::kPausedPreview);
+
+  std::vector<drive::Vehicle> resumed;
+  double out_t = 0.0;
+  CHECK(buf.confirm_resume(resumed, cons, pits, out_t));
+  CHECK(!buf.is_rewinding_or_preview());
+  CHECK(buf.is_settling());
+  buf.tick_settle(0.20);
+  CHECK(buf.is_settling());
+  buf.tick_settle(0.20);
+  CHECK(!buf.is_settling());
+
+  // Cancel path also activates post-rewind settle cleanly.
+  CHECK(buf.begin_rewind_step(2.0, 0.2));
+  CHECK(buf.cancel_rewind());
+  CHECK(buf.is_settling());
+}
+
+void test_fh2_rewind_and_activity_audio_stingers() {
+  using namespace shift::games::fh2;
+  constexpr int kRate = 48000;
+  constexpr size_t kFrames = 12000;  // 0.25 s
+
+  // 1. All 5 new Slice 6 stingers produce finite non-zero stereo PCM.
+  for (uint8_t kind : {uint8_t(Fh2FreeroamStinger::kRewindTapeStart), uint8_t(Fh2FreeroamStinger::kSpeedZoneEnter),
+                       uint8_t(Fh2FreeroamStinger::kH2hStart), uint8_t(Fh2FreeroamStinger::kH2hVictory),
+                       uint8_t(Fh2FreeroamStinger::kH2hDefeat)}) {
+    std::vector<float> buf(kFrames * 2u, 0.0f);
+    Fh2FreeroamStingerRtState st{};
+    mix_fh2_freeroam_stinger(buf.data(), kFrames, kRate, /*seq=*/1u, kind, 1.0f, st);
+    const double rms = compute_rms(buf);
+    CHECK(rms > 0.005 && rms < 0.8);
+  }
+
+  // 2. Rewind audio filter: mode 0 is exact no-op, mode 1 ducks/filters, mode 2 ducks deeper.
+  std::vector<float> tone(kFrames * 2u, 0.0f);
+  for (size_t i = 0; i < kFrames; ++i) {
+    const float s = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * float(i) / float(kRate));
+    tone[i * 2u] = s;
+    tone[i * 2u + 1u] = s;
+  }
+  const double base_rms = compute_rms(tone);
+
+  auto mode0 = tone;
+  Fh2MenuAudioRtState st0{};
+  apply_fh2_rewind_audio_filter(mode0.data(), kFrames, kRate, 0, st0);
+  CHECK(mode0 == tone);
+
+  auto mode1 = tone;
+  Fh2MenuAudioRtState st1{};
+  apply_fh2_rewind_audio_filter(mode1.data(), kFrames, kRate, 1, st1);
+  const double rms1 = compute_rms(mode1);
+  CHECK(rms1 > 0.02 && rms1 < base_rms * 0.50);
+
+  auto mode2 = tone;
+  Fh2MenuAudioRtState st2{};
+  apply_fh2_rewind_audio_filter(mode2.data(), kFrames, kRate, 2, st2);
+  const double rms2 = compute_rms(mode2);
+  CHECK(rms2 > 0.0 && rms2 < rms1 * 0.50);
+}
+
+void test_speed_zone_path_refinement_and_rewind_cancel() {
+  // Build an L-shaped road network: (0,0) -> (200,0) -> (200,200) (400 m road vs 282.8 m chord).
+  traffic::NavMap nav{};
+  for (int i = 0; i <= 4; ++i) {
+    traffic::NavNode n{};
+    n.id = static_cast<uint32_t>(nav.nodes.size() + 1u);
+    n.x = float(i) * 50.0f;
+    n.y = 0.0f;
+    n.z = 0.0f;
+    nav.nodes.push_back(n);
+  }
+  for (int i = 1; i <= 4; ++i) {
+    traffic::NavNode n{};
+    n.id = static_cast<uint32_t>(nav.nodes.size() + 1u);
+    n.x = 200.0f;
+    n.y = 0.0f;
+    n.z = float(i) * 50.0f;
+    nav.nodes.push_back(n);
+  }
+  nav.keys.push_back("road_type");
+  nav.values.push_back("a");
+  nav.tags.push_back(traffic::NavTag{0u, 0u});
+  traffic::NavWay way{};
+  way.node_first = 0u;
+  way.node_count = static_cast<uint32_t>(nav.nodes.size());
+  way.tag_first = 0u;
+  way.tag_count = 1u;
+  for (uint32_t i = 0; i < way.node_count; ++i) nav.way_nodes.push_back(i);
+  nav.ways.push_back(way);
+  traffic::GpsSolver solver;
+  solver.build(nav);
+  CHECK(solver.ready());
+
+  freeroam::SpeedActivitiesData sdata{};
+  freeroam::SpeedZoneDef z{};
+  z.id = "speedcamerazone_004";
+  z.display_name = "Sisteron Speed Zone";
+  z.gate1.center = {0.0, 0.0, 0.0};
+  z.gate1.left = {0.0, 0.0, -8.0};
+  z.gate1.right = {0.0, 0.0, 8.0};
+  z.gate1.width = 16.0;
+  z.gate2.center = {200.0, 0.0, 200.0};
+  z.gate2.left = {192.0, 0.0, 200.0};
+  z.gate2.right = {208.0, 0.0, 200.0};
+  z.gate2.width = 16.0;
+  z.midpoint = {100.0, 0.0, 100.0};
+  z.corridor_distance_m = std::hypot(200.0, 200.0);
+  sdata.zones.push_back(z);
+
+  freeroam::refine_speed_zone_paths(sdata, solver);
+  CHECK(sdata.zones[0].corridor_distance_m > 380.0);
+  CHECK(sdata.zones[0].has_inward_dirs);
+
+  // Verify Fh2OpenWorldSession::cancel_active_speed_zone() is one-shot and clears HUD immediately.
+  const fs::path tmp = fs::temp_directory_path() / "shift_fh2_slice6_test";
+  std::error_code ec;
+  fs::remove_all(tmp, ec);
+  fs::create_directories(tmp, ec);
+
+  shift::vfs::VirtualFileSystem vfs;
+  shift::games::fh2::Fh2OpenWorldSession sess;
+  CHECK(sess.init(vfs, tmp, nullptr));
+  CHECK(!sess.cancel_active_speed_zone());
+
+  // Cross fallback zone 1's gate1 moving +Z at 25 m/s to enter speed zone.
+  const auto& zones = sess.catalog().speed_activities.zones;
+  CHECK(!zones.empty());
+  const auto& g1 = zones.front().gate1.center;
+  shift::games::fh2::Fh2VehicleInput vin{};
+  vin.position = {g1[0], g1[1], g1[2] - 4.0};
+  vin.heading_rad = 0.0;
+  vin.speed_mps = 25.0;
+  sess.step(0.05, vin);
+  vin.position = {g1[0], g1[1], g1[2] + 4.0};
+  sess.step(0.32, vin);
+  CHECK(sess.hud_summary().speed_zone_active);
+  CHECK(sess.cancel_active_speed_zone());
+  CHECK(!sess.hud_summary().speed_zone_active);
+  CHECK(!sess.cancel_active_speed_zone());
+
+  // Smash board 0 via swept-OBB hit and verify save/reload persistence.
+  const auto& b0 = sess.collectibles().boards().front();
+  const int before_smashed = sess.collectibles().boards_smashed();
+  vin.position = {b0.position[0], b0.position[1], b0.position[2] - 1.5};
+  vin.speed_mps = 18.0;
+  sess.step(0.05, vin);
+  vin.position = {b0.position[0], b0.position[1], b0.position[2] + 1.5};
+  sess.step(0.16, vin);
+  CHECK(sess.collectibles().boards_smashed() == before_smashed + 1);
+  const auto imp = freeroam::compute_board_break_impulse({0.0, 0.0, 18.0}, 1500.0);
+  CHECK(imp[2] < -10.0);
+  CHECK(sess.save(nullptr));
+
+  shift::games::fh2::Fh2OpenWorldSession reloaded;
+  CHECK(reloaded.init(vfs, tmp, nullptr));
+  CHECK(reloaded.collectibles().boards_smashed() == before_smashed + 1);
+  fs::remove_all(tmp, ec);
+}
+
+}  // namespace
+
+int main() {
+  test_rewind_buffer_step_seq_and_settle();
+  test_fh2_rewind_and_activity_audio_stingers();
+  test_speed_zone_path_refinement_and_rewind_cancel();
+  std::printf("fh2_slice6_activities_rewind_tests: %d failure(s)\n", g_failures);
+  return g_failures ? 1 : 0;
+}

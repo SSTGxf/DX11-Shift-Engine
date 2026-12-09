@@ -200,17 +200,20 @@ void trigger_fh2_speed_activity_audio_and_flash(GameSession& s, const freeroam::
     }
     audio_bridge.trigger_freeroam_stinger(sev.is_new_pb ? shift::games::fh2::Fh2FreeroamStinger::kSpeedTrapPb
                                                         : shift::games::fh2::Fh2FreeroamStinger::kSpeedTrapFlash);
+  } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneEntered) {
+    if (!s.sys.vehicles.empty()) {
+      const drive::Vec3 p0 = s.sys.vehicles[0]->position();
+      s.particle_sys.trigger_speed_camera_flash({float(p0.x), float(p0.y + 2.2), float(p0.z)});
+    }
+    audio_bridge.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kSpeedZoneEnter);
   } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCompleted) {
     audio_bridge.trigger_freeroam_stinger(sev.is_new_pb ? shift::games::fh2::Fh2FreeroamStinger::kSpeedTrapPb
                                                         : shift::games::fh2::Fh2FreeroamStinger::kSpeedTrapFlash);
   }
 }
 
-void cancel_fh2_speed_zone_on_rewind(shift::games::fh2::Fh2OpenWorldSession* sess) {
-  if (!sess) return;
-  if (auto* st = sess->collectibles().speed_tracker()) {
-    st->cancel_active();
-  }
+bool cancel_fh2_speed_zone_on_rewind(shift::games::fh2::Fh2OpenWorldSession* sess) {
+  return sess ? sess->cancel_active_speed_zone() : false;
 }
 
 void drain_fh2_async_world_for_teleport(GameSession& s) {
@@ -225,6 +228,11 @@ bool try_fh2_retail_hub_spawn(std::string_view hub_name, std::array<double, 3>& 
   if (lo == "montellino" || lo == "montichello") {
     out_pos = {8885.0, 154.2, -2863.2};
     out_heading_rad = -2.10;
+    return true;
+  }
+  if (lo == "nice" || lo == "westnice" || lo == "nicemassena") {
+    out_pos = {-344.9, 6.5, -5813.2};
+    out_heading_rad = 1.40;
     return true;
   }
   std::array<float, 3> hpos{};

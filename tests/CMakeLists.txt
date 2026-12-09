@@ -987,6 +987,17 @@ if(SHIFT_BUILD_CARVIEW)
   endif()
   add_test(NAME fh2_slice5_garage_tests COMMAND fh2_slice5_garage_tests)
 
+  add_executable(fh2_slice6_activities_rewind_tests fh2_slice6_activities_rewind_tests.cpp
+    ../apps/carview/runtime/replay_buffer.cpp)
+  target_include_directories(fh2_slice6_activities_rewind_tests PRIVATE ../apps/carview ../games/fh2/src)
+  target_link_libraries(fh2_slice6_activities_rewind_tests PRIVATE shift_game_fh2 shift_drive shift_freeroam shift_traffic shift_vfs shift_core)
+  if(MSVC)
+    target_compile_options(fh2_slice6_activities_rewind_tests PRIVATE /W4)
+  else()
+    target_compile_options(fh2_slice6_activities_rewind_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME fh2_slice6_activities_rewind_tests COMMAND fh2_slice6_activities_rewind_tests)
+
   add_executable(fh2_ftue_runner_tests fh2_ftue_runner_tests.cpp
     ../apps/carview/autopilot_pad.cpp
     ../apps/carview/ftue_script_parser.cpp)

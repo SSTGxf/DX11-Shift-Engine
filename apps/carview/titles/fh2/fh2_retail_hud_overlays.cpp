@@ -21,6 +21,7 @@
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
+#include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -242,130 +243,62 @@ void draw_fh2_notification(ui::List& l, const Fh2RetailHudInput& in, float fw, f
   sc.draw(l, hud_frame(HudAnchor::kBottom, fw, fh, sc_val), root);
 }
 
-// --- 947_HUD Extended Overlays: VO Subtitle, Mode Banner, Rearview Mirror Bezel ---
+// --- 947_HUD Native Overlays: VO Subtitle (HUDInstruction), Mode Banner (Central_Notification), Mirror (I_HUD_Mirror) ---
 
 void draw_fh2_vo_subtitle(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
   if (in.vo_subtitle.empty()) return;
-  ui::TextStyle st{};
-  st.font = ui::Font::kB;
-  st.size = 15.0f * sc_val;
-  st.align = ui::Align::kCenter;
-  st.color = ui::rgba(248, 250, 255, 252);
-  st.keep_case = true;
-
-  const float max_w = std::min(780.0f * sc_val, fw - 120.0f * sc_val);
-  std::vector<std::string> lines;
-  size_t pos = 0;
-  std::string cur;
-  while (pos < in.vo_subtitle.size() && lines.size() < 2u) {
-    while (pos < in.vo_subtitle.size() && in.vo_subtitle[pos] == ' ') ++pos;
-    if (pos >= in.vo_subtitle.size()) break;
-    size_t end = pos;
-    while (end < in.vo_subtitle.size() && in.vo_subtitle[end] != ' ' && in.vo_subtitle[end] != '\n') ++end;
-    const std::string word = in.vo_subtitle.substr(pos, end - pos);
-    const std::string cand = cur.empty() ? word : (cur + " " + word);
-    if (ui::List::measure(cand, st) <= max_w || cur.empty()) {
-      cur = cand;
-    } else {
-      lines.push_back(cur);
-      cur = word;
-    }
-    if (end < in.vo_subtitle.size() && in.vo_subtitle[end] == '\n') {
-      lines.push_back(cur);
-      cur.clear();
-    }
-    pos = end + (end < in.vo_subtitle.size() ? 1u : 0u);
+  SceneScreen sc(kHudScene);
+  if (!sc.ok()) return;
+  const SceneDraw& sd = sc.scene();
+  const int hi = sc.node("HUDInstruction");
+  if (hi < 0) return;
+  sc.bindings().fit_text = false;
+  (void)ui4_timeline_cache().drive_node_slide(sc, "fh2:947:HUDInstruction", hi, "SHOW", 1.0f / 60.0f);
+  ui4kit::show_subtree_raised(sc, hi, 1.0f);
+  sc.hide(sd.find("ObjectiveIcon", hi));
+  sc.hide(sd.find("ObjectiveMiddle", hi));
+  const int ob = sd.find("ObjectiveBottom", hi);
+  int tn = (ob >= 0) ? sd.find("InstructionText", ob) : -1;
+  if (tn < 0) tn = sd.find("InstructionText", hi);
+  if (tn < 0) tn = ui4kit::find_first_text(sd, hi);
+  if (tn >= 0) {
+    sc.show(tn, 1.0f);
+    sc.text(tn, sc.wrap(tn, in.vo_subtitle, 760.0f));
   }
-  if (!cur.empty() && lines.size() < 2u) lines.push_back(cur);
-  if (lines.empty()) return;
-
-  float widest = 0.0f;
-  for (const auto& ln : lines) widest = std::max(widest, ui::List::measure(ln, st));
-  const float pad_x = 18.0f * sc_val;
-  const float pad_y = 9.0f * sc_val;
-  const float line_step = 20.0f * sc_val;
-  const float box_w = std::min(max_w + 2.0f * pad_x, widest + 2.0f * pad_x);
-  const float box_h = float(lines.size()) * line_step + 2.0f * pad_y - 4.0f * sc_val;
-  const float cx = fw * 0.5f;
-  const float y1 = fh - 74.0f * sc_val;
-  const float y0 = y1 - box_h;
-
-  l.rect(cx - 0.5f * box_w, y0, cx + 0.5f * box_w, y1, ui::rgba(10, 14, 22, 198), 5.0f * sc_val);
-  l.frame(cx - 0.5f * box_w, y0, cx + 0.5f * box_w, y1, ui::rgba(255, 255, 255, 42), 1.0f * sc_val, 5.0f * sc_val);
-  for (size_t i = 0; i < lines.size(); ++i) {
-    l.text(cx, y0 + pad_y + float(i) * line_step, lines[i], st);
-  }
+  (void)sc.draw(l, hud_frame(HudAnchor::kBottom, fw, fh, sc_val), hi);
 }
 
 void draw_fh2_mode_banner(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
   if (!in.show_mode_banner || in.mode_banner_title.empty()) return;
-  (void)fh;
-  const uint32_t accent = in.mode_banner_accent ? in.mode_banner_accent : ui::rgba(246, 134, 18, 255);
-  const bool has_prog = (in.mode_banner_progress >= 0.0f);
-
-  ui::TextStyle tst{};
-  tst.font = ui::Font::kE;
-  tst.size = 15.0f * sc_val;
-  tst.color = ui::rgba(255, 255, 255, 255);
-  ui::TextStyle dst{};
-  dst.font = ui::Font::kB;
-  dst.size = 12.0f * sc_val;
-  dst.color = ui::rgba(218, 226, 238, 240);
-
-  const float tw = ui::List::measure(in.mode_banner_title, tst);
-  const float dw = in.mode_banner_detail.empty() ? 0.0f : ui::List::measure(in.mode_banner_detail, dst);
-  const float bw = std::clamp(std::max(tw, dw) + 44.0f * sc_val, 320.0f * sc_val, fw * 0.78f);
-  const float max_text_w = std::max(80.0f * sc_val, bw - 32.0f * sc_val);
-  if (tw > max_text_w && tw > 1.0f) {
-    tst.size *= std::clamp(max_text_w / tw, 0.70f, 1.0f);
-  }
-  if (dw > max_text_w && dw > 1.0f) {
-    dst.size *= std::clamp(max_text_w / dw, 0.70f, 1.0f);
-  }
-  const float bh = (in.mode_banner_detail.empty() ? 38.0f : 56.0f) * sc_val + (has_prog ? 12.0f * sc_val : 0.0f);
-
-  const float x0 = in.mode_banner_top_right ? (fw - 42.0f * sc_val - bw) : (0.5f * (fw - bw));
-  const float y0 = in.mode_banner_top_right ? (184.0f * sc_val) : (32.0f * sc_val);
-  const float x1 = x0 + bw;
-  const float y1 = y0 + bh;
-
-  l.shadow(x0, y0, x1, y1, ui::rgba(0, 0, 0, 155), 5.0f * sc_val, 10.0f * sc_val);
-  l.rect(x0, y0, x1, y1, ui::rgba(14, 18, 28, 228), 5.0f * sc_val, ui::rgba(20, 26, 38, 236));
-  l.rect(x0, y0 + 2.0f * sc_val, x0 + 4.5f * sc_val, y1 - 2.0f * sc_val, accent, 2.0f * sc_val);
-  l.frame(x0, y0, x1, y1, ui::rgba(255, 255, 255, 52), 1.0f * sc_val, 5.0f * sc_val);
-
-  l.text(x0 + 16.0f * sc_val, y0 + 10.0f * sc_val, in.mode_banner_title, tst);
-  if (!in.mode_banner_detail.empty()) {
-    l.text(x0 + 16.0f * sc_val, y0 + 31.0f * sc_val, in.mode_banner_detail, dst);
-  }
-  if (has_prog) {
-    const float px0 = x0 + 16.0f * sc_val;
-    const float px1 = x1 - 16.0f * sc_val;
-    const float py0 = y1 - 11.0f * sc_val;
-    const float ph = 5.0f * sc_val;
-    l.rect(px0, py0, px1, py0 + ph, ui::rgba(255, 255, 255, 38), 2.5f * sc_val);
-    const float p01 = std::clamp(in.mode_banner_progress, 0.0f, 1.0f);
-    l.rect(px0, py0, px0 + (px1 - px0) * p01, py0 + ph, accent, 2.5f * sc_val);
-  }
+  SceneScreen sc(kHudScene);
+  if (!sc.ok()) return;
+  const SceneDraw& sd = sc.scene();
+  sc.bindings().fit_text = false;
+  // Use compact dark-backed 947_HUD CombinedNotification/State/DoubleTape (not giant Central_Notification).
+  const int root = sc.node("CombinedNotification");
+  const int dt = child_path(sd, root, "State/DoubleTape");
+  if (root < 0 || dt < 0) return;
+  sc.show(root, 1.0f);
+  ui4kit::show_subtree_raised(sc, dt, 1.0f);
+  sc.hide(child(sd, dt, "RankIcon"));
+  sc.hide(child(sd, dt, "Credits"));
+  sc.hide(child(sd, dt, "TEXT3"));
+  sc.text(child(sd, dt, "TEXT2"), in.mode_banner_title);
+  sc.text(child(sd, dt, "TEXT1"), in.mode_banner_detail);
+  (void)sc.draw(l, hud_frame(in.mode_banner_top_right ? HudAnchor::kTopRight : HudAnchor::kTop, fw, fh, sc_val), root);
 }
 
 void draw_fh2_mirror_bezel(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
   if (!in.show_mirror_bezel) return;
-  (void)fh;
-  const float mw = 296.0f * sc_val;
-  const float mh = 72.0f * sc_val;
-  const float x0 = 0.5f * (fw - mw);
-  const float y0 = 18.0f * sc_val;
-  const float x1 = x0 + mw;
-  const float y1 = y0 + mh;
-  const float rad = 10.0f * sc_val;
-
-  // Hollow crisp bezel only — never fill the interior so the live 3D rearview mirror shines through.
-  l.frame(x0 - 2.0f * sc_val, y0 - 2.0f * sc_val, x1 + 2.0f * sc_val, y1 + 2.0f * sc_val, ui::rgba(10, 14, 20, 235),
-          4.0f * sc_val, rad + 2.0f * sc_val);
-  l.frame(x0, y0, x1, y1, ui::rgba(218, 226, 238, 175), 1.4f * sc_val, rad);
-  l.rect(0.5f * (x0 + x1) - 18.0f * sc_val, y0 - 6.0f * sc_val, 0.5f * (x0 + x1) + 18.0f * sc_val, y0 - 1.5f * sc_val,
-         ui::rgba(18, 22, 30, 235), 2.0f * sc_val);
+  SceneScreen sc(kHudScene);
+  if (!sc.ok()) return;
+  const int mir = sc.node("I_HUD_Mirror");
+  if (mir < 0) return;
+  sc.bindings().fit_text = false;
+  ui4kit::show_subtree_raised(sc, mir, 1.0f);
+  // Hide the opaque interior quad so the live 3D rearview mirror texture shines through the native bezel.
+  if (const int inner = sc.scene().find("Mirror", mir); inner >= 0) sc.hide(inner);
+  (void)sc.draw(l, hud_frame(HudAnchor::kTop, fw, fh, sc_val), mir);
 }
 
 // --- Circular Heading-Up 947_HUD Minimap (3x5 Tiles + nav_roads + GPS + Line + Compass) ---

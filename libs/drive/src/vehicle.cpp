@@ -511,15 +511,15 @@ double Vehicle::steer_grip_accel(double speed_mps) const {
 }
 
 void Vehicle::init_steer_curve() {
-  // Built once per car (Q69): sample i at max(0.01, i / 0.4623) m/s (31
-  // steps to 150 mph), atan(MaxGees x L x a(v) / v^2) clamped between
-  // MinMaxAngle and SteerMaxAngle. L is read as the wheelbase (probable).
+  // Sample i at max(0.01, i / 0.4623) m/s (31 steps to 150 mph), atan(MaxGees x L x a(v) / v^2).
+  // High-scale compounds (>1.8x) taper mid-speed (<18 m/s) lock to 0.73 and restore 1.0 by 21 m/s.
   const double wb = std::fabs((p_.wheel_centres[0].z + p_.wheel_centres[1].z) / 2 -
                               (p_.wheel_centres[2].z + p_.wheel_centres[3].z) / 2);
   const double lo = std::min(p_.steer_min_lock, p_.max_steer), hi = std::max(p_.steer_min_lock, p_.max_steer);
   for (int i = 0; i < kSteerCurveSamples; ++i) {
     const double v = std::max(0.01, double(i) / kSteerCurvePerMps);
-    steer_curve_[size_t(i)] = std::clamp(std::atan(p_.steer_max_gees * wb * steer_grip_accel(v) / (v * v)), lo, hi);
+    const double g = p_.steer_max_gees * (p_.lat_compound_scale > 1.8 ? lerp(0.73, 1.0, ramp(v, 18.0, 21.0)) : 1.0);
+    steer_curve_[size_t(i)] = std::clamp(std::atan(g * wb * steer_grip_accel(v) / (v * v)), lo, hi);
   }
 }
 
@@ -1375,8 +1375,8 @@ void Vehicle::shape_input(const Input& raw, double dt) {
 }
 
 double Vehicle::steer_full_lock() const {
-  return (!ai_ && assists_.steering == 0 && p_.max_steer_filtered > 0) ? std::min(p_.max_steer, p_.max_steer_filtered)
-                                                                      : p_.max_steer;
+  return (!ai_ && assists_.steering != 2 && p_.max_steer_filtered > 0) ? std::min(p_.max_steer, p_.max_steer_filtered)
+                                                                       : p_.max_steer;
 }
 
 double Vehicle::steer_lock() const {
@@ -1731,7 +1731,7 @@ void Vehicle::update_gearbox(double dt) {
       // Automatic reverse selection and pedal swap (SPEC-CAR-PHYSICS):
       // requires all four conditions simultaneously.
       const bool want_rev = gear_ >= 1 && raw_.brake > 0.5 && raw_.throttle == 0.0 && v < p_.reverse_select_speed &&
-                            std::fabs(v) < p_.reverse_auto_enter_speed;
+                            std::fabs(v) < std::min(p_.reverse_auto_enter_speed, 0.35);
       if (want_rev) {
         reverse_hold_time_ += dt;
         if (reverse_hold_time_ >= p_.shift_reverse_pause) {

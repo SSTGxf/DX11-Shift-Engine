@@ -294,6 +294,32 @@ void apply_panel_transform_to_draw(int8_t anim_part, const std::array<float, 3>&
   multiply(rot, rest_model, out_model);
 }
 
+void select_car_models(const std::vector<bake::Model>& models, const bake::Model*& body, const bake::Model*& exterior,
+                       const bake::Model*& cockpit, bool& exterior_real) {
+  size_t best_lod0 = 0;
+  size_t best_ext = 0;
+  size_t best_cockpit = 0;
+  for (const auto& m : models) {
+    size_t real_parts = 0;
+    for (const auto& p : m.parts) {
+      if (!placeholder(p)) ++real_parts;
+    }
+    if (m.role == Role::kLod0 && real_parts > best_lod0) {
+      body = &m;
+      best_lod0 = real_parts;
+    }
+    if (m.role == Role::kExterior && (exterior == nullptr || real_parts > best_ext)) {
+      exterior = &m;
+      exterior_real = real_parts > 0;
+      best_ext = real_parts;
+    }
+    if (m.role == Role::kCockpit && real_parts > best_cockpit) {
+      cockpit = &m;
+      best_cockpit = real_parts;
+    }
+  }
+}
+
 }  // namespace
 
 void Showroom::reset_car_load_state() {
@@ -384,16 +410,7 @@ bool Showroom::assemble_body_and_cockpit_draws(const std::string& car_name, cons
   const bake::Model* exterior = nullptr;
   const bake::Model* cockpit = nullptr;
   bool exterior_real = false;
-  for (const auto& m : car_.models) {
-    bool real = false;
-    for (const auto& p : m.parts) real |= !placeholder(p);
-    if (m.role == Role::kLod0 && real) body = &m;
-    if (m.role == Role::kExterior) {
-      exterior = &m;
-      exterior_real = real;
-    }
-    if (m.role == Role::kCockpit && real) cockpit = &m;
-  }
+  select_car_models(car_.models, body, exterior, cockpit, exterior_real);
   has_drivable_mesh_ = (cockpit != nullptr);
   if (options_.prefer_lod1 && exterior && exterior_real) {
     body = exterior;

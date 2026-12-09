@@ -139,6 +139,9 @@ void test_wave_b_car_filter_depth_and_swizzle() {
   add_part("glassFb");
   add_part("rollcagea");
   add_part("mirrorRa");  // non-upgrade lettered part must NEVER be skipped
+  add_part("fenderL");
+  add_part("fenderR");
+  add_part("fenderLa");
 
   carview::CarUpgradeFilter filt;
   filt.index_carbin(cb);
@@ -151,6 +154,9 @@ void test_wave_b_car_filter_depth_and_swizzle() {
   EXPECT(filt.should_skip_upgrade_variant("glassFb"));
   EXPECT(filt.should_skip_upgrade_variant("rollcagea"));
   EXPECT(!filt.should_skip_upgrade_variant("mirrorRa"));
+  EXPECT(!filt.should_skip_upgrade_variant("fenderL"));
+  EXPECT(!filt.should_skip_upgrade_variant("fenderR"));
+  EXPECT(filt.should_skip_upgrade_variant("fenderLa"));
 
   // 2. Reverse-Z projection maps near -> z_ndc == 1.0, far -> z_ndc == 0.0.
   float vp[16]{};

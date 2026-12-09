@@ -30,14 +30,17 @@ bool parse_upgrade_family(std::string_view base, std::string& out_family, std::s
       return true;
     }
   }
-  // Standard Forza List_PartsStrings upgrade families (matching FH1 showroom_car_load.cpp).
-  static constexpr std::array<std::string_view, 14> kFamilies = {
-      "bumperframef", "bumperframer", "bumperf", "bumperr", "skirtl", "skirtr",   "wingcenter",
-      "wingendl",     "wingendr",     "wing",    "spoiler", "hood",   "rollcage", "fender",
+  // Standard Forza List_PartsStrings upgrade families (matching FH1 showroom_core.cpp).
+  static constexpr std::array<std::string_view, 20> kFamilies = {
+      "bumperframef", "bumperframer", "bumperf",  "bumperr", "skirtl",  "skirtr",   "wingcenter",
+      "wingendl",     "wingendr",     "wing",     "spoiler", "hood",    "rollcage", "fenderfl",
+      "fenderfr",     "fenderrl",     "fenderrr", "fenderl", "fenderr", "fender",
   };
   for (std::string_view fam : kFamilies) {
     if (base.size() <= fam.size() || base.compare(0, fam.size(), fam) != 0) continue;
     const std::string_view suf = base.substr(fam.size());
+    // Stock left/right fenders (`fenderL` / `fenderR`) are sided base parts, not upgrade variants.
+    if (fam == "fender" && (suf == "l" || suf == "r")) continue;
     if ((suf.size() == 1u && suf[0] >= 'a' && suf[0] <= 'z') || suf == "race") {
       out_family = std::string(fam);
       out_suffix = std::string(suf);

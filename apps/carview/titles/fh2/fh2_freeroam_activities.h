@@ -56,7 +56,7 @@ void trigger_fh2_speed_activity_audio_and_flash(GameSession& s, const freeroam::
                                                 std::vector<Fh2SpeedTrapInstance>& speed_traps,
                                                 Fh2LiveAudioAdapter& audio_bridge);
 
-void cancel_fh2_speed_zone_on_rewind(shift::games::fh2::Fh2OpenWorldSession* sess);
+bool cancel_fh2_speed_zone_on_rewind(shift::games::fh2::Fh2OpenWorldSession* sess);
 
 void drain_fh2_async_world_for_teleport(GameSession& s);
 

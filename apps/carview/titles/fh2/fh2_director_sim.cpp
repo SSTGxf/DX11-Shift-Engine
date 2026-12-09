@@ -35,14 +35,18 @@ void Fh2SessionDirector::capture_pre_rewind_sidecar(GameSession& s, double vfx_t
 void Fh2SessionDirector::restore_rewind_sidecar_at(GameSession& s, double time_s, bool truncate_after) {
   restore_fh2_rewind_sidecar(rewind_sidecar_.find_nearest(time_s), s.sys.racing_line, s.sys.director, s.sys.brains,
                              traffic_host_.get(), h2h_, skill_chain_);
-  cancel_fh2_speed_zone_on_rewind(fh2_session_.get());
+  if (cancel_fh2_speed_zone_on_rewind(fh2_session_.get())) {
+    board_toast_timer_ = 3.0f;
+    board_toast_title_ = "SPEED ZONE CANCELLED";
+    board_toast_detail_ = "REWIND USED IN SPEED ZONE";
+  }
   if (truncate_after) rewind_sidecar_.truncate_after(time_s);
 }
 
 void Fh2SessionDirector::restore_pre_rewind_sidecar(GameSession& s) {
   restore_fh2_rewind_sidecar(rewind_sidecar_.pre_rewind(), s.sys.racing_line, s.sys.director, s.sys.brains,
                              traffic_host_.get(), h2h_, skill_chain_);
-  cancel_fh2_speed_zone_on_rewind(fh2_session_.get());
+  (void)cancel_fh2_speed_zone_on_rewind(fh2_session_.get());
 }
 
 void Fh2SessionDirector::reset_rewind_sidecar(GameSession& /*s*/) {
@@ -268,22 +272,31 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
     for (const auto& sev : fh2_session_->last_speed_events()) {
       if (sev.kind == freeroam::SpeedActivityEvent::kTrapTriggered) {
         speed_trap_flash_timer_ = 0.45f;
-        speed_trap_banner_timer_ = 4.0f;
+        speed_trap_banner_timer_ = 4.2f;
         speed_trap_banner_kmh_ = sev.speed_mph * 1.609344;
+        speed_trap_banner_best_kmh_ = std::max(sev.prev_best_mph, sev.speed_mph) * 1.609344;
         speed_trap_banner_pb_ = sev.is_new_pb;
         speed_trap_banner_is_zone_ = false;
         speed_trap_banner_name_ = localize_fh2_speed_camera_name(s, sev.id, 0, false, sev.label);
         trigger_fh2_speed_activity_audio_and_flash(s, sev, speed_traps_, audio_bridge_);
+        fh2_session_->progression().add_credits(100, false);
+        freeroam_ui_.saving_toast_timer_s = std::max(freeroam_ui_.saving_toast_timer_s, 3.2);
         skill_chain_.award_skill("SPEED TRAP", 1500, 0.50);
         speed_changed = true;
+      } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneEntered) {
+        speed_trap_flash_timer_ = 0.28f;
+        trigger_fh2_speed_activity_audio_and_flash(s, sev, speed_traps_, audio_bridge_);
       } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCompleted) {
         speed_trap_flash_timer_ = 0.45f;
         speed_trap_banner_timer_ = 4.5f;
         speed_trap_banner_kmh_ = sev.speed_mph * 1.609344;
+        speed_trap_banner_best_kmh_ = std::max(sev.prev_best_mph, sev.speed_mph) * 1.609344;
         speed_trap_banner_pb_ = sev.is_new_pb;
         speed_trap_banner_is_zone_ = true;
         speed_trap_banner_name_ = localize_fh2_speed_camera_name(s, sev.id, 0, true, sev.label);
         trigger_fh2_speed_activity_audio_and_flash(s, sev, speed_traps_, audio_bridge_);
+        fh2_session_->progression().add_credits(100, false);
+        freeroam_ui_.saving_toast_timer_s = std::max(freeroam_ui_.saving_toast_timer_s, 3.2);
         skill_chain_.award_skill("SPEED ZONE", 2000, 0.60);
         speed_changed = true;
       } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCancelled) {
@@ -300,11 +313,15 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
   if (!fh2_session_->last_road_events().empty()) {
     const auto hs = fh2_session_->hud_summary();
     const auto& last_rev = fh2_session_->last_road_events().back();
+    fh2_session_->progression().add_credits(250, false);
+    freeroam_ui_.saving_toast_timer_s = std::max(freeroam_ui_.saving_toast_timer_s, 2.5);
     board_toast_timer_ = 3.6f;
     board_toast_title_ =
         "ROAD DISCOVERED  (" + std::to_string(hs.roads_discovered) + " / " + std::to_string(hs.roads_total) + ")";
     board_toast_detail_ =
         last_rev.road_name.empty() ? std::string("SOUTHERN EUROPE ROAD NETWORK") : upper_ascii(last_rev.road_name);
+    sync_shell_and_map_state(s);
+    queue_async_save(s);
   }
   const size_t now_cc_done = fh2_session_->car_challenges().total_completed();
   if (now_cc_done > prev_car_challenges_completed_) {
@@ -537,6 +554,7 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
     map_waypoint_active_ = false;
     fh2_session_->navigation().clear_gps();
     if (won) {
+      audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kH2hVictory);
       fh2_session_->progression().add_credits(stake, true);
       (void)fh2_session_->progression().add_xp(1500, true);
       (void)fh2_session_->progression().record_sponsor_action("h2h", 1);
@@ -546,6 +564,7 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
       board_toast_title_ = "HEAD-TO-HEAD VICTORY!  +" + format_comma_int(int(stake)) + " CR  //  +1,500 XP";
       board_toast_detail_ = "DEFEATED " + rival_nm + " TO THE FINISH LINE";
     } else {
+      audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kH2hDefeat);
       board_toast_timer_ = 4.0f;
       board_toast_title_ = "HEAD-TO-HEAD DEFEAT";
       board_toast_detail_ = rival_nm + " REACHED THE FINISH FIRST";

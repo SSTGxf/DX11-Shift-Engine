@@ -527,8 +527,9 @@ bool Fh2SessionDirector::start_h2h_live(GameSession& s, uint8_t h2h_ai_diff) {
   std::string chosen_media;
   int64_t stake_cr = 5000;
   std::array<float, 3> chosen_paint{0.92f, 0.14f, 0.62f};
+  OpenWorldH2hCandidate cand{};
   if (traffic_host_) {
-    const OpenWorldH2hCandidate cand = traffic_host_->nearest_h2h_candidate(p0, h0, 140.0, s.sim_elapsed_sec);
+    cand = traffic_host_->nearest_h2h_candidate(p0, h0, 140.0, s.sim_elapsed_sec);
     if (cand.valid) {
       chosen_id = cand.drivatar_id;
       if (!cand.driver_name.empty()) chosen_name = cand.driver_name;
@@ -603,12 +604,15 @@ bool Fh2SessionDirector::start_h2h_live(GameSession& s, uint8_t h2h_ai_diff) {
       s.catalog.get(), s.vfs, rival_media, nullptr, nullptr, s.sys.handling_policy.substep_hz, s.badge, &hdet);
   h2h_rival_extents_ = hdet.half_extents;
   h2h_rival_sim_damage_ = drive::Vehicle::DamageMods{};
-  drive::Vec3 rival_start{p0.x + std::sin(h0) * 11.0 + std::cos(h0) * 3.2, p0.y,
-                          p0.z + std::cos(h0) * 11.0 - std::sin(h0) * 3.2};
+  drive::Vec3 rival_start = cand.valid ? cand.position
+                                       : drive::Vec3{p0.x + std::sin(h0) * 11.0 + std::cos(h0) * 3.2, p0.y,
+                                                     p0.z + std::cos(h0) * 11.0 - std::sin(h0) * 3.2};
+  const double rival_heading = cand.valid ? cand.heading_rad : h0;
   if (double rgy = rival_start.y; s.backend->collision().sample_height(rival_start.x, rival_start.z, rgy)) {
     rival_start.y = rgy + 0.18;
   }
-  h2h_.start(rival_params, rival_start, h0, fin_pos, route_pts, chosen_name, stake_cr, h2h_ai_diff);
+  h2h_.start(rival_params, rival_start, rival_heading, fin_pos, route_pts, chosen_name, stake_cr, h2h_ai_diff);
+  audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kH2hStart);
   map_waypoint_active_ = true;
   map_waypoint_pos_ = {fin_pos.x, fin_pos.y, fin_pos.z};
   if (fh2_session_->navigation().ready()) {
@@ -617,7 +621,7 @@ bool Fh2SessionDirector::start_h2h_live(GameSession& s, uint8_t h2h_ai_diff) {
   }
   board_toast_timer_ = 3.5f;
   board_toast_title_ = "HEAD-TO-HEAD VS " + chosen_name;
-  board_toast_detail_ = "FIRST TO THE MAGENTA FINISH ARCH WINS +5,000 CR & +1,500 XP";
+  board_toast_detail_ = "FIRST TO THE FINISH WINS +" + format_comma_int(int(stake_cr)) + " CR & +1,500 XP";
   std::printf("[FH2] head-to-head started vs %s (%s, dist=%.0fm)\n", chosen_name.c_str(), rival_media.c_str(),
               h2h_.total_distance_m());
   return true;

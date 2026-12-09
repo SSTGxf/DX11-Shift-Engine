@@ -540,7 +540,18 @@ void draw_centered_toast_box(float vw, float& next_y, float alpha, const std::st
 }
 
 void draw_fh2_center_toasts(const SessionHudParams& p, float vw, float vh, float& next_toast_y, ui::List& out_ui) {
+  // All FH2 driving HUD notifications render natively via 947_HUD (draw_fh2_native_driving_hud
+  // and fh2_slice6_hud_scenes). Only run fallback toasts when 947_HUD is unavailable and not strict.
+  if (carview::ui_scene(std::string(kHudScene)) != nullptr) return;
+  if (ui4::suppress_retail_fallback("947_HUD")) return;
   const HudModeOverlay& mo = *p.mode_overlay;
+  const bool any_active = mo.speed_trap_flash_alpha > 0.005f || (mo.show_skill_chain && mo.skill_chain_points > 0) ||
+                          (mo.show_speed_trap_banner && !mo.speed_trap_title.empty()) ||
+                          (mo.show_board_toast && !mo.board_toast_title.empty()) ||
+                          (mo.show_skill_banked_toast && !mo.skill_banked_title.empty()) ||
+                          (mo.show_fast_travel_banner && !mo.fast_travel_title.empty());
+  if (!any_active) return;
+  ui4::record_retail_fallback_draw("947_HUD");
 
   if (mo.speed_trap_flash_alpha > 0.005f) {
     const float fa = std::clamp(mo.speed_trap_flash_alpha, 0.0f, 1.0f);

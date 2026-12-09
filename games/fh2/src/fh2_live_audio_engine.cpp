@@ -583,6 +583,10 @@ void Fh2LiveAudioEngine::set_menu_audio_mode(int mode) {
   menu_audio_mode_.store(std::clamp(mode, 0, 2), std::memory_order_release);
 }
 
+void Fh2LiveAudioEngine::set_rewind_audio_mode(int mode) {
+  rewind_audio_mode_.store(std::clamp(mode, 0, 2), std::memory_order_release);
+}
+
 void Fh2LiveAudioEngine::trigger_freeroam_stinger(Fh2FreeroamStinger kind) {
   if (kind == Fh2FreeroamStinger::kNone) return;
   freeroam_stinger_kind_.store(static_cast<uint8_t>(kind), std::memory_order_release);
@@ -678,9 +682,11 @@ void Fh2LiveAudioEngine::mix_race_pack_and_stinger(float* out_interleaved, size_
                                 double(rt_load_norm_.load(std::memory_order_relaxed)),
                                 stinger_seq_.load(std::memory_order_acquire),
                                 stinger_is_go_.load(std::memory_order_acquire), rt_race_st_);
+  const uint8_t fk = freeroam_stinger_kind_.load(std::memory_order_acquire);
+  const float fg = (fk >= 6u) ? std::max(sfx_gain_.load(std::memory_order_relaxed), 0.90f)
+                              : sfx_gain_.load(std::memory_order_relaxed);
   mix_fh2_freeroam_stinger(out_interleaved, frames, kSampleRate, freeroam_stinger_seq_.load(std::memory_order_acquire),
-                           freeroam_stinger_kind_.load(std::memory_order_acquire),
-                           sfx_gain_.load(std::memory_order_relaxed), rt_freeroam_st_);
+                           fk, fg, rt_freeroam_st_);
 }
 
 void Fh2LiveAudioEngine::record_tap_frames(const float* stereo, size_t frames) {
@@ -706,6 +712,8 @@ void Fh2LiveAudioEngine::render_stereo_block(float* out_interleaved, size_t fram
   mix_radio_music(out_interleaved, frames);
   apply_fh2_menu_audio_filter(out_interleaved, frames, kSampleRate, menu_audio_mode_.load(std::memory_order_acquire),
                               rt_menu_st_);
+  apply_fh2_rewind_audio_filter(out_interleaved, frames, kSampleRate,
+                                rewind_audio_mode_.load(std::memory_order_acquire), rt_rewind_st_);
   mix_race_pack_and_stinger(out_interleaved, frames);
   if (std::fabs(mg - 1.0f) > 1e-5f) {
     for (size_t i = 0; i < frames * 2u; ++i) {

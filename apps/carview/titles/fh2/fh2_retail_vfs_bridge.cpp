@@ -21,6 +21,7 @@
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
+#include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -403,10 +404,20 @@ void prepare_inline_button_bar(SceneScreen& sc, int button_bar) {
   sc.hide(child(sd, button_bar, "Buttons"));
 }
 
-// Draws FH2's real retail controller button glyphs + crisp localized Anthem help labels along
-// the bottom edge, emitting kFh2HitHelpBtn HitZones on every rendered prompt pill.
+// Draws FH2's retail BUTTON_BAR_SCENE controller prompts along the bottom edge,
+// emitting kFh2HitHelpBtn HitZones on every rendered prompt pill.
 void draw_fh2_help_bar(ui::List& out_ui, float fw, float fh,
                        const std::vector<std::pair<std::string, std::string>>& prompts) {
+  std::vector<ui4kit::ButtonPrompt> bp;
+  bp.reserve(prompts.size());
+  for (const auto& [btn, label] : prompts) {
+    if (!label.empty()) bp.push_back({btn, label});
+  }
+  if (bp.empty()) return;
+  if (ui4kit::draw_retail_button_bar_scene(out_ui, fw, fh, bp, kFh2HitHelpBtn, /*show_grad=*/false)) return;
+  if (ui4::suppress_retail_fallback("BUTTON_BAR_SCENE")) return;
+  ui4::record_retail_fallback_draw("BUTTON_BAR_SCENE");
+
   const float s = fh / 720.0f;
   const SceneFrame f = hud_frame(HudAnchor::kBottomLeft, fw, fh, s);
   const float cy = 668.0f;
@@ -420,15 +431,14 @@ void draw_fh2_help_bar(ui::List& out_ui, float fw, float fh,
   st.keep_case = true;
 
   int hit_idx = 0;
-  for (const auto& [btn, label] : prompts) {
-    if (label.empty()) continue;
-    const float hw = ui4::button_glyph_half_width(btn.c_str(), r);
+  for (const auto& pr : bp) {
+    const float hw = ui4::button_glyph_half_width(pr.button.c_str(), r);
     const float gcx = x + hw, lbl_x = gcx + hw + 8.0f;
-    const float tw_c = ui::List::measure(label, st) / std::max(0.1f, s);
+    const float tw_c = ui::List::measure(pr.label, st) / std::max(0.1f, s);
     out_ui.add_hit(f.x(x - 6.0f), f.y(cy - 14.0f), f.x(lbl_x + tw_c + 12.0f), f.y(cy + 14.0f), kFh2HitHelpBtn,
                    hit_idx++);
-    ui4::button_glyph(out_ui, f.x(gcx), f.y(cy), r * s, btn.c_str());
-    out_ui.text(f.x(lbl_x), f.y(cy - 7.5f), label, st);
+    ui4::button_glyph(out_ui, f.x(gcx), f.y(cy), r * s, pr.button.c_str());
+    out_ui.text(f.x(lbl_x), f.y(cy - 7.5f), pr.label, st);
     x = lbl_x + tw_c + 24.0f;
   }
 }

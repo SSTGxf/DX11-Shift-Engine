@@ -397,8 +397,8 @@
       "max_nesting": 6
     },
     "apps/carview/showroom_lights.cpp": {
-      "max_loc": 1132,
-      "max_func_loc": 685,
+      "max_loc": 1108,
+      "max_func_loc": 660,
       "max_capture_lambda_loc": 131,
       "max_nesting": 6
     },

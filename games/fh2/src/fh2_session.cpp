@@ -170,6 +170,9 @@ bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const s
   // Navigation is optional if a purely synthetic VFS has no anthem.nav; load cleanly when present.
   std::string nav_err;
   (void)navigation_.load_from_vfs(vfs, 2014, &nav_err);
+  if (navigation_.ready() && !catalog_.speed_activities.zones.empty()) {
+    freeroam::refine_speed_zone_paths(catalog_.speed_activities, navigation_.gps_solver());
+  }
   road_trip_.init(catalog_.hubs, 6);
   bucket_list_.init(catalog_.bucket_lists);
   car_challenges_.init(catalog_.car_challenges, catalog_.named_locations);
@@ -734,5 +737,13 @@ bool Fh2OpenWorldSession::fast_travel_to(const std::array<double, 3>& dest, bool
   last_pos_ = dest;
   has_last_pos_ = true;
   return true;
+}
+bool Fh2OpenWorldSession::cancel_active_speed_zone() {
+  const bool was_active = speed_zone_active_;
+  if (auto* st = collectibles_.speed_tracker()) st->cancel_active();
+  speed_zone_active_ = false;
+  active_speed_zone_name_.clear();
+  active_speed_zone_avg_kmh_ = 0.0;
+  return was_active;
 }
 }  // namespace shift::games::fh2

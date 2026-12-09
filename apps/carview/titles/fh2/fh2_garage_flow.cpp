@@ -16,6 +16,7 @@
 #include "titles/fh2/fh2_director.h"
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
+#include "ui/ui4_scene_toolkit.h"
 
 namespace carview {
 namespace fh2ui {
@@ -55,55 +56,6 @@ bool decode_pad_event(const SDL_Event& ev, PadButtons& out) {
   out.rb = (pd && b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) || (kd && k == SDLK_E);
   out.start = (pd && b == SDL_GAMEPAD_BUTTON_START);
   return true;
-}
-
-bool draw_disc_img(ui::List& l, std::string_view key, float x0, float y0, float x1, float y1, uint32_t tint = kWhite) {
-  std::array<float, 4> uv{};
-  if (!carview::ui_texture(std::string(key), uv)) return false;
-  l.image(x0, y0, x1, y1, uv, tint);
-  return true;
-}
-
-void draw_shadow_txt(ui::List& l, float x, float y, const std::string& txt, ui::TextStyle st, float s,
-                     float off = 2.0f) {
-  ui::TextStyle sh = st;
-  sh.color = ui::rgba(0, 0, 0, uint8_t(std::min<int>(210, int((st.color >> 24) & 0xFFu))));
-  l.text(x + off * s, y + off * s, txt, sh);
-  l.text(x, y, txt, st);
-}
-
-void draw_tall_tile(ui::List& l, float x0, float y0, float x1, float y1, bool sel, uint32_t bg, std::string_view tex,
-                    const std::string& title, bool photo, int hit_idx, float s) {
-  const float ry0 = sel ? (y0 - 6.0f * s) : y0;
-  const float ry1 = sel ? (y1 + 4.0f * s) : y1;
-  if (sel) l.shadow(x0, ry0, x1, ry1, ui::rgba(0, 0, 0, 155), 0.0f, 14.0f * s);
-  l.rect(x0, ry0, x1, ry1, bg);
-  if (!tex.empty()) {
-    if (photo) {
-      (void)draw_disc_img(l, tex, x0, ry0, x1, ry1);
-      l.fullscreen_band(x0, ry0, x1, ry0 + 96.0f * s, ui::rgba(0, 0, 0, 155), ui::rgba(0, 0, 0, 0));
-    } else {
-      const float iw = (x1 - x0) * 0.88f;
-      (void)draw_disc_img(l, tex, x1 - iw + 10.0f * s, ry1 - iw + 10.0f * s, x1 + 6.0f * s, ry1 + 6.0f * s,
-                          ui::rgba(220, 224, 228, 225));
-    }
-  }
-  const size_t nl = title.find('\n');
-  const ui::TextStyle st{.size = 24.0f * s, .color = photo ? kWhite : kInk, .font = ui::Font::kE};
-  auto put_line = [&](float y, const std::string& line) {
-    if (photo)
-      draw_shadow_txt(l, x0 + 15.0f * s, y, line, st, s);
-    else
-      l.text(x0 + 15.0f * s, y, line, st);
-  };
-  if (nl == std::string::npos) {
-    put_line(ry0 + 18.0f * s, title);
-  } else {
-    put_line(ry0 + 16.0f * s, title.substr(0, nl));
-    put_line(ry0 + 42.0f * s, title.substr(nl + 1u));
-  }
-  if (sel) l.rect(x0, ry1 - 6.0f * s, x1, ry1, kOrange);
-  l.add_hit(x0, ry0, x1, ry1, ui::kHitRow, hit_idx);
 }
 
 void prefetch_owned_thumbs(GameSession& s, const std::vector<size_t>& owned) {
@@ -148,170 +100,176 @@ std::array<float, 3> swatch_grid_rgb(int col, int row) {
 }
 
 void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw, float fh) {
+  SceneScreen sc("Anth_DestinationHub");
+  if (!sc.ok()) return;
+  const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  l.rect(0.0f, 0.0f, fw, fh, ui::rgba(8, 12, 18, 118));
-  draw_fh2_garage_top_bar(ctx, fw, fh, l);
-  draw_fh2_yellow_breadcrumb(l, fw, fh, 382.0f, 124.0f, 156.0f, "",
-                             upper_utf8(gf.hub_name.empty() ? "SISTERON" : gf.hub_name));
-
-  const int cur = std::clamp(gf.hub_landing_cursor, 0, 2);
-  {
-    const bool sel = (cur == 0);
-    const float x0 = f.x(374), y0 = f.y(184) - (sel ? 4.0f * s : 0.0f), x1 = f.x(724), y1 = f.y(358);
-    if (sel) l.shadow(x0, y0, x1, y1, ui::rgba(0, 0, 0, 155), 0.0f, 12.0f * s);
-    l.rect(x0, y0, x1, y1, ui::rgba(32, 42, 56, 245));
-    (void)draw_disc_img(l, "T:UI4/Anthem/DestinationImages/Images_372x183/Dest_Sisteron_372x183", x0, y0, x1, y1);
-    l.fullscreen_band(x0, y0, x1, y0 + 70.0f * s, ui::rgba(0, 0, 0, 130), ui::rgba(0, 0, 0, 0));
-    l.fullscreen_band(x0, y1 - 80.0f * s, x1, y1, ui::rgba(0, 0, 0, 0), ui::rgba(0, 0, 0, 175));
-    draw_shadow_txt(l, x0 + 14.0f * s, y0 + 16.0f * s, "PROGRESS",
-                    ui::TextStyle{.size = 25.0f * s, .color = kWhite, .font = ui::Font::kE}, s);
-    draw_shadow_txt(l, x0 + 14.0f * s, y1 - 54.0f * s, "EVENTS COMPLETE",
-                    ui::TextStyle{.size = 13.0f * s, .color = kWhite, .font = ui::Font::kE}, s);
-    draw_shadow_txt(l, x0 + 14.0f * s, y1 - 38.0f * s, "5",
-                    ui::TextStyle{.size = 28.0f * s, .color = kYellow, .font = ui::Font::kE}, s);
-    draw_shadow_txt(l, x0 + 34.0f * s, y1 - 33.0f * s, "/8",
-                    ui::TextStyle{.size = 22.0f * s, .color = kWhite, .font = ui::Font::kE}, s);
-    if (sel) l.rect(x0, y1 - 6.0f * s, x1, y1, kOrange);
+  ui4kit::GridMenuConfig cfg{};
+  cfg.title_main = upper_utf8(gf.hub_name.empty() ? "SISTERON" : gf.hub_name);
+  cfg.selected_tile = std::clamp(gf.hub_landing_cursor, 0, 2);
+  cfg.bg_fade_alpha = 0.46f;
+  cfg.tiles = {
+      {"PROGRESS", "", "T:UI4/Anthem/DestinationImages/Images_372x183/Dest_Sisteron_372x183", kWhite, kWhite, 0u,
+       320.0f, true, 0},
+      {"PC SETTINGS", "", "T:UI4/Anthem/DestinationImages/Hub_OnlineRoadtrip_372x183", kWhite, kInk, 0u, 320.0f, true,
+       1},
+      {"GARAGE", "", "", kCardWhite, kInk, 0u, 154.0f, true, 2},
+  };
+  std::vector<int> tile_nodes;
+  (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
+  if (tile_nodes.size() >= 1u) {
+    if (const int st = sd.find("STATS", tile_nodes[0]); st >= 0) {
+      ui4kit::show_subtree_raised(sc, st, 1.0f);
+      sc.text(sd.find("Stats_Title_Text", st), "EVENTS COMPLETE");
+      sc.text(sd.find("Stats_Completed_Number_Text", st), "5");
+      sc.text(sd.find("Stats_Slash_Text", st), "/");
+      sc.text(sd.find("Stats_Max_Number_Text", st), "8");
+    }
   }
-  {
-    const bool sel = (cur == 1);
-    const float x0 = f.x(374), y0 = f.y(362), x1 = f.x(724), y1 = f.y(530) + (sel ? 4.0f * s : 0.0f);
-    if (sel) l.shadow(x0, y0, x1, y1, ui::rgba(0, 0, 0, 155), 0.0f, 12.0f * s);
-    l.rect(x0, y0, x1, y1, ui::rgba(220, 224, 230, 245));
-    (void)draw_disc_img(l, "T:UI4/Anthem/DestinationImages/Hub_OnlineRoadtrip_372x183", x0, y0, x1, y1);
-    l.fullscreen_band(x0, y1 - 64.0f * s, x1, y1, ui::rgba(0, 0, 0, 0), ui::rgba(0, 0, 0, 160));
-    l.text(x0 + 14.0f * s, y0 + 16.0f * s, "PC SETTINGS",
-           ui::TextStyle{.size = 24.0f * s, .color = kInk, .font = ui::Font::kE});
-    draw_shadow_txt(l, x0 + 16.0f * s, y1 - 28.0f * s, "0 FRIENDS ONLINE",
-                    ui::TextStyle{.size = 13.0f * s, .color = kWhite, .font = ui::Font::kE}, s);
-    if (sel) l.rect(x0, y1 - 6.0f * s, x1, y1, kOrange);
+  if (tile_nodes.size() >= 2u) {
+    if (const int fg = sd.find("FriendsOnline_Group", tile_nodes[1]); fg >= 0) {
+      ui4kit::show_subtree_raised(sc, fg, 1.0f);
+      sc.text(sd.find("FriendsOnline_Text", fg), "0 FRIENDS ONLINE");
+    }
   }
-  draw_tall_tile(l, f.x(728), f.y(188), f.x(896), f.y(530), cur == 2, kCardWhite, "T:UI4/Anthem/MenuIcon_GarageIcon",
-                 "GARAGE", false, 2, s);
+  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
+  (void)sc.draw(l, f);
+  ui4kit::emit_grid_menu_hits(l, sd, f, tile_nodes, cfg.tiles);
   draw_fh2_help_bar(l, fw, fh, {{"A", "Select"}, {"B", "Resume"}});
 }
 
 void draw_garage_4tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw, float fh) {
+  SceneScreen sc("Anth_Garage");
+  if (!sc.ok()) return;
+  const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  l.rect(0.0f, 0.0f, fw, fh, ui::rgba(8, 12, 18, gf.in_workshop_bay ? 72 : 122));
-  draw_fh2_garage_top_bar(ctx, fw, fh, l);
-
-  const std::string prefix = (gf.has_swapped_car || gf.in_workshop_bay)
-                                 ? "SELECT CAR / "
-                                 : (upper_utf8(gf.hub_name.empty() ? "SISTERON" : gf.hub_name) + " / ");
-  draw_fh2_yellow_breadcrumb(l, fw, fh, 296.0f, 126.0f, 272.0f, prefix, "GARAGE");
-
-  struct TileDef {
-    const char* title;
-    const char* tex;
-    bool photo;
+  ui4kit::GridMenuConfig cfg{};
+  cfg.title_prefix = (gf.has_swapped_car || gf.in_workshop_bay)
+                         ? "SELECT CAR /"
+                         : (upper_utf8(gf.hub_name.empty() ? "SISTERON" : gf.hub_name) + " /");
+  cfg.title_main = "GARAGE";
+  cfg.selected_tile = std::clamp(gf.garage_menu_cursor, 0, 3);
+  cfg.bg_fade_alpha = gf.in_workshop_bay ? 0.28f : 0.48f;
+  cfg.tiles = {
+      {"PAINT SHOP", "", "T:UI4/Anthem/Pause_PaintJobs_372x372", kWhite, kWhite, 0u, 158.0f, true, 0},
+      {"UPGRADES", "", "", kCardWhite, kInk, 0u, 158.0f, true, 1},
+      {"MY CARS", "", "", kCardWhite, kInk, 0u, 158.0f, true, 2},
+      {"BARN FINDS", "", "", kCardWhite, kInk, 0u, 158.0f, true, 3},
   };
-  static constexpr std::array<TileDef, 4> kTiles = {{
-      {"PAINT SHOP", "T:UI4/Anthem/Pause_PaintJobs_372x372", true},
-      {"UPGRADES", "T:UI4/Anthem/MenuIcon_Upgrades", false},
-      {"MY CARS", "T:UI4/Anthem/MenuIcon_ChangeCar", false},
-      {"BARN FINDS", "T:UI4/Anthem/MenuIcon_BarnFinds", false},
-  }};
-  const float tw = 170.0f * s, gap = 3.0f * s;
-  const int cur = std::clamp(gf.garage_menu_cursor, 0, 3);
-  for (int i = 0; i < 4; ++i) {
-    const float tx0 = f.x(296) + float(i) * (tw + gap);
-    draw_tall_tile(l, tx0, f.y(188), tx0 + tw, f.y(532), i == cur, kCardWhite, kTiles[size_t(i)].tex,
-                   kTiles[size_t(i)].title, kTiles[size_t(i)].photo, i, s);
+  std::vector<int> tile_nodes;
+  (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
+  if (tile_nodes.size() >= 1u) sc.hide(sd.find("MenuIcon_Garage", tile_nodes[0]));
+  if (tile_nodes.size() >= 2u) {
+    if (const int ic = sd.find("MenuIcon_Paint", tile_nodes[1]); ic >= 0) {
+      sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_Upgrades";
+    }
   }
+  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
+  (void)sc.draw(l, f);
+  ui4kit::emit_grid_menu_hits(l, sd, f, tile_nodes, cfg.tiles);
   draw_fh2_help_bar(l, fw, fh, {{"A", "Select"}, {"B", "Back"}});
 }
 
 void draw_upgrades_3tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
                          float fh) {
+  SceneScreen sc("Anth_Garage");
+  if (!sc.ok()) return;
+  const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  l.rect(0.0f, 0.0f, fw, fh, ui::rgba(8, 12, 18, gf.in_workshop_bay ? 64 : 118));
-  draw_fh2_garage_top_bar(ctx, fw, fh, l);
-  draw_fh2_yellow_breadcrumb(l, fw, fh, 382.0f, 126.0f, 290.0f, "GARAGE / ", "UPGRADES");
-
-  struct UTile {
-    const char* title;
-    const char* tex;
-    bool photo;
+  ui4kit::GridMenuConfig cfg{};
+  cfg.title_prefix = "GARAGE /";
+  cfg.title_main = "UPGRADES";
+  cfg.selected_tile = std::clamp(gf.upgrades_menu_cursor, 0, 2);
+  cfg.bg_fade_alpha = gf.in_workshop_bay ? 0.25f : 0.46f;
+  cfg.tiles = {
+      {"AUTO UPGRADE", "", "", kCardWhite, kInk, 0u, 158.0f, true, 0},
+      {"CUSTOM UPGRADE", "", "", kCardWhite, kInk, 0u, 158.0f, true, 1},
+      {"MY UPGRADE SETUPS", "", "T:UI4/Anthem/Upgrade_Image_Cars1", kWhite, kWhite, 0u, 158.0f, true, 2},
   };
-  static constexpr std::array<UTile, 3> kTiles = {{
-      {"AUTO\nUPGRADE", "T:UI4/Anthem/MenuIcon_UpgradeAuto", false},
-      {"CUSTOM\nUPGRADE", "T:UI4/Anthem/MenuIcon_UpgradeCustom", false},
-      {"MY UPGRADE\nSETUPS", "T:UI4/Anthem/Upgrade_Image_Cars1", true},
-  }};
-  const float tw = 172.0f * s, gap = 4.0f * s;
-  const int cur = std::clamp(gf.upgrades_menu_cursor, 0, 2);
-  for (int i = 0; i < 3; ++i) {
-    const float tx0 = f.x(374) + float(i) * (tw + gap);
-    draw_tall_tile(l, tx0, f.y(188), tx0 + tw, f.y(530), i == cur, kCardWhite, kTiles[size_t(i)].tex,
-                   kTiles[size_t(i)].title, kTiles[size_t(i)].photo, i, s);
+  std::vector<int> tile_nodes;
+  (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
+  if (tile_nodes.size() >= 1u) {
+    if (const int ic = sd.find("MenuIcon_Garage", tile_nodes[0]); ic >= 0) {
+      sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeAuto";
+    }
   }
+  if (tile_nodes.size() >= 2u) {
+    if (const int ic = sd.find("MenuIcon_Paint", tile_nodes[1]); ic >= 0) {
+      sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeCustom";
+    }
+  }
+  if (tile_nodes.size() >= 3u) sc.hide(sd.find("MenuIcon_ChangeCar", tile_nodes[2]));
+  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
+  (void)sc.draw(l, f);
+  ui4kit::emit_grid_menu_hits(l, sd, f, tile_nodes, cfg.tiles);
   draw_fh2_help_bar(l, fw, fh, {{"A", "Select"}, {"B", "Back"}});
 }
 
 void draw_auto_upgrade_info(ui::List& l, float fw, float fh) {
-  const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  l.rect(0.0f, 0.0f, fw, fh, ui::rgba(6, 10, 16, 160));
-  l.text(f.x(454), f.y(254), "AUTO UPGRADE", ui::TextStyle{.size = 28.0f * s, .color = kWhite, .font = ui::Font::kE});
-  l.rect(f.x(454), f.y(296), f.x(826), f.y(392), ui::rgba(46, 52, 60, 232));
-  ui::TextStyle bt{.size = 15.5f * s, .color = ui::rgba(232, 236, 242, 245), .font = ui::Font::kB};
-  bt.keep_case = true;
-  l.text(f.x(468), f.y(312), "Auto Upgrade will automatically upgrade your car to", bt);
-  l.text(f.x(468), f.y(336), "the PI Class you choose giving you less time in the", bt);
-  l.text(f.x(468), f.y(360), "garage and more time on the road.", bt);
-  draw_fh2_help_bar(l, fw, fh, {{"A", "Ok"}, {"B", "Cancel"}, {"X", "Don't Show Message Again"}});
+  ui4kit::ModalSpec ms{};
+  ms.title = "AUTO UPGRADE";
+  ms.message =
+      "Auto Upgrade will automatically upgrade your car to the PI Class you choose giving you less time in the garage "
+      "and more time on the road.";
+  ms.prompts = {{"A", "Ok"}, {"B", "Cancel"}, {"X", "Don't Show Message Again"}};
+  (void)ui4kit::draw_retail_message_modal(l, ms, fw, fh, 1.0f / 60.0f);
 }
 
 void draw_paint_color_select(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
                              float fh) {
+  SceneScreen sc("114_C_BUY_BUYCAR_COLOR");
+  if (!sc.ok()) sc = SceneScreen("501_C_LIV_COLOR");
+  if (!sc.ok()) return;
+  const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  draw_fh2_garage_top_bar(ctx, fw, fh, l);
-  draw_fh2_yellow_breadcrumb(l, fw, fh, 52.0f, 76.0f, 412.0f, "PAINT SHOP / ", "COLOR SELECT");
+  sc.bindings().fit_text = false;
+  sc.hide(sc.node("BUY_CAR_INFO"));
+  sc.hide(sc.node("PlayerCredits"));
 
   static constexpr std::array<const char*, 5> kTabs = {"NORMAL COLORS", "METALLIC COLORS", "MATTE COLORS",
                                                        "SPECIAL COLORS", "MANUFACTURER COLORS"};
-  const float ty0 = f.y(428), ty1 = f.y(470);
-  l.rect(f.x(52), ty0, f.x(122), ty1, ui::rgba(24, 28, 34, 232));
-  l.text(f.x(87), ty0 + 13.0f * s, "LB",
-         ui::TextStyle{.size = 13.0f * s, .color = kWhite, .align = ui::Align::kCenter, .font = ui::Font::kE});
-  float tx = f.x(124);
   const int cur_tab = std::clamp(gf.paint_tab, 0, 4);
-  for (int i = 0; i < 5; ++i) {
-    const float tw = (i == 4 ? 236.0f : (i == 1 ? 186.0f : 168.0f)) * s;
-    const bool sel = (i == cur_tab);
-    l.rect(tx, ty0, tx + tw, ty1, sel ? kYellow : ui::rgba(24, 28, 34, 232));
-    l.text(tx + 0.5f * tw, ty0 + 11.0f * s, kTabs[size_t(i)],
-           ui::TextStyle{
-               .size = 17.5f * s, .color = sel ? kInk : kWhite, .align = ui::Align::kCenter, .font = ui::Font::kE});
-    tx += tw + 2.0f * s;
-  }
-  l.rect(tx, ty0, f.x(1110), ty1, ui::rgba(24, 28, 34, 232));
-  l.text(0.5f * (tx + f.x(1110)), ty0 + 13.0f * s, "RB",
-         ui::TextStyle{.size = 13.0f * s, .color = kWhite, .align = ui::Align::kCenter, .font = ui::Font::kE});
-
-  const auto cur_rgb = swatch_grid_rgb(gf.paint_col, gf.paint_row);
-  const uint32_t cur_col =
-      ui::rgba(uint8_t(cur_rgb[0] * 255.0f), uint8_t(cur_rgb[1] * 255.0f), uint8_t(cur_rgb[2] * 255.0f), 255);
-  l.rect(f.x(52), f.y(474), f.x(126), f.y(616), cur_col);
-  l.frame(f.x(52), f.y(474), f.x(126), f.y(616), kOrange, 3.0f * s);
-
-  const float gx0 = f.x(138), gy0 = f.y(476), cell_w = 45.2f * s, cell_h = 13.8f * s;
-  for (int r = 0; r < 10; ++r) {
-    for (int c = 0; c < 24; ++c) {
-      const auto rgb = swatch_grid_rgb(c, r);
-      const float x0 = gx0 + float(c) * cell_w, y0 = gy0 + float(r) * cell_h;
-      l.rect(x0, y0, x0 + cell_w - 1.0f * s, y0 + cell_h - 1.0f * s,
-             ui::rgba(uint8_t(rgb[0] * 255.0f), uint8_t(rgb[1] * 255.0f), uint8_t(rgb[2] * 255.0f), 255));
-      if (c == gf.paint_col && r == gf.paint_row) {
-        l.frame(x0 - 1.5f * s, y0 - 1.5f * s, x0 + cell_w + 0.5f * s, y0 + cell_h + 0.5f * s, kWhite, 2.2f * s);
+  if (const int tc = sc.node("TAB_CONTROL"); tc >= 0) {
+    sc.show(tc, 1.0f);
+    sc.show(child(sd, tc, "GROUP_LB"), 1.0f);
+    sc.show(child(sd, tc, "GROUP_RB"), 1.0f);
+    const int items = child(sd, tc, "GROUP_ITEMS");
+    for (int i = 0; i < 5; ++i) {
+      const int tn = child(sd, items, "Tab_" + std::to_string(i + 1));
+      if (tn < 0) continue;
+      sc.show(tn, 1.0f);
+      sc.hide(child(sd, tn, "Notification"));
+      const bool sel = (i == cur_tab);
+      if (const int bg = child(sd, tn, "TabBg"); bg >= 0) sc.at(bg).tint = sel ? kYellow : ui::rgba(24, 28, 34, 232);
+      if (const int tx = child(sd, tn, "Text_Tab"); tx >= 0) {
+        sc.text(tx, kTabs[size_t(i)]);
+        sc.at(tx).tint = sel ? kInk : kWhite;
       }
     }
   }
+  const int focus_idx = std::clamp(gf.paint_row, 0, 9) * 24 + std::clamp(gf.paint_col, 0, 23);
+  for (int idx = 0; idx < 240; ++idx) {
+    const std::string cname = (idx == 0) ? "C_BUY_CAR_PAINT_CHIP" : ("C_BUY_CAR_PAINT_CHIP" + std::to_string(idx + 1));
+    const int chip = sc.node(cname);
+    if (chip < 0) continue;
+    sc.show(chip, 1.0f);
+    const auto rgb = swatch_grid_rgb(idx % 24, idx / 24);
+    const uint32_t col = ui::rgba(uint8_t(rgb[0] * 255.0f), uint8_t(rgb[1] * 255.0f), uint8_t(rgb[2] * 255.0f), 255);
+    if (const int pc = child(sd, chip, "PRIMARY_COLOR"); pc >= 0) sc.at(pc).tint = col;
+    if (const int fc = child(sd, chip, "FOCUS"); fc >= 0) {
+      if (idx == focus_idx)
+        sc.show(fc, 1.0f);
+      else
+        sc.hide(fc);
+    }
+  }
+  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
+  (void)sc.draw(l, f);
+  draw_fh2_yellow_breadcrumb(l, fw, fh, 52.0f, 76.0f, 412.0f, "PAINT SHOP / ", "COLOR SELECT");
   draw_fh2_help_bar(
       l, fw, fh, {{"A", "Ok"}, {"B", "Back"}, {"X", "Color Fine Tune"}, {"LS", "Advanced Camera"}, {"START", "Save"}});
 }
@@ -319,15 +277,11 @@ void draw_paint_color_select(ui::List& l, const Fh2RetailMenuContext& ctx, const
 void draw_leaving_garage_modal(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
                                float fh) {
   draw_garage_4tile(l, ctx, gf, fw, fh);
-  const SceneFrame f = SceneScreen::frame(fw, fh);
-  const float s = f.s;
-  l.rect(0.0f, 0.0f, fw, fh, ui::rgba(4, 8, 14, 168));
-  l.text(f.x(454), f.y(264), "LEAVING GARAGE", ui::TextStyle{.size = 28.0f * s, .color = kWhite, .font = ui::Font::kE});
-  l.rect(f.x(454), f.y(304), f.x(826), f.y(382), ui::rgba(48, 54, 62, 232));
-  ui::TextStyle bt{.size = 16.5f * s, .color = ui::rgba(232, 236, 242, 245), .font = ui::Font::kB};
-  bt.keep_case = true;
-  l.text(f.x(468), f.y(324), "Are you sure you want to leave the Garage?", bt);
-  draw_fh2_help_bar(l, fw, fh, {{"A", "Ok"}, {"B", "Cancel"}});
+  ui4kit::ModalSpec ms{};
+  ms.title = "LEAVING GARAGE";
+  ms.message = "Are you sure you want to leave the Garage?";
+  ms.prompts = {{"A", "Ok"}, {"B", "Cancel"}};
+  (void)ui4kit::draw_retail_message_modal(l, ms, fw, fh, 1.0f / 60.0f);
 }
 
 void handle_hub_and_garage_menu_input(Fh2GarageFlowState& gf, GameSession& s, const PadButtons& p) {

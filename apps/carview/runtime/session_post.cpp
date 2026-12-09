@@ -7,6 +7,7 @@
 #include "drive/contact.h"
 #include "drive/motorsport_sim.h"
 #include "drive_cli.h"
+#include "render/showroom_studio_lighting.h"
 #include "renderer.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
@@ -432,6 +433,11 @@ PostSettings build_session_post_settings(const DriveConfig& cfg, bool has_tod, c
   if (has_tod) {
     apply_tod_post_settings(cfg, tod_system, tod_state, zone_blender, is_cockpit, vp, cam_proj, dt_sec, ps);
     if (tod_calibration) tod_calibration(cfg, tod_state, ps);
+    return ps;
+  }
+
+  if (const StudioInteriorLighting* studio = active_studio_interior_lighting()) {
+    apply_studio_interior_post(*studio, cfg.exposure_given, ps);
     return ps;
   }
 

@@ -63,12 +63,14 @@ std::string family_member(const std::string& name) {
     if (ok) return base;
   }
   static constexpr std::string_view kPrefixes[] = {
-      "bumperframef", "bumperframer", "bumperf", "bumperr", "skirtl", "skirtr",   "wingcenter",
-      "wingendl",     "wingendr",     "wing",    "spoiler", "hood",   "rollcage", "fender",
+      "bumperframef", "bumperframer", "bumperf",  "bumperr", "skirtl",  "skirtr",   "wingcenter",
+      "wingendl",     "wingendr",     "wing",     "spoiler", "hood",    "rollcage", "fenderfl",
+      "fenderfr",     "fenderrl",     "fenderrr", "fenderl", "fenderr", "fender",
   };
   for (std::string_view p : kPrefixes) {
     if (base.size() <= p.size() || base.compare(0, p.size(), p) != 0) continue;
     const std::string_view suf(base.data() + p.size(), base.size() - p.size());
+    if (p == "fender" && (suf == "l" || suf == "r")) continue;
     if ((suf.size() == 1 && suf[0] >= 'a' && suf[0] <= 'z') || suf == "race") return base;
   }
   return {};

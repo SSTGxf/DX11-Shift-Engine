@@ -163,6 +163,7 @@ add_library(carview_render STATIC
   render/showroom_bake_assembly.cpp
   render/showroom_bake_wheels.cpp
   render/showroom_multi_title_hooks.cpp
+  render/showroom_studio_lighting.cpp
   render/showroom_vfs_assets.cpp
   render/texture_swizzle.cpp
   render/tod_post_sync.cpp
@@ -349,6 +350,8 @@ set(carview_sources
   ui/ui4_scene_emitter.cpp
   ui/ui4_scene_host.cpp
   ui/ui4_overlay_screens.cpp
+  ui/ui4_scene_toolkit.cpp
+  ui/ui4_rewind_overlay.cpp
   titles/fh2/fh2_tachometer.cpp
   titles/fh2/fh2_tach_and_map.cpp
   titles/fh2/fh2_retail_vfs_bridge.cpp
@@ -430,6 +433,7 @@ set(carview_sources
   titles/fh2/fh2_freeroam_activities.cpp
   titles/fh2/fh2_freeroam_menus.cpp
   titles/fh2/fh2_garage_flow.cpp
+  titles/fh2/fh2_slice6_hud_scenes.cpp
   titles/fh2/fh2_director_sim.cpp
   titles/fh2/fh2_director_input.cpp
   titles/fh2/fh2_director_render.cpp)

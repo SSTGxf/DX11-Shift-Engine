@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include "ui4_chrome.h"
+
 namespace carview {
 namespace {
 
@@ -87,7 +89,8 @@ void draw_fh2_tach_readout(ui::List& out_ui, float cx, float cy, float dial_r, f
 bool MultiGameUi4Host::render_fh2_retail_tachometer(Renderer* renderer, Ui4GpuBridge& bridge, float rpm,
                                                     float redline_rpm, float speed_kmh, int gear, bool abs_active,
                                                     bool tcs_active, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
-  if (!vfs_) return false;
+  if (!vfs_ || ui4::suppress_retail_fallback("947_HUD")) return false;
+  ui4::record_retail_fallback_draw("947_HUD");
   const Ui4AtlasSlot main_ring = bridge.resolve_horizon_sprite(renderer, *vfs_, "Hud/Dials/MainBackRing.xds", 256u);
   if (!main_ring.valid) return false;
 

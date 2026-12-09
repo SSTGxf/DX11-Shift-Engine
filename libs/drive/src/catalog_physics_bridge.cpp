@@ -222,7 +222,7 @@ cars::PhysicsSettings catalog_settings(const cars::PhysicsSettings* supplied) {
   result.values = {{"SteerFrictionClamp", 3.25},
                    {"NormRearSlipAngleToCountersteer", 50},
                    {"MaxForwardSpeedMphToAutoEnterReverse", 1.5 / 0.44704},
-                   {"ShiftReversePause", 0.25}};
+                   {"ShiftReversePause", 0.45}};
   if (supplied) {
     for (const auto& [key, value] : supplied->values) {
       if (!usable(value)) continue;
