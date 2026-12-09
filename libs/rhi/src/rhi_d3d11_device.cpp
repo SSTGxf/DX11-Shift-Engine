@@ -732,8 +732,16 @@ BufferHandle D3D11DeviceImpl::create_buffer(const BufferDesc& desc, std::string&
     misc_flags |= D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
   }
   if (has_flag(desc.usage, BufferUsage::Indirect)) {
-    // Indirect args are read by Draw*Indirect; no extra bind flag needed on
-    // D3D11 (the buffer is passed directly to the draw call).
+    // Indirect args are read by Draw*Indirect / DispatchIndirect. D3D11
+    // REQUIRES D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS on a buffer used as
+    // indirect args; without it the draw/dispatch silently reads zeros
+    // (the earlier comment claiming no flag is needed was wrong).
+    // NOTE: a structured (RWStructuredBuffer) conversion was tried and
+    // reverted 2026-12-09: STRUCTURED | DRAWINDIRECT_ARGS buffers failed
+    // CreateBuffer with E_INVALIDARG (non-deterministically, first the
+    // 60-byte tile_indirect then the 16-byte cull_stats). So indirect
+    // buffers stay RAW ByteAddressBuffer with DRAWINDIRECT_ARGS added.
+    misc_flags |= D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
   }
   if (has_flag(desc.usage, BufferUsage::TransferSrc) ||
       has_flag(desc.usage, BufferUsage::TransferDst)) {
@@ -1940,12 +1948,18 @@ bool D3D11DeviceImpl::extract_or_compile_shader(
 }
 
 namespace {
-// Collect the SRV/UAV registers a shader stage actually declares (post-remap
-// numbers), for the bind-group SRV/UAV conflict rule in the command list.
+// Collect the SRV/UAV registers a shader stage actually declares, for the
+// bind-group SRV/UAV conflict rule in the command list. srv_out holds the
+// declared t numbers (SRVs are never remapped); uav_out holds the declared
+// u numbers AFTER the remap (for diagnostics); uav_orig_out holds them
+// BEFORE the remap. The StorageBuffer UAV decision must use the pre-remap
+// numbers: a remapped UAV from another binding can numerically collide with
+// this binding's number and make an SRV-only buffer look UAV-declared.
 void collect_declared_registers(const ShaderModuleDesc& mod,
                                 const std::unordered_map<uint32_t, uint32_t>& uav_map,
                                 std::unordered_set<uint32_t>& srv_out,
-                                std::unordered_set<uint32_t>& uav_out) {
+                                std::unordered_set<uint32_t>& uav_out,
+                                std::unordered_set<uint32_t>& uav_orig_out) {
   if (mod.dxil.empty()) return;
   const std::string src(reinterpret_cast<const char*>(mod.dxil.data()), mod.dxil.size());
   for (const RegisterAnnotation& a : collect_registers(src)) {
@@ -1954,6 +1968,7 @@ void collect_declared_registers(const ShaderModuleDesc& mod,
     if (a.cls == 't') {
       srv_out.insert(a.num);
     } else if (a.cls == 'u') {
+      uav_orig_out.insert(a.num);
       const auto it = uav_map.find(a.num);
       uav_out.insert(it != uav_map.end() ? it->second : a.num);
     }
@@ -2038,10 +2053,10 @@ PipelineHandle D3D11DeviceImpl::create_graphics_pipeline(const GraphicsPipelineD
   }
 
   collect_declared_registers(desc.vertex_shader, entry.uav_remap,
-                             entry.vs_srv_regs, entry.vs_uav_regs);
+                             entry.vs_srv_regs, entry.vs_uav_regs, entry.vs_uav_regs_orig);
   if (desc.fragment_shader.has_payload()) {
     collect_declared_registers(desc.fragment_shader, entry.uav_remap,
-                               entry.ps_srv_regs, entry.ps_uav_regs);
+                               entry.ps_srv_regs, entry.ps_uav_regs, entry.ps_uav_regs_orig);
   }
 
   // Input layout ("TEXCOORD" + location matches the SPIRV-Cross HLSL
@@ -2188,7 +2203,7 @@ PipelineHandle D3D11DeviceImpl::create_compute_pipeline(const ComputePipelineDes
     return {};
   }
   collect_declared_registers(desc.compute_shader, entry.uav_remap,
-                             entry.cs_srv_regs, entry.cs_uav_regs);
+                             entry.cs_srv_regs, entry.cs_uav_regs, entry.cs_uav_regs_orig);
   HRESULT hr = device_->CreateComputeShader(cs_bytes.data(), cs_bytes.size(), nullptr, &entry.cs);
   if (FAILED(hr)) {
     std::string uavs, srvs;

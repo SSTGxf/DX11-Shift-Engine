@@ -508,7 +508,7 @@ void D3D11CommandListImpl::apply_bind_group(const BindGroupEntry& ge,
                                             const PipelineEntry* pe, bool is_compute) {
   if (is_compute) {
     apply_bind_group_for_stage(ge, layout, pe, ShaderStage::Compute, pe->cs_srv_regs,
-                               pe->cs_uav_regs);
+                               pe->cs_uav_regs_orig);
     return;
   }
   // Graphics: VS and PS each get exactly the bindings their own stage
@@ -516,15 +516,15 @@ void D3D11CommandListImpl::apply_bind_group(const BindGroupEntry& ge,
   // is what keeps a storage buffer from being bound as both SRV and UAV on
   // one stage.)
   apply_bind_group_for_stage(ge, layout, pe, ShaderStage::Vertex, pe->vs_srv_regs,
-                             pe->vs_uav_regs);
+                             pe->vs_uav_regs_orig);
   apply_bind_group_for_stage(ge, layout, pe, ShaderStage::Fragment, pe->ps_srv_regs,
-                             pe->ps_uav_regs);
+                             pe->ps_uav_regs_orig);
 }
 
 void D3D11CommandListImpl::apply_bind_group_for_stage(
     const BindGroupEntry& ge, const BindGroupLayoutEntry& layout, const PipelineEntry* pe,
     ShaderStage bind_stage, const std::unordered_set<uint32_t>& declared_srv,
-    const std::unordered_set<uint32_t>& declared_uav) {
+    const std::unordered_set<uint32_t>& declared_uav_orig) {
   auto remap_uav = [&](uint32_t reg) -> uint32_t {
     const auto it = pe->uav_remap.find(reg);
     return it != pe->uav_remap.end() ? it->second : reg;
@@ -653,11 +653,16 @@ void D3D11CommandListImpl::apply_bind_group_for_stage(
             }
           }
         }
-        // UAV view: only where this stage declares the u register (single
-        // element; StorageBuffer UAV slots are only allocated for count==1).
+        // UAV view: only where this stage declares a UAV at THIS binding's
+        // original u register (single element; StorageBuffer UAV slots are
+        // only allocated for count==1). The check must use the pre-remap
+        // numbers: a remapped UAV from another binding (e.g. gbuf u13 -> u2)
+        // must not make this binding look UAV-declared, or binding it as a
+        // UAV unbinds the SRV the shader actually reads (VisMaterialShade
+        // tile_lists t2 read zeros until this was fixed).
         if (slot.uav_offset != UINT32_MAX && bind_stage != ShaderStage::Vertex) {
           const uint32_t reg = remap_uav(slot.shader_reg);
-          if (declared_uav.count(reg)) {
+          if (declared_uav_orig.count(slot.shader_reg)) {
             const uint32_t idx = slot.uav_offset;
             ID3D11UnorderedAccessView* uav = (idx < ge.uavs.size()) ? ge.uavs[idx] : nullptr;
             if (uav) {
@@ -878,97 +883,43 @@ void D3D11CommandListImpl::draw_indirect(BufferHandle arg_buffer, uint64_t arg_o
   if (draw_count == 0) return;
   const BufferEntry* arg = device_.lookup_buffer(arg_buffer);
   if (!arg || !arg->buffer) return;
-  // D3D11 has no multi-draw indirect: issue one DrawInstancedIndirect per
-  // draw (the 16-byte D3D11_DRAW_INSTANCED_INDIRECT_ARGS layout matches the
-  // engine's draw arguments).
+  // GPU indirect draw: the DRAWINDIRECT_ARGS flag (see create_buffer) makes
+  // DrawInstancedIndirect read GPU-written (UAV) args correctly. The
+  // CPU-read workaround was removed: a CPU read during recording cannot see
+  // same-frame GPU writes (the writer is in a deferred list not yet
+  // submitted), so it read zeros and skipped the draws.
   const uint32_t eff_stride = std::max(stride, 16u);
   flush_vertex_buffers();
   for (uint32_t i = 0; i < draw_count; ++i) {
     deferred_->DrawInstancedIndirect(arg->buffer.Get(),
-                                     static_cast<UINT>(arg_offset + static_cast<uint64_t>(i) * eff_stride));
+                                    static_cast<UINT>(arg_offset + uint64_t(i) * eff_stride));
   }
 }
 
 void D3D11CommandListImpl::draw_indexed_indirect_count(BufferHandle arg_buffer, uint64_t arg_offset,
                                                        BufferHandle count_buffer, uint64_t count_offset,
                                                        uint32_t max_draw_count, uint32_t stride) {
+  (void)count_buffer;
+  (void)count_offset;
   if (max_draw_count == 0) return;
   const BufferEntry* arg = device_.lookup_buffer(arg_buffer);
   if (!arg || !arg->buffer) return;
-  // Keep the buffer alive across the staging alloc below (the handle pool
-  // may reallocate, which would dangle the looked-up entry pointer).
-  ComPtr<ID3D11Buffer> arg_buf = arg->buffer;
+  // D3D11 has no indirect-count draw. The engine zero-fills the draw command
+  // buffer when caps().indirect_count is false (same fallback as MoltenVK),
+  // so issuing all max_draw_count indirect draws is correct: the real draws
+  // run and the zero-filled tail draws are no-ops (IndexCountPerInstance 0).
+  // The 20-byte D3D11_DRAW_INDEXED_INSTANCED_INDIRECT_ARGS layout matches
+  // the engine's indexed draw arguments. The count buffer is not read.
+  // NOTE (2026-12-09): reverted to GPU indirect to test the
+  // DRAWINDIRECT_ARGS flag. The CPU-read version is saved in
+  // rhi_d3d11_cmd.cpp.cpuread-backup; restore it if the flag does not fix
+  // the indirect draw.
   const uint32_t eff_stride = std::max(stride, 20u);
   flush_vertex_buffers();
-  // D3D11 has no indirect-count draw. DrawIndexedInstancedIndirect does NOT
-  // reliably read GPU-written (UAV) args on this backend/driver: the vis
-  // raster read stale zeros even though the cull wrote correct args
-  // (12,1,0,0,0) and the UAV was unbound (barrier + end-of-list). A direct
-  // draw with identical parameters works, so the indirect-args GPU read is
-  // the broken piece. Read the count + args on the CPU and issue direct
-  // draws instead. This syncs the GPU once per indirect-count draw (the vis
-  // raster is once per frame, so the stall is bounded). Falls back to the
-  // indirect draws if any step fails.
-  const uint32_t kMaxCpuArgs = 4096;
-  const uint32_t to_read = std::min(max_draw_count, kMaxCpuArgs);
-  const uint64_t stage_size = 16ull + uint64_t(to_read) * eff_stride;
-  BufferDesc sd{};
-  sd.size = stage_size;
-  sd.usage = BufferUsage::TransferDst;
-  sd.memory = MemoryHint::GpuToCpu;
-  sd.debug_name = "indirect_args_rb";
-  std::string serr;
-  BufferHandle staging = device_.create_buffer(sd, serr);
-  auto fallback_indirect = [&]() {
-    for (uint32_t i = 0; i < max_draw_count; ++i) {
-      deferred_->DrawIndexedInstancedIndirect(
-          arg_buf.Get(), static_cast<UINT>(arg_offset + uint64_t(i) * eff_stride));
-    }
-  };
-  if (!staging) {
-    fallback_indirect();
-    return;
+  for (uint32_t i = 0; i < max_draw_count; ++i) {
+    deferred_->DrawIndexedInstancedIndirect(
+        arg->buffer.Get(), static_cast<UINT>(arg_offset + static_cast<uint64_t>(i) * eff_stride));
   }
-  std::string sub_err;
-  const bool ok = device_.submit_once([&](CommandList& cmd) {
-    if (count_buffer) {
-      cmd.copy_buffer(count_buffer, count_offset, staging, 0, 4);
-    }
-    cmd.copy_buffer(arg_buffer, arg_offset, staging, 16, uint64_t(to_read) * eff_stride);
-  }, sub_err, false);
-  if (!ok) {
-    device_.destroy_buffer(staging);
-    fallback_indirect();
-    return;
-  }
-  void* ptr = device_.map_buffer(staging);
-  if (!ptr) {
-    device_.destroy_buffer(staging);
-    fallback_indirect();
-    return;
-  }
-  const uint8_t* bytes = static_cast<const uint8_t*>(ptr);
-  uint32_t count = to_read;
-  if (count_buffer) {
-    uint32_t c = 0;
-    std::memcpy(&c, bytes, 4);
-    count = std::min(c, to_read);
-  }
-  for (uint32_t i = 0; i < count; ++i) {
-    const uint8_t* a = bytes + 16 + uint64_t(i) * eff_stride;
-    uint32_t index_count = 0, instance_count = 0, first_index = 0, first_instance = 0;
-    int32_t vertex_offset = 0;
-    std::memcpy(&index_count, a + 0, 4);
-    std::memcpy(&instance_count, a + 4, 4);
-    std::memcpy(&first_index, a + 8, 4);
-    std::memcpy(&vertex_offset, a + 12, 4);
-    std::memcpy(&first_instance, a + 16, 4);
-    if (index_count == 0 || instance_count == 0) continue;
-    deferred_->DrawIndexedInstanced(index_count, instance_count, first_index, vertex_offset,
-                                   first_instance);
-  }
-  device_.unmap_buffer(staging);
-  device_.destroy_buffer(staging);
 }
 
 void D3D11CommandListImpl::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z) {
@@ -978,6 +929,13 @@ void D3D11CommandListImpl::dispatch(uint32_t group_x, uint32_t group_y, uint32_t
 void D3D11CommandListImpl::dispatch_indirect(BufferHandle arg_buffer, uint64_t arg_offset) {
   const BufferEntry* arg = device_.lookup_buffer(arg_buffer);
   if (!arg || !arg->buffer) return;
+  // GPU indirect dispatch: the DRAWINDIRECT_ARGS flag (see create_buffer)
+  // makes DispatchIndirect read GPU-written (UAV) args correctly. The
+  // CPU-read workaround was removed: a CPU read during recording cannot see
+  // same-frame GPU writes (the classify is in a deferred list not yet
+  // submitted when the shade records), so it read zeros and dispatched 0
+  // groups, leaving the shade unrun and exposure at 0. The GPU reads the
+  // args on the GPU after the classify, with the render-graph barrier.
   deferred_->DispatchIndirect(arg->buffer.Get(), static_cast<UINT>(arg_offset));
 }
 

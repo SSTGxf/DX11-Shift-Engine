@@ -227,6 +227,15 @@ struct PipelineEntry {
   std::unordered_set<uint32_t> ps_uav_regs;
   std::unordered_set<uint32_t> cs_srv_regs;
   std::unordered_set<uint32_t> cs_uav_regs;
+  // UAV registers each stage declares BEFORE the remap (original u numbers).
+  // The StorageBuffer UAV decision must use these, not the post-remap set:
+  // a remapped UAV from another binding (e.g. gbuf u13 -> u2) lands in the
+  // post-remap set and would make an unrelated SRV-only binding look
+  // UAV-declared, so binding it as a UAV unbinds the SRV the shader reads.
+  // (VisMaterialShade tile_lists t2 read zeros until this was fixed.)
+  std::unordered_set<uint32_t> vs_uav_regs_orig;
+  std::unordered_set<uint32_t> ps_uav_regs_orig;
+  std::unordered_set<uint32_t> cs_uav_regs_orig;
   // Push-constant constant-buffer slot chosen for this pipeline (b-register
   // in space0, or UINT32_MAX if the pipeline has no push constants).
   uint32_t push_const_cb_slot = UINT32_MAX;
@@ -405,18 +414,22 @@ class D3D11CommandListImpl final : public CommandList {
   void unbind_uavs_of_resource(ID3D11Resource* resource);
   void unbind_srvs_of_resource(ID3D11Resource* resource);
   // Apply one bind group's resolved slots to the deferred context, honouring
-  // the current pipeline's register remap. `stage_declared_srv/uav` are the
-  // current pipeline stage's declared register sets (a storage buffer is
-  // bound as SRV only where the shader declares the t register, and as UAV
-  // only where it declares the u register, so the same buffer is never bound
-  // as both on one stage).
+  // the current pipeline's register remap. `stage_declared_srv` is the
+  // current pipeline stage's declared SRV set (post-remap t numbers; SRVs
+  // are never remapped) and `stage_declared_uav_orig` is its declared UAV
+  // set in PRE-remap numbers: a storage buffer is bound as SRV only where
+  // the shader declares the t register, and as UAV only where it declares
+  // the u register for that binding, so the same buffer is never bound as
+  // both on one stage. The UAV check must use pre-remap numbers because a
+  // remapped UAV from another binding can numerically collide with this
+  // binding's number.
   void apply_bind_group(const BindGroupEntry& ge, const BindGroupLayoutEntry& layout,
                         const PipelineEntry* pe, bool is_compute);
   void apply_bind_group_for_stage(const BindGroupEntry& ge,
                                   const BindGroupLayoutEntry& layout,
                                   const PipelineEntry* pe, ShaderStage bind_stage,
                                   const std::unordered_set<uint32_t>& declared_srv,
-                                  const std::unordered_set<uint32_t>& declared_uav);
+                                  const std::unordered_set<uint32_t>& declared_uav_orig);
   // Re-apply all currently bound groups after a pipeline change (the new
   // pipeline may remap registers differently).
   void reapply_bound_groups();
