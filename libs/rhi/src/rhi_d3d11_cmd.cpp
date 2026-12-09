@@ -106,6 +106,23 @@ void D3D11CommandListImpl::begin() {
 
 void D3D11CommandListImpl::end() {
   if (!recording_) return;
+  // Unbind every UAV before finishing the list, so UAV writes made by this
+  // list are flushed and visible to the NEXT command list. A UAV left bound
+  // by a compute list (e.g. the cull writing indirect draw args) is not
+  // reliably visible to a later list's indirect draw or SRV read on D3D11,
+  // even though the lists execute in order on the immediate context.
+  // (This was the VisRaster no-draw: the cull's draw-args UAV stayed bound
+  // past the cull list, so the raster's indirect draw read stale zeros.)
+  // Each pass re-binds its own UAVs at the start (bind_group), so unbinding
+  // at list end is safe.
+  {
+    ID3D11UnorderedAccessView* null_uavs[8] = {};
+    deferred_->CSSetUnorderedAccessViews(0, 8, null_uavs, nullptr);
+    deferred_->OMSetRenderTargetsAndUnorderedAccessViews(
+        D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr,
+        0, 8, null_uavs, nullptr);
+    bound_uavs_.clear();
+  }
   finish_hr_ = deferred_->FinishCommandList(FALSE, &finished_);
   recording_ = false;
 }
@@ -132,10 +149,11 @@ ComPtr<ID3D11Buffer> D3D11CommandListImpl::allocate_transient_upload(uint64_t si
 // -----------------------------------------------------------------------------
 void D3D11CommandListImpl::barrier(const BarrierDesc& desc) {
   // D3D11 tracks resource state implicitly; there is nothing to transition.
-  // The one explicit hazard is UAV->SRV visibility: a compute UAV write must
-  // be unbound before the same resource is read as an SRV. Unbind every UAV
-  // currently bound on this list when the barrier asks for it, so the next
-  // bind re-reads the resource.
+  // The one explicit hazard is UAV->read visibility: a compute UAV write must
+  // be unbound before the same resource is read as an SRV, an indirect
+  // argument buffer, or a render target. Unbind every UAV currently bound
+  // on this list when the barrier asks for it, so the next bind re-reads
+  // the resource.
   if (desc.global_compute_uav || desc.global_as_build_to_read) {
     for (const BoundUav& u : bound_uavs_) {
       ID3D11UnorderedAccessView* null_uav = nullptr;
@@ -155,6 +173,43 @@ void D3D11CommandListImpl::barrier(const BarrierDesc& desc) {
           break;
       }
     }
+    bound_uavs_.clear();
+  }
+  // A resource leaving StorageReadWrite (UAV-write) for a read state
+  // (IndirectArg, ShaderRead, CopySrc, RenderTarget, ...) must have its UAV
+  // unbound before the read, or the read sees stale (pre-write) data. The
+  // UAV was usually bound by an EARLIER command list (a different deferred
+  // context, e.g. the cull's AsyncCompute list), so this list's bound_uavs_
+  // does not track it and the global_compute_uav path above cannot reach it.
+  // Unbind every compute and output-merger UAV slot so the immediate context
+  // drops the stale binding before the next use. Each pass re-binds its own
+  // UAVs at the start (bind_group), so unbinding between passes is safe.
+  // (This was the VisRaster no-draw: the cull wrote the indirect draw args
+  // via UAV, the raster's indirect draw read the zero-filled args because
+  // the cull's UAV was never unbound.)
+  bool leaves_uav_write = false;
+  for (const BufferBarrier& bb : desc.buffers) {
+    if (bb.before == ResourceState::StorageReadWrite &&
+        bb.after != ResourceState::StorageReadWrite) {
+      leaves_uav_write = true;
+      break;
+    }
+  }
+  if (!leaves_uav_write) {
+    for (const TextureBarrier& tb : desc.textures) {
+      if (tb.before == ResourceState::StorageReadWrite &&
+          tb.after != ResourceState::StorageReadWrite) {
+        leaves_uav_write = true;
+        break;
+      }
+    }
+  }
+  if (leaves_uav_write) {
+    ID3D11UnorderedAccessView* null_uavs[8] = {};
+    deferred_->CSSetUnorderedAccessViews(0, 8, null_uavs, nullptr);
+    deferred_->OMSetRenderTargetsAndUnorderedAccessViews(
+        D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr,
+        0, 8, null_uavs, nullptr);
     bound_uavs_.clear();
   }
   // Buffer/texture state transitions are no-ops on D3D11 (implicit tracking).
@@ -837,23 +892,83 @@ void D3D11CommandListImpl::draw_indirect(BufferHandle arg_buffer, uint64_t arg_o
 void D3D11CommandListImpl::draw_indexed_indirect_count(BufferHandle arg_buffer, uint64_t arg_offset,
                                                        BufferHandle count_buffer, uint64_t count_offset,
                                                        uint32_t max_draw_count, uint32_t stride) {
-  (void)count_buffer;
-  (void)count_offset;
   if (max_draw_count == 0) return;
   const BufferEntry* arg = device_.lookup_buffer(arg_buffer);
   if (!arg || !arg->buffer) return;
-  // D3D11 has no indirect-count draw. The engine zero-fills the draw command
-  // buffer when caps().indirect_count is false (same fallback as MoltenVK),
-  // so issuing all max_draw_count indirect draws is correct: the real draws
-  // run and the zero-filled tail draws are no-ops (IndexCountPerInstance 0).
-  // The 20-byte D3D11_DRAW_INDEXED_INSTANCED_INDIRECT_ARGS layout matches
-  // the engine's indexed draw arguments. The count buffer is not read.
+  // Keep the buffer alive across the staging alloc below (the handle pool
+  // may reallocate, which would dangle the looked-up entry pointer).
+  ComPtr<ID3D11Buffer> arg_buf = arg->buffer;
   const uint32_t eff_stride = std::max(stride, 20u);
   flush_vertex_buffers();
-  for (uint32_t i = 0; i < max_draw_count; ++i) {
-    deferred_->DrawIndexedInstancedIndirect(
-        arg->buffer.Get(), static_cast<UINT>(arg_offset + static_cast<uint64_t>(i) * eff_stride));
+  // D3D11 has no indirect-count draw. DrawIndexedInstancedIndirect does NOT
+  // reliably read GPU-written (UAV) args on this backend/driver: the vis
+  // raster read stale zeros even though the cull wrote correct args
+  // (12,1,0,0,0) and the UAV was unbound (barrier + end-of-list). A direct
+  // draw with identical parameters works, so the indirect-args GPU read is
+  // the broken piece. Read the count + args on the CPU and issue direct
+  // draws instead. This syncs the GPU once per indirect-count draw (the vis
+  // raster is once per frame, so the stall is bounded). Falls back to the
+  // indirect draws if any step fails.
+  const uint32_t kMaxCpuArgs = 4096;
+  const uint32_t to_read = std::min(max_draw_count, kMaxCpuArgs);
+  const uint64_t stage_size = 16ull + uint64_t(to_read) * eff_stride;
+  BufferDesc sd{};
+  sd.size = stage_size;
+  sd.usage = BufferUsage::TransferDst;
+  sd.memory = MemoryHint::GpuToCpu;
+  sd.debug_name = "indirect_args_rb";
+  std::string serr;
+  BufferHandle staging = device_.create_buffer(sd, serr);
+  auto fallback_indirect = [&]() {
+    for (uint32_t i = 0; i < max_draw_count; ++i) {
+      deferred_->DrawIndexedInstancedIndirect(
+          arg_buf.Get(), static_cast<UINT>(arg_offset + uint64_t(i) * eff_stride));
+    }
+  };
+  if (!staging) {
+    fallback_indirect();
+    return;
   }
+  std::string sub_err;
+  const bool ok = device_.submit_once([&](CommandList& cmd) {
+    if (count_buffer) {
+      cmd.copy_buffer(count_buffer, count_offset, staging, 0, 4);
+    }
+    cmd.copy_buffer(arg_buffer, arg_offset, staging, 16, uint64_t(to_read) * eff_stride);
+  }, sub_err, false);
+  if (!ok) {
+    device_.destroy_buffer(staging);
+    fallback_indirect();
+    return;
+  }
+  void* ptr = device_.map_buffer(staging);
+  if (!ptr) {
+    device_.destroy_buffer(staging);
+    fallback_indirect();
+    return;
+  }
+  const uint8_t* bytes = static_cast<const uint8_t*>(ptr);
+  uint32_t count = to_read;
+  if (count_buffer) {
+    uint32_t c = 0;
+    std::memcpy(&c, bytes, 4);
+    count = std::min(c, to_read);
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t* a = bytes + 16 + uint64_t(i) * eff_stride;
+    uint32_t index_count = 0, instance_count = 0, first_index = 0, first_instance = 0;
+    int32_t vertex_offset = 0;
+    std::memcpy(&index_count, a + 0, 4);
+    std::memcpy(&instance_count, a + 4, 4);
+    std::memcpy(&first_index, a + 8, 4);
+    std::memcpy(&vertex_offset, a + 12, 4);
+    std::memcpy(&first_instance, a + 16, 4);
+    if (index_count == 0 || instance_count == 0) continue;
+    deferred_->DrawIndexedInstanced(index_count, instance_count, first_index, vertex_offset,
+                                   first_instance);
+  }
+  device_.unmap_buffer(staging);
+  device_.destroy_buffer(staging);
 }
 
 void D3D11CommandListImpl::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z) {

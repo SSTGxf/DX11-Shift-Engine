@@ -581,12 +581,89 @@ static int run_modern_rhi_render(shift::rhi::BackendKind bk, const std::string& 
       }
     }
   }
+  // Read back the vis buffer (Rg32Uint, meshlet/instance IDs): a non-zero
+  // pixel count proves the raster drew the meshlet into the vis buffer.
+  // If this is 0 while visible=1, the raster draw itself is the fault;
+  // if it is > 0 while tiles=0, the classify is the fault.
+  uint32_t vis_nonzero = 0;
+  {
+    Device* dev = rt.device();
+    VisBufferPipeline* vis = rt.vis_buffer();
+    if (dev && vis && vis->vis_texture()) {
+      TextureHandle vt = vis->vis_texture();
+      BufferDesc bd{};
+      bd.size = 256ull * 256ull * 8ull;  // Rg32Uint: 8 bytes/pixel
+      bd.usage = BufferUsage::TransferDst;
+      bd.memory = MemoryHint::GpuToCpu;
+      std::string berr;
+      BufferHandle staging = dev->create_buffer(bd, berr);
+      if (staging) {
+        BufferTextureCopy region{};
+        region.width = 256;
+        region.height = 256;
+        region.layer_count = 1;
+        std::string serr;
+        if (dev->submit_once(
+                [&](CommandList& cmd) {
+                  cmd.copy_texture_to_buffer(vt, staging, std::span<const BufferTextureCopy>(&region, 1));
+                },
+                serr)) {
+          if (void* ptr = dev->map_buffer(staging)) {
+            const uint64_t* px = static_cast<const uint64_t*>(ptr);
+            for (uint32_t i = 0; i < 256u * 256u; ++i) {
+              if (px[i] != 0) ++vis_nonzero;
+            }
+            dev->unmap_buffer(staging);
+          }
+        }
+        dev->destroy_buffer(staging);
+      }
+    }
+  }
+  // Read back the cull's indirect draw data: the draw args the raster's
+  // indirect draw reads, and the visible draw the vertex shader reads.
+  // Expected for the 1-quad probe: args (6, 1, 0, 0, 0), vis (0, 0, 0, 0).
+  uint32_t draw_args[5] = {0, 0, 0, 0, 0};
+  uint32_t vis_draw[4] = {0, 0, 0, 0};
+  {
+    Device* dev = rt.device();
+    VisBufferPipeline* vis = rt.vis_buffer();
+    if (dev && vis) {
+      auto read_small = [&](BufferHandle src, uint32_t* out, uint64_t bytes) {
+        if (!src) return;
+        BufferDesc bd{};
+        bd.size = bytes;
+        bd.usage = BufferUsage::TransferDst;
+        bd.memory = MemoryHint::GpuToCpu;
+        std::string berr;
+        BufferHandle staging = dev->create_buffer(bd, berr);
+        if (!staging) return;
+        std::string serr;
+        if (dev->submit_once(
+                [&](CommandList& cmd) { cmd.copy_buffer(src, 0, staging, 0, bytes); },
+                serr)) {
+          if (void* ptr = dev->map_buffer(staging)) {
+            std::memcpy(out, ptr, static_cast<size_t>(bytes));
+            dev->unmap_buffer(staging);
+          }
+        }
+        dev->destroy_buffer(staging);
+      };
+      read_small(vis->draw_command_buffer(), draw_args, sizeof(draw_args));
+      read_small(vis->visible_draw_buffer(), vis_draw, sizeof(vis_draw));
+    }
+  }
+  uint32_t tiles_total = 0;
+  for (uint32_t t : tel.vis.active_tiles_per_class) tiles_total += t;
   std::printf(
       "carview modern RHI render: backend=%s adapter='%s' tested=%u visible=%u "
-      "frustum=%u cone=%u "
+      "frustum=%u cone=%u tiles=%u vis_px=%u "
+      "draw_args=(%u,%u,%u,%u,%u) vis_draw=(%u,%u,%u,%u) "
       "exposure=%.3f avg_lum=%.1f center_rgba=0x%08x validation_msgs=%llu\n",
       bname, tel.adapter_name.c_str(), tel.vis.tested_meshlets, tel.vis.visible_meshlets,
-      tel.vis.frustum_culled, tel.vis.cone_culled,
+      tel.vis.frustum_culled, tel.vis.cone_culled, tiles_total, vis_nonzero,
+      draw_args[0], draw_args[1], draw_args[2], draw_args[3], draw_args[4],
+      vis_draw[0], vis_draw[1], vis_draw[2], vis_draw[3],
       tel.exposure.adapted_exposure, avg_lum, center_rgba,
       static_cast<unsigned long long>(tel.validation_messages));
   rt.shutdown();

@@ -753,6 +753,20 @@ BufferHandle D3D11DeviceImpl::create_buffer(const BufferDesc& desc, std::string&
     cpu_access = D3D11_CPU_ACCESS_WRITE;
   }
 
+  // Persistently-mapped buffers are the engine's per-frame UBOs: the engine
+  // writes through the persistent pointer every frame and never calls
+  // unmap, so they are published from a CPU shadow with UpdateSubresource
+  // in submit(). UpdateSubresource is not reliable on DYNAMIC resources
+  // (the previous DYNAMIC + UpdateSubresource flush left every UBO reading
+  // zero), so make these DEFAULT usage, the canonical UpdateSubresource
+  // target. The shadow is the only CPU write path, so no Map is needed.
+  bool persistent_shadow = false;
+  if (desc.persistently_mapped && usage == D3D11_USAGE_DYNAMIC) {
+    usage = D3D11_USAGE_DEFAULT;
+    cpu_access = 0;
+    persistent_shadow = true;
+  }
+
   D3D11_BUFFER_DESC bd{};
   bd.ByteWidth = static_cast<UINT>(alloc_size);
   bd.Usage = usage;
@@ -783,16 +797,16 @@ BufferHandle D3D11DeviceImpl::create_buffer(const BufferDesc& desc, std::string&
   entry.allow_uav = allow_uav;
   entry.fixed_state = fixed_state;
 
-  if (desc.persistently_mapped && usage == D3D11_USAGE_DYNAMIC) {
-    // DYNAMIC buffers are the engine's per-frame UBOs: the engine writes
-    // through the persistent pointer every frame and never calls unmap.
-    // A WRITE_DISCARD mapping acquired once at creation never publishes:
-    // the GPU keeps reading the discarded (zero) contents until Unmap,
-    // so every per-frame UBO read as zero and no frame rendered. Keep a
-    // CPU shadow instead; submit() publishes it with UpdateSubresource
-    // before the recorded lists execute. map_buffer returns the shadow.
+  if (persistent_shadow) {
+    // Per-frame UBOs: the engine writes through the persistent pointer
+    // every frame and never calls unmap. A WRITE_DISCARD mapping acquired
+    // once at creation never publishes (the GPU keeps reading the
+    // discarded, zero contents until Unmap), so keep a CPU shadow
+    // instead; submit() publishes it with UpdateSubresource before the
+    // recorded lists execute. map_buffer returns the shadow.
     entry.cpu_shadow.assign(static_cast<size_t>(alloc_size), 0);
     entry.persistent_map = entry.cpu_shadow.data();
+    entry.persistent_shadow = true;
   } else if (desc.persistently_mapped && usage == D3D11_USAGE_STAGING) {
     D3D11_MAPPED_SUBRESOURCE mapped{};
     // STAGING readback buffers map READ; write-only staging (upload) buffers
@@ -2436,15 +2450,16 @@ bool D3D11DeviceImpl::submit(QueueKind queue, std::span<CommandList* const> list
     }
   }
 
-  // Publish persistently-mapped DYNAMIC buffers (per-frame UBOs): the engine
+  // Publish persistently-mapped buffers (per-frame UBOs): the engine
   // writes through the persistent pointer and never calls unmap, and those
   // buffers keep a CPU shadow (see create_buffer). Push the shadow with
   // UpdateSubresource on the immediate context, before the recorded lists
-  // execute, so the GPU reads this frame's uniforms.
+  // execute, so the GPU reads this frame's uniforms. The buffers are
+  // DEFAULT usage, the canonical UpdateSubresource target.
   {
     std::lock_guard<std::mutex> lock(resource_mutex_);
     buffers_.for_each_alive([&](BufferHandle, BufferEntry& e) {
-      if (e.persistent_map && e.d3d_usage == D3D11_USAGE_DYNAMIC && e.buffer) {
+      if (e.persistent_map && e.persistent_shadow && e.buffer) {
         immediate_->UpdateSubresource(e.buffer.Get(), 0, nullptr, e.persistent_map, 0, 0);
       }
     });

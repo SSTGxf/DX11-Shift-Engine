@@ -87,6 +87,11 @@ struct BufferEntry {
   bool allow_uav = false;
   bool fixed_state = false;  // UPLOAD (DYNAMIC) or READBACK (STAGING)
   void* persistent_map = nullptr;
+  // True when persistent_map points at cpu_shadow (not a live Map) and the
+  // contents are published with UpdateSubresource in submit(). Set for
+  // persistently-mapped buffers, which are created DEFAULT usage because
+  // UpdateSubresource is not reliable on DYNAMIC resources.
+  bool persistent_shadow = false;
   // Last pointer returned by map_buffer for a non-persistent mapping
   // (cleared by unmap_buffer); used to refresh cpu_shadow on unmap.
   void* active_map = nullptr;
