@@ -542,6 +542,11 @@ class D3D11SwapchainImpl final : public Swapchain {
 
   bool create_backbuffer_handles(std::string& error);
   void release_backbuffer_handles();
+  // Fetch (once) the texture/view handle for one back buffer index.
+  // Flip-model chains only let GetBuffer retrieve the CURRENT back
+  // buffer, so handles are created lazily for the current index.
+  bool ensure_backbuffer_handle(UINT index, std::string& error);
+  UINT current_backbuffer_index() const;
 
   D3D11DeviceImpl& device_;
   SDL_Window* sdl_window_ = nullptr;
