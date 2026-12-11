@@ -2564,15 +2564,22 @@ bool D3D11SwapchainImpl::create_backbuffer_handles(std::string& error) {
   release_backbuffer_handles();
   texture_handles_.reserve(buffer_count_);
   view_handles_.reserve(buffer_count_);
-  for (UINT i = 0; i < buffer_count_; ++i) {
+  // D3D11 rotates the underlying flip-model resources automatically.
+  // Unlike D3D12, the application always renders to logical buffer zero.
+  {
     ComPtr<ID3D11Texture2D> bb;
-    const HRESULT hr = swapchain_->GetBuffer(i, IID_PPV_ARGS(&bb));
+    const HRESULT hr = swapchain_->GetBuffer(0, IID_PPV_ARGS(&bb));
     if (FAILED(hr)) {
       error = hr_err("IDXGISwapChain::GetBuffer", hr);
       return false;
     }
     TextureHandle th = device_.register_external_texture(bb, dxgi_format_, width_, height_);
     TextureViewHandle vh = device_.register_external_texture_view(th, dxgi_format_);
+    if (!th || !vh) {
+      if (th) device_.unregister_external_texture(th);
+      error = "create_backbuffer_handles: failed to register backbuffer view";
+      return false;
+    }
     texture_handles_.push_back(th);
     view_handles_.push_back(vh);
   }
@@ -2675,7 +2682,14 @@ bool D3D11SwapchainImpl::resize(uint32_t width, uint32_t height, PresentMode mod
                                 bool want_hdr, std::string& error) {
   (void)want_hdr;  // SDR only on this backend
   device_.wait_idle();
+  // Finished deferred command lists retain references to old backbuffers.
+  for (auto& slot : frames_) slot.cmd_list->reset_for_recording();
+  {
+    std::lock_guard<std::mutex> lock(device_.immediate_mutex());
+    device_.immediate()->ClearState();
+  }
   release_backbuffer_handles();
+  device_.flush_immediate();
 
   width_ = std::max(width, 1u);
   height_ = std::max(height, 1u);
@@ -2703,7 +2717,7 @@ bool D3D11SwapchainImpl::acquire_next_frame(SwapchainFrame& out_frame, uint64_t 
 
   // Wait for the previous frame's GPU work to finish before its deferred
   // command list is reset and reused (bounded by the caller's timeout).
-  if (frame_event_query_) {
+  if (frame_event_query_ && next_fence_value_ > 1) {
     const uint64_t deadline = GetTickCount64() +
                               ((timeout_ns == UINT64_MAX)
                                    ? 10000ull
@@ -2711,10 +2725,19 @@ bool D3D11SwapchainImpl::acquire_next_frame(SwapchainFrame& out_frame, uint64_t 
     BOOL done = FALSE;
     HRESULT hr = S_OK;
     do {
-      hr = device_.immediate()->GetData(frame_event_query_.Get(), &done, sizeof(done),
-                                        D3D11_ASYNC_GETDATA_DONOTFLUSH);
-      if (hr == S_OK) break;
-      if (GetTickCount64() >= deadline) break;
+      {
+        std::lock_guard<std::mutex> lock(device_.immediate_mutex());
+        hr = device_.immediate()->GetData(frame_event_query_.Get(), &done, sizeof(done), 0);
+      }
+      if (FAILED(hr)) {
+        error = hr_err("GetData(swapchain frame event)", hr);
+        return false;
+      }
+      if (hr == S_OK && done) break;
+      if (GetTickCount64() >= deadline) {
+        error = "acquire_next_frame: previous GPU frame did not complete";
+        return false;
+      }
       SwitchToThread();
     } while (true);
   }
@@ -2722,14 +2745,8 @@ bool D3D11SwapchainImpl::acquire_next_frame(SwapchainFrame& out_frame, uint64_t 
   FrameSlot& slot = frames_[current_slot_];
   slot.cmd_list->reset_for_recording();
 
-  // GetCurrentBackBufferIndex lives on IDXGISwapChain3 (Windows 10+); the
-  // flip-model chain used here always provides it. Fall back to 0 for
-  // pre-Win10 / blit-model chains, where the back buffer index is always 0.
-  UINT bb_index = 0;
-  ComPtr<IDXGISwapChain3> sc3;
-  if (SUCCEEDED(swapchain_.As(&sc3))) {
-    bb_index = sc3->GetCurrentBackBufferIndex();
-  }
+  // Logical buffer zero is the writable backbuffer on D3D11.
+  constexpr UINT bb_index = 0;
   if (bb_index >= texture_handles_.size()) {
     error = "acquire_next_frame: backbuffer index out of bounds";
     return false;
@@ -2762,7 +2779,11 @@ bool D3D11SwapchainImpl::submit_and_present(const SwapchainFrame& frame, bool& o
 
   {
     std::lock_guard<std::mutex> lock(device_.immediate_mutex());
-    if (raw) device_.immediate()->ExecuteCommandList(raw, FALSE);
+    if (!raw) {
+      error = "submit_and_present: no recorded frame command list";
+      return false;
+    }
+    device_.immediate()->ExecuteCommandList(raw, FALSE);
     // Mark this frame's completion for the next acquire.
     if (frame_event_query_) device_.immediate()->End(frame_event_query_.Get());
   }
