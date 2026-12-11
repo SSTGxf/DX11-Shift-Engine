@@ -2120,7 +2120,9 @@ PipelineHandle D3D11DeviceImpl::create_graphics_pipeline(const GraphicsPipelineD
   entry.base_raster_desc.DepthBiasClamp = 0.0f;
   entry.base_raster_desc.SlopeScaledDepthBias = 0.0f;
   entry.base_raster_desc.DepthClipEnable = desc.raster.depth_clamp ? FALSE : TRUE;
-  entry.base_raster_desc.ScissorEnable = FALSE;
+  // The RHI always supplies a full-pass default scissor and UI draws can
+  // narrow it with set_scissor(). Without this flag D3D11 ignores both.
+  entry.base_raster_desc.ScissorEnable = TRUE;
   entry.base_raster_desc.MultisampleEnable = entry.sample_count > 1 ? TRUE : FALSE;
   entry.base_raster_desc.AntialiasedLineEnable = FALSE;
   hr = device_->CreateRasterizerState(&entry.base_raster_desc, &entry.raster_state);
