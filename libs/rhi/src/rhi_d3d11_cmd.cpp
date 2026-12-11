@@ -124,6 +124,7 @@ void D3D11CommandListImpl::end() {
     bound_uavs_.clear();
   }
   finish_hr_ = deferred_->FinishCommandList(FALSE, &finished_);
+  if (FAILED(finish_hr_)) finished_.Reset();
   recording_ = false;
 }
 
@@ -244,8 +245,11 @@ void D3D11CommandListImpl::begin_render_pass(const RenderPassDesc& desc) {
   for (const ColorAttachmentDesc& ca : desc.color_attachments) {
     if (rtv_count >= 8) break;
     const TextureViewEntry* tv = device_.lookup_texture_view(ca.view);
+    // Preserve attachment indices: SV_TargetN must still address slot N
+    // when an optional attachment is absent.
+    const UINT slot = rtv_count++;
     if (!tv || !tv->rtv) continue;
-    rtvs[rtv_count++] = tv->rtv.Get();
+    rtvs[slot] = tv->rtv.Get();
     if (ca.load_op == LoadOp::Clear) {
       deferred_->ClearRenderTargetView(tv->rtv.Get(), ca.clear_color);
     }
@@ -322,6 +326,10 @@ void D3D11CommandListImpl::begin_render_pass(const RenderPassDesc& desc) {
     deferred_->RSSetViewports(1, &vp);
     D3D11_RECT rc{0, 0, static_cast<LONG>(desc.width), static_cast<LONG>(desc.height)};
     deferred_->RSSetScissorRects(1, &rc);
+  } else {
+    // Do not inherit a previous pass's viewport or clip rectangle.
+    deferred_->RSSetViewports(0, nullptr);
+    deferred_->RSSetScissorRects(0, nullptr);
   }
 }
 
