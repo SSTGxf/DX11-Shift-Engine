@@ -10,6 +10,13 @@
 
 # Shift Engine
 
+<p align="center">
+  <img src="https://img.shields.io/badge/TYPE-Engine-17b8a6?style=for-the-badge" alt="TYPE Engine" />
+  <img src="https://img.shields.io/badge/LANG-C%2B%2B20-64748b?style=for-the-badge" alt="LANG C++20" />
+  <img src="https://img.shields.io/badge/GPU-Vulkan%201.3-2563eb?style=for-the-badge" alt="GPU Vulkan 1.3" />
+  <img src="https://img.shields.io/badge/WEB-WebGPU-22c55e?style=for-the-badge" alt="WEB WebGPU" />
+</p>
+
 A native C++20 clean-room engine (Vulkan 1.3, Metal 3, DirectX 12, and WebGPU) for playing your own copy of *Forza Horizon* (2012, Xbox 360) on Windows, Linux, the Steam Deck, Apple Silicon Macs, Android, and right in a WebGPU browser.
 
 [Play in Browser (WebGPU)](https://arcanite24.github.io/shift-engine/play/) · [Download](https://github.com/arcanite24/shift-engine/releases/latest) · [Documentation](https://arcanite24.github.io/shift-engine/) · [Install guide](docs/player/INSTALL.md) · [Modding](docs/player/MODS.md) · [Benchmarks](docs/BENCHMARK.md)
